@@ -685,14 +685,56 @@ def build_image_prompt(prompt: str, size: str | None, quality: str = "auto") -> 
     return f"{prompt.strip()}\n\n{''.join(hints)}" if hints else prompt
 
 
+class _ApproxEncoding:
+    """tiktoken 不可用时的近似编码（仅用于 usage 估算，不阻断请求）。"""
+
+    name = "approx_char4"
+
+    def encode(self, text: str) -> list[int]:
+        # ~4 chars / token 粗估；空串返回空，与 tiktoken 行为一致
+        raw = str(text or "")
+        if not raw:
+            return []
+        n = max(1, (len(raw) + 3) // 4)
+        return [0] * n
+
+
+_ENCODING_CACHE: dict[str, Any] = {}
+_APPROX_ENCODING = _ApproxEncoding()
+
+
 def encoding_for_model(model: str):
-    try:
-        return tiktoken.encoding_for_model(model)
-    except KeyError:
+    """解析模型对应 tiktoken 编码。
+
+    注意：首次 get_encoding 可能从 openaipublic.blob.core.windows.net 拉词表；
+    网络/SSL 失败时绝不能抛到请求路径（会把整单生图/聊天打成 500）。
+    """
+    key = str(model or "").strip().lower() or "default"
+    cached = _ENCODING_CACHE.get(key)
+    if cached is not None:
+        return cached
+
+    candidates: list[Callable[[], Any]] = []
+    if key and key != "default":
+        candidates.append(lambda: tiktoken.encoding_for_model(key))
+    candidates.append(lambda: tiktoken.get_encoding("o200k_base"))
+    candidates.append(lambda: tiktoken.get_encoding("cl100k_base"))
+
+    for loader in candidates:
         try:
-            return tiktoken.get_encoding("o200k_base")
-        except KeyError:
-            return tiktoken.get_encoding("cl100k_base")
+            enc = loader()
+            if enc is not None:
+                _ENCODING_CACHE[key] = enc
+                return enc
+        except Exception:
+            # KeyError / 网络 / SSL / 其它：继续试下一个
+            continue
+
+    logger.warning(
+        f"tiktoken encoding unavailable for model={key}; using approx token counter"
+    )
+    _ENCODING_CACHE[key] = _APPROX_ENCODING
+    return _APPROX_ENCODING
 
 
 def count_message_image_tokens(messages: list[dict[str, Any]], model: str) -> int:
