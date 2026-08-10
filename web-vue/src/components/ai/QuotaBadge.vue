@@ -21,13 +21,23 @@ const quotaValue = computed(() => {
   return Number(props.account.quota || 0)
 })
 
+const usesCreditsMeter = computed(() => {
+  const source = String(props.account.source_type || '').trim().toLowerCase()
+  return source === 'vivify' || source === 'firefly'
+})
+
 const quotaText = computed(() => {
   const credits = props.account.credits
+  const unit = usesCreditsMeter.value ? '积分' : ''
   if (credits && (credits.available != null || credits.total != null)) {
     if (credits.available != null && credits.total != null) {
-      return `${Math.max(0, Math.trunc(Number(credits.available)))}/${Math.max(0, Math.trunc(Number(credits.total)))}`
+      const text = `${Math.max(0, Math.trunc(Number(credits.available)))}/${Math.max(0, Math.trunc(Number(credits.total)))}`
+      return unit ? `${text}${unit}` : text
     }
-    if (credits.available != null) return String(Math.max(0, Math.trunc(Number(credits.available))))
+    if (credits.available != null) {
+      const text = String(Math.max(0, Math.trunc(Number(credits.available))))
+      return unit ? `${text}${unit}` : text
+    }
   }
   if (props.account.image_quota_unknown) return '未知'
   return String(Math.max(0, Math.trunc(Number(props.account.quota || 0))))

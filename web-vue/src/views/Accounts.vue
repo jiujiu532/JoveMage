@@ -157,7 +157,18 @@
               <th>状态</th>
               <th>账户信息</th>
               <th class="table-num">创建时间</th>
-              <th class="table-num">{{ sourceFilter === 'firefly' ? 'Credits' : '图片额度' }}</th>
+              <th
+                class="table-num"
+                :title="IMAGE_QUOTA_COLUMN_HINT"
+              >
+                <span class="inline-flex items-center gap-1">
+                  {{ sourceFilter === 'firefly' ? 'Credits' : '图片额度' }}
+                  <span
+                    class="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-muted-foreground/40 text-[9px] font-semibold leading-none text-muted-foreground"
+                    aria-hidden="true"
+                  >?</span>
+                </span>
+              </th>
               <th class="table-num">恢复时间</th>
               <th class="table-num">成功 / 失败</th>
               <th class="text-right">操作</th>
@@ -368,7 +379,7 @@
 
           <div class="account-card-tile__metrics mt-3">
             <div class="account-card-tile__metric">
-              <span class="account-card-tile__metric-label">图片额度</span>
+              <span class="account-card-tile__metric-label" :title="IMAGE_QUOTA_COLUMN_HINT">图片额度</span>
               <span class="account-card-tile__metric-value account-card-tile__metric-value--quota table-num">
                 {{ accountQuotaText(item) }}
               </span>
@@ -1084,6 +1095,7 @@ import {
   accountSourceText,
   accountSourceTypeSecondary,
   accountTokenPreview,
+  IMAGE_QUOTA_COLUMN_HINT,
   rowClass,
   statusClass,
   statusRawError,

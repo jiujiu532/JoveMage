@@ -563,17 +563,34 @@ export function accountTokenPreview(item: Account): string {
   return '缺失'
 }
 
+/** 积分制渠道（Firefly / Vivify）；ChatGPT 为次数 quota */
+export function accountUsesCreditsMeter(item: Account): boolean {
+  const channelId = resolveAccountChannelId(item.source_type)
+  if (channelId === 'vivify' || channelId === 'firefly') return true
+  return false
+}
+
 export function accountQuotaText(item: Account): string {
   const credits = item.credits
+  const usesCredits = accountUsesCreditsMeter(item)
   if (credits && (credits.available != null || credits.total != null || credits.used != null)) {
     const available = credits.available
     const total = credits.total
     const used = credits.used
-    if (available != null && total != null) return `${available}/${total}`
-    if (available != null && used != null) return `${available} 可用 / 已用 ${used}`
-    if (available != null) return String(available)
-    if (total != null && used != null) return `${Math.max(0, total - used)}/${total}`
-    if (total != null) return String(total)
+    if (available != null && total != null) {
+      return usesCredits ? `${available}/${total}积分` : `${available}/${total}`
+    }
+    if (available != null && used != null) {
+      return usesCredits
+        ? `${available}积分 · 已用 ${used}`
+        : `${available} 可用 / 已用 ${used}`
+    }
+    if (available != null) return usesCredits ? `${available}积分` : String(available)
+    if (total != null && used != null) {
+      const left = Math.max(0, total - used)
+      return usesCredits ? `${left}/${total}积分` : `${left}/${total}`
+    }
+    if (total != null) return usesCredits ? `${total}积分` : String(total)
   }
   if (item.image_quota_unknown) return '未知'
   return `${Math.max(0, Number(item.quota || 0))}`
@@ -582,12 +599,28 @@ export function accountQuotaText(item: Account): string {
 export function accountCreditsText(item: Account): string {
   const credits = item.credits
   if (!credits) return ''
+  const usesCredits = accountUsesCreditsMeter(item)
+  // 积分渠道：徽标已展示可用积分；副文案只补「已用 / 总计」
+  if (usesCredits) {
+    const parts: string[] = []
+    if (credits.used != null) parts.push(`已用 ${credits.used}`)
+    if (credits.total != null && credits.available == null) {
+      parts.push(`总计 ${credits.total}积分`)
+    } else if (credits.total != null && credits.available != null && credits.total !== credits.available) {
+      parts.push(`总计 ${credits.total}`)
+    }
+    return parts.join(' · ')
+  }
   const parts: string[] = []
   if (credits.available != null) parts.push(`可用 ${credits.available}`)
   if (credits.used != null) parts.push(`已用 ${credits.used}`)
   if (credits.total != null) parts.push(`总计 ${credits.total}`)
   return parts.join(' · ')
 }
+
+/** 图片额度列表头说明（各渠道计量含义） */
+export const IMAGE_QUOTA_COLUMN_HINT =
+  'ChatGPT：图片次数（quota）\nVivify：积分（1K=6 / 2K=10 / 4K=16，新号约 12）\nFirefly：Credits'
 
 export function accountCreatedText(item: Account): string {
   return formatAccountDate(item.created_at)

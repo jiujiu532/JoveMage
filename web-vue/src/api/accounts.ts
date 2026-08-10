@@ -439,7 +439,9 @@ function normalizeCredits(raw: unknown): AccountCredits | undefined {
   const source = raw as Record<string, unknown>
   const total = Number(source.total)
   const used = Number(source.used)
-  const available = Number(source.available)
+  // vivify 落库常用 remaining；firefly 用 available
+  const availableRaw = source.available ?? source.remaining
+  const available = Number(availableRaw)
   const availableUntil = cleanString(source.available_until || source.availableUntil)
   const hasAny = [total, used, available].some((value) => Number.isFinite(value)) || Boolean(availableUntil)
   if (!hasAny) return undefined
@@ -470,7 +472,11 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
   const displayName = cleanString(item.display_name || item.displayName)
   const userId = cleanString(item.user_id || item.account_id)
   const realCookie = cleanString(item.cookie)
-  const credits = normalizeCredits(item.credits || item.credits_balance)
+  const credits = normalizeCredits(
+    item.credits
+    || item.credits_balance
+    || (item.remaining_credits != null ? { available: item.remaining_credits, remaining: item.remaining_credits } : undefined),
+  )
 
   return {
     id,

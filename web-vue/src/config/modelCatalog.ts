@@ -28,6 +28,11 @@ export const FALLBACK_FIREFLY_IMAGE_MODELS = [
   'firefly-gpt-image-1.5',
 ]
 
+/** Vivify 图像族级 id 兜底（对齐 services/backends/vivify_catalog） */
+export const FALLBACK_VIVIFY_IMAGE_MODELS = [
+  'vivify-gpt-image-2',
+]
+
 /** 无 catalog 时的视频模型兜底（Firefly 族级 id） */
 export const FALLBACK_VIDEO_MODELS = [
   'firefly-sora2',
@@ -132,20 +137,42 @@ export function ensureFireflyImageModels(
   return normalizeList([...base, ...extras])
 }
 
+function isVivifyImageModel(model: string): boolean {
+  const value = String(model || '').trim().toLowerCase()
+  return value === 'vivify' || value.startsWith('vivify-') || value.startsWith('vivify_')
+}
+
+/** 补齐 Vivify 图像模型（catalog 未注入时画图下拉仍可按渠道分组） */
+export function ensureVivifyImageModels(
+  models: string[],
+  settings?: Settings | null,
+): string[] {
+  const base = normalizeList(models).filter((model) => !isFireflyVideoModel(model))
+  if (base.some(isVivifyImageModel)) return base
+
+  const extras: string[] = []
+  const vivifyDefault = String(settings?.vivify_default_model || '').trim()
+  if (vivifyDefault && isVivifyImageModel(vivifyDefault)) {
+    extras.push(vivifyDefault)
+  }
+  extras.push(...FALLBACK_VIVIFY_IMAGE_MODELS)
+  return normalizeList([...base, ...extras])
+}
+
 export function resolveImageModels(settings: Settings | null | undefined): string[] {
   const fromImageConfig = normalizeList(settings?.image_generation?.model_options)
   // 图像配置/目录里若混入视频模型，一律剔除，避免画图下拉里出现 sora/veo
   const fromImageConfigImages = fromImageConfig.filter((model) => !isFireflyVideoModel(model))
   if (fromImageConfigImages.length > 0) {
-    return ensureFireflyImageModels(fromImageConfigImages, settings)
+    return ensureVivifyImageModels(ensureFireflyImageModels(fromImageConfigImages, settings), settings)
   }
   const fromCatalog = normalizeList(settings?.model_catalog?.image_api_models).filter(
     (model) => !isFireflyVideoModel(model),
   )
   if (fromCatalog.length > 0) {
-    return ensureFireflyImageModels(fromCatalog, settings)
+    return ensureVivifyImageModels(ensureFireflyImageModels(fromCatalog, settings), settings)
   }
-  return ensureFireflyImageModels([...FALLBACK_IMAGE_MODELS], settings)
+  return ensureVivifyImageModels(ensureFireflyImageModels([...FALLBACK_IMAGE_MODELS], settings), settings)
 }
 
 /**

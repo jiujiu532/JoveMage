@@ -288,8 +288,8 @@ import {
   type ImageSizeResolution,
 } from '@/api/imageTasks'
 import { useChannels } from '@/composables/useChannels'
-import { groupImageModelsByChannel, groupVideoModelsByChannel } from '@/config/channels'
-import { isFireflyImageModel } from '@/config/modelCatalog'
+import { channelOfModel, groupImageModelsByChannel, groupVideoModelsByChannel } from '@/config/channels'
+import { isFireflyImageModel, isImageModelId, isVideoModelId } from '@/config/modelCatalog'
 import type { StudioComposeMode, StudioImageForm, StudioReference } from './types'
 
 const props = defineProps<{
@@ -455,8 +455,15 @@ const videoModelSelectOptions = computed(() => props.videoModelOptions.map((mode
  */
 const imageModelSelectGroups = computed(() => {
   const groups = groupImageModelsByChannel(props.imageModelOptions, {
-    // 只有图像族进 Firefly 组；视频/未知 firefly 前缀回落到默认渠道（与旧手写逻辑一致）
-    isBypassImageModel: isFireflyImageModel,
+    // Firefly：仅图像族进组，视频/未知 firefly 前缀回落默认渠道
+    // Vivify 等其它旁路：整组保留（不要把 vivify-* 误打回 ChatGPT）
+    isBypassImageModel: (model) => {
+      const channelId = channelOfModel(model)
+      if (channelId === 'firefly') return isFireflyImageModel(model)
+      if (channelId === 'vivify') return isImageModelId(model) && !isVideoModelId(model)
+      // 其它非默认旁路：图像模型留在本渠道
+      return channelId !== 'chatgpt' && isImageModelId(model) && !isVideoModelId(model)
+    },
   })
   if (!groups.length) {
     return [{ options: imageModelSelectOptions.value }]

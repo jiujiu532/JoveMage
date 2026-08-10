@@ -4,6 +4,7 @@ import type { ModelCatalogResponse, ModelListResponse } from '@/api/models'
 import type { Settings } from '@/types/api'
 import {
   ensureFireflyImageModels,
+  ensureVivifyImageModels,
   isFireflyImageModel,
   isImageModelId,
   isVideoModelId,
@@ -93,15 +94,26 @@ export function useModelCatalog(resolveSettings: SettingsResolver) {
       (model) => !isVideoModelId(model),
     )
     // catalog 非空也不能短路：后端 /api/model-catalog 会返回 ChatGPT 图像，
-    // 但不注入 Firefly 图像（视频有 runtime 注入、图像没有）。
-    // 若列表尚无 Firefly 图像族，从 all_models / settings / fallback 补齐。
+    // 但不一定注入旁路图像（Firefly / Vivify）。列表缺则补齐。
     if (fromCatalog.length > 0) {
-      if (fromCatalog.some(isFireflyImageModel)) return fromCatalog
-      const fromAll = normalizeList(sharedCatalog.value?.all_models).filter(
-        (model) => isFireflyImageModel(model) && !isVideoModelId(model),
-      )
-      if (fromAll.length > 0) return normalizeList([...fromCatalog, ...fromAll])
-      return ensureFireflyImageModels(fromCatalog, settings)
+      let next = fromCatalog
+      if (!next.some(isFireflyImageModel)) {
+        const fromAll = normalizeList(sharedCatalog.value?.all_models).filter(
+          (model) => isFireflyImageModel(model) && !isVideoModelId(model),
+        )
+        next = fromAll.length > 0
+          ? normalizeList([...next, ...fromAll])
+          : ensureFireflyImageModels(next, settings)
+      }
+      if (!next.some((model) => String(model).toLowerCase().startsWith('vivify'))) {
+        const fromAllVivify = normalizeList(sharedCatalog.value?.all_models).filter(
+          (model) => String(model).toLowerCase().startsWith('vivify') && !isVideoModelId(model),
+        )
+        next = fromAllVivify.length > 0
+          ? normalizeList([...next, ...fromAllVivify])
+          : ensureVivifyImageModels(next, settings)
+      }
+      return next
     }
     return resolveImageModels(settings)
   })
