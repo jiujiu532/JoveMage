@@ -73,7 +73,8 @@ def worker(index: int) -> dict[str, Any]:
         mail_cfg = openai_register._mail_config(register_proxy)
         purpose = str(config.get("mail_purpose") or openai_register.config.get("mail_purpose") or "daily")
         mailbox = mail_provider.create_mailbox(mail_cfg, purpose=purpose)
-        email = str(mailbox.get("email") or "").strip()
+        # mail_provider 统一返回 address（与 openai_register 一致）
+        email = str(mailbox.get("address") or mailbox.get("email") or "").strip()
         if not email:
             raise RuntimeError("mailbox missing email")
         password = _gen_password()

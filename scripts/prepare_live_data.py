@@ -104,12 +104,12 @@ def prepare_register() -> None:
     mail = existing.get("mail") if isinstance(existing.get("mail"), dict) else {}
     providers = mail.get("providers") if isinstance(mail.get("providers"), list) else []
 
-    # 确保有可用 AHEM
-    has_ahem = any(
-        isinstance(p, dict) and str(p.get("type") or "").lower() == "ahem" and p.get("enable") is not False
-        for p in providers
-    )
-    if not has_ahem:
+    # 确保有可用 AHEM，且至少有一个允许域名（空域名虽可远端拉取，但 UI 空白易误判）
+    ahem_entries = [
+        p for p in providers
+        if isinstance(p, dict) and str(p.get("type") or "").lower() == "ahem" and p.get("enable") is not False
+    ]
+    if not ahem_entries:
         providers = [
             {
                 "id": "ahem-live",
@@ -123,7 +123,18 @@ def prepare_register() -> None:
         ]
         print(f"[register] 写入 AHEM provider api={AHEM_API} domain={AHEM_DOMAIN}")
     else:
-        print("[register] 已有启用中的 AHEM，保留")
+        for p in ahem_entries:
+            raw_domains = p.get("domain") or []
+            if isinstance(raw_domains, list):
+                domains = [str(x).strip() for x in raw_domains if str(x).strip()]
+            else:
+                domains = [str(raw_domains).strip()] if str(raw_domains).strip() else []
+            if not domains:
+                p["domain"] = [AHEM_DOMAIN]
+                print(f"[register] AHEM 允许域名为空，已补 {AHEM_DOMAIN}")
+            if not str(p.get("api_base") or "").strip():
+                p["api_base"] = AHEM_API
+        print("[register] 已有启用中的 AHEM，保留/补全域名")
 
     cfg = {
         **existing,
