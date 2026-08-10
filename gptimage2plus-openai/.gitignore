@@ -1,0 +1,9 @@
+# binaries
+gptimage2plus-openai
+gptimage2plus-openai.exe
+*.exe
+*.test
+
+# local env
+.env
+.env.*
