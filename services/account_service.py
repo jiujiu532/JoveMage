@@ -22,6 +22,27 @@ if TYPE_CHECKING:
     from services.image_failure import ImageFailure
 
 
+# 旁路渠道 source_type：不走 OpenAI 远程预检 / 默认混池选号
+_BYPASS_SOURCE_TYPES = frozenset({"firefly", "gptimage2"})
+
+
+def _bypass_source_types() -> frozenset[str]:
+    """旁路 source_type 集合；优先从 registry 读 is_default=False，失败回落静态集合。"""
+    try:
+        from services.channels.registry import list_channel_entries
+
+        ids = {
+            str(entry.id).strip().lower()
+            for entry in list_channel_entries()
+            if not entry.is_default and str(entry.id or "").strip()
+        }
+        if ids:
+            return frozenset(ids)
+    except Exception:
+        pass
+    return _BYPASS_SOURCE_TYPES
+
+
 class ImageAccountSelectionError(RuntimeError):
     """图片账号调度失败。
 
@@ -213,12 +234,25 @@ class AccountService:
         if not isinstance(account, dict):
             return False
         status = str(account.get("status") or "").strip()
-        # 中文号池状态 + Firefly refresh 写的 active/invalid 英文态
+        # 中文号池状态 + 旁路 refresh 写的 active/invalid 英文态
         if status in {"禁用", "限流", "异常", "invalid", "disabled", "deleted"}:
             return False
-        # Firefly 续期成功写 status="active"；与中文“正常”等价
-        if AccountService._normalize_source_type(account.get("source_type")) == "firefly":
-            return status in {"正常", "active", ""} or int(account.get("quota") or 0) > 0
+        source_type = AccountService._normalize_source_type(account.get("source_type"))
+        # 旁路渠道：status 正常/active/空 或 credits/quota 有余即可
+        if source_type in _bypass_source_types():
+            if status in {"正常", "active", ""}:
+                return True
+            remaining = account.get("remaining_credits")
+            if remaining is not None and remaining != "":
+                try:
+                    if int(float(remaining)) > 0:
+                        return True
+                except (OverflowError, TypeError, ValueError):
+                    pass
+            try:
+                return int(account.get("quota") or 0) > 0
+            except (OverflowError, TypeError, ValueError):
+                return False
         if bool(account.get("image_quota_unknown")):
             return True
         # quota 是展示/预估值，不能作为持久调度开关。
@@ -246,8 +280,8 @@ class AccountService:
     @classmethod
     def _account_matches_source_type(cls, account: dict, source_type: str | None = None) -> bool:
         if not source_type:
-            # 默认选号排除 firefly，避免混池误伤（OpenAI 预检会打残 Firefly 号）
-            return cls._normalize_source_type(account.get("source_type")) != "firefly"
+            # 默认选号排除旁路渠道，避免混池误伤（OpenAI 预检会打残旁路号）
+            return cls._normalize_source_type(account.get("source_type")) not in _bypass_source_types()
         return cls._normalize_source_type(account.get("source_type")) == cls._normalize_source_type(source_type)
 
     @classmethod
@@ -1056,10 +1090,10 @@ class AccountService:
         基于本地缓存做初筛，然后通过 fetch_remote_info 做远程验证（token 有效性、配额等）。
         限制最大尝试次数防止 token rotation 导致无限循环。
 
-        source_type=\"firefly\" 时跳过 OpenAI 远程预检，纯本地 RR + status 过滤。
+        旁路 source_type（firefly / gptimage2）跳过 OpenAI 远程预检，纯本地 RR + status 过滤。
         """
-        # Firefly 无 ChatGPT limits_progress；额度靠 taste_exhausted → report_exhausted
-        if self._normalize_source_type(source_type) == "firefly":
+        # 旁路无 ChatGPT limits_progress；额度靠各自 exhausted 回调
+        if self._normalize_source_type(source_type) in _bypass_source_types():
             return self._acquire_next_candidate_token(
                 excluded_tokens=excluded_tokens,
                 plan_type=plan_type,
@@ -1124,11 +1158,12 @@ class AccountService:
     def get_text_access_token(self, excluded_tokens: set[str] | None = None) -> str:
         excluded = set(excluded_tokens or set())
         with self._lock:
+            bypass = _bypass_source_types()
             candidates = [
                 token
                 for account in self._accounts.values()
                 if account.get("status") not in {"禁用", "异常", "invalid", "disabled", "deleted"}
-                   and self._normalize_source_type(account.get("source_type")) != "firefly"
+                   and self._normalize_source_type(account.get("source_type")) not in bypass
                    and (token := account.get("access_token") or "")
                    and token not in excluded
             ]
@@ -2134,11 +2169,13 @@ class AccountService:
         disabled = sum(1 for a in items if a.get("status") == "禁用")
         normal_items = [a for a in items if a.get("status") == "正常"]
 
-        def _is_firefly(account: dict) -> bool:
-            return self._normalize_source_type(account.get("source_type")) == "firefly"
+        bypass = _bypass_source_types()
 
-        # 图片额度：仅 ChatGPT 等 quota 计量渠道；Firefly 走 credits，不混进 total_quota
-        chatgpt_normal = [a for a in normal_items if not _is_firefly(a)]
+        def _is_bypass(account: dict) -> bool:
+            return self._normalize_source_type(account.get("source_type")) in bypass
+
+        # 图片额度：仅 ChatGPT 等 quota 计量渠道；旁路 credits 不混进 total_quota
+        chatgpt_normal = [a for a in normal_items if not _is_bypass(a)]
         total_quota = sum(max(0, int(a.get("quota") or 0)) for a in chatgpt_normal)
         unlimited = sum(1 for a in chatgpt_normal if self._is_unlimited_image_quota_account(a))
         unknown_quota = sum(
@@ -2151,18 +2188,24 @@ class AccountService:
             and not self._is_unlimited_image_quota_account(a)
         )
 
-        # Firefly Credits 剩余：优先 credits.available，回落 total-used / quota
+        # 旁路 Credits 剩余：remaining_credits / credits.available / total-used / quota
         total_credits = 0
         for account in items:
-            if not _is_firefly(account):
+            if not _is_bypass(account):
                 continue
             if account.get("status") == "禁用":
                 continue
+            amount = None
+            remaining = account.get("remaining_credits")
+            if remaining is not None and remaining != "":
+                try:
+                    amount = max(0, int(float(remaining)))
+                except (OverflowError, TypeError, ValueError):
+                    amount = None
             credits = account.get("credits")
             if not isinstance(credits, dict):
                 credits = account.get("credits_balance")
-            amount = None
-            if isinstance(credits, dict):
+            if amount is None and isinstance(credits, dict):
                 for key in ("available", "remaining"):
                     raw = credits.get(key)
                     if raw is None or raw == "":

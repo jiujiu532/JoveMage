@@ -54,12 +54,22 @@ def _append_upstream_models(data: list[Any], seen: set[str]) -> None:
 def _dynamic_image_models() -> list[str]:
     models: list[str] = []
     accounts = account_service.list_accounts()
+    try:
+        from services.channels.registry import list_channel_entries
+
+        bypass = {
+            str(entry.id).strip().lower()
+            for entry in list_channel_entries()
+            if not entry.is_default and str(entry.id or "").strip()
+        }
+    except Exception:
+        bypass = {"firefly", "gptimage2"}
     web_image_accounts = [
         account
         for account in accounts
         if isinstance(account, dict)
            and account_service._is_image_account_available(account)
-           and account_service._normalize_source_type(account.get("source_type")) != "firefly"
+           and account_service._normalize_source_type(account.get("source_type")) not in bypass
     ]
     codex_types = {
         normalized
@@ -105,6 +115,41 @@ def _dynamic_firefly_image_models() -> list[str]:
     if not isinstance(families, list):
         return []
     return [str(item).strip() for item in families if str(item or "").strip()]
+
+
+def _dynamic_gptimage2_image_models() -> list[str]:
+    """gptimage2 族级 id；开关开且有可用 gptimage2 号时返回。"""
+    if not config.gptimage2_enabled:
+        return []
+    try:
+        from services.backends.gptimage2_catalog import list_gptimage2_image_families
+    except ImportError:
+        return []
+    accounts = account_service.list_accounts()
+    has_gptimage2 = any(
+        isinstance(account, dict)
+        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
+        and account_service._is_image_account_available(account)
+        for account in accounts
+    )
+    if not has_gptimage2:
+        return []
+    try:
+        families = list_gptimage2_image_families()
+    except Exception:
+        return []
+    if not isinstance(families, list):
+        return []
+    models: list[str] = []
+    for item in families:
+        family = str(item or "").strip()
+        if not family:
+            continue
+        if family.startswith("gptimage2-"):
+            models.append(family)
+        else:
+            models.append(f"gptimage2-{family}")
+    return models
 
 
 def _dynamic_firefly_video_models() -> list[str]:
@@ -153,5 +198,6 @@ def list_models() -> dict[str, Any]:
     _append_models(data, seen, _dynamic_image_models())
     _append_models(data, seen, _dynamic_firefly_image_models(), owned_by="adobe-firefly")
     _append_models(data, seen, _dynamic_firefly_video_models(), owned_by="adobe-firefly")
+    _append_models(data, seen, _dynamic_gptimage2_image_models(), owned_by="gptimage2")
 
     return {"object": "list", "data": data}

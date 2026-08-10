@@ -14,7 +14,7 @@ from services.protocol.conversation import (
     stream_image_chunks,
     stream_image_outputs_with_pool,
 )
-from utils.helper import is_firefly_model
+from services.channels.registry import DEFAULT_CHANNEL_ID, channel_for_model
 from utils.image_tokens import count_image_inputs_tokens, count_image_output_items_tokens, image_usage
 
 
@@ -54,8 +54,8 @@ def handle(body: dict[str, Any]) -> dict[str, Any] | Iterator[dict[str, Any]]:
     images = body.get("images") or []
     masks = body.get("mask") or []
     model = str(body.get("model") or "gpt-image-2")
-    # Firefly 3P 通道不支持 mask 编辑：接收但不合成/不传给 backend
-    if masks and not is_firefly_model(model):
+    # mask 合成仅 ChatGPT 主航道；旁路渠道接收但不合成
+    if masks and channel_for_model(model) == DEFAULT_CHANNEL_ID:
         images = _composite_mask(images, masks)
     n = int(body.get("n") or 1)
     size = body.get("size")

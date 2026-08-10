@@ -170,8 +170,11 @@ def split_image_model(model: object) -> tuple[str | None, str | None]:
     normalized = str(model or "").strip().lower()
     if not normalized:
         return None, None
-    # Firefly 不走 plan_type 前缀逻辑，base 原样返回以便 is_supported_image_model 放行
-    if is_firefly_model(normalized):
+    # 旁路渠道（firefly / gptimage2 等）不走 plan_type 前缀逻辑，整串放行
+    from services.channels.registry import DEFAULT_CHANNEL_ID, channel_for_model
+
+    ch = channel_for_model(normalized)
+    if ch != DEFAULT_CHANNEL_ID:
         return None, normalized
     if normalized in BASE_IMAGE_MODELS:
         return None, normalized
@@ -193,7 +196,10 @@ def is_supported_image_model(model: object) -> bool:
 
 
 def is_codex_image_model(model: object) -> bool:
-    if is_firefly_model(model):
+    from services.channels.registry import DEFAULT_CHANNEL_ID, channel_for_model
+
+    # 旁路渠道不是 codex 图像模型
+    if channel_for_model(model) != DEFAULT_CHANNEL_ID:
         return False
     _, base_model = split_image_model(model)
     return base_model == CODEX_IMAGE_MODEL

@@ -112,6 +112,18 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     enabled: true,
     meter_kind: 'credits',
   },
+  {
+    id: 'gptimage2',
+    name: 'GPT Image2',
+    icon: 'mdi:image-auto-adjust',
+    color: 'sky',
+    is_default: false,
+    credential_type: 'cookie',
+    registerable: true,
+    capabilities: ['image', 'edit'],
+    enabled: false,
+    meter_kind: 'credits',
+  },
 ] as const satisfies readonly ChannelDescriptor[])
 
 /** 运行时注册表（响应式）；初始=本地默认，可被 setChannelsFromApi 替换 */

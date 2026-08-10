@@ -53,7 +53,7 @@ class ChannelEntry:
 
 
 def _build_static_registry() -> dict[str, ChannelEntry]:
-    """代码内静态注册表（加渠道 2 时改这一处）。插入顺序即 list 顺序：主体在前。"""
+    """代码内静态注册表（加渠道时改这一处）。插入顺序即 list 顺序：主体在前。"""
     chatgpt = ChannelEntry(
         id="chatgpt",
         name="ChatGPT",
@@ -82,7 +82,20 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         config_ns="channels.firefly",
         meter_kind="credits",
     )
-    return {chatgpt.id: chatgpt, firefly.id: firefly}
+    gptimage2 = ChannelEntry(
+        id="gptimage2",
+        name="GPT Image2",
+        icon="mdi:image-auto-adjust",
+        color="sky",
+        is_default=False,
+        credential_type="cookie",
+        registerable=True,
+        capabilities=["image", "edit"],
+        enabled=False,  # 实际值由 config.gptimage2_enabled 覆盖
+        config_ns="channels.gptimage2",
+        meter_kind="credits",
+    )
+    return {chatgpt.id: chatgpt, firefly.id: firefly, gptimage2.id: gptimage2}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -95,6 +108,13 @@ def _read_enabled(channel_id: str, fallback: bool) -> bool:
             from services.config import config
 
             return bool(config.firefly_enabled)
+        except Exception:
+            return fallback
+    if channel_id == "gptimage2":
+        try:
+            from services.config import config
+
+            return bool(config.gptimage2_enabled)
         except Exception:
             return fallback
     # ChatGPT 主体航道始终可用

@@ -15,15 +15,28 @@ def _normalize_source_type(value: object) -> str:
     return AccountService._normalize_source_type(value)
 
 
+def _bypass_source_types() -> set[str]:
+    """非 default 旁路渠道 id 集合（source_type / 模型前缀）。"""
+    return {
+        str(entry.id).strip().lower()
+        for entry in list_channel_entries()
+        if not entry.is_default and str(entry.id or "").strip()
+    }
+
+
 def _accounts_for_channel(accounts: list[dict], channel_id: str) -> list[dict]:
-    """按渠道 id 切分号池。chatgpt = 非 firefly；firefly = source_type=firefly。"""
+    """按渠道 id 切分号池。chatgpt = 排除所有旁路 source_type；旁路 = 精确匹配。"""
     cid = str(channel_id or "").strip().lower()
-    if cid == "firefly":
-        return [item for item in accounts if _normalize_source_type(item.get("source_type")) == "firefly"]
+    bypass = _bypass_source_types()
     if cid == "chatgpt":
-        return [item for item in accounts if _normalize_source_type(item.get("source_type")) != "firefly"]
-    # 未知渠道：精确匹配 source_type
-    return [item for item in accounts if _normalize_source_type(item.get("source_type")) == cid]
+        return [
+            item
+            for item in accounts
+            if _normalize_source_type(item.get("source_type")) not in bypass
+        ]
+    if cid in bypass or cid:
+        return [item for item in accounts if _normalize_source_type(item.get("source_type")) == cid]
+    return []
 
 
 def _channel_pool_metrics(accounts: list[dict]) -> dict[str, Any]:
@@ -46,15 +59,19 @@ def _coerce_nonneg_int(value: object) -> int | None:
         return None
 
 
-def _firefly_credits_total(accounts: list[dict]) -> int:
-    """Firefly credits 汇总：优先 credits.available，其次 credits.total，再回落 quota。"""
+def _credits_total(accounts: list[dict]) -> int:
+    """credits 渠道汇总：remaining_credits / credits.available / credits.total / quota。"""
     total = 0
     for account in accounts:
+        amount = _coerce_nonneg_int(account.get("remaining_credits"))
+        if amount is not None:
+            total += amount
+            continue
         credits = account.get("credits")
         if not isinstance(credits, dict):
             credits = account.get("credits_balance")
         if isinstance(credits, dict):
-            for key in ("available", "total"):
+            for key in ("available", "remaining", "total"):
                 amount = _coerce_nonneg_int(credits.get(key))
                 if amount is not None:
                     total += amount
@@ -73,6 +90,8 @@ def _firefly_credits_total(accounts: list[dict]) -> int:
 def _resolve_enabled(entry: ChannelEntry) -> bool:
     if entry.id == "firefly":
         return bool(config.firefly_enabled)
+    if entry.id == "gptimage2":
+        return bool(config.gptimage2_enabled)
     return bool(entry.enabled)
 
 
@@ -112,8 +131,8 @@ def build_channel_descriptor(
         payload["circuit"] = channel_circuit_status(entry.id)
     except Exception:
         payload["circuit"] = {"open": False, "until": 0.0, "fail_count": 0}
-    if entry.meter_kind == "credits" or entry.id == "firefly":
-        payload["credits_total"] = _firefly_credits_total(channel_accounts)
+    if entry.meter_kind == "credits":
+        payload["credits_total"] = _credits_total(channel_accounts)
     return payload
 
 
