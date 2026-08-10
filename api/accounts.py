@@ -1477,13 +1477,13 @@ def create_router() -> APIRouter:
         else:
             result = account_service.add_accounts(tokens, return_items=body.return_items)
 
-        # Firefly 走 IMS，不能用 ChatGPT OAuth 续期；创建后跳过这些 token 的 refresh
-        firefly_tokens = {
+        # 旁路渠道（firefly 走 IMS / vivify 用 session_token）不能用 ChatGPT OAuth 续期；创建后跳过 refresh
+        bypass_tokens = {
             token
             for item, token in zip(account_payloads, payload_tokens)
-            if token and _clean_text(item.get("source_type")).lower() == "firefly"
+            if token and _clean_text(item.get("source_type")).lower() in ("firefly", "vivify")
         }
-        refresh_tokens = [token for token in tokens if token not in firefly_tokens]
+        refresh_tokens = [token for token in tokens if token not in bypass_tokens]
         if not body.refresh or not refresh_tokens:
             return {
                 **result,
