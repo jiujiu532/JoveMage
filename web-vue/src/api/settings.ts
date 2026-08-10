@@ -108,6 +108,12 @@ const SETTINGS_SAVE_KEYS = [
   'firefly_video_poll_interval_sec',
   'firefly_video_timeout_sec',
   'firefly_video_default_model',
+  'vivify_enabled',
+  'vivify_poll_interval_sec',
+  'vivify_gen_timeout_sec',
+  'vivify_retry_max_attempts',
+  'vivify_default_model',
+  'vivify_base_url',
   'domain_ban_rules',
 ] as const
 
@@ -359,6 +365,12 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     firefly_video_poll_interval_sec: Math.trunc(numberValue(source.firefly_video_poll_interval_sec, 3, 1)),
     firefly_video_timeout_sec: numberValue(source.firefly_video_timeout_sec, 600, 1),
     firefly_video_default_model: cleanString(source.firefly_video_default_model) || 'firefly-sora2-4s-16x9',
+    vivify_enabled: boolValue(source.vivify_enabled, false),
+    vivify_poll_interval_sec: Math.trunc(numberValue(source.vivify_poll_interval_sec, 2, 1)),
+    vivify_gen_timeout_sec: numberValue(source.vivify_gen_timeout_sec, 180, 1),
+    vivify_retry_max_attempts: numberValue(source.vivify_retry_max_attempts, 3, 1),
+    vivify_default_model: cleanString(source.vivify_default_model) || 'vivify-gpt-image-2',
+    vivify_base_url: cleanString(source.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
     domain_ban_rules: normalizeDomainBanRules(source.domain_ban_rules),
     proxy_profiles: Array.isArray(source.proxy_profiles) ? source.proxy_profiles : [],
   } as Settings
@@ -415,6 +427,12 @@ function toBackendSettings(settings: Settings): RawSettings {
     firefly_video_poll_interval_sec: Math.trunc(numberValue(normalized.firefly_video_poll_interval_sec, 3, 1)),
     firefly_video_timeout_sec: numberValue(normalized.firefly_video_timeout_sec, 600, 1),
     firefly_video_default_model: cleanString(normalized.firefly_video_default_model) || 'firefly-sora2-4s-16x9',
+    vivify_enabled: boolValue(normalized.vivify_enabled, false),
+    vivify_poll_interval_sec: Math.trunc(numberValue(normalized.vivify_poll_interval_sec, 2, 1)),
+    vivify_gen_timeout_sec: numberValue(normalized.vivify_gen_timeout_sec, 180, 1),
+    vivify_retry_max_attempts: numberValue(normalized.vivify_retry_max_attempts, 3, 1),
+    vivify_default_model: cleanString(normalized.vivify_default_model) || 'vivify-gpt-image-2',
+    vivify_base_url: cleanString(normalized.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
     domain_ban_rules: normalizeDomainBanRules(normalized.domain_ban_rules),
   }
   payload.image_retention_days = numberValue(

@@ -215,6 +215,13 @@ export interface Settings {
   firefly_video_poll_interval_sec?: number
   firefly_video_timeout_sec?: number
   firefly_video_default_model?: string
+  /** Vivify 旁路图像渠道（vivify.video / kie） */
+  vivify_enabled?: boolean
+  vivify_poll_interval_sec?: number
+  vivify_gen_timeout_sec?: number
+  vivify_retry_max_attempts?: number
+  vivify_default_model?: string
+  vivify_base_url?: string
   /** 域名黑名单自定义匹配规则；名单条目本身不走设置保存 */
   domain_ban_rules?: DomainBanRule[]
   proxy_profiles?: Array<{

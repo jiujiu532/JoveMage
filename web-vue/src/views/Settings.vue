@@ -585,6 +585,11 @@
         :settings="localSettings"
       />
 
+      <SettingsVivifyPanel
+        v-else-if="isVivifySettingsTab && localSettings"
+        :settings="localSettings"
+      />
+
       <SettingsApiDocsPanel
         v-else-if="activeSettingsTab === 'api-docs'"
       />
@@ -651,6 +656,7 @@ const SettingsStoragePanel = defineAsyncComponent(() => import('@/views/settings
 const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/SettingsCanvasPanel.vue'))
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
 const SettingsFireflyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsFireflyPanel.vue'))
+const SettingsVivifyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsVivifyPanel.vue'))
 
 type NumberFieldBinding = {
   input: ReturnType<typeof ref<string>>
@@ -681,7 +687,10 @@ const settingsTabs = computed(() => {
   // 设置页展示全部已注册旁路渠道（含未启用），否则关了开关就回不去
   const channelTabs = bypassChannels.value.map((channel) => ({
     value: `channel:${channel.id}`,
-    label: channel.id === 'firefly' ? 'Firefly' : channel.name,
+    label:
+      channel.id === 'firefly' ? 'Firefly'
+        : channel.id === 'vivify' ? 'Vivify'
+          : channel.name,
   }))
   return [
     { value: 'basic', label: '基础配置' },
@@ -702,6 +711,11 @@ const settingsTabs = computed(() => {
 const isFireflySettingsTab = computed(() => {
   if (activeSettingsTab.value === 'firefly') return true
   return activeSettingsTab.value === 'channel:firefly'
+})
+
+const isVivifySettingsTab = computed(() => {
+  if (activeSettingsTab.value === 'vivify') return true
+  return activeSettingsTab.value === 'channel:vivify'
 })
 
 watch(settingsTabs, (tabs) => {
