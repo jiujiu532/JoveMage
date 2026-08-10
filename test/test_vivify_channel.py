@@ -171,5 +171,108 @@ class VivifyCreditsRefreshTests(unittest.TestCase):
         self.assertEqual(account["credits"]["available"], 6)
 
 
+class VivifyPerfStageTests(unittest.TestCase):
+    def test_execute_reports_timeline_metric_keys(self) -> None:
+        from unittest.mock import MagicMock, patch
+
+        from services.protocol import vivify_orchestration as vo
+        from services.protocol.conversation_types import ConversationRequest
+
+        stages: list[tuple[str, dict]] = []
+
+        def capture_stage(request, event, **data):
+            stages.append((event, dict(data)))
+
+        request = ConversationRequest(
+            model="vivify-gpt-image-2",
+            prompt="a cat",
+            n=1,
+            size="1024x1024",
+            quality="auto",
+            response_format="b64_json",
+            call_id="call-test",
+            trace_image_perf=True,
+        )
+        account = {
+            "email": "a@example.com",
+            "session_token": "sess",
+            "proxy": "",
+            "remaining_credits": 12,
+        }
+
+        tiny_png = (
+            b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x00\x01\x00\x00\x00\x01"
+            b"\x08\x02\x00\x00\x00\x90wS\xde\x00\x00\x00\x0cIDATx\x9cc\xf8\x0f\x00"
+            b"\x01\x01\x01\x00\x18\xdd\x8d\xb4\x00\x00\x00\x00IEND\xaeB`\x82"
+        )
+
+        with (
+            patch.object(vo, "_monitor_image_stage", side_effect=capture_stage),
+            patch.object(vo, "resolve_account_session", return_value="sess"),
+            patch.object(vo, "_persist_session_if_changed"),
+            patch.object(
+                vo,
+                "vivify_submit",
+                return_value={"id": "task-1", "status": "pending"},
+            ),
+            patch.object(
+                vo,
+                "vivify_wait_task",
+                return_value={
+                    "id": "task-1",
+                    "status": "success",
+                    "resultUrls": ["https://cdn.example/a.png"],
+                },
+            ),
+            patch.object(vo, "extract_image_urls", return_value=["https://cdn.example/a.png"]),
+            patch.object(vo, "vivify_fetch_bytes", return_value=tiny_png),
+            patch.object(vo, "_refresh_account_credits"),
+            patch.object(vo, "_cfg", side_effect=lambda name, default=None: {
+                "vivify_enabled": True,
+                "vivify_retry_max_attempts": 1,
+                "vivify_base_url": "https://vivify.video",
+                "vivify_poll_interval_sec": 0.01,
+                "vivify_gen_timeout_sec": 5,
+            }.get(name, default)),
+            patch.object(vo.account_service, "get_available_access_token", return_value="tok"),
+            patch.object(vo.account_service, "get_account", return_value=account),
+            patch.object(vo.account_service, "mark_image_result"),
+            patch.object(vo.account_service, "release_image_slot"),
+            patch.object(vo, "is_channel_open", return_value=False),
+            patch.object(vo, "record_channel_success"),
+            patch.object(vo, "channel_usage_service", MagicMock()),
+        ):
+            outputs = vo._generate_single_image_vivify(request, 1, 1)
+
+        self.assertEqual(len(outputs), 1)
+        self.assertEqual(outputs[0].kind, "result")
+
+        event_names = [name for name, _ in stages]
+        for expected in (
+            "image_getting_account",
+            "image_account_lookup",
+            "image_preparing_conversation",
+            "image_starting_generation",
+            "image_stream_resolve_start",
+            "image_resolve_done",
+            "image_download_done",
+            "image_single_done",
+        ):
+            self.assertIn(expected, event_names)
+
+        metric_keys: set[str] = set()
+        for _, data in stages:
+            metric_keys.update(k for k in data if str(k).endswith("_ms"))
+        for key in (
+            "account_wait_ms",
+            "prepare_conversation_ms",
+            "generation_start_ms",
+            "resolve_ms",
+            "download_ms",
+            "total_ms",
+        ):
+            self.assertIn(key, metric_keys, msg=f"missing metric {key} in {metric_keys}")
+
+
 if __name__ == "__main__":
     unittest.main()

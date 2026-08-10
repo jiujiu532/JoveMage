@@ -16,9 +16,10 @@ from services.backends.vivify_catalog import credits_for_resolution, resolve_viv
 from services.backends.vivify_client import (
     extract_image_urls,
     fetch_bytes as vivify_fetch_bytes,
-    generate_and_wait as vivify_generate,
+    generate as vivify_submit,
     get_credits as vivify_get_credits,
     resolve_account_session,
+    wait_task as vivify_wait_task,
 )
 from services.backends.vivify_errors import (
     VivifyAuthError,
@@ -175,6 +176,7 @@ def _run_vivify_account_attempts(
                 account_email=account_email,
             )
 
+        account_wait_started = time.perf_counter()
         image_slot_finalized = False
         token = ""
         try:
@@ -190,6 +192,15 @@ def _run_vivify_account_attempts(
             )
             token = select(attempted_tokens)
         except ImageAccountSelectionError as exc:
+            _monitor_image_stage(
+                request,
+                "image_local_rejected",
+                local_reason="account_pool",
+                status="failed",
+                index=index,
+                total=total,
+                channel=CHANNEL,
+            )
             raise ImageGenerationError(
                 str(exc) or "image generation failed",
                 status_code=exc.status_code,
@@ -218,6 +229,7 @@ def _run_vivify_account_attempts(
             break
         attempted_tokens.add(token)
 
+        account_wait_ms = int((time.perf_counter() - account_wait_started) * 1000)
         account = account_service.get_account(token) or {}
         account_email = str(account.get("email") or "").strip()
         attempt_access_token = token
@@ -287,6 +299,18 @@ def _run_vivify_account_attempts(
                     "success": success,
                     "error": diagnostic_excerpt(circuit_exc, 500),
                 })
+
+        _monitor_image_stage(
+            request,
+            "image_account_lookup",
+            account_wait_ms=account_wait_ms,
+            account_email=account_email,
+            account_found=bool(account),
+            index=index,
+            total=total,
+            channel=CHANNEL,
+            attempt=attempt,
+        )
 
         try:
             return execute(
@@ -574,34 +598,97 @@ def _generate_single_image_vivify(
     ) -> list[ImageOutput]:
         account_email = str(account.get("email") or "").strip()
         proxy = str(account.get("proxy") or "").strip() or None
+
+        # 1) session 准备（登录/复用 token）
         if request.progress_callback:
-            request.progress_callback("starting_generation")
+            request.progress_callback("preparing_conversation")
+        prepare_started = time.perf_counter()
         _monitor_image_stage(
             request,
-            "image_generation_start",
+            "image_preparing_conversation",
             account_email=account_email,
             index=index,
             total=total,
             channel=CHANNEL,
             attempt=attempt,
         )
-
         session_token = resolve_account_session(account, base_url=base_url)
         _persist_session_if_changed(token, account, session_token)
+        prepare_conversation_ms = int((time.perf_counter() - prepare_started) * 1000)
+        if request.trace_image_perf:
+            _monitor_image_stage(
+                request,
+                "image_preparing_conversation",
+                prepare_conversation_ms=prepare_conversation_ms,
+                account_email=account_email,
+                index=index,
+                total=total,
+                channel=CHANNEL,
+            )
 
+        # 2) 提交上游任务
+        if request.progress_callback:
+            request.progress_callback("starting_generation")
         payload = payload_from_resolved(resolved, prompt=request.prompt, n=1)
-        gen_started = time.perf_counter()
-        task = vivify_generate(
+        submit_started = time.perf_counter()
+        _monitor_image_stage(
+            request,
+            "image_starting_generation",
+            account_email=account_email,
+            index=index,
+            total=total,
+            channel=CHANNEL,
+            attempt=attempt,
+        )
+        submitted = vivify_submit(
             session_token,
             payload,
             base_url=base_url,
             proxy=proxy,
-            poll_interval=float(_cfg("vivify_poll_interval_sec", 2)),
-            poll_timeout=float(_cfg("vivify_gen_timeout_sec", 180)),
-            cancel_check=lambda: _raise_if_request_cancelled(request),
         )
-        gen_ms = int((time.perf_counter() - gen_started) * 1000)
-        upstream_id = str(task.get("id") or "").strip() or None
+        generation_start_ms = int((time.perf_counter() - submit_started) * 1000)
+        if request.trace_image_perf:
+            _monitor_image_stage(
+                request,
+                "image_starting_generation",
+                generation_start_ms=generation_start_ms,
+                account_email=account_email,
+                index=index,
+                total=total,
+                channel=CHANNEL,
+            )
+
+        platform_id = str(submitted.get("id") or "").strip()
+        status = str(submitted.get("status") or "").strip().lower()
+        # 3) 轮询至终态（提交响应已是终态则跳过）
+        resolve_started = time.perf_counter()
+        if request.progress_callback:
+            request.progress_callback("image_stream_resolve_start")
+        _monitor_image_stage(
+            request,
+            "image_stream_resolve_start",
+            account_email=account_email,
+            index=index,
+            total=total,
+            channel=CHANNEL,
+            attempt=attempt,
+        )
+        if platform_id and status not in {"success", "failed", "canceled", "cancelled", "succeeded", "completed", "done"}:
+            task = vivify_wait_task(
+                session_token,
+                platform_id,
+                base_url=base_url,
+                proxy=proxy,
+                poll_interval=float(_cfg("vivify_poll_interval_sec", 2)),
+                poll_timeout=float(_cfg("vivify_gen_timeout_sec", 180)),
+                cancel_check=lambda: _raise_if_request_cancelled(request),
+            )
+        elif platform_id or status in {"success", "succeeded", "completed", "done", "failed", "canceled", "cancelled"}:
+            task = submitted
+        else:
+            raise VivifyRequestError("generate returned no platform task id")
+        resolve_ms = int((time.perf_counter() - resolve_started) * 1000)
+        upstream_id = str(task.get("id") or platform_id or "").strip() or None
 
         status = str(task.get("status") or "").strip().lower()
         if status not in {"success", "succeeded", "completed", "done"}:
@@ -611,10 +698,32 @@ def _generate_single_image_vivify(
                 or task.get("message")
                 or f"status={status}"
             )
+            if request.trace_image_perf:
+                _monitor_image_stage(
+                    request,
+                    "image_resolve_failed",
+                    resolve_ms=resolve_ms,
+                    status="failed",
+                    account_email=account_email,
+                    index=index,
+                    total=total,
+                    channel=CHANNEL,
+                )
             raise VivifyRequestError(
                 f"vivify task not successful: {detail}",
                 status_code=502,
                 upstream_id=upstream_id,
+            )
+        if request.trace_image_perf:
+            _monitor_image_stage(
+                request,
+                "image_resolve_done",
+                resolve_ms=resolve_ms,
+                status="success",
+                account_email=account_email,
+                index=index,
+                total=total,
+                channel=CHANNEL,
             )
 
         urls = extract_image_urls(task)
@@ -624,7 +733,30 @@ def _generate_single_image_vivify(
                 status_code=502,
                 upstream_id=upstream_id,
             )
+
+        # 4) 下载结果图
+        if request.progress_callback:
+            request.progress_callback("receiving_image")
+        download_started = time.perf_counter()
         image_bytes = vivify_fetch_bytes(urls[0], proxy=proxy)
+        download_ms = int((time.perf_counter() - download_started) * 1000)
+        if request.trace_image_perf:
+            download_bytes = len(image_bytes or b"")
+            download_kbps = (
+                int((download_bytes / 1024) / (download_ms / 1000)) if download_ms > 0 else 0
+            )
+            _monitor_image_stage(
+                request,
+                "image_download_done",
+                download_ms=download_ms,
+                download_bytes=download_bytes,
+                download_kbps=download_kbps,
+                status="success",
+                account_email=account_email,
+                index=index,
+                total=total,
+                channel=CHANNEL,
+            )
 
         output = _vivify_image_result_output(request, image_bytes, index, total)
         output.account_email = account_email
@@ -648,7 +780,10 @@ def _generate_single_image_vivify(
                 request,
                 "image_single_done",
                 total_ms=int((time.perf_counter() - single_started) * 1000),
-                gen_ms=gen_ms,
+                prepare_conversation_ms=prepare_conversation_ms,
+                generation_start_ms=generation_start_ms,
+                resolve_ms=resolve_ms,
+                download_ms=download_ms,
                 status="success",
                 account_email=account_email,
                 index=index,
