@@ -12,11 +12,12 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from typing import Any, Callable, Iterator
 
 from services.account_service import ImageAccountSelectionError, account_service
-from services.backends.vivify_catalog import resolve_vivify_image_model
+from services.backends.vivify_catalog import credits_for_resolution, resolve_vivify_image_model
 from services.backends.vivify_client import (
     extract_image_urls,
     fetch_bytes as vivify_fetch_bytes,
     generate_and_wait as vivify_generate,
+    get_credits as vivify_get_credits,
     resolve_account_session,
 )
 from services.backends.vivify_errors import (
@@ -306,6 +307,17 @@ def _run_vivify_account_attempts(
         except VivifyCreditsExhausted as exc:
             try:
                 account_service.report_exhausted(token, reason="insufficient_credits")
+                try:
+                    account_service.update_account(
+                        token,
+                        {
+                            "remaining_credits": 0,
+                            "credits": {"remaining": 0, "available": 0},
+                        },
+                        quiet=True,
+                    )
+                except Exception:
+                    pass
                 image_slot_finalized = True
                 _record_ledger(
                     token=token,
@@ -464,6 +476,63 @@ def _persist_session_if_changed(
         })
 
 
+def _refresh_account_credits(
+    token: str,
+    account: dict[str, Any],
+    *,
+    session_token: str,
+    base_url: str,
+    proxy: str | None,
+    estimated_cost: int = 0,
+) -> None:
+    """生图成功后回写远端积分；查不到则按本次扣费做本地估算。"""
+    remaining: int | None = None
+    try:
+        remaining = int(
+            vivify_get_credits(
+                session_token,
+                base_url=base_url,
+                proxy=proxy,
+            )
+        )
+    except Exception as exc:
+        logger.warning({
+            "event": "vivify_credits_refresh_failed",
+            "account_email": str(account.get("email") or "").strip(),
+            "error": diagnostic_excerpt(exc, 300),
+        })
+        if estimated_cost > 0:
+            prev = account.get("remaining_credits")
+            if prev is None:
+                credits = account.get("credits")
+                if isinstance(credits, dict):
+                    prev = credits.get("remaining", credits.get("available"))
+            try:
+                remaining = max(0, int(prev or 0) - int(estimated_cost))
+            except (TypeError, ValueError):
+                remaining = None
+    if remaining is None:
+        return
+    remaining = max(0, int(remaining))
+    try:
+        account_service.update_account(
+            token,
+            {
+                "remaining_credits": remaining,
+                "credits": {"remaining": remaining, "available": remaining},
+            },
+            quiet=True,
+        )
+        account["remaining_credits"] = remaining
+        account["credits"] = {"remaining": remaining, "available": remaining}
+    except Exception as exc:
+        logger.warning({
+            "event": "vivify_credits_persist_failed",
+            "account_email": str(account.get("email") or "").strip(),
+            "error": diagnostic_excerpt(exc, 300),
+        })
+
+
 def _generate_single_image_vivify(
     request: ConversationRequest,
     index: int,
@@ -559,6 +628,20 @@ def _generate_single_image_vivify(
 
         output = _vivify_image_result_output(request, image_bytes, index, total)
         output.account_email = account_email
+        # 旁路积分渠道：成功不扣本地 quota，改为回写远端 remaining_credits
+        estimated_cost = int(
+            resolved.get("credits")
+            or credits_for_resolution(resolved.get("resolution") or request.size, 1)
+            or 0
+        )
+        _refresh_account_credits(
+            token,
+            account,
+            session_token=session_token,
+            base_url=base_url,
+            proxy=proxy,
+            estimated_cost=estimated_cost,
+        )
         finalize_image_slot(True, quota_consumed=False, upstream_id=upstream_id)
         if request.trace_image_perf:
             _monitor_image_stage(

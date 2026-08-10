@@ -79,5 +79,76 @@ class VivifyChannelRoutingTests(unittest.TestCase):
         self.assertEqual(channel_for_model("gpt-image-2"), "chatgpt")
 
 
+class VivifyCreditsRefreshTests(unittest.TestCase):
+    def test_refresh_writes_remote_credits(self) -> None:
+        from unittest.mock import patch
+
+        from services.protocol import vivify_orchestration as vo
+
+        account = {
+            "email": "a@example.com",
+            "remaining_credits": 12,
+            "credits": {"remaining": 12, "available": 12},
+        }
+        updates: list[dict] = []
+
+        def fake_update(_token: str, payload: dict, quiet: bool = False) -> dict:
+            updates.append(dict(payload))
+            account.update(payload)
+            return dict(account)
+
+        with (
+            patch.object(vo, "vivify_get_credits", return_value=6) as get_credits,
+            patch.object(vo.account_service, "update_account", side_effect=fake_update) as update_account,
+        ):
+            vo._refresh_account_credits(
+                "tok",
+                account,
+                session_token="sess",
+                base_url="https://vivify.video",
+                proxy=None,
+                estimated_cost=6,
+            )
+
+        get_credits.assert_called_once()
+        update_account.assert_called_once()
+        self.assertEqual(updates[0]["remaining_credits"], 6)
+        self.assertEqual(updates[0]["credits"]["available"], 6)
+        self.assertEqual(account["remaining_credits"], 6)
+
+    def test_refresh_falls_back_to_estimated_cost(self) -> None:
+        from unittest.mock import patch
+
+        from services.protocol import vivify_orchestration as vo
+
+        account = {
+            "email": "a@example.com",
+            "remaining_credits": 12,
+            "credits": {"remaining": 12, "available": 12},
+        }
+        updates: list[dict] = []
+
+        def fake_update(_token: str, payload: dict, quiet: bool = False) -> dict:
+            updates.append(dict(payload))
+            account.update(payload)
+            return dict(account)
+
+        with (
+            patch.object(vo, "vivify_get_credits", side_effect=RuntimeError("net")),
+            patch.object(vo.account_service, "update_account", side_effect=fake_update),
+        ):
+            vo._refresh_account_credits(
+                "tok",
+                account,
+                session_token="sess",
+                base_url="https://vivify.video",
+                proxy=None,
+                estimated_cost=6,
+            )
+
+        self.assertEqual(updates[0]["remaining_credits"], 6)
+        self.assertEqual(account["credits"]["available"], 6)
+
+
 if __name__ == "__main__":
     unittest.main()

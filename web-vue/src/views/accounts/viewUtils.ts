@@ -618,9 +618,12 @@ export function accountCreditsText(item: Account): string {
   return parts.join(' · ')
 }
 
-/** 图片额度列表头说明（各渠道计量含义） */
+/** 图片额度列表头说明（各渠道计量含义，面向运营） */
 export const IMAGE_QUOTA_COLUMN_HINT =
-  'ChatGPT：图片次数（quota）\nVivify：积分（1K=6 / 2K=10 / 4K=16，新号约 12）\nFirefly：Credits'
+  '各渠道「图片额度」含义不同：\n'
+  + '· ChatGPT：剩余可生成图片次数（用 1 次减 1）\n'
+  + '· Vivify：剩余积分。1K 图扣 6、2K 扣 10、4K 扣 16；新号约 12 积分≈两张 1K\n'
+  + '· Firefly：Adobe Credits 余额'
 
 export function accountCreatedText(item: Account): string {
   return formatAccountDate(item.created_at)
