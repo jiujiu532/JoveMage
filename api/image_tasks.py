@@ -19,6 +19,7 @@ class ImageGenerationTaskRequest(BaseModel):
     n: int = Field(default=1, ge=1, le=4)
     size: str | None = None
     quality: str = "auto"
+    resolution: str | None = None
 
 
 class ResumePollRequest(BaseModel):
@@ -94,6 +95,7 @@ def create_router() -> APIRouter:
                 n=body.n,
                 size=body.size,
                 quality=body.quality,
+                resolution=body.resolution,
                 base_url=resolve_image_base_url(request),
             )
         except ValueError as exc:
@@ -124,6 +126,7 @@ def create_router() -> APIRouter:
                 n=payload.get("n", 1),
                 size=payload["size"],
                 quality=payload["quality"],
+                resolution=payload.get("resolution"),
                 base_url=resolve_image_base_url(request),
                 images=images,
                 masks=masks,

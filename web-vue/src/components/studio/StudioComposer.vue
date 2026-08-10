@@ -157,7 +157,7 @@
                       block
                     />
                   </div>
-                  <div v-if="mode === 'image'" class="studio-size-section">
+                  <div v-if="mode === 'image' && showQualityOptions" class="studio-size-section">
                     <div class="studio-size-label">质量</div>
                     <div class="studio-choice-grid is-quality">
                       <button
@@ -202,7 +202,7 @@
                       </button>
                     </div>
                   </div>
-                  <div v-if="mode === 'image'" class="studio-size-section">
+                  <div v-if="mode === 'image' && showResolutionOptions" class="studio-size-section">
                     <div class="studio-size-label">分辨率</div>
                     <div class="studio-choice-grid is-resolution">
                       <button
@@ -218,6 +218,7 @@
                     </div>
                     <p class="studio-size-current">{{ selectedSizeDetailLabel }}</p>
                   </div>
+                  <p v-else-if="mode === 'image'" class="studio-size-current">{{ selectedSizeDetailLabel }}</p>
                   <p v-else class="studio-size-current">视频模式按渠道模型提交，质量参数由上游决定。</p>
                 </div>
               </div>
@@ -280,10 +281,15 @@ import { Icon } from '@iconify/vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import {
+  DEFAULT_IMAGE_RESOLUTION,
   DEFAULT_IMAGE_SIZE,
   IMAGE_COUNT_OPTIONS,
   IMAGE_QUALITY_OPTIONS,
+  VIVIFY_RATIO_OPTIONS,
+  VIVIFY_RESOLUTION_OPTIONS,
   formatImageSizeLabel,
+  formatVivifySizeLabel,
+  isVivifyImageModel,
   resolveImageSizePresets,
   type ImageSizeResolution,
 } from '@/api/imageTasks'
@@ -319,6 +325,7 @@ const emit = defineEmits<{
   'update:videoModel': [model: string]
   'update:imageSize': [size: string]
   'update:imageQuality': [quality: string]
+  'update:imageResolution': [resolution: string]
   'update:imageCount': [count: number]
   submit: []
   stop: []
@@ -487,10 +494,35 @@ const videoModelSelectGroups = computed(() => {
 })
 
 const sizePresets = computed(() => resolveImageSizePresets(props.imageForm.model, props.imageUpscaleEnabled))
+const isVivifyModel = computed(() => isVivifyImageModel(props.imageForm.model))
+/** vivify 无独立 quality（扣积分看 resolution）；ChatGPT/Firefly 保留质量档 */
+const showQualityOptions = computed(() => !isVivifyModel.value)
+/** vivify / firefly / 高分辨率模型显示分辨率；标准 chatgpt 仅 1K 像素档时也可隐藏 */
+const showResolutionOptions = computed(() => {
+  if (isVivifyModel.value) return true
+  return supportsResolutionPicker.value
+})
+const supportsResolutionPicker = computed(() => {
+  const values = new Set(sizePresets.value.map((preset) => preset.resolution))
+  return values.has('2K') || values.has('4K')
+})
 const selectedPreset = computed(() => sizePresets.value.find((preset) => preset.value === props.imageForm.size))
-const selectedRatio = computed(() => selectedPreset.value?.ratio || 'auto')
-const selectedResolution = computed(() => selectedPreset.value?.resolution || 'auto')
+const selectedRatio = computed(() => {
+  if (isVivifyModel.value) {
+    const size = props.imageForm.size || DEFAULT_IMAGE_SIZE
+    return size === DEFAULT_IMAGE_SIZE ? 'auto' : size
+  }
+  return selectedPreset.value?.ratio || 'auto'
+})
+const selectedResolution = computed(() => {
+  if (isVivifyModel.value) {
+    const res = String(props.imageForm.resolution || DEFAULT_IMAGE_RESOLUTION)
+    return (res === DEFAULT_IMAGE_RESOLUTION || res === 'auto' ? 'auto' : res) as ImageSizeResolution
+  }
+  return selectedPreset.value?.resolution || 'auto'
+})
 const ratioOptions = computed(() => {
+  if (isVivifyModel.value) return VIVIFY_RATIO_OPTIONS
   const seen = new Set<string>()
   return sizePresets.value
     .filter((preset) => {
@@ -501,16 +533,25 @@ const ratioOptions = computed(() => {
     .map((preset) => ({ label: preset.ratio === 'auto' ? '自动' : preset.ratio, value: preset.ratio }))
 })
 const resolutionOptions = computed(() => {
+  if (isVivifyModel.value) return VIVIFY_RESOLUTION_OPTIONS
   const order: ImageSizeResolution[] = ['auto', '1K', '2K', '4K']
   const values = new Set(sizePresets.value.map((preset) => preset.resolution))
   return order.filter((value) => values.has(value)).map((value) => ({ label: value === 'auto' ? '自动' : value, value }))
 })
-const selectedSizeDetailLabel = computed(() => formatImageSizeLabel(props.imageForm.size))
+const selectedSizeDetailLabel = computed(() => {
+  if (isVivifyModel.value) {
+    return formatVivifySizeLabel(props.imageForm.size, props.imageForm.resolution)
+  }
+  return formatImageSizeLabel(props.imageForm.size)
+})
 const mediaSummaryLabel = computed(() => {
   if (props.mode === 'video') {
     return props.videoModel || '视频模型'
   }
   const count = props.imageForm.n > 1 ? ` · ${props.imageForm.n} 张` : ''
+  if (isVivifyModel.value) {
+    return `${formatVivifySizeLabel(props.imageForm.size, props.imageForm.resolution)}${count}`
+  }
   return `${formatImageSizeLabel(props.imageForm.size)}${count}`
 })
 const imagePlaceholder = computed(() => {
@@ -561,6 +602,10 @@ function syncComposerHeight() {
 }
 
 function selectRatio(ratio: string) {
+  if (isVivifyModel.value) {
+    emit('update:imageSize', ratio === 'auto' ? DEFAULT_IMAGE_SIZE : ratio)
+    return
+  }
   const auto = sizePresets.value.find((preset) => preset.value === DEFAULT_IMAGE_SIZE)
   if (ratio === 'auto') {
     emit('update:imageSize', auto?.value || DEFAULT_IMAGE_SIZE)
@@ -574,6 +619,10 @@ function selectRatio(ratio: string) {
 }
 
 function selectResolution(resolution: ImageSizeResolution) {
+  if (isVivifyModel.value) {
+    emit('update:imageResolution', resolution === 'auto' ? DEFAULT_IMAGE_RESOLUTION : resolution)
+    return
+  }
   const auto = sizePresets.value.find((preset) => preset.value === DEFAULT_IMAGE_SIZE)
   if (resolution === 'auto') {
     emit('update:imageSize', auto?.value || DEFAULT_IMAGE_SIZE)

@@ -110,6 +110,7 @@
         @update:video-model="videoModel = $event"
         @update:image-size="imageForm.size = $event"
         @update:image-quality="imageForm.quality = $event"
+        @update:image-resolution="imageForm.resolution = $event"
         @update:image-count="imageForm.n = $event"
         @submit="sendMessage"
         @stop="stopStreaming"
@@ -161,9 +162,11 @@ import { debugApi, type DebugChatMessage, type DebugSearchResult } from '@/api/d
 import {
   DEFAULT_IMAGE_MODEL,
   DEFAULT_IMAGE_QUALITY,
+  DEFAULT_IMAGE_RESOLUTION,
   DEFAULT_IMAGE_SIZE,
   DEFAULT_VIDEO_MODEL,
   isImageSizeSupportedByModel,
+  isVivifyImageModel,
   normalizeImageCount,
   type ImageTask,
 } from '@/api/imageTasks'
@@ -244,6 +247,7 @@ const imageForm = reactive<StudioImageForm>({
   model: getStringPreference(preferenceKeys.studioImageModel, DEFAULT_IMAGE_MODEL) || DEFAULT_IMAGE_MODEL,
   size: DEFAULT_IMAGE_SIZE,
   quality: DEFAULT_IMAGE_QUALITY,
+  resolution: DEFAULT_IMAGE_RESOLUTION,
   n: 1,
 })
 const videoModel = ref(getStringPreference(preferenceKeys.studioVideoModel, DEFAULT_VIDEO_MODEL) || DEFAULT_VIDEO_MODEL)
@@ -361,7 +365,16 @@ watch(isNarrowStudio, (narrow) => {
 watch(sidebarWidth, (value) => setNumberPreference(preferenceKeys.studioSidebarWidth, value))
 watch(() => imageForm.model, (model) => {
   setStringPreference(preferenceKeys.studioImageModel, model || DEFAULT_IMAGE_MODEL)
+  if (isVivifyImageModel(model)) {
+    // vivify 用 aspect_ratio 字符串；旧像素 size 需重置
+    if (imageForm.size && imageForm.size !== DEFAULT_IMAGE_SIZE && !imageForm.size.includes(':') && imageForm.size !== 'auto') {
+      imageForm.size = DEFAULT_IMAGE_SIZE
+    }
+    imageForm.quality = DEFAULT_IMAGE_QUALITY
+    return
+  }
   if (!isImageSizeSupportedByModel(imageForm.size, model, imageUpscaleEnabled.value)) imageForm.size = DEFAULT_IMAGE_SIZE
+  imageForm.resolution = DEFAULT_IMAGE_RESOLUTION
 })
 watch(videoModel, (model) => {
   setStringPreference(preferenceKeys.studioVideoModel, model || DEFAULT_VIDEO_MODEL)
@@ -920,21 +933,31 @@ async function sendImageMessage(
   try {
     // 视频模式不走图生图；图像模式有参考图才 createEdit
     // 后端 image_task_service 会按 is_firefly_video_model 路由到 /v1/videos/generations
+    const isVivify = !isVideo && isVivifyImageModel(selectedModel)
+    const imagePayload = {
+      prompt,
+      model: selectedModel,
+      n: normalizeImageCount(imageForm.n),
+      // vivify：size=aspect_ratio，resolution=1K/2K/4K；其它渠道：像素 size + quality
+      size: isVivify
+        ? (imageForm.size === DEFAULT_IMAGE_SIZE ? 'auto' : imageForm.size)
+        : imageForm.size,
+      quality: isVivify ? 'auto' : (imageForm.quality || DEFAULT_IMAGE_QUALITY),
+      resolution: isVivify
+        ? (imageForm.resolution === DEFAULT_IMAGE_RESOLUTION ? undefined : imageForm.resolution)
+        : undefined,
+    }
     task = (!isVideo && files.length)
       ? await imageTasksApi.createEdit({
-        prompt,
+        ...imagePayload,
         files,
-        model: selectedModel,
-        n: normalizeImageCount(imageForm.n),
-        size: imageForm.size,
-        quality: imageForm.quality || DEFAULT_IMAGE_QUALITY,
       })
       : await imageTasksApi.createGeneration({
-        prompt,
-        model: selectedModel,
-        n: isVideo ? 1 : normalizeImageCount(imageForm.n),
-        size: isVideo ? undefined : imageForm.size,
-        quality: isVideo ? undefined : (imageForm.quality || DEFAULT_IMAGE_QUALITY),
+        ...imagePayload,
+        n: isVideo ? 1 : imagePayload.n,
+        size: isVideo ? undefined : imagePayload.size,
+        quality: isVideo ? undefined : imagePayload.quality,
+        resolution: isVideo ? undefined : imagePayload.resolution,
       })
   } catch (error) {
     const message = errorMessage(error, isVideo ? '视频任务提交失败' : '图片任务提交失败')

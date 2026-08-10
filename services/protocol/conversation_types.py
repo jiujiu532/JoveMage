@@ -67,6 +67,8 @@ class ConversationRequest:
     n: int = 1
     size: str | None = None
     quality: str = "auto"
+    # 旁路渠道显式分辨率（如 vivify 1K/2K/4K）；OpenAI 兼容字段外可选扩展
+    resolution: str | None = None
     response_format: str = "b64_json"
     base_url: str | None = None
     message_as_error: bool = False

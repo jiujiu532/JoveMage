@@ -137,7 +137,7 @@ export function ensureFireflyImageModels(
   return normalizeList([...base, ...extras])
 }
 
-function isVivifyImageModel(model: string): boolean {
+export function isVivifyImageModel(model: string): boolean {
   const value = String(model || '').trim().toLowerCase()
   return value === 'vivify' || value.startsWith('vivify-') || value.startsWith('vivify_')
 }

@@ -166,6 +166,7 @@ def _public_task(task: dict[str, Any]) -> dict[str, Any]:
         "n": _image_count(task.get("n")),
         "size": task.get("size"),
         "quality": task.get("quality"),
+        "resolution": task.get("resolution"),
         "created_at": task.get("created_at"),
         "updated_at": task.get("updated_at"),
     }
@@ -229,6 +230,7 @@ class ImageTaskService:
         n: int = 1,
         size: str | None = None,
         quality: str = "auto",
+        resolution: str | None = None,
         base_url: str = "",
     ) -> dict[str, Any]:
         payload = {
@@ -237,6 +239,7 @@ class ImageTaskService:
             "n": _image_count(n),
             "size": size,
             "quality": quality,
+            "resolution": resolution,
             "response_format": "url",
             "base_url": base_url,
         }
@@ -252,6 +255,7 @@ class ImageTaskService:
         n: int = 1,
         size: str | None = None,
         quality: str = "auto",
+        resolution: str | None = None,
         base_url: str = "",
         images: list[tuple[bytes, str, str]] | None = None,
         masks: list[tuple[bytes, str, str]] | None = None,
@@ -264,6 +268,7 @@ class ImageTaskService:
             "n": _image_count(n),
             "size": size,
             "quality": quality,
+            "resolution": resolution,
             "response_format": "url",
             "base_url": base_url,
         }
@@ -324,6 +329,7 @@ class ImageTaskService:
                 "n": _image_count(payload.get("n")),
                 "size": _clean(payload.get("size")),
                 "quality": _clean(payload.get("quality"), "auto"),
+                "resolution": _clean(payload.get("resolution")),
                 "created_at": now,
                 "updated_at": now,
                 "created_ts": time.time(),
@@ -557,6 +563,7 @@ class ImageTaskService:
                 "n": _image_count(item.get("n")),
                 "size": _clean(item.get("size")),
                 "quality": _clean(item.get("quality"), "auto"),
+                "resolution": _clean(item.get("resolution")),
                 "created_at": _clean(item.get("created_at"), _now_iso()),
                 "updated_at": _clean(item.get("updated_at"), _clean(item.get("created_at"), _now_iso())),
                 "created_ts": item.get("created_ts"),

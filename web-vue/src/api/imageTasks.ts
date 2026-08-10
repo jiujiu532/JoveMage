@@ -1,5 +1,10 @@
 import apiClient from './client'
-import { isFireflyImageModel, isFireflyVideoModel, isImageModelId as isCatalogImageModelId } from '@/config/modelCatalog'
+import {
+  isFireflyImageModel,
+  isFireflyVideoModel,
+  isImageModelId as isCatalogImageModelId,
+  isVivifyImageModel,
+} from '@/config/modelCatalog'
 
 export type ImageTaskStatus = 'queued' | 'running' | 'success' | 'error'
 export type ImageTaskMode = 'generate' | 'edit'
@@ -76,6 +81,8 @@ export interface CreateGenerationTaskInput {
   n?: number
   size?: string
   quality?: string
+  /** vivify 显式 1K/2K/4K；其它渠道忽略 */
+  resolution?: string
   clientTaskId?: string
 }
 
@@ -180,8 +187,39 @@ export function supportsHighResolutionImageSizes(model: string, upscaleEnabled =
   // Firefly / Vivify 图像族支持 1K/2K/4K；视频模型不走图像高分辨率预设
   if (isFireflyVideoModel(value)) return false
   if (isFireflyImageModel(value) || value.startsWith('firefly-') || value.startsWith('firefly_')) return true
-  if (value === 'vivify' || value.startsWith('vivify-') || value.startsWith('vivify_')) return true
+  if (isVivifyImageModel(value)) return true
   return value.includes('codex-gpt-image-2') || value.includes('gpt-image-2-codex')
+}
+
+export { isVivifyImageModel }
+
+/** vivify 上游 aspect_ratio 选项（与 services/backends/vivify_catalog.SUPPORTED_RATIOS 对齐的常用子集） */
+export const VIVIFY_RATIO_OPTIONS: ImageSizeOption[] = [
+  { label: '自动', value: 'auto' },
+  { label: '1:1', value: '1:1' },
+  { label: '2:3', value: '2:3' },
+  { label: '3:2', value: '3:2' },
+  { label: '3:4', value: '3:4' },
+  { label: '4:3', value: '4:3' },
+  { label: '9:16', value: '9:16' },
+  { label: '16:9', value: '16:9' },
+]
+
+export const VIVIFY_RESOLUTION_OPTIONS: Array<{ label: string; value: ImageSizeResolution }> = [
+  { label: '自动', value: 'auto' },
+  { label: '1K', value: '1K' },
+  { label: '2K', value: '2K' },
+  { label: '4K', value: '4K' },
+]
+
+export const DEFAULT_IMAGE_RESOLUTION: ImageSizeResolution = 'auto'
+
+export function formatVivifySizeLabel(size?: string, resolution?: string, autoLabel = '自动') {
+  const ratio = !size || size === DEFAULT_IMAGE_SIZE ? autoLabel : size
+  const res = !resolution || resolution === DEFAULT_IMAGE_RESOLUTION || resolution === 'auto'
+    ? ''
+    : String(resolution).toUpperCase()
+  return res ? `${ratio} · ${res}` : ratio
 }
 
 /** 识别图片模型 id（含 firefly 图像族；排除视频） */
@@ -318,6 +356,12 @@ function requestSize(size?: string) {
   return value === DEFAULT_IMAGE_SIZE ? undefined : value
 }
 
+function requestResolution(resolution?: string) {
+  const value = cleanString(resolution, DEFAULT_IMAGE_RESOLUTION)
+  if (!value || value === DEFAULT_IMAGE_RESOLUTION || value.toLowerCase() === 'auto') return undefined
+  return value
+}
+
 function normalizeUrlList(value: string[] | undefined) {
   return (value || []).map((item) => item.trim()).filter(Boolean)
 }
@@ -331,6 +375,8 @@ function createEditForm(input: CreateEditTaskInput) {
   form.append('quality', input.quality || DEFAULT_IMAGE_QUALITY)
   const size = requestSize(input.size)
   if (size) form.append('size', size)
+  const resolution = requestResolution(input.resolution)
+  if (resolution) form.append('resolution', resolution)
 
   const imageUrls = normalizeUrlList(input.imageUrls)
   if (imageUrls.length === 1) {
@@ -419,6 +465,7 @@ export const imageTasksApi = {
       n: normalizeImageCount(input.n),
       size: requestSize(input.size),
       quality: input.quality || DEFAULT_IMAGE_QUALITY,
+      resolution: requestResolution(input.resolution),
     })
     return normalizeTask(response)
   },

@@ -45,15 +45,36 @@ class VivifyCatalogTests(unittest.TestCase):
         self.assertEqual(four_k["credits"], 16)
 
     def test_explicit_quality_overrides_size_resolution(self) -> None:
-        # quality=high 强制 2K，即使 size 是 1K 像素
-        resolved = resolve_vivify_image_model(
+        # 像素 size 推断优先于 quality 别名，避免 high 把 4K 压成 2K
+        four_k = resolve_vivify_image_model(
             "vivify-gpt-image-2",
-            size="1024x1024",
+            size="3840x2160",
             quality="high",
         )
+        assert four_k is not None
+        self.assertEqual(four_k["resolution"], "4K")
+        self.assertEqual(four_k["credits"], 16)
+
+        # 无像素 size 时 quality 才作为别名
+        high_only = resolve_vivify_image_model(
+            "vivify-gpt-image-2",
+            quality="high",
+        )
+        assert high_only is not None
+        self.assertEqual(high_only["resolution"], "2K")
+        self.assertEqual(high_only["credits"], 10)
+
+    def test_explicit_resolution_field(self) -> None:
+        resolved = resolve_vivify_image_model(
+            "vivify-gpt-image-2",
+            size="16:9",
+            quality="low",
+            resolution="4K",
+        )
         assert resolved is not None
-        self.assertEqual(resolved["resolution"], "2K")
-        self.assertEqual(resolved["credits"], 10)
+        self.assertEqual(resolved["resolution"], "4K")
+        self.assertEqual(resolved["size"], "16:9")
+        self.assertEqual(resolved["credits"], 16)
 
     def test_credits_table(self) -> None:
         self.assertEqual(credits_for_resolution("1K"), 6)

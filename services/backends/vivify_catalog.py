@@ -237,18 +237,22 @@ def resolve_resolution(
     size: object = None,
     default: str = DEFAULT_RESOLUTION,
 ) -> str:
-    """分辨率优先级：显式 resolution > 非 auto 的 quality > 像素 size > 默认。"""
+    """分辨率优先级：显式 resolution > 像素 size > quality 别名 > 默认。
+
+    quality 仅作兼容别名（high→2K / low·medium→1K），不能盖掉像素推断的 4K。
+    """
     res_raw = str(resolution or "").strip()
     if res_raw and res_raw.lower() not in {"auto", "default", "none", "null"}:
         return map_resolution(res_raw, default)
+
+    from_size = resolution_from_size(size)
+    if from_size:
+        return from_size
 
     quality_raw = str(quality or "").strip()
     if quality_raw and quality_raw.lower() not in {"auto", "default", "none", "null"}:
         return map_resolution(quality_raw, default)
 
-    from_size = resolution_from_size(size)
-    if from_size:
-        return from_size
     return map_resolution(default, DEFAULT_RESOLUTION)
 
 

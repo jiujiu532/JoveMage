@@ -28,6 +28,8 @@ class ImageGenerationRequest(BaseModel):
     n: int = Field(default=1, ge=1, le=4)
     size: str | None = None
     quality: str = "auto"
+    # vivify 等旁路：显式 1K/2K/4K；OpenAI 标准字段外可选
+    resolution: str | None = None
     response_format: str = "b64_json"
     history_disabled: bool = True
     stream: bool | None = None

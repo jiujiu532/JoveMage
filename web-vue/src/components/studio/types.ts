@@ -58,6 +58,8 @@ export interface StudioImageForm {
   model: string
   size: string
   quality: string
+  /** vivify 显式分辨率 1K/2K/4K；其它渠道不使用 */
+  resolution: string
   n: number
 }
 
