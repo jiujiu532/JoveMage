@@ -1,10 +1,10 @@
-"""gptimage2.im 共享常量与 headers/proxy 工具。"""
+"""vivify.video 共享常量与 headers/proxy 工具。"""
 
 from __future__ import annotations
 
 from typing import Any
 
-DEFAULT_BASE_URL = "https://gptimage2.im"
+DEFAULT_BASE_URL = "https://vivify.video"
 SESSION_COOKIE_NAME = "__Secure-better-auth.session_token"
 
 DEFAULT_USER_AGENT = (
@@ -16,16 +16,16 @@ DEFAULT_SEC_CH_UA = (
 )
 IMPERSONATE = "chrome124"
 
-# gpt-image-2 积分：base * n * (high?2:1) * (4K?2:1)；2K medium = 5
-DEFAULT_CREDITS_BASE = 5
-DEFAULT_RESOLUTION = "2K"
-DEFAULT_QUALITY = "medium"
+# 分辨率固定单价（站点 /api/ai/providers）；新号赠送 12
+CREDIT_COST_BY_RESOLUTION = {"1K": 6, "2K": 10, "4K": 16}
+DEFAULT_RESOLUTION = "1K"
 DEFAULT_SIZE = "1:1"
 DEFAULT_UPSTREAM_MODEL = "gpt-image-2"
-DEFAULT_CHANNEL_MODEL = "gptimage2-gpt-image-2"
+DEFAULT_CHANNEL_MODEL = "vivify-gpt-image-2"
+INITIAL_CREDITS = 12
 
-CHANNEL_ID = "gptimage2"
-PROVIDER = "evolink"
+CHANNEL_ID = "vivify"
+PROVIDER = "kie"
 MEDIA_TYPE = "image"
 SCENE_TEXT = "text-to-image"
 SCENE_IMAGE = "image-to-image"

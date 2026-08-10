@@ -2,5 +2,5 @@
 
 Adobe Firefly：文生图（Phase 1）+ 图生图上传/payload（Phase 2）
 + 视频 catalog/payload/client（Phase 3）。
-gptimage2.im：文生图 generate/query + better-auth session。
+vivify.video：文生图 generate/query + better-auth session（provider=kie）。
 """

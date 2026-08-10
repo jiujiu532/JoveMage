@@ -12,7 +12,7 @@ from pathlib import Path
 from services.account_service import account_service
 from services.config import DATA_DIR
 from services.json_file import read_json_object, write_json_file
-from services.register import mail_provider, openai_register
+from services.register import mail_provider, openai_register, vivify_register
 from utils.timezone import BEIJING_TZ, beijing_now
 
 
@@ -200,7 +200,27 @@ def _format_schedule_hint(info: dict | None) -> dict | None:
 
 
 def _default_config() -> dict:
-    return {**openai_register.config, "mode": "total", "target_quota": 100, "target_available": 10, "check_interval": 5, "enabled": False, "stats": {"success": 0, "fail": 0, "done": 0, "running": 0, "threads": openai_register.config["threads"], "elapsed_seconds": 0, "avg_seconds": 0, "success_rate": 0, "current_quota": 0, "current_available": 0}}
+    return {
+        **openai_register.config,
+        "channel": "chatgpt",  # 注册渠道：chatgpt | vivify（与相位 run_kind 无关）
+        "mode": "total",
+        "target_quota": 100,
+        "target_available": 10,
+        "check_interval": 5,
+        "enabled": False,
+        "stats": {
+            "success": 0,
+            "fail": 0,
+            "done": 0,
+            "running": 0,
+            "threads": openai_register.config["threads"],
+            "elapsed_seconds": 0,
+            "avg_seconds": 0,
+            "success_rate": 0,
+            "current_quota": 0,
+            "current_available": 0,
+        },
+    }
 
 
 def _normalize(raw: dict) -> dict:
@@ -231,6 +251,10 @@ def _normalize(raw: dict) -> dict:
     cfg["mail"]["api_use_register_proxy"] = _safe_bool(cfg["mail"].get("api_use_register_proxy"), True)
     cfg["mail"].pop("proxy", None)
     cfg["enabled"] = bool(cfg.get("enabled"))
+    channel = str(cfg.get("channel") or "chatgpt").strip().lower()
+    if channel not in {"chatgpt", "vivify"}:
+        channel = "chatgpt"
+    cfg["channel"] = channel
     cfg["schedule"] = _normalize_schedule(raw.get("schedule"))
     default_stats = default_config["stats"] if isinstance(default_config.get("stats"), dict) else {}
     stats = dict(default_stats)
@@ -419,7 +443,9 @@ class RegisterService:
             self._merge_outlook_pools(updates)
             self._config = _normalize({**self._config, **updates})
             self._drop_mail_proxy()
-            openai_register.config.update({k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads", "max_relogin_retries")})
+            payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads", "max_relogin_retries")}
+            openai_register.config.update(payload)
+            vivify_register.config.update(payload)
             self._save()
             self._ensure_scheduler()
             self._wake_event.set()
@@ -427,8 +453,17 @@ class RegisterService:
 
     # ---- 运行参数同步 ----
 
+    def _register_channel(self) -> str:
+        channel = str(self._config.get("channel") or "chatgpt").strip().lower()
+        return channel if channel in {"chatgpt", "vivify"} else "chatgpt"
+
+    def _worker_for_channel(self):
+        if self._register_channel() == "vivify":
+            return vivify_register.worker
+        return openai_register.worker
+
     def _sync_run_params(self, kind: str) -> None:
-        """把当前相位的线程数/重登/选源 purpose 同步进 openai_register.config。"""
+        """把当前相位的线程数/重登/选源 purpose 同步进注册 worker config。"""
         if kind == "schedule":
             schedule = self._config.get("schedule") or {}
             threads = _clamp_int(schedule.get("threads"), fallback=10, lower=1, upper=200)
@@ -436,7 +471,7 @@ class RegisterService:
         else:
             threads = _clamp_int(self._config.get("threads"), fallback=3, lower=1, upper=200)
             retries = _clamp_int(self._config.get("max_relogin_retries"), fallback=3, lower=0, upper=10)
-        openai_register.config.update({
+        payload = {
             "mail": self._config.get("mail"),
             "proxy": self._config.get("proxy"),
             "proxy_pool": self._config.get("proxy_pool"),
@@ -444,7 +479,9 @@ class RegisterService:
             "threads": threads,
             "max_relogin_retries": retries,
             "mail_purpose": "schedule" if kind == "schedule" else "daily",
-        })
+        }
+        openai_register.config.update(payload)
+        vivify_register.config.update(payload)
 
     def _reset_run_state(self, threads: int) -> None:
         self._logs = []
@@ -625,9 +662,10 @@ class RegisterService:
                         and not self._drain_event.is_set()
                         and not self._schedule_active.is_set()  # 被定时抢占时停发
                     )
+                worker_fn = self._worker_for_channel()
                 while allow_dispatch and not self._target_reached(cfg, submitted) and len(futures) < threads:
                     submitted += 1
-                    futures.add(executor.submit(openai_register.worker, submitted))
+                    futures.add(executor.submit(worker_fn, submitted))
                 self._bump(running=len(futures), done=done, success=success, fail=fail, phase=self._phase, run_kind=kind)
                 if not futures:
                     # 无在途任务：drain 完成 / 被停 / 目标达成 都退出

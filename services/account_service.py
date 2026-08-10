@@ -23,7 +23,7 @@ if TYPE_CHECKING:
 
 
 # 旁路渠道 source_type：不走 OpenAI 远程预检 / 默认混池选号
-_BYPASS_SOURCE_TYPES = frozenset({"firefly", "gptimage2"})
+_BYPASS_SOURCE_TYPES = frozenset({"firefly", "vivify"})
 
 
 def _bypass_source_types() -> frozenset[str]:
@@ -1090,7 +1090,7 @@ class AccountService:
         基于本地缓存做初筛，然后通过 fetch_remote_info 做远程验证（token 有效性、配额等）。
         限制最大尝试次数防止 token rotation 导致无限循环。
 
-        旁路 source_type（firefly / gptimage2）跳过 OpenAI 远程预检，纯本地 RR + status 过滤。
+        旁路 source_type（firefly / vivify）跳过 OpenAI 远程预检，纯本地 RR + status 过滤。
         """
         # 旁路无 ChatGPT limits_progress；额度靠各自 exhausted 回调
         if self._normalize_source_type(source_type) in _bypass_source_types():

@@ -190,25 +190,25 @@ def _image_models_from_runtime() -> list[str]:
     return models
 
 
-def _gptimage2_image_models_from_runtime() -> list[str]:
-    """gptimage2 图像族级 id；渠道开启且有可用 gptimage2 账号时返回。"""
-    if not config.gptimage2_enabled:
+def _vivify_image_models_from_runtime() -> list[str]:
+    """vivify 图像族级 id；渠道开启且有可用 vivify 账号时返回。"""
+    if not config.vivify_enabled:
         return []
     try:
-        from services.backends.gptimage2_catalog import list_gptimage2_image_families
+        from services.backends.vivify_catalog import list_vivify_image_families
     except ImportError:
         return []
     accounts = account_service.list_accounts()
-    has_gptimage2 = any(
+    has_vivify = any(
         isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
+        and account_service._normalize_source_type(account.get("source_type")) == "vivify"
         and account_service._is_image_account_available(account)
         for account in accounts
     )
-    if not has_gptimage2:
+    if not has_vivify:
         return []
     try:
-        families = list_gptimage2_image_families()
+        families = list_vivify_image_families()
     except Exception:
         return []
     if not isinstance(families, list):
@@ -218,7 +218,7 @@ def _gptimage2_image_models_from_runtime() -> list[str]:
         family = str(item or "").strip()
         if not family:
             continue
-        models.append(family if family.startswith("gptimage2-") else f"gptimage2-{family}")
+        models.append(family if family.startswith("vivify-") else f"vivify-{family}")
     return models
 
 
@@ -254,9 +254,9 @@ def get_model_catalog() -> dict[str, Any]:
     firefly_image_models = _image_models_from_runtime()
     if firefly_image_models:
         image_models = _unique([*image_models, *firefly_image_models])
-    gptimage2_image_models = _gptimage2_image_models_from_runtime()
-    if gptimage2_image_models:
-        image_models = _unique([*image_models, *gptimage2_image_models])
+    vivify_image_models = _vivify_image_models_from_runtime()
+    if vivify_image_models:
+        image_models = _unique([*image_models, *vivify_image_models])
 
     runtime_video = _video_models_from_runtime()
     if configured_video_models:

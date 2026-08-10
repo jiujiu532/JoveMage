@@ -1,6 +1,6 @@
-"""gptimage2 图像模型目录 + size/quality/resolution 映射。
+"""vivify 图像模型目录 + size/resolution 映射。
 
-对照 gptimage2-openai/internal/server/mapping.go。
+积分固定：1K=6 / 2K=10 / 4K=16（站点 /api/ai/providers）。
 """
 
 from __future__ import annotations
@@ -9,15 +9,15 @@ import math
 import re
 from typing import Any
 
-from services.backends.gptimage2_constants import (
+from services.backends.vivify_constants import (
+    CREDIT_COST_BY_RESOLUTION,
     DEFAULT_CHANNEL_MODEL,
-    DEFAULT_QUALITY,
     DEFAULT_RESOLUTION,
     DEFAULT_SIZE,
     DEFAULT_UPSTREAM_MODEL,
 )
 
-CHANNEL_PREFIX = "gptimage2-"
+CHANNEL_PREFIX = "vivify-"
 
 SUPPORTED_RATIOS: tuple[str, ...] = (
     "1:1",
@@ -37,16 +37,13 @@ SUPPORTED_RATIOS: tuple[str, ...] = (
     "21:9",
 )
 
-GPTIMAGE2_IMAGE_FAMILIES: dict[str, dict[str, Any]] = {
+VIVIFY_IMAGE_FAMILIES: dict[str, dict[str, Any]] = {
     DEFAULT_CHANNEL_MODEL: {
         "upstream_model": DEFAULT_UPSTREAM_MODEL,
-        "description": "GPT Image 2 (gptimage2.im)",
+        "description": "GPT Image 2 (vivify.video / kie)",
         "resolutions": ("1K", "2K", "4K"),
-        "qualities": ("low", "medium", "high"),
         "default_resolution": DEFAULT_RESOLUTION,
-        "default_quality": DEFAULT_QUALITY,
         "default_size": DEFAULT_SIZE,
-        "credits_base": 5,
     },
 }
 
@@ -91,8 +88,8 @@ _PIXEL_ALIASES: dict[str, str] = {
 }
 
 
-def list_gptimage2_image_families() -> list[str]:
-    return [fid for fid in _FAMILY_ORDER if fid in GPTIMAGE2_IMAGE_FAMILIES]
+def list_vivify_image_families() -> list[str]:
+    return [fid for fid in _FAMILY_ORDER if fid in VIVIFY_IMAGE_FAMILIES]
 
 
 def strip_channel_prefix(model: object) -> str:
@@ -111,7 +108,7 @@ def normalize_upstream_model(model: object, default: str = DEFAULT_UPSTREAM_MODE
         text = text.rsplit("/", 1)[-1].strip()
     stripped = strip_channel_prefix(text)
     low = stripped.lower()
-    if low in {"gpt-image-2", "gptimage2", "gpt-image2"}:
+    if low in {"gpt-image-2", "gptimage2", "gpt-image2", "vivify"}:
         return DEFAULT_UPSTREAM_MODEL
     return stripped or default
 
@@ -192,27 +189,15 @@ def map_size(size: object, default: str = DEFAULT_SIZE) -> str:
     return default
 
 
-def map_quality(quality: object, default: str = DEFAULT_QUALITY) -> str:
-    q = str(quality or "").strip().lower()
-    if not q:
-        return default
-    if q in {"standard", "medium", "med", "mid", "中"}:
-        return "medium"
-    if q in {"hd", "high", "hi", "高"}:
-        return "high"
-    if q in {"low", "draft", "低"}:
-        return "low"
-    if q == "auto":
-        return default
-    if q in {"low", "medium", "high"}:
-        return q
-    return default
-
-
 def map_resolution(resolution: object, default: str = DEFAULT_RESOLUTION) -> str:
     r = str(resolution or "").strip().upper()
     if not r:
         return default
+    # quality 别名：high→2K / low→1K / medium→1K（默认 1K 省积分）
+    if r in {"HIGH", "HD", "HI"}:
+        return "2K"
+    if r in {"MEDIUM", "MED", "MID", "STANDARD", "LOW", "DRAFT"}:
+        return "1K"
     if r in {"1K", "1", "1024"}:
         return "1K"
     if r in {"2K", "2", "2048"}:
@@ -222,7 +207,13 @@ def map_resolution(resolution: object, default: str = DEFAULT_RESOLUTION) -> str
     return default
 
 
-def resolve_gptimage2_image_model(
+def credits_for_resolution(resolution: object, n: int = 1) -> int:
+    res = map_resolution(resolution, DEFAULT_RESOLUTION)
+    unit = int(CREDIT_COST_BY_RESOLUTION.get(res) or CREDIT_COST_BY_RESOLUTION[DEFAULT_RESOLUTION])
+    return unit * max(1, int(n or 1))
+
+
+def resolve_vivify_image_model(
     model: object,
     *,
     size: object = None,
@@ -234,20 +225,18 @@ def resolve_gptimage2_image_model(
     if not raw:
         return None
     low = raw.lower()
-    family_id = low if low in GPTIMAGE2_IMAGE_FAMILIES else None
+    family_id = low if low in VIVIFY_IMAGE_FAMILIES else None
     if family_id is None and low.startswith(CHANNEL_PREFIX):
-        # 允许 gptimage2-gpt-image-2 及未知后缀回落默认族
-        if low == DEFAULT_CHANNEL_MODEL or low.startswith("gptimage2-gpt-image"):
-            family_id = DEFAULT_CHANNEL_MODEL
-        else:
-            # 其它 gptimage2-* 也按默认族处理（上游仅 gpt-image-2）
-            family_id = DEFAULT_CHANNEL_MODEL
+        family_id = DEFAULT_CHANNEL_MODEL
     if family_id is None:
         return None
 
-    meta = GPTIMAGE2_IMAGE_FAMILIES[family_id]
-    res = map_resolution(resolution if resolution is not None else meta.get("default_resolution"), DEFAULT_RESOLUTION)
-    qual = map_quality(quality if quality is not None else meta.get("default_quality"), DEFAULT_QUALITY)
+    meta = VIVIFY_IMAGE_FAMILIES[family_id]
+    # quality 映射到 resolution（OpenAI API 无 resolution 字段时）
+    res_src = resolution if resolution is not None else quality
+    if res_src is None:
+        res_src = meta.get("default_resolution")
+    res = map_resolution(res_src, DEFAULT_RESOLUTION)
     aspect = map_size(size if size is not None else meta.get("default_size"), DEFAULT_SIZE)
     upstream = normalize_upstream_model(meta.get("upstream_model") or DEFAULT_UPSTREAM_MODEL)
     return {
@@ -255,8 +244,7 @@ def resolve_gptimage2_image_model(
         "channel_model": family_id,
         "upstream_model": upstream,
         "size": aspect,
-        "quality": qual,
         "resolution": res,
-        "credits_base": int(meta.get("credits_base") or 5),
+        "credits": credits_for_resolution(res, 1),
         "description": str(meta.get("description") or ""),
     }

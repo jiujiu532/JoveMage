@@ -86,12 +86,12 @@ SETTINGS_UPDATE_KEYS = {
     "firefly_video_poll_interval_sec",
     "firefly_video_timeout_sec",
     "firefly_video_default_model",
-    "gptimage2_enabled",
-    "gptimage2_poll_interval_sec",
-    "gptimage2_gen_timeout_sec",
-    "gptimage2_retry_max_attempts",
-    "gptimage2_default_model",
-    "gptimage2_base_url",
+    "vivify_enabled",
+    "vivify_poll_interval_sec",
+    "vivify_gen_timeout_sec",
+    "vivify_retry_max_attempts",
+    "vivify_default_model",
+    "vivify_base_url",
 }
 
 

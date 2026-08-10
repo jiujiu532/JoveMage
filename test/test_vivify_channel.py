@@ -1,0 +1,83 @@
+from __future__ import annotations
+
+import os
+import unittest
+
+os.environ.setdefault("CHATGPT2API_AUTH_KEY", "test-auth")
+
+from services.backends.vivify_catalog import (
+    credits_for_resolution,
+    map_resolution,
+    map_size,
+    resolve_vivify_image_model,
+)
+from services.backends.vivify_payloads import (
+    build_image2image_payload,
+    build_text2image_payload,
+    estimate_credits,
+)
+from services.channels import channel_for_model, get_channel, list_channel_entries
+
+
+class VivifyCatalogTests(unittest.TestCase):
+    def test_resolve_default_model(self) -> None:
+        resolved = resolve_vivify_image_model("vivify-gpt-image-2")
+        self.assertIsNotNone(resolved)
+        assert resolved is not None
+        self.assertEqual(resolved["upstream_model"], "gpt-image-2")
+        self.assertEqual(resolved["resolution"], "1K")
+        self.assertEqual(resolved["credits"], 6)
+
+    def test_quality_maps_to_resolution(self) -> None:
+        high = resolve_vivify_image_model("vivify-gpt-image-2", quality="high")
+        assert high is not None
+        self.assertEqual(high["resolution"], "2K")
+        self.assertEqual(high["credits"], 10)
+
+    def test_credits_table(self) -> None:
+        self.assertEqual(credits_for_resolution("1K"), 6)
+        self.assertEqual(credits_for_resolution("2K"), 10)
+        self.assertEqual(credits_for_resolution("4K", 2), 32)
+        self.assertEqual(estimate_credits("1K", 2), 12)
+
+    def test_map_size_pixels(self) -> None:
+        self.assertEqual(map_size("1024x1024"), "1:1")
+        self.assertEqual(map_size("1792x1024"), "16:9")
+        self.assertEqual(map_resolution("high"), "2K")
+
+    def test_payload_aspect_ratio(self) -> None:
+        body = build_text2image_payload(prompt="a cat", size="16:9", resolution="1K")
+        self.assertEqual(body["provider"], "kie")
+        self.assertEqual(body["options"]["aspect_ratio"], "16:9")
+        self.assertEqual(body["options"]["resolution"], "1K")
+        self.assertEqual(body["credits"], 6)
+
+    def test_image2image_uses_image_input(self) -> None:
+        body = build_image2image_payload(
+            prompt="edit",
+            image_urls=["https://example.com/a.png"],
+            resolution="1K",
+        )
+        self.assertEqual(body["scene"], "image-to-image")
+        self.assertEqual(body["options"]["image_input"], ["https://example.com/a.png"])
+
+
+class VivifyChannelRoutingTests(unittest.TestCase):
+    def test_registry_has_vivify(self) -> None:
+        ids = [c.id for c in list_channel_entries()]
+        self.assertIn("vivify", ids)
+        self.assertNotIn("gptimage2", ids)
+        entry = get_channel("vivify")
+        self.assertIsNotNone(entry)
+        assert entry is not None
+        self.assertTrue(entry.registerable)
+        self.assertEqual(entry.meter_kind, "credits")
+
+    def test_model_prefix_routing(self) -> None:
+        self.assertEqual(channel_for_model("vivify-gpt-image-2"), "vivify")
+        self.assertEqual(channel_for_model("VIVIFY-GPT-IMAGE-2"), "vivify")
+        self.assertEqual(channel_for_model("gpt-image-2"), "chatgpt")
+
+
+if __name__ == "__main__":
+    unittest.main()

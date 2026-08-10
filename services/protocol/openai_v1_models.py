@@ -63,7 +63,7 @@ def _dynamic_image_models() -> list[str]:
             if not entry.is_default and str(entry.id or "").strip()
         }
     except Exception:
-        bypass = {"firefly", "gptimage2"}
+        bypass = {"firefly", "vivify"}
     web_image_accounts = [
         account
         for account in accounts
@@ -117,25 +117,25 @@ def _dynamic_firefly_image_models() -> list[str]:
     return [str(item).strip() for item in families if str(item or "").strip()]
 
 
-def _dynamic_gptimage2_image_models() -> list[str]:
-    """gptimage2 族级 id；开关开且有可用 gptimage2 号时返回。"""
-    if not config.gptimage2_enabled:
+def _dynamic_vivify_image_models() -> list[str]:
+    """vivify 族级 id；开关开且有可用 vivify 号时返回。"""
+    if not config.vivify_enabled:
         return []
     try:
-        from services.backends.gptimage2_catalog import list_gptimage2_image_families
+        from services.backends.vivify_catalog import list_vivify_image_families
     except ImportError:
         return []
     accounts = account_service.list_accounts()
-    has_gptimage2 = any(
+    has_vivify = any(
         isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
+        and account_service._normalize_source_type(account.get("source_type")) == "vivify"
         and account_service._is_image_account_available(account)
         for account in accounts
     )
-    if not has_gptimage2:
+    if not has_vivify:
         return []
     try:
-        families = list_gptimage2_image_families()
+        families = list_vivify_image_families()
     except Exception:
         return []
     if not isinstance(families, list):
@@ -145,10 +145,10 @@ def _dynamic_gptimage2_image_models() -> list[str]:
         family = str(item or "").strip()
         if not family:
             continue
-        if family.startswith("gptimage2-"):
+        if family.startswith("vivify-"):
             models.append(family)
         else:
-            models.append(f"gptimage2-{family}")
+            models.append(f"vivify-{family}")
     return models
 
 
@@ -198,6 +198,6 @@ def list_models() -> dict[str, Any]:
     _append_models(data, seen, _dynamic_image_models())
     _append_models(data, seen, _dynamic_firefly_image_models(), owned_by="adobe-firefly")
     _append_models(data, seen, _dynamic_firefly_video_models(), owned_by="adobe-firefly")
-    _append_models(data, seen, _dynamic_gptimage2_image_models(), owned_by="gptimage2")
+    _append_models(data, seen, _dynamic_vivify_image_models(), owned_by="vivify")
 
     return {"object": "list", "data": data}

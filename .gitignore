@@ -89,6 +89,8 @@ tests/
 !/test/test_firefly_http.py
 !/test/test_firefly_orchestration_attempts.py
 !/test/_firefly_helpers.py
+!/test/test_channels_registry.py
+!/test/test_vivify_channel.py
 docs/*.md
 scripts/test_*.py
 web/

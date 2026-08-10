@@ -90,8 +90,8 @@ def _credits_total(accounts: list[dict]) -> int:
 def _resolve_enabled(entry: ChannelEntry) -> bool:
     if entry.id == "firefly":
         return bool(config.firefly_enabled)
-    if entry.id == "gptimage2":
-        return bool(config.gptimage2_enabled)
+    if entry.id == "vivify":
+        return bool(config.vivify_enabled)
     return bool(entry.enabled)
 
 

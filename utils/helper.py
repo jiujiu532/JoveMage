@@ -170,7 +170,7 @@ def split_image_model(model: object) -> tuple[str | None, str | None]:
     normalized = str(model or "").strip().lower()
     if not normalized:
         return None, None
-    # 旁路渠道（firefly / gptimage2 等）不走 plan_type 前缀逻辑，整串放行
+    # 旁路渠道（firefly / vivify 等）不走 plan_type 前缀逻辑，整串放行
     from services.channels.registry import DEFAULT_CHANNEL_ID, channel_for_model
 
     ch = channel_for_model(normalized)

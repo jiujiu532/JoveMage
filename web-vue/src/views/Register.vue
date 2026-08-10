@@ -35,6 +35,17 @@
           <FormSection title="任务参数" density="roomy">
             <div class="register-form-grid">
               <label class="register-field">
+                <span class="register-label">注册渠道</span>
+                <GroupedSelectMenu
+                  v-model="registerConfig.channel"
+                  :groups="registerChannelGroups"
+                  selected-indicator="none"
+                  :disabled="registerConfig.enabled"
+                  block
+                />
+              </label>
+
+              <label class="register-field">
                 <span class="register-label">任务模式</span>
                 <GroupedSelectMenu
                   v-model="registerConfig.mode"
@@ -886,6 +897,7 @@ import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
+import { useChannelRegistry } from '@/config/channels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 
@@ -949,6 +961,7 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   target_available: 10,
   check_interval: 5,
   enabled: false,
+  channel: 'chatgpt',
   schedule: { ...defaultScheduleConfig },
   stats: {
     success: 0,
@@ -973,6 +986,23 @@ const registerModeOptions = [
   { value: 'available', label: '达到账号数停止' },
 ]
 const registerModeGroups = [{ options: registerModeOptions }]
+const channelRegistry = useChannelRegistry()
+const registerChannelOptions = computed(() => {
+  const list = (channelRegistry.value || []).filter((c) => c.registerable)
+  const options = list.map((c) => ({
+    value: c.id,
+    label: c.name || c.id,
+  }))
+  // 兜底：后端未推送时仍可切换 chatgpt / vivify
+  if (!options.some((o) => o.value === 'chatgpt')) {
+    options.unshift({ value: 'chatgpt', label: 'ChatGPT' })
+  }
+  if (!options.some((o) => o.value === 'vivify')) {
+    options.push({ value: 'vivify', label: 'Vivify' })
+  }
+  return options
+})
+const registerChannelGroups = computed(() => [{ options: registerChannelOptions.value }])
 const registerProxyModeOptions = [
   { value: 'global', label: '使用默认代理' },
   { value: 'direct', label: '直连' },
@@ -1184,10 +1214,13 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   if (!mail.providers.length) {
     mail.providers = [defaultProvider()]
   }
+  const channelRaw = String(raw.channel || defaultRegisterConfig.channel || 'chatgpt').trim().toLowerCase()
+  const channel = channelRaw === 'vivify' ? 'vivify' : 'chatgpt'
   return {
     ...defaultRegisterConfig,
     ...raw,
     mail,
+    channel,
     proxy_pool: Array.isArray(raw.proxy_pool)
       ? raw.proxy_pool.map(item => String(item || '').trim()).filter(Boolean)
       : [],
@@ -2153,6 +2186,7 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
     target_quota: Math.max(1, Number(registerConfig.value.target_quota) || 1),
     target_available: Math.max(1, Number(registerConfig.value.target_available) || 1),
     check_interval: Math.max(1, Number(registerConfig.value.check_interval) || 5),
+    channel: (String(registerConfig.value.channel || 'chatgpt').trim().toLowerCase() || 'chatgpt') as 'chatgpt' | 'vivify' | string,
     schedule: {
       enabled: scheduleEnabled,
       windows: parsed.error ? [] : parsed.windows,

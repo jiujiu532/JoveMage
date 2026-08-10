@@ -1,4 +1,4 @@
-"""gptimage2.im 3P 客户端：generate / query / wait / credits / upload / fetch。"""
+"""vivify.video 3P 客户端：generate / query / wait / credits / upload / fetch。"""
 
 from __future__ import annotations
 
@@ -8,19 +8,19 @@ from typing import Any
 
 from curl_cffi import requests as curl_requests
 
-from services.backends.gptimage2_auth import ensure_session_token
-from services.backends.gptimage2_constants import (
+from services.backends.vivify_auth import ensure_session_token
+from services.backends.vivify_constants import (
     DEFAULT_BASE_URL,
     IMPERSONATE,
     auth_headers,
     browser_headers,
     proxy_kwargs,
 )
-from services.backends.gptimage2_errors import (
-    GptImage2AuthError,
-    GptImage2CreditsExhausted,
-    GptImage2RequestError,
-    GptImage2UpstreamTemporary,
+from services.backends.vivify_errors import (
+    VivifyAuthError,
+    VivifyCreditsExhausted,
+    VivifyRequestError,
+    VivifyUpstreamTemporary,
     classify_biz_message,
     is_retryable_status,
 )
@@ -130,21 +130,21 @@ def _raise_http(status: int, body: str, context: str) -> None:
     text = redact_auth_diagnostic(_truncate(body))
     low = text.lower()
     if status in {401, 403} or "no auth" in low:
-        raise GptImage2AuthError(
+        raise VivifyAuthError(
             f"{context} status {status}: {text}",
             status_code=status,
         )
     if is_retryable_status(status):
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"{context} status {status}: {text}",
             status_code=status,
         )
     if "insufficient credit" in low:
-        raise GptImage2CreditsExhausted(
+        raise VivifyCreditsExhausted(
             f"{context}: {text}",
             status_code=429,
         )
-    raise GptImage2RequestError(
+    raise VivifyRequestError(
         f"{context} status {status}: {text}",
         status_code=status,
     )
@@ -172,11 +172,11 @@ def _post_json(
         )
     except Exception as exc:
         logger.warning(
-            "gptimage2 post %s network error: %s",
+            "vivify post %s network error: %s",
             path,
             redact_auth_diagnostic(str(exc))[:300],
         )
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"{path} network error: {exc}",
             error_type="network",
         ) from exc
@@ -188,7 +188,7 @@ def _post_json(
     try:
         return resp.json()
     except Exception as exc:
-        raise GptImage2RequestError(
+        raise VivifyRequestError(
             f"{path} decode: {_truncate(raw, 200)}",
             status_code=resp.status_code,
         ) from exc
@@ -272,7 +272,7 @@ def generate(
         timeout=timeout,
     )
     if not isinstance(data, dict):
-        raise GptImage2RequestError("generate returned empty task")
+        raise VivifyRequestError("generate returned empty task")
     return data
 
 
@@ -286,7 +286,7 @@ def query_task(
 ) -> dict[str, Any]:
     tid = str(task_id or "").strip()
     if not tid:
-        raise GptImage2RequestError("taskId is required")
+        raise VivifyRequestError("taskId is required")
     data = post_biz(
         "/api/ai/query",
         {"taskId": tid},
@@ -296,7 +296,7 @@ def query_task(
         timeout=timeout,
     )
     if not isinstance(data, dict):
-        raise GptImage2RequestError("query returned empty task")
+        raise VivifyRequestError("query returned empty task")
     return data
 
 
@@ -327,7 +327,7 @@ def wait_task(
         if status in {"success", "failed", "canceled", "cancelled"}:
             return last
         if time.time() >= deadline:
-            raise GptImage2UpstreamTemporary(
+            raise VivifyUpstreamTemporary(
                 f"poll timeout after {poll_timeout}s (last status={status})",
                 status_code=504,
                 upstream_id=task_id,
@@ -353,7 +353,7 @@ def generate_and_wait(
         status = str(task.get("status") or "").strip().lower()
         if status in {"success", "failed", "canceled", "cancelled"}:
             return task
-        raise GptImage2RequestError("generate returned no platform task id")
+        raise VivifyRequestError("generate returned no platform task id")
     return wait_task(
         session_token,
         platform_id,
@@ -388,7 +388,7 @@ def upload_image(
             **proxy_kwargs(proxy),
         )
     except Exception as exc:
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"upload network error: {exc}",
             error_type="network",
         ) from exc
@@ -398,7 +398,7 @@ def upload_image(
     try:
         env = resp.json()
     except Exception as exc:
-        raise GptImage2RequestError(f"upload decode: {_truncate(raw, 200)}") from exc
+        raise VivifyRequestError(f"upload decode: {_truncate(raw, 200)}") from exc
     if isinstance(env, dict) and "code" in env:
         try:
             code_int = int(env.get("code") or 0)
@@ -416,7 +416,7 @@ def upload_image(
         for key in ("url", "imageUrl", "image_url"):
             if data.get(key):
                 return str(data.get(key)).strip()
-    raise GptImage2RequestError("upload returned no urls")
+    raise VivifyRequestError("upload returned no urls")
 
 
 def fetch_bytes(
@@ -427,7 +427,7 @@ def fetch_bytes(
 ) -> bytes:
     target = str(url or "").strip()
     if not target:
-        raise GptImage2RequestError("fetch url is required")
+        raise VivifyRequestError("fetch url is required")
     headers = browser_headers()
     try:
         resp = curl_requests.get(
@@ -438,18 +438,18 @@ def fetch_bytes(
             **proxy_kwargs(proxy),
         )
     except Exception as exc:
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"fetch image network error: {exc}",
             error_type="network",
         ) from exc
     if resp.status_code >= 400:
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"fetch image status {resp.status_code}",
             status_code=resp.status_code,
         )
     content = resp.content or b""
     if not content:
-        raise GptImage2RequestError("fetch image empty body")
+        raise VivifyRequestError("fetch image empty body")
     return bytes(content)
 
 
@@ -461,7 +461,7 @@ def resolve_account_session(
 ) -> str:
     """从账号记录取/刷新 session_token。"""
     if not isinstance(account, dict):
-        raise GptImage2AuthError("account required")
+        raise VivifyAuthError("account required")
     session_token = str(
         account.get("session_token")
         or account.get("access_token")

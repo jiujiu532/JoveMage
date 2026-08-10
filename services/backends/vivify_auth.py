@@ -1,4 +1,4 @@
-"""gptimage2.im better-auth：sign-up / sign-in / get-session。"""
+"""vivify.video better-auth：sign-in / get-session / OTP 注册辅助。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from urllib.parse import unquote
 
 from curl_cffi import requests as curl_requests
 
-from services.backends.gptimage2_constants import (
+from services.backends.vivify_constants import (
     DEFAULT_BASE_URL,
     IMPERSONATE,
     SESSION_COOKIE_NAME,
@@ -16,9 +16,9 @@ from services.backends.gptimage2_constants import (
     browser_headers,
     proxy_kwargs,
 )
-from services.backends.gptimage2_errors import (
-    GptImage2AuthError,
-    GptImage2UpstreamTemporary,
+from services.backends.vivify_errors import (
+    VivifyAuthError,
+    VivifyUpstreamTemporary,
 )
 from utils.diagnostics import redact_auth_diagnostic
 from utils.log import logger
@@ -32,7 +32,6 @@ def extract_session_token_from_headers(headers: Any) -> str:
     """从 Set-Cookie 头抽出 better-auth session_token。"""
     if headers is None:
         return ""
-    # curl_cffi headers 可能是 case-insensitive multi-dict
     candidates: list[str] = []
     try:
         get_all = getattr(headers, "get_list", None) or getattr(headers, "getlist", None)
@@ -65,6 +64,7 @@ def extract_session_token_from_headers(headers: Any) -> str:
 
 
 def extract_session_token_from_cookie_jar(jar: Any, base_url: str = DEFAULT_BASE_URL) -> str:
+    del base_url  # 接口兼容
     if jar is None:
         return ""
     try:
@@ -76,11 +76,15 @@ def extract_session_token_from_cookie_jar(jar: Any, base_url: str = DEFAULT_BASE
                     return unquote(value)
     except Exception:
         pass
-    # dict-like
     try:
         if isinstance(jar, dict):
             for key, value in jar.items():
-                if str(key) == SESSION_COOKIE_NAME:
+                if str(key) == SESSION_COOKIE_NAME or "session_token" in str(key):
+                    return unquote(str(value or "").strip())
+        get_dict = getattr(jar, "get_dict", None)
+        if callable(get_dict):
+            for key, value in get_dict().items():
+                if str(key) == SESSION_COOKIE_NAME or "session_token" in str(key):
                     return unquote(str(value or "").strip())
     except Exception:
         pass
@@ -110,10 +114,10 @@ def get_session(
         )
     except Exception as exc:
         logger.warning(
-            "gptimage2 get-session network error: %s",
+            "vivify get-session network error: %s",
             redact_auth_diagnostic(str(exc))[:300],
         )
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"get-session network error: {exc}",
             error_type="network",
         ) from exc
@@ -137,7 +141,7 @@ def session_ok(
 ) -> bool:
     try:
         return get_session(session_token, base_url=base_url, proxy=proxy) is not None
-    except GptImage2UpstreamTemporary:
+    except VivifyUpstreamTemporary:
         raise
     except Exception:
         return False
@@ -150,17 +154,19 @@ def sign_in(
     base_url: str = DEFAULT_BASE_URL,
     proxy: str | None = None,
     timeout: float = 30.0,
+    session: Any | None = None,
 ) -> str:
     """POST /api/auth/sign-in/email → session_token。"""
     email_text = str(email or "").strip()
     password_text = str(password or "")
     if not email_text or not password_text:
-        raise GptImage2AuthError("email and password are required", status_code=401)
+        raise VivifyAuthError("email and password are required", status_code=401)
     url = f"{_base(base_url)}/api/auth/sign-in/email"
     headers = browser_headers(base_url)
     headers["content-type"] = "application/json"
+    client = session or curl_requests
     try:
-        resp = curl_requests.post(
+        resp = client.post(
             url,
             headers=headers,
             json={"email": email_text, "password": password_text},
@@ -169,21 +175,22 @@ def sign_in(
             **proxy_kwargs(proxy),
         )
     except Exception as exc:
-        raise GptImage2UpstreamTemporary(
+        raise VivifyUpstreamTemporary(
             f"sign-in network error: {exc}",
             error_type="network",
         ) from exc
     if resp.status_code >= 400:
         body = redact_auth_diagnostic((resp.text or "")[:300])
-        raise GptImage2AuthError(
+        raise VivifyAuthError(
             f"sign-in failed: {resp.status_code} {body}",
             status_code=resp.status_code,
         )
     token = extract_session_token_from_headers(resp.headers)
     if not token:
         token = extract_session_token_from_cookie_jar(getattr(resp, "cookies", None), base_url)
+    if not token and session is not None:
+        token = extract_session_token_from_cookie_jar(getattr(session, "cookies", None), base_url)
     if not token:
-        # 部分实现把 token 放 body
         try:
             data = resp.json()
             if isinstance(data, dict):
@@ -196,31 +203,33 @@ def sign_in(
         except Exception:
             token = ""
     if not token:
-        raise GptImage2AuthError("sign-in succeeded but no session token", status_code=401)
+        raise VivifyAuthError("sign-in succeeded but no session token", status_code=401)
     return token
 
 
-def sign_up(
+def sign_up_with_email_otp(
     email: str,
     password: str,
     *,
     name: str | None = None,
     base_url: str = DEFAULT_BASE_URL,
     proxy: str | None = None,
-    timeout: float = 30.0,
-) -> str:
-    """POST /api/auth/sign-up/email → session_token（可能需再 sign-in）。"""
+    timeout: float = 40.0,
+    session: Any | None = None,
+) -> Any:
+    """POST /api/auth/sign-up-with-email-otp；失败回退 sign-up + send-verification-otp。"""
     email_text = str(email or "").strip()
     password_text = str(password or "")
     if not email_text or not password_text:
-        raise GptImage2AuthError("email and password are required", status_code=401)
+        raise VivifyAuthError("email and password are required", status_code=401)
     display = str(name or "").strip() or email_text.split("@", 1)[0]
-    url = f"{_base(base_url)}/api/auth/sign-up/email"
     headers = browser_headers(base_url)
     headers["content-type"] = "application/json"
+    headers["referer"] = f"{_base(base_url)}/en/sign-up"
+    client = session or curl_requests
     try:
-        resp = curl_requests.post(
-            url,
+        resp = client.post(
+            f"{_base(base_url)}/api/auth/sign-up-with-email-otp",
             headers=headers,
             json={"email": email_text, "password": password_text, "name": display},
             timeout=timeout,
@@ -228,23 +237,96 @@ def sign_up(
             **proxy_kwargs(proxy),
         )
     except Exception as exc:
-        raise GptImage2UpstreamTemporary(
-            f"sign-up network error: {exc}",
+        raise VivifyUpstreamTemporary(
+            f"sign-up-with-email-otp network error: {exc}",
             error_type="network",
         ) from exc
-    if resp.status_code >= 400:
-        body = redact_auth_diagnostic((resp.text or "")[:300])
-        raise GptImage2AuthError(
-            f"sign-up failed: {resp.status_code} {body}",
-            status_code=resp.status_code,
+    if resp.status_code < 400:
+        return resp
+    # fallback
+    try:
+        client.post(
+            f"{_base(base_url)}/api/auth/sign-up/email",
+            headers=headers,
+            json={"email": email_text, "password": password_text, "name": display},
+            timeout=timeout,
+            impersonate=IMPERSONATE,
+            **proxy_kwargs(proxy),
         )
-    token = extract_session_token_from_headers(resp.headers)
-    if not token:
-        token = extract_session_token_from_cookie_jar(getattr(resp, "cookies", None), base_url)
-    if token:
-        return token
-    # 注册成功但未落 cookie 时再 sign-in
-    return sign_in(email_text, password_text, base_url=base_url, proxy=proxy, timeout=timeout)
+        r2 = client.post(
+            f"{_base(base_url)}/api/auth/email-otp/send-verification-otp",
+            headers=headers,
+            json={"email": email_text, "type": "email-verification"},
+            timeout=30,
+            impersonate=IMPERSONATE,
+            **proxy_kwargs(proxy),
+        )
+        if r2.status_code < 400:
+            return r2
+    except Exception:
+        pass
+    body = redact_auth_diagnostic((resp.text or "")[:300])
+    raise VivifyAuthError(
+        f"sign-up-with-email-otp failed: {resp.status_code} {body}",
+        status_code=resp.status_code,
+    )
+
+
+def verify_email_otp(
+    email: str,
+    otp: str,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    proxy: str | None = None,
+    timeout: float = 30.0,
+    session: Any | None = None,
+) -> str:
+    """POST /api/auth/email-otp/verify-email → session_token（可能为空，需再 sign-in）。"""
+    email_text = str(email or "").strip()
+    otp_text = str(otp or "").strip()
+    if not email_text or not otp_text:
+        raise VivifyAuthError("email and otp are required", status_code=401)
+    headers = browser_headers(base_url)
+    headers["content-type"] = "application/json"
+    client = session or curl_requests
+    candidates = [
+        ("/api/auth/email-otp/verify-email", {"email": email_text, "otp": otp_text}),
+        (
+            "/api/auth/email-otp/verify-email",
+            {"email": email_text, "otp": otp_text, "type": "email-verification"},
+        ),
+    ]
+    last_body = ""
+    last_status = 0
+    for path, body in candidates:
+        try:
+            resp = client.post(
+                f"{_base(base_url)}{path}",
+                headers=headers,
+                json=body,
+                timeout=timeout,
+                impersonate=IMPERSONATE,
+                **proxy_kwargs(proxy),
+            )
+        except Exception as exc:
+            raise VivifyUpstreamTemporary(
+                f"verify-email network error: {exc}",
+                error_type="network",
+            ) from exc
+        last_status = resp.status_code
+        last_body = resp.text or ""
+        if resp.status_code >= 400:
+            continue
+        token = extract_session_token_from_headers(resp.headers)
+        if not token:
+            token = extract_session_token_from_cookie_jar(getattr(resp, "cookies", None), base_url)
+        if not token and session is not None:
+            token = extract_session_token_from_cookie_jar(getattr(session, "cookies", None), base_url)
+        return token or ""
+    raise VivifyAuthError(
+        f"verify-email failed: {last_status} {redact_auth_diagnostic(last_body[:300])}",
+        status_code=last_status or 401,
+    )
 
 
 def ensure_session_token(
@@ -261,23 +343,13 @@ def ensure_session_token(
         try:
             if session_ok(token, base_url=base_url, proxy=proxy):
                 return token
-        except GptImage2UpstreamTemporary:
+        except VivifyUpstreamTemporary:
             raise
     email_text = str(email or "").strip()
     password_text = str(password or "")
     if not email_text or not password_text:
-        raise GptImage2AuthError(
+        raise VivifyAuthError(
             "not authenticated: need session_token or email/password",
             status_code=401,
         )
-    try:
-        return sign_in(email_text, password_text, base_url=base_url, proxy=proxy)
-    except GptImage2AuthError:
-        # 尝试 sign-up 再 sign-in（注册机场景）
-        try:
-            return sign_up(email_text, password_text, base_url=base_url, proxy=proxy)
-        except Exception as signup_exc:
-            raise GptImage2AuthError(
-                f"sign-in failed and sign-up failed: {signup_exc}",
-                status_code=401,
-            ) from signup_exc
+    return sign_in(email_text, password_text, base_url=base_url, proxy=proxy)

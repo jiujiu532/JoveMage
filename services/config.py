@@ -893,67 +893,67 @@ class ConfigStore:
         value = str(self._read_firefly_value("firefly_video_default_model") or "firefly-sora2-4s-16x9").strip()
         return value or "firefly-sora2-4s-16x9"
 
-    # ---- gptimage2 渠道（平铺键；env CHATGPT2API_GPTIMAGE2_* 覆盖）----
+    # ---- vivify 渠道（平铺键；env CHATGPT2API_VIVIFY_* 覆盖）----
     # 读路径：env > data 平铺键 > 默认（本期不做完整 namespace 迁移）
 
     @property
-    def gptimage2_enabled(self) -> bool:
+    def vivify_enabled(self) -> bool:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_ENABLED")
+        env = os.getenv("CHATGPT2API_VIVIFY_ENABLED")
         if env is not None and str(env).strip() != "":
             return _normalize_bool(env, False)
-        return _normalize_bool(self.data.get("gptimage2_enabled", False), False)
+        return _normalize_bool(self.data.get("vivify_enabled", False), False)
 
     @property
-    def gptimage2_poll_interval_sec(self) -> int:
+    def vivify_poll_interval_sec(self) -> int:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_POLL_INTERVAL_SEC")
+        env = os.getenv("CHATGPT2API_VIVIFY_POLL_INTERVAL_SEC")
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("gptimage2_poll_interval_sec", 2)
+            else self.data.get("vivify_poll_interval_sec", 2)
         )
         return _normalize_positive_int(raw, 2, 1)
 
     @property
-    def gptimage2_gen_timeout_sec(self) -> int:
+    def vivify_gen_timeout_sec(self) -> int:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_GEN_TIMEOUT_SEC")
+        env = os.getenv("CHATGPT2API_VIVIFY_GEN_TIMEOUT_SEC")
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("gptimage2_gen_timeout_sec", 180)
+            else self.data.get("vivify_gen_timeout_sec", 180)
         )
         return _normalize_positive_int(raw, 180, 1)
 
     @property
-    def gptimage2_retry_max_attempts(self) -> int:
+    def vivify_retry_max_attempts(self) -> int:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_RETRY_MAX_ATTEMPTS")
+        env = os.getenv("CHATGPT2API_VIVIFY_RETRY_MAX_ATTEMPTS")
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("gptimage2_retry_max_attempts", 3)
+            else self.data.get("vivify_retry_max_attempts", 3)
         )
         return _normalize_positive_int(raw, 3, 1)
 
     @property
-    def gptimage2_default_model(self) -> str:
+    def vivify_default_model(self) -> str:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_DEFAULT_MODEL")
+        env = os.getenv("CHATGPT2API_VIVIFY_DEFAULT_MODEL")
         if env is not None and str(env).strip():
             return str(env).strip()
-        value = str(self.data.get("gptimage2_default_model") or "gptimage2-gpt-image-2").strip()
-        return value or "gptimage2-gpt-image-2"
+        value = str(self.data.get("vivify_default_model") or "vivify-gpt-image-2").strip()
+        return value or "vivify-gpt-image-2"
 
     @property
-    def gptimage2_base_url(self) -> str:
+    def vivify_base_url(self) -> str:
         self.reload_if_changed()
-        env = os.getenv("CHATGPT2API_GPTIMAGE2_BASE_URL")
+        env = os.getenv("CHATGPT2API_VIVIFY_BASE_URL")
         if env is not None and str(env).strip():
             return str(env).strip().rstrip("/")
-        value = str(self.data.get("gptimage2_base_url") or "https://gptimage2.im").strip().rstrip("/")
-        return value or "https://gptimage2.im"
+        value = str(self.data.get("vivify_base_url") or "https://vivify.video").strip().rstrip("/")
+        return value or "https://vivify.video"
 
     @property
     def image_remove_conversation_after_result(self) -> bool:
@@ -1124,12 +1124,12 @@ class ConfigStore:
             data["firefly_video_poll_interval_sec"] = self.firefly_video_poll_interval_sec
             data["firefly_video_timeout_sec"] = self.firefly_video_timeout_sec
             data["firefly_video_default_model"] = self.firefly_video_default_model
-            data["gptimage2_enabled"] = self.gptimage2_enabled
-            data["gptimage2_poll_interval_sec"] = self.gptimage2_poll_interval_sec
-            data["gptimage2_gen_timeout_sec"] = self.gptimage2_gen_timeout_sec
-            data["gptimage2_retry_max_attempts"] = self.gptimage2_retry_max_attempts
-            data["gptimage2_default_model"] = self.gptimage2_default_model
-            data["gptimage2_base_url"] = self.gptimage2_base_url
+            data["vivify_enabled"] = self.vivify_enabled
+            data["vivify_poll_interval_sec"] = self.vivify_poll_interval_sec
+            data["vivify_gen_timeout_sec"] = self.vivify_gen_timeout_sec
+            data["vivify_retry_max_attempts"] = self.vivify_retry_max_attempts
+            data["vivify_default_model"] = self.vivify_default_model
+            data["vivify_base_url"] = self.vivify_base_url
             data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
             data["image_error_friendly_enabled"] = self.image_error_friendly_enabled
             data["image_error_messages"] = self.get_image_error_messages()

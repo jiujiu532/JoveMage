@@ -1,4 +1,4 @@
-"""gptimage2.im 上游错误分类，供 client 与编排层映射。
+"""vivify.video 上游错误分类，供 client 与编排层映射。
 
 对应 Go 客户端 BizError / 网络错误：
 - insufficient credits → 积分耗尽（可换号）
@@ -10,8 +10,8 @@
 from __future__ import annotations
 
 
-class GptImage2Error(Exception):
-    """gptimage2 渠道异常基类。"""
+class VivifyError(Exception):
+    """vivify 渠道异常基类。"""
 
     def __init__(
         self,
@@ -33,19 +33,19 @@ class GptImage2Error(Exception):
         self.code = code
 
 
-class GptImage2CreditsExhausted(GptImage2Error):
+class VivifyCreditsExhausted(VivifyError):
     """账号积分不足 → 对外 429。"""
 
 
-class GptImage2AuthError(GptImage2Error):
+class VivifyAuthError(VivifyError):
     """session 失效 / 未登录。"""
 
 
-class GptImage2UpstreamTemporary(GptImage2Error):
+class VivifyUpstreamTemporary(VivifyError):
     """上游临时错误（5xx / 网络），可重试。"""
 
 
-class GptImage2RequestError(GptImage2Error):
+class VivifyRequestError(VivifyError):
     """其它 4xx / 业务失败，换号通常无用。"""
 
 
@@ -61,32 +61,32 @@ def is_rotatable_error(e: Exception) -> bool:
     return isinstance(
         e,
         (
-            GptImage2CreditsExhausted,
-            GptImage2AuthError,
-            GptImage2UpstreamTemporary,
+            VivifyCreditsExhausted,
+            VivifyAuthError,
+            VivifyUpstreamTemporary,
         ),
     )
 
 
-def classify_biz_message(message: str, *, code: int | None = None) -> GptImage2Error:
+def classify_biz_message(message: str, *, code: int | None = None) -> VivifyError:
     """按上游 message / code 分类业务错误。"""
     text = str(message or "").strip()
     low = text.lower()
     if "insufficient credit" in low or "not enough credit" in low or "credits" in low and "insufficient" in low:
-        return GptImage2CreditsExhausted(
+        return VivifyCreditsExhausted(
             text or "insufficient credits",
             status_code=429,
             error_type="insufficient_quota",
             code=code,
         )
     if "no auth" in low or "unauthorized" in low or "not authenticated" in low or "session" in low and "invalid" in low:
-        return GptImage2AuthError(
+        return VivifyAuthError(
             text or "no auth",
             status_code=401,
             error_type="authentication_error",
             code=code,
         )
-    return GptImage2RequestError(
+    return VivifyRequestError(
         text or "upstream error",
         status_code=400,
         error_type="invalid_request_error",

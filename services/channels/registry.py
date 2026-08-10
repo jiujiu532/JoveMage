@@ -82,20 +82,20 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         config_ns="channels.firefly",
         meter_kind="credits",
     )
-    gptimage2 = ChannelEntry(
-        id="gptimage2",
-        name="GPT Image2",
-        icon="mdi:image-auto-adjust",
-        color="sky",
+    vivify = ChannelEntry(
+        id="vivify",
+        name="Vivify",
+        icon="mdi:image-filter-center-focus",
+        color="violet",
         is_default=False,
         credential_type="cookie",
         registerable=True,
         capabilities=["image", "edit"],
-        enabled=False,  # 实际值由 config.gptimage2_enabled 覆盖
-        config_ns="channels.gptimage2",
+        enabled=False,  # 实际值由 config.vivify_enabled 覆盖
+        config_ns="channels.vivify",
         meter_kind="credits",
     )
-    return {chatgpt.id: chatgpt, firefly.id: firefly, gptimage2.id: gptimage2}
+    return {chatgpt.id: chatgpt, firefly.id: firefly, vivify.id: vivify}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -110,11 +110,11 @@ def _read_enabled(channel_id: str, fallback: bool) -> bool:
             return bool(config.firefly_enabled)
         except Exception:
             return fallback
-    if channel_id == "gptimage2":
+    if channel_id == "vivify":
         try:
             from services.config import config
 
-            return bool(config.gptimage2_enabled)
+            return bool(config.vivify_enabled)
         except Exception:
             return fallback
     # ChatGPT 主体航道始终可用

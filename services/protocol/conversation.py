@@ -2478,7 +2478,7 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
             error_type="invalid_request_error",
             code="unsupported_model",
         )
-    # 渠道分发：firefly-* / gptimage2-* 不进 ChatGPT 上游
+    # 渠道分发：firefly-* / vivify-* 不进 ChatGPT 上游
     if is_firefly_model(request.model):
         from services.protocol.firefly_orchestration import _stream_firefly_image_outputs
 
@@ -2487,10 +2487,10 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
 
     from services.channels.registry import channel_for_model
 
-    if channel_for_model(request.model) == "gptimage2":
-        from services.protocol.gptimage2_orchestration import stream_gptimage2_image_outputs
+    if channel_for_model(request.model) == "vivify":
+        from services.protocol.vivify_orchestration import stream_vivify_image_outputs
 
-        yield from stream_gptimage2_image_outputs(request)
+        yield from stream_vivify_image_outputs(request)
         return
 
     if not is_supported_image_model(request.model):
