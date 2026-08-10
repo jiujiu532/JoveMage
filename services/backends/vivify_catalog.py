@@ -191,9 +191,9 @@ def map_size(size: object, default: str = DEFAULT_SIZE) -> str:
 
 def map_resolution(resolution: object, default: str = DEFAULT_RESOLUTION) -> str:
     r = str(resolution or "").strip().upper()
-    if not r:
+    if not r or r in {"AUTO", "DEFAULT", "NONE", "NULL"}:
         return default
-    # quality 别名：high→2K / low→1K / medium→1K（默认 1K 省积分）
+    # quality 别名：high→2K / low·medium→1K；4K 请显式传 4K 或大尺寸
     if r in {"HIGH", "HD", "HI"}:
         return "2K"
     if r in {"MEDIUM", "MED", "MID", "STANDARD", "LOW", "DRAFT"}:
@@ -202,9 +202,54 @@ def map_resolution(resolution: object, default: str = DEFAULT_RESOLUTION) -> str
         return "1K"
     if r in {"2K", "2", "2048"}:
         return "2K"
-    if r in {"4K", "4", "4096"}:
+    if r in {"4K", "4", "4096", "UHD", "ULTRA"}:
         return "4K"
     return default
+
+
+def resolution_from_size(size: object) -> str | None:
+    """从像素尺寸推断 1K/2K/4K；比例/auto 无法推断时返回 None。"""
+    raw = str(size or "").strip().lower().replace("×", "x")
+    if not raw or raw in {"auto", "default"}:
+        return None
+    m = re.fullmatch(r"(\d+)\s*[xX]\s*(\d+)", raw)
+    if not m:
+        return None
+    try:
+        width = int(m.group(1))
+        height = int(m.group(2))
+    except (TypeError, ValueError):
+        return None
+    if width <= 0 or height <= 0:
+        return None
+    max_edge = max(width, height)
+    if max_edge >= 3840:
+        return "4K"
+    if max_edge > 1920:
+        return "2K"
+    return "1K"
+
+
+def resolve_resolution(
+    *,
+    resolution: object = None,
+    quality: object = None,
+    size: object = None,
+    default: str = DEFAULT_RESOLUTION,
+) -> str:
+    """分辨率优先级：显式 resolution > 非 auto 的 quality > 像素 size > 默认。"""
+    res_raw = str(resolution or "").strip()
+    if res_raw and res_raw.lower() not in {"auto", "default", "none", "null"}:
+        return map_resolution(res_raw, default)
+
+    quality_raw = str(quality or "").strip()
+    if quality_raw and quality_raw.lower() not in {"auto", "default", "none", "null"}:
+        return map_resolution(quality_raw, default)
+
+    from_size = resolution_from_size(size)
+    if from_size:
+        return from_size
+    return map_resolution(default, DEFAULT_RESOLUTION)
 
 
 def credits_for_resolution(resolution: object, n: int = 1) -> int:
@@ -232,11 +277,13 @@ def resolve_vivify_image_model(
         return None
 
     meta = VIVIFY_IMAGE_FAMILIES[family_id]
-    # quality 映射到 resolution（OpenAI API 无 resolution 字段时）
-    res_src = resolution if resolution is not None else quality
-    if res_src is None:
-        res_src = meta.get("default_resolution")
-    res = map_resolution(res_src, DEFAULT_RESOLUTION)
+    # OpenAI 兼容只有 size/quality；Studio 分辨率通过 size 像素档表达
+    res = resolve_resolution(
+        resolution=resolution,
+        quality=quality,
+        size=size,
+        default=str(meta.get("default_resolution") or DEFAULT_RESOLUTION),
+    )
     aspect = map_size(size if size is not None else meta.get("default_size"), DEFAULT_SIZE)
     upstream = normalize_upstream_model(meta.get("upstream_model") or DEFAULT_UPSTREAM_MODEL)
     return {

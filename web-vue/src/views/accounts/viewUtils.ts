@@ -622,7 +622,8 @@ export function accountCreditsText(item: Account): string {
 export const IMAGE_QUOTA_COLUMN_HINT =
   '各渠道「图片额度」含义不同：\n'
   + '· ChatGPT：剩余可生成图片次数（用 1 次减 1）\n'
-  + '· Vivify：剩余积分。1K 图扣 6、2K 扣 10、4K 扣 16；新号约 12 积分≈两张 1K\n'
+  + '· Vivify：剩余积分，按分辨率扣费——1K 扣 6、2K 扣 10、4K 扣 16；新号约 12≈两张 1K。'
+  + 'Studio 里「分辨率」直接对应 1K/2K/4K；「质量」只是兼容别名（高≈2K，低/中≈1K，自动时跟分辨率走）\n'
   + '· Firefly：Adobe Credits 余额'
 
 export function accountCreatedText(item: Account): string {

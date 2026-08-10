@@ -34,6 +34,27 @@ class VivifyCatalogTests(unittest.TestCase):
         self.assertEqual(high["resolution"], "2K")
         self.assertEqual(high["credits"], 10)
 
+    def test_size_pixels_map_to_resolution_when_quality_auto(self) -> None:
+        two_k = resolve_vivify_image_model("vivify-gpt-image-2", size="2048x2048", quality="auto")
+        assert two_k is not None
+        self.assertEqual(two_k["resolution"], "2K")
+        self.assertEqual(two_k["credits"], 10)
+        four_k = resolve_vivify_image_model("vivify-gpt-image-2", size="3840x2160", quality="auto")
+        assert four_k is not None
+        self.assertEqual(four_k["resolution"], "4K")
+        self.assertEqual(four_k["credits"], 16)
+
+    def test_explicit_quality_overrides_size_resolution(self) -> None:
+        # quality=high 强制 2K，即使 size 是 1K 像素
+        resolved = resolve_vivify_image_model(
+            "vivify-gpt-image-2",
+            size="1024x1024",
+            quality="high",
+        )
+        assert resolved is not None
+        self.assertEqual(resolved["resolution"], "2K")
+        self.assertEqual(resolved["credits"], 10)
+
     def test_credits_table(self) -> None:
         self.assertEqual(credits_for_resolution("1K"), 6)
         self.assertEqual(credits_for_resolution("2K"), 10)
