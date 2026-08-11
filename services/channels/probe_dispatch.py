@@ -154,11 +154,10 @@ def dispatch_probe(account: dict[str, Any] | None) -> ProbeOutcome:
         return ProbeOutcome.UNREACHABLE
     if isinstance(result, ProbeOutcome):
         return result
-    # 兼容返回字符串
+    # 兼容返回字符串：归一到四态常量之一
     text = str(result or "").strip().lower()
-    for item in ProbeOutcome:
-        if item.value == text or item.name.lower() == text:
-            return item
+    if text in ProbeOutcome.ALL:
+        return text
     return ProbeOutcome.UNREACHABLE
 
 
