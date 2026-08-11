@@ -31,10 +31,6 @@ from services.config import config
 from services.cpa_service import cpa_config, cpa_import_service, list_remote_files
 from services.log_service import LOG_TYPE_ACCOUNT, log_service
 from services.task_manager import task_manager
-from services.register.openai_register import (
-    _reconstruct_mailbox as _openai_reconstruct_mailbox,
-    relogin as _openai_relogin,
-)
 from services.oauth_login_service import OAuthLoginError, oauth_login_service
 from services.sub2api_service import (
     list_remote_accounts as sub2api_list_remote_accounts,
@@ -49,19 +45,6 @@ from utils.helper import anonymize_token
 _INSPECT_BATCH_SIZE = 20
 _ACCOUNT_BATCH_SIZE = 20
 _LIGHT_TIER_MAX = 50
-
-
-class ReloginRequest(BaseModel):
-    access_token: str = ""
-
-
-class ReloginBatchRequest(BaseModel):
-    tokens: list[str] = Field(default_factory=list)
-    tier: Literal["light", "heavy"] | None = None
-
-
-class ReloginPrecheckRequest(BaseModel):
-    tokens: list[str] = Field(default_factory=list)
 
 
 class AccountInspectRequest(BaseModel):
@@ -952,114 +935,6 @@ def _run_account_status(
         task.complete(**summary)
 
 
-def _run_relogin_batch(task, tokens: list[str]) -> None:
-    """批量重登任务体：逐号处理（当前批=1），每号前检查 cancel，上报 batch_remaining。"""
-    tokens = list(dict.fromkeys(t for t in tokens if t))
-    total = len(tokens)
-    success = 0
-    failed = 0
-    processed = 0
-    stopped = False
-    errors: list[dict[str, str]] = []
-
-    log_service.add(
-        LOG_TYPE_ACCOUNT,
-        "账号重登任务开始",
-        {
-            "total": total,
-            "sample_tokens": [anonymize_token(t) for t in tokens[:5]],
-        },
-    )
-
-    try:
-        for old_token in tokens:
-            if task.cancel_requested:
-                stopped = True
-                break
-            # 逐条 = 当前批大小 1
-            _bump_task_batch_progress(
-                task,
-                progress=processed,
-                batch_remaining=1,
-                current_batch_size=1,
-                current_batch_done=0,
-                success=success,
-                failed=failed,
-                stopped=stopped,
-            )
-            try:
-                account = account_service.get_account(old_token)
-                if account is None:
-                    failed += 1
-                    errors.append({"token": old_token[:16], "error": "account not found"})
-                else:
-                    email = str(account.get("email") or "")
-                    password = str(account.get("password") or "")
-                    if not email:
-                        failed += 1
-                        errors.append({"token": old_token[:16], "error": "missing email"})
-                    else:
-                        proxy = str(account.get("proxy") or "")
-                        fp = None
-                        if isinstance(account.get("fingerprint"), dict):
-                            fp = dict(account["fingerprint"])
-                        elif isinstance(account.get("fp"), dict):
-                            fp = dict(account["fp"])
-
-                        new_tokens = _openai_relogin(email, password, proxy, fp)
-                        new_token = str(new_tokens.get("access_token") or "")
-                        if new_token:
-                            account_service.apply_relogin_tokens(old_token, new_tokens)
-                            success += 1
-                        else:
-                            failed += 1
-                            errors.append({"token": old_token[:16], "error": "empty access_token"})
-            except Exception as exc:
-                failed += 1
-                errors.append({"token": old_token[:16], "error": redact_auth_diagnostic(exc, 200)})
-
-            processed += 1
-            _bump_task_batch_progress(
-                task,
-                progress=processed,
-                batch_remaining=0,
-                current_batch_size=1,
-                current_batch_done=1,
-                success=success,
-                failed=failed,
-                stopped=stopped,
-                errors=errors[:50],
-            )
-    except Exception as exc:
-        safe = redact_auth_diagnostic(exc)
-        log_service.add(
-            LOG_TYPE_ACCOUNT,
-            "账号重登任务失败",
-            {"total": total, "error": safe},
-        )
-        task.fail(safe)
-        return
-
-    summary = {
-        "total": total,
-        "processed": processed,
-        "success": success,
-        "failed": failed,
-        "errors": errors[:50],
-        "stopped": stopped,
-    }
-    log_service.add(
-        LOG_TYPE_ACCOUNT,
-        "账号重登任务已停止" if stopped else "账号重登任务完成",
-        summary,
-    )
-    if stopped:
-        task.result.update(summary)
-        task.cancel()
-    else:
-        task.complete(**summary)
-
-
 def _run_account_inspect(
         task,
         tokens: list[str],
@@ -1231,43 +1106,6 @@ def _run_account_inspect(
         task.cancel()
     else:
         task.complete(**stats)
-
-
-def _precheck_relogin_tokens(tokens: list[str]) -> dict[str, Any]:
-    """批量重登预检：与 `_reconstruct_mailbox` 同源判定。"""
-    can_tokens: list[str] = []
-    skip_reasons: dict[str, int] = {}
-    unique = _unique_tokens(tokens)
-    for token in unique:
-        account = account_service.get_account(token)
-        if account is None:
-            reason = "无邮箱"
-            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-            continue
-        email = _clean_text(account.get("email"))
-        if not email:
-            reason = "无邮箱"
-            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-            continue
-        source_type = _clean_text(account.get("source_type")).lower()
-        if source_type == "firefly" or "firefly" in source_type:
-            reason = "Firefly 账号不支持重登"
-            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-            continue
-        # 纯函数，只读 config，无网络 IO
-        mailbox = _openai_reconstruct_mailbox(email)
-        if not mailbox:
-            reason = "非 AHEM 邮箱"
-            skip_reasons[reason] = skip_reasons.get(reason, 0) + 1
-            continue
-        can_tokens.append(token)
-    skip = len(unique) - len(can_tokens)
-    return {
-        "can": len(can_tokens),
-        "skip": skip,
-        "skip_reasons": skip_reasons,
-        "can_tokens": can_tokens,
-    }
 
 
 def _import_abnormal_tokens(access_tokens: list[str]) -> list[str]:
@@ -1994,95 +1832,6 @@ def create_router() -> APIRouter:
         if server is None:
             raise HTTPException(status_code=404, detail={"error": "server not found"})
         return {"import_job": server.get("import_job")}
-
-
-    # ============================================================
-    #  Relogin: 单号 / 批量  重新登录失效账号
-    #  依赖一代移植的 openai_register.relogin() 与 TaskManager
-    # ============================================================
-
-    @router.post("/api/accounts/relogin/precheck")
-    async def relogin_precheck(body: ReloginPrecheckRequest, authorization: str | None = Header(default=None)):
-        """批量重登预检：可重登 N / 跳过 M + 原因汇总。"""
-        require_admin(authorization)
-        tokens = [t for t in (body.tokens or []) if str(t or "").strip()]
-        if not tokens:
-            raise HTTPException(status_code=400, detail={"error": "tokens list is empty"})
-        # _reconstruct_mailbox 只读 config，无网络 IO
-        return _precheck_relogin_tokens(tokens)
-
-    @router.post("/api/accounts/relogin")
-    async def relogin_account(body: ReloginRequest, authorization: str | None = Header(default=None)):
-        require_admin(authorization)
-        token = (body.access_token or "").strip()
-        if not token:
-            raise HTTPException(status_code=400, detail={"error": "access_token is required"})
-
-        account = account_service.get_account(token)
-        if account is None:
-            raise HTTPException(status_code=404, detail={"error": "account not found"})
-
-        email = str(account.get("email") or "")
-        password = str(account.get("password") or "")
-        if not email:
-            raise HTTPException(
-                status_code=400,
-                detail={"error": "account missing email, cannot relogin"},
-            )
-
-        proxy = str(account.get("proxy") or "")
-        fp = None
-        if isinstance(account.get("fingerprint"), dict):
-            fp = dict(account["fingerprint"])
-        elif isinstance(account.get("fp"), dict):
-            fp = dict(account["fp"])
-
-        try:
-            tokens = await run_in_threadpool(_openai_relogin, email, password, proxy, fp)
-        except Exception as exc:
-            return {"ok": False, "error": redact_auth_diagnostic(exc)}
-
-        new_token = str(tokens.get("access_token") or "")
-        if not new_token:
-            return {"ok": False, "error": "relogin returned empty access_token"}
-
-        new_token = await run_in_threadpool(account_service.apply_relogin_tokens, token, tokens)
-        return {
-            "ok": True,
-            "access_token": new_token,
-            "refresh_token": tokens.get("refresh_token", ""),
-            "token_expires_at": tokens.get("token_expires_at", ""),
-        }
-
-    @router.post("/api/accounts/relogin-batch")
-    async def relogin_accounts_batch(body: ReloginBatchRequest, authorization: str | None = Header(default=None)):
-        """批量重登：提交 account_relogin 任务（兼容旧 task_type 名 relogin_batch 语义）。
-
-        档位：tokens ≤50 → light，>50 → heavy（可显式 body.tier 覆盖）。
-        任务体逐号处理，每号前检查 cancel，batch_remaining 按批=1 上报。
-        """
-        require_admin(authorization)
-        tokens = _unique_tokens(body.tokens)
-        if not tokens:
-            raise HTTPException(status_code=400, detail={"error": "tokens list is empty"})
-
-        tier = _resolve_account_task_tier(tokens, scope="selected", tier=body.tier)
-
-        def _run(task) -> None:
-            _run_relogin_batch(task, tokens)
-
-        try:
-            # 统一命名 account_relogin；仍兼容前端轮询 task_id
-            task = _submit_account_task("account_relogin", len(tokens), _run, tier=tier)
-        except RuntimeError as exc:
-            raise HTTPException(status_code=409, detail={"error": redact_auth_diagnostic(exc)}) from exc
-
-        return {
-            "task_id": task.task_id,
-            "total": len(tokens),
-            "tier": tier,
-            "task_type": "account_relogin",
-        }
 
     # ============================================================
     #  Tasks: 任务列表 / 任务详情 / 按档位进行中
