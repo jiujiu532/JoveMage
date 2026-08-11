@@ -19,7 +19,7 @@
             <Input
               :model-value="keyword"
               type="text"
-              placeholder="搜索账号 ID / 邮箱 / Token / 类型 / 来源"
+              placeholder="搜索账号 ID / 邮箱 / 凭证 / 类型 / 来源"
               block
               root-class="min-w-[14rem] flex-1 md:max-w-sm"
               @update:model-value="keyword = $event.trim()"
@@ -151,7 +151,7 @@
                   @update:model-value="toggleSelectAllVisible"
                 />
               </th>
-              <th>{{ sourceFilter === 'firefly' ? 'COOKIE' : 'TOKEN' }}</th>
+              <th>凭证</th>
               <th>类型</th>
               <th>渠道</th>
               <th>状态</th>
@@ -211,14 +211,14 @@
                 <button
                   type="button"
                   class="text-left"
-                  title="点击复制完整 Token"
+                  title="点击复制完整凭证"
                   @click="copyAccountToken(item)"
                 >
                   <StatusPill
                     :label="accountTokenPreview(item)"
                     tone-class="border-muted bg-muted/20 text-muted-foreground"
-                    title="Access Token"
-                    detail="点击复制完整 Token"
+                    title="凭证"
+                    detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
                     card-class="w-48"
                   />
                 </button>
@@ -364,14 +364,14 @@
             <button
               type="button"
               class="text-left"
-              title="点击复制完整 Token"
+              title="点击复制完整凭证"
               @click="copyAccountToken(item)"
             >
               <StatusPill
                 :label="accountTokenPreview(item)"
                 tone-class="border-muted bg-muted/20 text-muted-foreground"
-                title="Access Token"
-                detail="点击复制完整 Token"
+                title="凭证"
+                detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
                 card-class="w-48"
               />
             </button>

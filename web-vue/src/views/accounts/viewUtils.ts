@@ -554,13 +554,13 @@ export function accountTokenPreview(item: Account): string {
     if (cookie) return maskToken(cookie)
     const token = cleanString(item.access_token)
     if (token) return maskToken(token)
-    return 'Cookie 缺失'
+    return '凭证缺失'
   }
   const token = cleanString(item.access_token)
   if (token) return maskToken(token)
   const cookie = cleanString(item.cookie)
   if (cookie) return cookie.includes('...') ? cookie : maskToken(cookie)
-  return '缺失'
+  return '凭证缺失'
 }
 
 /** 积分制渠道（Firefly / Vivify）；ChatGPT 为次数 quota */

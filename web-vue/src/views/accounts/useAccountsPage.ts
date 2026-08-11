@@ -322,13 +322,13 @@ export function useAccountsPage() {
       ? String(item.cookie || item.access_token || '').trim()
       : String(item.access_token || item.cookie || '').trim()
     if (!token) {
-      toast.warning(isFirefly ? '当前账号没有可复制的 Cookie / Token' : '当前账号没有可复制的 Token')
+      toast.warning('当前账号没有可复制的凭证')
       return
     }
 
     await copy(token, {
-      success: isFirefly ? '凭证已复制' : 'Token 已复制',
-      error: isFirefly ? '复制凭证失败' : '复制 Token 失败',
+      success: '凭证已复制',
+      error: '复制凭证失败',
     })
   }
 

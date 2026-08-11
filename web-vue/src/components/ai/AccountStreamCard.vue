@@ -49,14 +49,14 @@
         <button
           type="button"
           class="account-stream-card__token-btn text-left"
-          title="点击复制完整 Token"
+          title="点击复制完整凭证"
           @click="emit('copy-token')"
         >
           <StatusPill
             :label="accountTokenPreview(item)"
             tone-class="border-muted bg-muted/20 text-muted-foreground"
-            title="Access Token"
-            detail="点击复制完整 Token"
+            title="凭证"
+            detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
             card-class="w-48"
           />
         </button>
