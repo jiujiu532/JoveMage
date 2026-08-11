@@ -377,61 +377,6 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
     })
   }
 
-  // ── 批量重登（selected，带预检）──────────────────────────────────
-  async function runReloginSelected(): Promise<void> {
-    const ids = selectedIds.value.filter(Boolean)
-    if (!ids.length) {
-      toast.warning('请先选择账号')
-      return
-    }
-    if (isFireflyChannel.value) {
-      toast.warning('Firefly 账号不支持重登')
-      return
-    }
-    let precheck
-    try {
-      precheck = await accountsApi.reloginPrecheck(ids)
-    } catch (error) {
-      setError('重登预检失败', error)
-      return
-    }
-    if (!precheck.can) {
-      const reasons = Object.entries(precheck.skip_reasons)
-        .filter(([, count]) => count > 0)
-        .map(([reason, count]) => `${reason} ${count}`)
-        .join('；')
-      toast.warning(`没有可重登的账号${reasons ? `（${reasons}）` : ''}`)
-      return
-    }
-    const res = await confirm.ask({
-      action: 'relogin',
-      scope: 'selected',
-      count: precheck.can,
-      channelLabel: channelLabel.value,
-      reloginCan: precheck.can,
-      reloginSkip: precheck.skip,
-      skipReasons: precheck.skip_reasons,
-    })
-    if (!res.confirmed) return
-
-    const title = '批量重新登录账号'
-    const canTokens = precheck.can_tokens?.length ? precheck.can_tokens : ids
-    const tier = resolveSelectedTier(canTokens.length)
-    await taskProgress.submitAndTrack({
-      title,
-      tier,
-      type: 'account_relogin',
-      submit: async () => {
-        const started = await accountsApi.reloginBatch(canTokens, tier)
-        return {
-          task_id: started.task_id,
-          total: started.total ?? canTokens.length,
-          type: 'account_relogin',
-        }
-      },
-    })
-  }
-
   // ── 导出四档 ─────────────────────────────────────────────────────
   async function runExport(scope: AccountGlobalScope) {
     if (scope === 'selected') {
@@ -487,7 +432,6 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
     runGlobalDelete,
     runInspect,
     requestStopInspect,
-    runReloginSelected,
     runResetSelected,
     runExport,
   }

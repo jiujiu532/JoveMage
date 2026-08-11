@@ -1,4 +1,4 @@
-"""账号启停/重置/重登任务：分批、cancel、tier、batch_remaining 单测。"""
+"""账号启停/重置任务：分批、cancel、tier、batch_remaining 单测。"""
 from __future__ import annotations
 
 import os
@@ -177,95 +177,6 @@ class AccountStatusTaskBodyTests(unittest.TestCase):
         self.assertEqual(task.result.get("processed"), 2)
         self.assertTrue(task.result.get("errors"))
 
-
-class ReloginBatchTaskBodyTests(unittest.TestCase):
-    def test_cancel_before_first_account_stops(self) -> None:
-        tokens = [f"tok-{i}" for i in range(3)]
-        relogin_calls = []
-
-        task = BackgroundTask("relogin-cancel", "account_relogin", total=3, tier="light")
-        task.request_cancel()
-        with mock.patch.object(accounts_api.account_service, "get_account", return_value=_acct("x")), mock.patch.object(
-            accounts_api, "_openai_relogin", side_effect=lambda *a, **k: relogin_calls.append(1) or {}
-        ), mock.patch.object(accounts_api.log_service, "add"):
-            accounts_api._run_relogin_batch(task, tokens)
-
-        self.assertEqual(task.status, "cancelled")
-        self.assertEqual(task.result.get("stopped"), True)
-        self.assertEqual(task.result.get("processed"), 0)
-        self.assertEqual(relogin_calls, [])
-
-    def test_success_and_batch_remaining_unit(self) -> None:
-        tokens = ["tok-a", "tok-b"]
-        store = {t: _acct(t, email=f"{t}@example.com") for t in tokens}
-        applied: list[str] = []
-
-        def get_account(token: str):
-            item = store.get(token)
-            return dict(item) if item else None
-
-        def relogin(email, password, proxy, fp):
-            return {
-                "access_token": f"new-{email}",
-                "refresh_token": "rt",
-                "token_expires_at": "",
-            }
-
-        def apply_relogin_tokens(old_token, token_data):
-            applied.append(old_token)
-            return token_data["access_token"]
-
-        remainings: list[int] = []
-        sizes: list[int] = []
-        real_bump = accounts_api._bump_task_batch_progress
-
-        def tracking_bump(task, *, progress, batch_remaining, current_batch_size=0, current_batch_done=0, **kw):
-            remainings.append(int(batch_remaining))
-            sizes.append(int(current_batch_size or 0))
-            return real_bump(
-                task,
-                progress=progress,
-                batch_remaining=batch_remaining,
-                current_batch_size=current_batch_size,
-                current_batch_done=current_batch_done,
-                **kw,
-            )
-
-        task = BackgroundTask("relogin-ok", "account_relogin", total=2, tier="light")
-        with mock.patch.object(accounts_api.account_service, "get_account", side_effect=get_account), mock.patch.object(
-            accounts_api, "_openai_relogin", side_effect=relogin
-        ), mock.patch.object(
-            accounts_api.account_service, "apply_relogin_tokens", side_effect=apply_relogin_tokens
-        ), mock.patch.object(accounts_api.log_service, "add"), mock.patch.object(
-            accounts_api, "_bump_task_batch_progress", side_effect=tracking_bump
-        ):
-            accounts_api._run_relogin_batch(task, tokens)
-
-        self.assertEqual(task.status, "completed")
-        self.assertEqual(task.result.get("success"), 2)
-        self.assertEqual(task.result.get("failed"), 0)
-        self.assertEqual(task.result.get("processed"), 2)
-        self.assertEqual(applied, tokens)
-        # 逐条批=1：出现过 remaining=1 与 0
-        self.assertIn(1, remainings)
-        self.assertIn(0, remainings)
-        self.assertTrue(all(s in (0, 1) for s in sizes))
-        self.assertEqual(task.current_batch_size, 1)
-
-    def test_missing_email_counts_failed(self) -> None:
-        tokens = ["tok-no-email"]
-        task = BackgroundTask("relogin-fail", "account_relogin", total=1, tier="light")
-        with mock.patch.object(
-            accounts_api.account_service,
-            "get_account",
-            return_value=_acct("tok-no-email", email=""),
-        ), mock.patch.object(accounts_api.log_service, "add"):
-            accounts_api._run_relogin_batch(task, tokens)
-
-        self.assertEqual(task.status, "completed")
-        self.assertEqual(task.result.get("success"), 0)
-        self.assertEqual(task.result.get("failed"), 1)
-        self.assertTrue(task.result.get("errors"))
 
 
 class StatusTaskTierSubmitTests(unittest.TestCase):

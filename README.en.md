@@ -45,7 +45,7 @@ One FastAPI process serves both API and console.
 - **API compatibility**: `/v1/chat/completions`, `/v1/messages`, `/v1/images/*`, `/v1/videos/generations`, `/v1/models`, …
 - **Channel registry**: ChatGPT + Firefly as first-class channels; capabilities (`chat` / `image` / `edit` / `video`) drive Studio & UI
 - **Account pool**: freshness metrics, round-robin, token refresh / failover; Firefly identity dedupe by `account_id` and cookie→IMS exchange
-- **Bulk account tasks**: refresh / inspect / delete / relogin / enable-disable-reset as unified backend jobs; light·heavy tier locks, stop at batch boundary, dual top-bar progress strips with resume after reload
+- **Bulk account tasks**: refresh / inspect / delete / enable-disable-reset as unified backend jobs; light·heavy tier locks, stop at batch boundary, dual top-bar progress strips with resume after reload
 - **Registration** (ChatGPT): passwordless signup, many mail providers, proxy pool binding
 - **Image / video pipelines**: generate · edit · video task polling, storage, structured failure accounting
 - **Anti-ban proxies**: WARP 1–6 instances, `proxy_pool`, optional FlareSolverr
@@ -80,7 +80,6 @@ cat > config.json << 'EOF'
   "auth-key": "replace-with-a-strong-secret",
   "proxy": "",
   "proxy_pool": [],
-  "max_relogin_retries": 3,
   "refresh_account_interval_minute": 15,
   "image_retention_days": 15,
   "image_max_retries": 3,
@@ -146,7 +145,6 @@ Login password = `auth-key` in `config.json` (or `CHATGPT2API_AUTH_KEY`).
 | `auth-key` | Console + API secret | **required** (process refuses to start if missing) |
 | `proxy` | Default egress proxy | empty |
 | `proxy_pool` | Registration proxy pool | `[]` |
-| `max_relogin_retries` | Relogin retries `0–10` | `3` |
 | `refresh_account_interval_minute` | Freshness window (min) | `15` |
 | `image_retention_days` | Image retention | `15` |
 | `image_max_retries` | Image failover retries | `3` |

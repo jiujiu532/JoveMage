@@ -92,7 +92,6 @@ SCHEDULE_DEFAULTS = {
     "enabled": False,
     "windows": [],
     "threads": 10,
-    "max_relogin_retries": 3,
     "preempt_minutes": 5,
     "drain_timeout_minutes": 15,
 }
@@ -128,7 +127,6 @@ def _normalize_schedule(raw: object) -> dict:
         "enabled": _safe_bool(source.get("enabled"), False),
         "windows": windows,
         "threads": _clamp_int(source.get("threads"), fallback=SCHEDULE_DEFAULTS["threads"], lower=1, upper=200),
-        "max_relogin_retries": _clamp_int(source.get("max_relogin_retries"), fallback=SCHEDULE_DEFAULTS["max_relogin_retries"], lower=0, upper=10),
         "preempt_minutes": _clamp_int(source.get("preempt_minutes"), fallback=SCHEDULE_DEFAULTS["preempt_minutes"], lower=0, upper=60),
         "drain_timeout_minutes": _clamp_int(source.get("drain_timeout_minutes"), fallback=SCHEDULE_DEFAULTS["drain_timeout_minutes"], lower=0, upper=360),
     }
@@ -232,7 +230,6 @@ def _normalize(raw: dict) -> dict:
     cfg["target_quota"] = max(1, int(cfg.get("target_quota") or 1))
     cfg["target_available"] = max(1, int(cfg.get("target_available") or 1))
     cfg["check_interval"] = max(1, int(cfg.get("check_interval") or 5))
-    cfg["max_relogin_retries"] = _clamp_int(cfg.get("max_relogin_retries"), fallback=3, lower=0, upper=10)
     cfg["proxy"] = str(cfg.get("proxy") or "").strip()
     raw_proxy_pool = cfg.get("proxy_pool")
     if isinstance(raw_proxy_pool, list):
@@ -443,7 +440,7 @@ class RegisterService:
             self._merge_outlook_pools(updates)
             self._config = _normalize({**self._config, **updates})
             self._drop_mail_proxy()
-            payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads", "max_relogin_retries")}
+            payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")}
             openai_register.config.update(payload)
             vivify_register.config.update(payload)
             self._save()
@@ -463,21 +460,18 @@ class RegisterService:
         return openai_register.worker
 
     def _sync_run_params(self, kind: str) -> None:
-        """把当前相位的线程数/重登/选源 purpose 同步进注册 worker config。"""
+        """把当前相位的线程数/选源 purpose 同步进注册 worker config。"""
         if kind == "schedule":
             schedule = self._config.get("schedule") or {}
             threads = _clamp_int(schedule.get("threads"), fallback=10, lower=1, upper=200)
-            retries = _clamp_int(schedule.get("max_relogin_retries"), fallback=3, lower=0, upper=10)
         else:
             threads = _clamp_int(self._config.get("threads"), fallback=3, lower=1, upper=200)
-            retries = _clamp_int(self._config.get("max_relogin_retries"), fallback=3, lower=0, upper=10)
         payload = {
             "mail": self._config.get("mail"),
             "proxy": self._config.get("proxy"),
             "proxy_pool": self._config.get("proxy_pool"),
             "total": self._config.get("total"),
             "threads": threads,
-            "max_relogin_retries": retries,
             "mail_purpose": "schedule" if kind == "schedule" else "daily",
         }
         openai_register.config.update(payload)
@@ -545,7 +539,7 @@ class RegisterService:
         if scope == "unused":
             with self._lock:
                 removed = self._prune_unused_outlook_pools()
-                openai_register.config.update({k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads", "max_relogin_retries")})
+                openai_register.config.update({k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")})
                 self._save()
                 self._append_log(f"已清空 Outlook 邮箱池未使用邮箱，移除 {removed} 个", "yellow")
             return self.get()

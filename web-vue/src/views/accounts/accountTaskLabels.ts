@@ -16,9 +16,6 @@ export function taskTypeLabel(type: AccountTaskType | string | undefined): strin
       return '巡检'
     case 'account_delete':
       return '删除'
-    case 'account_relogin':
-    case 'relogin_batch':
-      return '重登'
     case 'account_enable':
       return '启用'
     case 'account_disable':

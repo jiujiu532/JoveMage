@@ -65,7 +65,6 @@ class NormalizeScheduleTests(unittest.TestCase):
         self.assertEqual(result["enabled"], False)
         self.assertEqual(result["windows"], [])
         self.assertEqual(result["threads"], SCHEDULE_DEFAULTS["threads"])
-        self.assertEqual(result["max_relogin_retries"], SCHEDULE_DEFAULTS["max_relogin_retries"])
         self.assertEqual(result["preempt_minutes"], SCHEDULE_DEFAULTS["preempt_minutes"])
         self.assertEqual(result["drain_timeout_minutes"], SCHEDULE_DEFAULTS["drain_timeout_minutes"])
 
@@ -98,13 +97,11 @@ class NormalizeScheduleTests(unittest.TestCase):
         result = _normalize_schedule(
             {
                 "threads": 999,
-                "max_relogin_retries": -5,
                 "preempt_minutes": "30",
                 "drain_timeout_minutes": "not-int",
             }
         )
         self.assertEqual(result["threads"], 200)
-        self.assertEqual(result["max_relogin_retries"], 0)
         self.assertEqual(result["preempt_minutes"], 30)
         self.assertEqual(result["drain_timeout_minutes"], SCHEDULE_DEFAULTS["drain_timeout_minutes"])
 

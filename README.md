@@ -45,7 +45,7 @@ JoveMage 是面向自托管的 **多渠道 AI 网关 + 运维控制台**：
 - **协议兼容**：`/v1/chat/completions`、`/v1/messages`、`/v1/images/*`、`/v1/videos/generations`、`/v1/models` 等
 - **多渠道注册表**：ChatGPT + Firefly 一等渠道；能力面（chat / image / edit / video）驱动 Studio 与 UI
 - **账号池调度**：新鲜度口径、轮询取号、token 失效换号；Firefly 按 `account_id` 身份去重与 Cookie→IMS 换票
-- **账号批量任务**：刷新 / 巡检 / 删除 / 重登 / 启停重置统一后端任务；轻量·重量双档互斥、批边界可停止、顶栏双进度条与关页恢复
+- **账号批量任务**：刷新 / 巡检 / 删除 / 启停重置统一后端任务；轻量·重量双档互斥、批边界可停止、顶栏双进度条与关页恢复
 - **自动注册机**（ChatGPT）：Passwordless 注册、十余种邮箱 Provider、代理池绑定
 - **图片 / 视频链路**：生成 · 编辑 · 视频任务轮询、结果存储、失败结构化核验
 - **代理防封**：WARP 1–6 实例、`proxy_pool`、FlareSolverr 可选
@@ -80,7 +80,6 @@ cat > config.json << 'EOF'
   "auth-key": "请替换为强随机密钥",
   "proxy": "",
   "proxy_pool": [],
-  "max_relogin_retries": 3,
   "refresh_account_interval_minute": 15,
   "image_retention_days": 15,
   "image_max_retries": 3,
@@ -148,7 +147,6 @@ npm run dev
 | `auth-key` | 控制台与 API 鉴权密钥 | **必填**，缺失则拒绝启动 |
 | `proxy` | 默认出站代理 | 空（直连） |
 | `proxy_pool` | 注册代理池（绑定最少策略） | `[]` |
-| `max_relogin_retries` | relogin 最大重试 `0–10` | `3` |
 | `refresh_account_interval_minute` | 账号新鲜度窗口（分钟） | `15` |
 | `image_retention_days` | 图片保留天数 | `15` |
 | `image_max_retries` | 生图失败换号重试 | `3` |

@@ -695,13 +695,6 @@ class RemoteConfirmationRecordingTests(unittest.TestCase):
 
 
 class RegisterTargetDecisionTests(unittest.TestCase):
-    def test_register_update_preserves_zero_max_relogin_retries(self) -> None:
-        with tempfile.TemporaryDirectory() as tmp_dir:
-            register = RegisterService(Path(tmp_dir) / "register.json")
-
-            updated = register.update({"max_relogin_retries": 0})
-
-        self.assertEqual(updated["max_relogin_retries"], 0)
 
     def test_quota_target_requests_fresh_remote_metrics(self) -> None:
         # Given
