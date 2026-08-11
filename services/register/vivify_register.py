@@ -1,6 +1,6 @@
 """vivify.video 注册机：OTP 邮箱验证 → session_token → 落库 source_type=vivify。
 
-复用 mail_provider.create_mailbox / wait_for_code；不走 OpenAI refresh/_verify_and_fix。
+复用 mail_provider.create_mailbox / wait_for_code；不走 OpenAI refresh。
 """
 
 from __future__ import annotations
