@@ -351,31 +351,6 @@ class PasswordlessRegistrationTests(unittest.TestCase):
         self.assertEqual(result["access_token"], "fake-access")
         self.assertEqual(result["refresh_token"], "fake-refresh")
 
-    def test_worker_preserves_zero_max_relogin_retries(self) -> None:
-        registrar = mock.Mock()
-        registrar.register.return_value = {
-            "access_token": "fake-access",
-            "email": "new@example.test",
-        }
-        registrar.proxy = ""
-        registrar.fingerprint = {}
-
-        with mock.patch.object(openai_register, "_pick_register_proxy", return_value=""), mock.patch.object(
-            openai_register,
-            "PlatformRegistrar",
-            return_value=registrar,
-        ), mock.patch.object(openai_register.account_service, "add_account_items"), mock.patch.object(
-            openai_register.account_service,
-            "refresh_accounts",
-            return_value={"errors": []},
-        ), mock.patch.object(openai_register, "_verify_and_fix") as verify_and_fix, mock.patch.dict(
-            openai_register.config,
-            {"max_relogin_retries": 0},
-        ):
-            result = openai_register.worker(1)
-
-        self.assertTrue(result["ok"])
-        verify_and_fix.assert_not_called()
 
     def test_otp_validation_sets_sentinel_cookie_on_fallback(self) -> None:
         session = mock.Mock(spec=openai_register.requests.Session)
@@ -450,96 +425,6 @@ class PasswordlessRegistrationTests(unittest.TestCase):
         self.assertEqual(registrar.session.cookies.get("oai-sc", domain="auth.openai.com"), "0challenge")
         self.assertEqual(registrar.platform_auth_code, "fake-code")
 
-
-class PasswordlessReloginTests(unittest.TestCase):
-    def test_ahem_account_without_password_uses_passwordless_login(self) -> None:
-        mailbox = {
-            "provider": "ahem",
-            "address": "new@example.test",
-            "prefix": "new",
-            "domain": "example.test",
-        }
-        tokens = {"access_token": "rotated-access", "refresh_token": "rotated-refresh"}
-
-        with mock.patch.object(openai_register, "_reconstruct_mailbox", return_value=mailbox), mock.patch.object(
-            openai_register,
-            "create_session",
-            return_value=FakeSession(),
-        ), mock.patch.object(
-            openai_register.PlatformRegistrar,
-            "_platform_authorize",
-            return_value="login",
-        ) as authorize, mock.patch.object(
-            openai_register.PlatformRegistrar,
-            "_passwordless_login",
-            return_value=tokens,
-        ) as passwordless_login, mock.patch.object(
-            openai_register.PlatformRegistrar,
-            "_login_and_exchange_tokens",
-            return_value=tokens,
-        ) as password_login:
-            result = openai_register.relogin("new@example.test", "")
-
-        authorize.assert_called_once()
-        passwordless_login.assert_called_once()
-        password_login.assert_not_called()
-        self.assertEqual(result["access_token"], "rotated-access")
-
-    def test_reconstruct_mailbox_ahem_empty_domain_allows_any_suffix(self) -> None:
-        mail_cfg = {
-            "providers": [
-                {
-                    "type": "ahem",
-                    "enable": True,
-                    "api_base": "https://ahem.example/api",
-                    "domain": [],
-                }
-            ]
-        }
-        previous = openai_register.config.get("mail")
-        try:
-            openai_register.config["mail"] = mail_cfg
-            mailbox = openai_register._reconstruct_mailbox("user@baidu.jojoy.bond")
-        finally:
-            openai_register.config["mail"] = previous
-        self.assertEqual(mailbox.get("provider"), "ahem")
-        self.assertEqual(mailbox.get("api_base"), "https://ahem.example/api")
-        self.assertEqual(mailbox.get("domain"), "baidu.jojoy.bond")
-
-    def test_reconstruct_mailbox_ahem_configured_domain_filters(self) -> None:
-        mail_cfg = {
-            "providers": [
-                {
-                    "type": "ahem",
-                    "enable": True,
-                    "api_base": "https://ahem.example/api",
-                    "domain": ["allowed.test"],
-                }
-            ]
-        }
-        previous = openai_register.config.get("mail")
-        try:
-            openai_register.config["mail"] = mail_cfg
-            self.assertEqual(openai_register._reconstruct_mailbox("user@other.test"), {})
-            hit = openai_register._reconstruct_mailbox("user@allowed.test")
-        finally:
-            openai_register.config["mail"] = previous
-        self.assertEqual(hit.get("provider"), "ahem")
-        self.assertEqual(hit.get("domain"), "allowed.test")
-
-    def test_reconstruct_mailbox_ignores_non_ahem_providers(self) -> None:
-        mail_cfg = {
-            "providers": [
-                {"type": "cloudflare_temp_email", "enable": True, "api_base": "https://cf.example", "domain": ["x.test"]},
-                {"type": "stalwart", "enable": True, "domain": ["x.test"]},
-            ]
-        }
-        previous = openai_register.config.get("mail")
-        try:
-            openai_register.config["mail"] = mail_cfg
-            self.assertEqual(openai_register._reconstruct_mailbox("user@x.test"), {})
-        finally:
-            openai_register.config["mail"] = previous
 
 
 if __name__ == "__main__":

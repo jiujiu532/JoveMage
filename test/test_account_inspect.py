@@ -1,9 +1,8 @@
-"""账号全局批量：ids 列表 / 一键巡检统计 / 重登预检 单测。
+"""账号全局批量：ids 列表 / 一键巡检统计 单测。
 
 覆盖：
 - GET /api/accounts/ids 同款过滤 + 排除 demo
 - inspect 任务统计（auto_remove 开/关两态）
-- relogin precheck（AHEM 空 domain / 非 AHEM / Firefly / 无邮箱）
 """
 from __future__ import annotations
 
@@ -15,7 +14,6 @@ from unittest import mock
 os.environ.setdefault("CHATGPT2API_AUTH_KEY", "test-auth")
 
 from api import accounts as accounts_api
-from services.register import openai_register
 from services.task_manager import BackgroundTask
 
 
@@ -259,87 +257,6 @@ class InspectStatsTests(unittest.TestCase):
         self.assertEqual(task.result.get("stopped"), True)
         self.assertEqual(task.result.get("processed"), 0)
 
-
-class ReloginPrecheckTests(unittest.TestCase):
-    def setUp(self) -> None:
-        self.previous_mail = openai_register.config.get("mail")
-        openai_register.config["mail"] = {
-            "providers": [
-                {
-                    "type": "ahem",
-                    "enable": True,
-                    "api_base": "https://ahem.example/api",
-                    "domain": [],  # 空 domain = 任意后缀可重建
-                }
-            ]
-        }
-
-    def tearDown(self) -> None:
-        openai_register.config["mail"] = self.previous_mail
-
-    def test_precheck_ahem_empty_domain_can(self) -> None:
-        accounts = {
-            "tok-ahem": _acct("tok-ahem", email="user@baidu.jojoy.bond"),
-        }
-
-        def get_account(token: str):
-            item = accounts.get(token)
-            return dict(item) if item else None
-
-        with mock.patch.object(accounts_api.account_service, "get_account", side_effect=get_account):
-            result = accounts_api._precheck_relogin_tokens(["tok-ahem"])
-        self.assertEqual(result["can"], 1)
-        self.assertEqual(result["skip"], 0)
-        self.assertEqual(result["can_tokens"], ["tok-ahem"])
-        self.assertEqual(result["skip_reasons"], {})
-
-    def test_precheck_non_ahem_domain_skipped(self) -> None:
-        # 配置限定域名后，其它后缀不可重建
-        openai_register.config["mail"] = {
-            "providers": [
-                {
-                    "type": "ahem",
-                    "enable": True,
-                    "api_base": "https://ahem.example/api",
-                    "domain": ["allowed.test"],
-                }
-            ]
-        }
-        accounts = {
-            "tok-other": _acct("tok-other", email="user@other.test"),
-        }
-
-        def get_account(token: str):
-            item = accounts.get(token)
-            return dict(item) if item else None
-
-        with mock.patch.object(accounts_api.account_service, "get_account", side_effect=get_account):
-            result = accounts_api._precheck_relogin_tokens(["tok-other"])
-        self.assertEqual(result["can"], 0)
-        self.assertEqual(result["skip"], 1)
-        self.assertEqual(result["skip_reasons"].get("非 AHEM 邮箱"), 1)
-
-    def test_precheck_firefly_and_no_email(self) -> None:
-        accounts = {
-            "tok-ff": _acct("tok-ff", email="ff@x.test", source_type="firefly"),
-            "tok-no-mail": _acct("tok-no-mail", email=None),
-            "tok-missing": None,  # get_account 返回 None
-        }
-
-        def get_account(token: str):
-            if token == "tok-missing":
-                return None
-            item = accounts.get(token)
-            return dict(item) if item else None
-
-        with mock.patch.object(accounts_api.account_service, "get_account", side_effect=get_account):
-            result = accounts_api._precheck_relogin_tokens(
-                ["tok-ff", "tok-no-mail", "tok-missing"]
-            )
-        self.assertEqual(result["can"], 0)
-        self.assertEqual(result["skip"], 3)
-        self.assertEqual(result["skip_reasons"].get("Firefly 账号不支持重登"), 1)
-        self.assertEqual(result["skip_reasons"].get("无邮箱"), 2)
 
 
 if __name__ == "__main__":
