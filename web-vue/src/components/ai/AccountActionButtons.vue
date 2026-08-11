@@ -34,14 +34,12 @@ const props = withDefaults(defineProps<{
   item: Account
   refreshing?: boolean
   resetting?: boolean
-  reloginBusy?: boolean
-  /** Firefly 账号：刷新/重登为 ChatGPT 专属，禁用并标注 */
+  /** Firefly 账号：刷新为 ChatGPT 专属，禁用并标注 */
   isFirefly?: boolean
   align?: 'start' | 'end'
 }>(), {
   refreshing: false,
   resetting: false,
-  reloginBusy: false,
   isFirefly: false,
   align: 'start',
 })
@@ -50,7 +48,6 @@ const emit = defineEmits<{
   (e: 'edit'): void
   (e: 'toggle-enabled'): void
   (e: 'refresh-token'): void
-  (e: 'relogin'): void
   (e: 'reset-state'): void
   (e: 'remove'): void
 }>()
@@ -69,15 +66,6 @@ const menuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
           ? '刷新账号信息和额度（仅 ChatGPT）'
           : '刷新账号信息和额度',
       disabled: props.refreshing || props.isFirefly,
-    },
-    {
-      key: 'relogin',
-      label: props.reloginBusy
-        ? '重登中...'
-        : props.isFirefly
-          ? '重新登录账号（仅 ChatGPT）'
-          : '重新登录账号',
-      disabled: props.reloginBusy || props.isFirefly,
     },
     {
       key: 'reset-state',
@@ -103,7 +91,6 @@ const menuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
 function handleSelect(key: string) {
   if (key === 'toggle-enabled') emit('toggle-enabled')
   if (key === 'refresh-token') emit('refresh-token')
-  if (key === 'relogin') emit('relogin')
   if (key === 'reset-state') emit('reset-state')
   if (key === 'remove') emit('remove')
 }

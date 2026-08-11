@@ -210,7 +210,6 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
 
     const actionMeta = {
       refresh: { title: '批量刷新账号信息', confirmText: '确认刷新', type: 'account_refresh' as const },
-      relogin: { title: '批量重新登录账号', confirmText: '确认重登', type: 'account_relogin' as const },
       reset: { title: '批量重置账号状态', confirmText: '确认重置', type: 'account_reset' as const },
       enable: { title: '批量启用账号', confirmText: '确认启用', type: 'account_enable' as const },
       disable: { title: '批量禁用账号', confirmText: '确认禁用', type: 'account_disable' as const },
@@ -226,23 +225,6 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
     if (!confirmed) return
 
     const tier = resolveSelectedTier(targetIds.length)
-
-    if (action === 'relogin') {
-      await submitAndTrack({
-        title: actionMeta.title,
-        tier,
-        type: 'account_relogin',
-        submit: async () => {
-          const started = await accountsApi.reloginBatch(targetIds, tier)
-          return {
-            task_id: started.task_id,
-            total: started.total ?? targetIds.length,
-            type: 'account_relogin',
-          }
-        },
-      })
-      return
-    }
 
     if (action === 'delete') {
       await submitAndTrack({

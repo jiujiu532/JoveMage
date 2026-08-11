@@ -35,17 +35,6 @@
           <FormSection title="任务参数" density="roomy">
             <div class="register-form-grid">
               <label class="register-field">
-                <span class="register-label">注册渠道</span>
-                <GroupedSelectMenu
-                  v-model="registerConfig.channel"
-                  :groups="registerChannelGroups"
-                  selected-indicator="none"
-                  :disabled="registerConfig.enabled"
-                  block
-                />
-              </label>
-
-              <label class="register-field">
                 <span class="register-label">任务模式</span>
                 <GroupedSelectMenu
                   v-model="registerConfig.mode"
@@ -95,18 +84,6 @@
                   v-model.number="registerConfig.threads"
                   type="number"
                   min="1"
-                  block
-                  :disabled="registerConfig.enabled"
-                />
-              </label>
-
-              <label class="register-field">
-                <span class="register-label">日常重登重试</span>
-                <Input
-                  v-model.number="registerConfig.max_relogin_retries"
-                  type="number"
-                  min="0"
-                  max="10"
                   block
                   :disabled="registerConfig.enabled"
                 />
@@ -203,18 +180,6 @@
                       v-model.number="registerConfig.schedule.threads"
                       type="number"
                       min="1"
-                      block
-                      :disabled="registerConfig.enabled"
-                    />
-                  </label>
-
-                  <label class="register-field">
-                    <span class="register-label">抢注重登重试</span>
-                    <Input
-                      v-model.number="registerConfig.schedule.max_relogin_retries"
-                      type="number"
-                      min="0"
-                      max="10"
                       block
                       :disabled="registerConfig.enabled"
                     />
@@ -897,7 +862,6 @@ import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
-import { useChannelRegistry } from '@/config/channels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 
@@ -938,7 +902,6 @@ const defaultScheduleConfig: RegisterScheduleConfig = {
   windows: [],
   windows_text: '',
   threads: 10,
-  max_relogin_retries: 3,
   preempt_minutes: 5,
   drain_timeout_minutes: 15,
 }
@@ -953,7 +916,6 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   },
   proxy: '',
   proxy_pool: [],
-  max_relogin_retries: 3,
   total: 10,
   threads: 3,
   mode: 'total',
@@ -961,7 +923,6 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   target_available: 10,
   check_interval: 5,
   enabled: false,
-  channel: 'chatgpt',
   schedule: { ...defaultScheduleConfig },
   stats: {
     success: 0,
@@ -986,23 +947,6 @@ const registerModeOptions = [
   { value: 'available', label: '达到账号数停止' },
 ]
 const registerModeGroups = [{ options: registerModeOptions }]
-const channelRegistry = useChannelRegistry()
-const registerChannelOptions = computed(() => {
-  const list = (channelRegistry.value || []).filter((c) => c.registerable)
-  const options = list.map((c) => ({
-    value: c.id,
-    label: c.name || c.id,
-  }))
-  // 兜底：后端未推送时仍可切换 chatgpt / vivify
-  if (!options.some((o) => o.value === 'chatgpt')) {
-    options.unshift({ value: 'chatgpt', label: 'ChatGPT' })
-  }
-  if (!options.some((o) => o.value === 'vivify')) {
-    options.push({ value: 'vivify', label: 'Vivify' })
-  }
-  return options
-})
-const registerChannelGroups = computed(() => [{ options: registerChannelOptions.value }])
 const registerProxyModeOptions = [
   { value: 'global', label: '使用默认代理' },
   { value: 'direct', label: '直连' },
@@ -1214,17 +1158,13 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   if (!mail.providers.length) {
     mail.providers = [defaultProvider()]
   }
-  const channelRaw = String(raw.channel || defaultRegisterConfig.channel || 'chatgpt').trim().toLowerCase()
-  const channel = channelRaw === 'vivify' ? 'vivify' : 'chatgpt'
   return {
     ...defaultRegisterConfig,
     ...raw,
     mail,
-    channel,
     proxy_pool: Array.isArray(raw.proxy_pool)
       ? raw.proxy_pool.map(item => String(item || '').trim()).filter(Boolean)
       : [],
-    max_relogin_retries: Math.max(0, Math.min(10, Number(raw.max_relogin_retries ?? 3) || 0)),
     schedule: normalizeScheduleConfig(raw.schedule),
     phase: raw.phase,
     run_kind: raw.run_kind,
@@ -1253,7 +1193,6 @@ function normalizeScheduleConfig(raw?: RegisterScheduleConfig | null): RegisterS
     windows,
     windows_text: windowsText,
     threads: Math.max(1, Number(source.threads ?? defaultScheduleConfig.threads) || defaultScheduleConfig.threads || 10),
-    max_relogin_retries: Math.max(0, Math.min(10, Number(source.max_relogin_retries ?? defaultScheduleConfig.max_relogin_retries) || 0)),
     preempt_minutes: Math.max(0, Number(source.preempt_minutes ?? defaultScheduleConfig.preempt_minutes) || 0),
     drain_timeout_minutes: Math.max(0, Number(source.drain_timeout_minutes ?? defaultScheduleConfig.drain_timeout_minutes) || 0),
   }
@@ -2179,19 +2118,16 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
     proxy_pool: Array.isArray(registerConfig.value.proxy_pool)
       ? registerConfig.value.proxy_pool.map(item => String(item || '').trim()).filter(Boolean)
       : [],
-    max_relogin_retries: Math.max(0, Math.min(10, Number(registerConfig.value.max_relogin_retries ?? 3) || 0)),
     total: Math.max(1, Number(registerConfig.value.total) || 1),
     threads: Math.max(1, Number(registerConfig.value.threads) || 1),
     mode: (registerConfig.value.mode || 'total') as RegisterMode,
     target_quota: Math.max(1, Number(registerConfig.value.target_quota) || 1),
     target_available: Math.max(1, Number(registerConfig.value.target_available) || 1),
     check_interval: Math.max(1, Number(registerConfig.value.check_interval) || 5),
-    channel: (String(registerConfig.value.channel || 'chatgpt').trim().toLowerCase() || 'chatgpt') as 'chatgpt' | 'vivify' | string,
     schedule: {
       enabled: scheduleEnabled,
       windows: parsed.error ? [] : parsed.windows,
       threads: Math.max(1, Number(scheduleSource.threads ?? 10) || 10),
-      max_relogin_retries: Math.max(0, Math.min(10, Number(scheduleSource.max_relogin_retries ?? 3) || 0)),
       preempt_minutes: Math.max(0, Number(scheduleSource.preempt_minutes ?? 5) || 0),
       drain_timeout_minutes: Math.max(0, Number(scheduleSource.drain_timeout_minutes ?? 15) || 0),
     },

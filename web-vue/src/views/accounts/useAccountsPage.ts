@@ -245,7 +245,6 @@ export function useAccountsPage() {
   })
   const refreshingAccountId = ref('')
   const resettingAccountId = ref('')
-  const reloginAccountId = ref('')
   const exportBusy = ref(false)
   const proxyTesting = ref(false)
   const proxyMode = ref<AccountProxyMode>('global')
@@ -322,13 +321,13 @@ export function useAccountsPage() {
       ? String(item.cookie || item.access_token || '').trim()
       : String(item.access_token || item.cookie || '').trim()
     if (!token) {
-      toast.warning('当前账号没有可复制的凭证')
+      toast.warning(isFirefly ? '当前账号没有可复制的 Cookie / Token' : '当前账号没有可复制的 Token')
       return
     }
 
     await copy(token, {
-      success: '凭证已复制',
-      error: '复制凭证失败',
+      success: isFirefly ? '凭证已复制' : 'Token 已复制',
+      error: isFirefly ? '复制凭证失败' : '复制 Token 失败',
     })
   }
 
@@ -569,36 +568,6 @@ export function useAccountsPage() {
     }
   }
 
-  async function reloginAccount(accountId: string) {
-    if (reloginAccountId.value) return
-    const account = accounts.value.find(item => item.id === accountId)
-    if (!account) return
-    if (isFireflySourceType(account.source_type)) {
-      toast.warning('Firefly 账号不支持重新登录（Express Cookie 自动刷新 IMS token）')
-      return
-    }
-    const confirmed = await confirmDialog.ask({
-      title: '重新登录账号',
-      message: `确认重新登录 ${account.email || account.name || account.id} 吗？`,
-      confirmText: '重新登录',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-    reloginAccountId.value = accountId
-    try {
-      const response = await accountsApi.reloginAccount(accountId)
-      if (response.ok === false) {
-        throw new Error(response.error || '重新登录失败')
-      }
-      toast.success('账号已重新登录')
-      await loadData({ silentErrorToast: true })
-    } catch (error) {
-      setError('重新登录失败', error)
-    } finally {
-      reloginAccountId.value = ''
-    }
-  }
-
   async function resetAccountState(accountId: string) {
     const confirmed = await confirmDialog.ask({
       title: '重置账号状态',
@@ -753,14 +722,10 @@ export function useAccountsPage() {
     }
   }
 
-  /** 批量动作拦截：reset 走全局本地重置；relogin 走预检；其余交给 bulk.runBulkAction */
+  /** 批量动作拦截：reset 走全局本地重置；其余交给 bulk.runBulkAction */
   async function runBulkActionGuarded(action: string) {
     if (action === 'reset') {
       await globalActions.runResetSelected()
-      return
-    }
-    if (action === 'relogin') {
-      await globalActions.runReloginSelected()
       return
     }
     await runBulkAction(action as 'refresh' | 'enable' | 'disable' | 'delete')
@@ -844,7 +809,6 @@ export function useAccountsPage() {
     effectiveViewMode,
     refreshingAccountId,
     resettingAccountId,
-    reloginAccountId,
     importBusy,
     exportBusy,
     showImportModal,
@@ -933,7 +897,6 @@ export function useAccountsPage() {
     saveAccount,
     toggleEnabled,
     refreshToken,
-    reloginAccount,
     resetAccountState,
     removeAccount,
     runBulkAction: runBulkActionGuarded,

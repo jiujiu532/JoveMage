@@ -31,8 +31,6 @@ export type GlobalConfirmAskOptions = {
   danger?: boolean
   autoRemoveInvalid?: boolean | null
   autoRemoveRateLimited?: boolean | null
-  reloginCan?: number
-  reloginSkip?: number
   skipReasons?: Record<string, number>
   /** 为 true 时忽略 mute，强制弹窗（例如极高危之外的特殊场景） */
   force?: boolean
@@ -104,7 +102,6 @@ function defaultConfirmText(action: AccountGlobalAction, danger: boolean) {
   if (action === 'delete') return '确认删除'
   if (action === 'inspect') return '开始巡检'
   if (action === 'refresh') return '开始刷新'
-  if (action === 'relogin') return '确认重登'
   return danger ? '确认' : '继续'
 }
 
@@ -136,8 +133,6 @@ export function useAccountGlobalConfirm() {
       const consequence = options.consequence ?? consequenceText(action, {
         autoRemoveInvalid: options.autoRemoveInvalid,
         autoRemoveRateLimited: options.autoRemoveRateLimited,
-        reloginCan: options.reloginCan,
-        reloginSkip: options.reloginSkip,
         skipReasons: options.skipReasons,
       })
 

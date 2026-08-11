@@ -49,14 +49,14 @@
         <button
           type="button"
           class="account-stream-card__token-btn text-left"
-          title="点击复制完整凭证"
+          title="点击复制完整 Token"
           @click="emit('copy-token')"
         >
           <StatusPill
             :label="accountTokenPreview(item)"
             tone-class="border-muted bg-muted/20 text-muted-foreground"
-            title="凭证"
-            detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
+            title="Access Token"
+            detail="点击复制完整 Token"
             card-class="w-48"
           />
         </button>
@@ -87,12 +87,10 @@
         :item="item"
         :refreshing="refreshing"
         :resetting="resetting"
-        :relogin-busy="reloginBusy"
         align="end"
         @edit="emit('edit')"
         @toggle-enabled="emit('toggle-enabled')"
         @refresh-token="emit('refresh-token')"
-        @relogin="emit('relogin')"
         @reset-state="emit('reset-state')"
         @remove="emit('remove')"
       />
@@ -128,7 +126,6 @@ const props = defineProps<{
   statusCardClass?: string
   refreshing?: boolean
   resetting?: boolean
-  reloginBusy?: boolean
   density?: 'comfortable' | 'dense'
 }>()
 
@@ -140,7 +137,6 @@ const emit = defineEmits<{
   (e: 'edit'): void
   (e: 'toggle-enabled'): void
   (e: 'refresh-token'): void
-  (e: 'relogin'): void
   (e: 'reset-state'): void
   (e: 'remove'): void
 }>()

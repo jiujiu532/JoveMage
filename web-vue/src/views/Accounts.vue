@@ -19,7 +19,7 @@
             <Input
               :model-value="keyword"
               type="text"
-              placeholder="搜索账号 ID / 邮箱 / 凭证 / 类型 / 来源"
+              placeholder="搜索账号 ID / 邮箱 / Token / 类型 / 来源"
               block
               root-class="min-w-[14rem] flex-1 md:max-w-sm"
               @update:model-value="keyword = $event.trim()"
@@ -151,24 +151,13 @@
                   @update:model-value="toggleSelectAllVisible"
                 />
               </th>
-              <th>凭证</th>
+              <th>{{ sourceFilter === 'firefly' ? 'COOKIE' : 'TOKEN' }}</th>
               <th>类型</th>
               <th>渠道</th>
               <th>状态</th>
               <th>账户信息</th>
               <th class="table-num">创建时间</th>
-              <th
-                class="table-num"
-                :title="IMAGE_QUOTA_COLUMN_HINT"
-              >
-                <span class="inline-flex items-center gap-1">
-                  {{ sourceFilter === 'firefly' ? 'Credits' : '图片额度' }}
-                  <span
-                    class="inline-flex h-3.5 w-3.5 items-center justify-center rounded-full border border-muted-foreground/40 text-[9px] font-semibold leading-none text-muted-foreground"
-                    aria-hidden="true"
-                  >?</span>
-                </span>
-              </th>
+              <th class="table-num">{{ sourceFilter === 'firefly' ? 'Credits' : '图片额度' }}</th>
               <th class="table-num">恢复时间</th>
               <th class="table-num">成功 / 失败</th>
               <th class="text-right">操作</th>
@@ -211,14 +200,14 @@
                 <button
                   type="button"
                   class="text-left"
-                  title="点击复制完整凭证"
+                  title="点击复制完整 Token"
                   @click="copyAccountToken(item)"
                 >
                   <StatusPill
                     :label="accountTokenPreview(item)"
                     tone-class="border-muted bg-muted/20 text-muted-foreground"
-                    title="凭证"
-                    detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
+                    title="Access Token"
+                    detail="点击复制完整 Token"
                     card-class="w-48"
                   />
                 </button>
@@ -288,13 +277,11 @@
                   :item="item"
                   :refreshing="refreshingAccountId === item.id"
                   :resetting="resettingAccountId === item.id"
-                  :relogin-busy="reloginAccountId === item.id"
                   :is-firefly="isFireflySourceType(item.source_type)"
                   align="end"
                   @edit="openEditModal(item)"
                   @toggle-enabled="toggleEnabled(item)"
                   @refresh-token="refreshToken(item.id)"
-                  @relogin="reloginAccount(item.id)"
                   @reset-state="resetAccountState(item.id)"
                   @remove="removeAccount(item.id)"
                 />
@@ -364,14 +351,14 @@
             <button
               type="button"
               class="text-left"
-              title="点击复制完整凭证"
+              title="点击复制完整 Token"
               @click="copyAccountToken(item)"
             >
               <StatusPill
                 :label="accountTokenPreview(item)"
                 tone-class="border-muted bg-muted/20 text-muted-foreground"
-                title="凭证"
-                detail="点击复制完整凭证（ChatGPT Token / Firefly Cookie / Vivify Session）"
+                title="Access Token"
+                detail="点击复制完整 Token"
                 card-class="w-48"
               />
             </button>
@@ -379,7 +366,7 @@
 
           <div class="account-card-tile__metrics mt-3">
             <div class="account-card-tile__metric">
-              <span class="account-card-tile__metric-label" :title="IMAGE_QUOTA_COLUMN_HINT">图片额度</span>
+              <span class="account-card-tile__metric-label">图片额度</span>
               <span class="account-card-tile__metric-value account-card-tile__metric-value--quota table-num">
                 {{ accountQuotaText(item) }}
               </span>
@@ -414,13 +401,11 @@
               :item="item"
               :refreshing="refreshingAccountId === item.id"
               :resetting="resettingAccountId === item.id"
-              :relogin-busy="reloginAccountId === item.id"
               :is-firefly="isFireflySourceType(item.source_type)"
               align="end"
               @edit="openEditModal(item)"
               @toggle-enabled="toggleEnabled(item)"
               @refresh-token="refreshToken(item.id)"
-              @relogin="reloginAccount(item.id)"
               @reset-state="resetAccountState(item.id)"
               @remove="removeAccount(item.id)"
             />
@@ -461,14 +446,12 @@
           :status-card-class="accountStatusDetailCardClass"
           :refreshing="refreshingAccountId === item.id"
           :resetting="resettingAccountId === item.id"
-          :relogin-busy="reloginAccountId === item.id"
           :density="effectiveViewMode === 'double' ? 'dense' : 'comfortable'"
           @toggle-select="(checked) => toggleSelect(item.id, checked)"
           @copy-token="copyAccountToken(item)"
           @edit="openEditModal(item)"
           @toggle-enabled="toggleEnabled(item)"
           @refresh-token="refreshToken(item.id)"
-          @relogin="reloginAccount(item.id)"
           @reset-state="resetAccountState(item.id)"
           @remove="removeAccount(item.id)"
         />
@@ -1095,7 +1078,6 @@ import {
   accountSourceText,
   accountSourceTypeSecondary,
   accountTokenPreview,
-  IMAGE_QUOTA_COLUMN_HINT,
   rowClass,
   statusClass,
   statusRawError,
@@ -1144,7 +1126,6 @@ const {
   effectiveViewMode,
   refreshingAccountId,
   resettingAccountId,
-  reloginAccountId,
   importBusy,
   exportBusy,
   showImportModal,
@@ -1218,7 +1199,6 @@ const {
   saveAccount,
   toggleEnabled,
   refreshToken,
-  reloginAccount,
   resetAccountState,
   removeAccount,
   runBulkAction,
@@ -1514,7 +1494,6 @@ async function handleExportGlobalAction(key: string) {
 const batchMenuItems = computed<AccountActionMenuItem[]>(() => actionMenuGroups<AccountActionMenuItem>(
   [
     { key: 'refresh', label: '批量刷新账号信息和额度' },
-    { key: 'relogin', label: isFireflyChannel.value ? '批量重新登录（仅 ChatGPT）' : '批量重新登录', disabled: isFireflyChannel.value },
     { key: 'reset', label: '批量重置' },
   ],
   bindAccountGroupBatchItems.value,

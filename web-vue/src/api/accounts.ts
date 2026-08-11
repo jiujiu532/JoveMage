@@ -202,8 +202,6 @@ export type AccountTaskType =
   | 'account_refresh'
   | 'account_inspect'
   | 'account_delete'
-  | 'account_relogin'
-  | 'relogin_batch'
   | 'account_enable'
   | 'account_disable'
   | 'account_reset'
@@ -278,14 +276,6 @@ export interface AccountInspectResult {
   refresh_failed?: number
   stopped?: boolean
   errors?: string[]
-}
-
-export interface AccountReloginPrecheckResult {
-  can: number
-  skip: number
-  skip_reasons: Record<string, number>
-  /** 可重登的 token 列表；预检后只对这些执行 */
-  can_tokens?: string[]
 }
 
 type BackendAccount = Record<string, any>
@@ -439,9 +429,7 @@ function normalizeCredits(raw: unknown): AccountCredits | undefined {
   const source = raw as Record<string, unknown>
   const total = Number(source.total)
   const used = Number(source.used)
-  // vivify 落库常用 remaining；firefly 用 available
-  const availableRaw = source.available ?? source.remaining
-  const available = Number(availableRaw)
+  const available = Number(source.available)
   const availableUntil = cleanString(source.available_until || source.availableUntil)
   const hasAny = [total, used, available].some((value) => Number.isFinite(value)) || Boolean(availableUntil)
   if (!hasAny) return undefined
@@ -472,11 +460,7 @@ function mapBackendAccount(item: BackendAccount, index: number, usedIds: Set<str
   const displayName = cleanString(item.display_name || item.displayName)
   const userId = cleanString(item.user_id || item.account_id)
   const realCookie = cleanString(item.cookie)
-  const credits = normalizeCredits(
-    item.credits
-    || item.credits_balance
-    || (item.remaining_credits != null ? { available: item.remaining_credits, remaining: item.remaining_credits } : undefined),
-  )
+  const credits = normalizeCredits(item.credits || item.credits_balance)
 
   return {
     id,
@@ -1009,21 +993,6 @@ export const accountsApi = {
     >('/api/accounts/status-batch', { tokens, action, tier })
   },
 
-  reloginAccount: (accountIdOrToken: string) =>
-    apiClient.post<{ access_token: string }, { ok: boolean; access_token?: string; error?: string }>(
-      '/api/accounts/relogin',
-      { access_token: resolveToken(accountIdOrToken) || accountIdOrToken },
-    ),
-
-  reloginBatch: (accountIdsOrTokens: string[], tier: AccountTaskTier = 'light') =>
-    apiClient.post<{ tokens: string[]; tier: AccountTaskTier }, AccountTaskSubmitResult>(
-      '/api/accounts/relogin-batch',
-      {
-        tokens: Array.from(new Set(accountIdsOrTokens.map(resolveToken).filter(Boolean))),
-        tier,
-      },
-    ),
-
   fetchTaskStatus: (taskId: string) =>
     apiClient.get<never, TaskStatus>(`/api/tasks/${encodeURIComponent(taskId)}`),
 
@@ -1088,32 +1057,6 @@ export const accountsApi = {
       source_type: payload.source_type ?? 'all',
       tier: payload.tier ?? 'heavy',
     }),
-
-  /** 批量重登预检：可重登 N / 跳过 M + 原因汇总；只对 can_tokens 执行 */
-  reloginPrecheck: async (accountIdsOrTokens: string[]): Promise<AccountReloginPrecheckResult> => {
-    const tokens = Array.from(new Set(accountIdsOrTokens.map(resolveToken).filter(Boolean)))
-    if (!tokens.length) {
-      return { can: 0, skip: 0, skip_reasons: {}, can_tokens: [] }
-    }
-    const response = await apiClient.post<
-      { tokens: string[] },
-      { can?: number; skip?: number; skip_reasons?: Record<string, number>; can_tokens?: string[] }
-    >('/api/accounts/relogin/precheck', { tokens })
-    const skipReasons = response?.skip_reasons && typeof response.skip_reasons === 'object'
-      ? Object.fromEntries(
-        Object.entries(response.skip_reasons).map(([key, value]) => [String(key), Number(value) || 0]),
-      )
-      : {}
-    const canTokens = Array.isArray(response?.can_tokens)
-      ? response.can_tokens.map((token) => cleanString(token)).filter(Boolean)
-      : []
-    return {
-      can: Math.max(0, Number(response?.can || 0)),
-      skip: Math.max(0, Number(response?.skip || 0)),
-      skip_reasons: skipReasons,
-      can_tokens: Array.from(new Set(canTokens)),
-    }
-  },
 
   resetAccountState: async (accountId: string) => {
     return updateStatus(accountId, STATUS_NORMAL)
