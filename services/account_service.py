@@ -768,11 +768,6 @@ class AccountService:
         )
         return new_token
 
-    def apply_relogin_tokens(self, old_access_token: str, token_data: dict, event: str = "relogin") -> str:
-        # relogin 不走 CAS：凭据本身就是要被替换的。
-        relogin_data = {**token_data, "status": "正常"}
-        return self._apply_refreshed_tokens(old_access_token, relogin_data, event)
-
     def _refresh_access_token_owner(
         self,
         active_token: str,
