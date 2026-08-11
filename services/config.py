@@ -1042,6 +1042,86 @@ class ConfigStore:
         return bool(value)
 
     @property
+    def unreachable_threshold(self) -> int:
+        """连不上几次算异常（公共探活阈值）。默认 3，至少 1。"""
+        self.reload_if_changed()
+        return _normalize_positive_int(self.data.get("unreachable_threshold", 3), 3, 1)
+
+    # 硬积分 credits 渠道：invalid/exhausted 默认都允许自动清理
+    _CREDITS_CHANNEL_IDS = frozenset({"vivify", "firefly"})
+    # 探活间隔公共默认（分钟）；chatgpt 另回落 refresh_account_interval_minute
+    _DEFAULT_PROBE_INTERVAL_MINUTES = 30
+
+    def _channel_section(self, channel_id: str) -> dict[str, object]:
+        """读 channels.<id> 字典；不存在返回空 dict。"""
+        channels = self.data.get("channels")
+        if not isinstance(channels, dict):
+            return {}
+        section = channels.get(channel_id)
+        return section if isinstance(section, dict) else {}
+
+    @staticmethod
+    def _default_auto_remove_invalid(channel_id: str) -> bool:
+        # chatgpt / credits 渠道默认都 True（废号可清）
+        return True
+
+    def _default_auto_remove_exhausted(self, channel_id: str) -> bool:
+        # 硬积分：分用尽≈废号，默认清；ChatGPT 额度会恢复，默认保留
+        return channel_id in self._CREDITS_CHANNEL_IDS
+
+    def channel_auto_remove_invalid(self, channel_id: str) -> bool:
+        """渠道级：invalid 是否自动移除。
+
+        读 channels.<id>.auto_remove_invalid；未配回落全局 auto_remove_invalid_accounts；
+        全局也未配则按渠道性质默认（一律 True）。
+        """
+        self.reload_if_changed()
+        cid = str(channel_id or "").strip().lower() or "chatgpt"
+        section = self._channel_section(cid)
+        if "auto_remove_invalid" in section:
+            return _normalize_bool(section.get("auto_remove_invalid"), True)
+        if "auto_remove_invalid_accounts" in self.data:
+            return self.auto_remove_invalid_accounts
+        return self._default_auto_remove_invalid(cid)
+
+    def channel_auto_remove_exhausted(self, channel_id: str) -> bool:
+        """渠道级：exhausted（额度尽/限流）是否自动移除。
+
+        读 channels.<id>.auto_remove_exhausted；未配回落全局 auto_remove_rate_limited_accounts；
+        全局也未配则按渠道性质：chatgpt=False，vivify/firefly=True。
+        """
+        self.reload_if_changed()
+        cid = str(channel_id or "").strip().lower() or "chatgpt"
+        section = self._channel_section(cid)
+        if "auto_remove_exhausted" in section:
+            return _normalize_bool(
+                section.get("auto_remove_exhausted"),
+                self._default_auto_remove_exhausted(cid),
+            )
+        if "auto_remove_rate_limited_accounts" in self.data:
+            return self.auto_remove_rate_limited_accounts
+        return self._default_auto_remove_exhausted(cid)
+
+    def channel_probe_interval_minutes(self, channel_id: str) -> int:
+        """渠道级探活间隔（分钟）。
+
+        读 channels.<id>.probe_interval_minutes；chatgpt 未配回落 refresh_account_interval_minute；
+        其余未配回落公共默认 30。
+        """
+        self.reload_if_changed()
+        cid = str(channel_id or "").strip().lower() or "chatgpt"
+        section = self._channel_section(cid)
+        if "probe_interval_minutes" in section:
+            return _normalize_positive_int(
+                section.get("probe_interval_minutes"),
+                self._DEFAULT_PROBE_INTERVAL_MINUTES,
+                1,
+            )
+        if cid == "chatgpt":
+            return max(1, int(self.refresh_account_interval_minute))
+        return self._DEFAULT_PROBE_INTERVAL_MINUTES
+
+    @property
     def log_levels(self) -> list[str]:
         levels = self.data.get("log_levels")
         if not isinstance(levels, list):
@@ -1150,6 +1230,7 @@ class ConfigStore:
             data["image_upscale_engine"] = self.image_upscale_engine
             data["auto_remove_invalid_accounts"] = self.auto_remove_invalid_accounts
             data["auto_remove_rate_limited_accounts"] = self.auto_remove_rate_limited_accounts
+            data["unreachable_threshold"] = self.unreachable_threshold
             data["log_levels"] = self.log_levels
             data["sensitive_words"] = self.sensitive_words
             data["ai_review"] = self.get_public_ai_review_settings()
