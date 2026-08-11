@@ -44,12 +44,11 @@ config = {
     "proxy_pool": [],
     "total": 10,
     "threads": 3,
-    "max_relogin_retries": 3,
 }
 register_config_file = base_dir.parents[1] / "data" / "register.json"
 try:
     saved_config = read_json_object(register_config_file, name="register.json")
-    config.update({key: saved_config[key] for key in ("mail", "proxy", "proxy_pool", "total", "threads", "max_relogin_retries") if key in saved_config})
+    config.update({key: saved_config[key] for key in ("mail", "proxy", "proxy_pool", "total", "threads") if key in saved_config})
     raw_proxy_pool = config.get("proxy_pool")
     if isinstance(raw_proxy_pool, list):
         config["proxy_pool"] = [str(item).strip() for item in raw_proxy_pool if str(item or "").strip()]
@@ -608,7 +607,7 @@ def _wait_for_ahem_code(mailbox: dict, register_proxy: str = "") -> str | None:
     return None
 
 
-def _wait_for_relogin_code(mailbox: dict, register_proxy: str = "") -> str | None:
+def _wait_for_login_otp(mailbox: dict, register_proxy: str = "") -> str | None:
     try:
         code = wait_for_code(mailbox, register_proxy=register_proxy)
         if code:
@@ -1297,7 +1296,7 @@ class PlatformRegistrar:
             mailbox["_received_after"] = (datetime.now(timezone.utc) - timedelta(seconds=5)).isoformat()
             self._send_passwordless_otp(index)
             step(index, "开始等待 passwordless 登录验证码")
-            code = _wait_for_relogin_code(mailbox, register_proxy=self.proxy)
+            code = _wait_for_login_otp(mailbox, register_proxy=self.proxy)
             if not code:
                 raise RuntimeError("等待 passwordless 登录验证码超时")
             step(index, "收到 passwordless 登录验证码")
@@ -1368,117 +1367,6 @@ class PlatformRegistrar:
             )
         self.passwordless_signup = True
         step(index, "passwordless signup 验证码发送完成")
-
-    def _login_and_exchange_tokens(self, email: str, password: str, mailbox: dict, index: int) -> dict:
-        step(index, "开始独立登录换 token")
-        self._reset_auth_cookies()
-        self._platform_authorize(email, index, screen_hint="login_or_signup")
-
-        continue_url = ""
-        for attempt in range(2):
-            url = f"{auth_base}/api/accounts/authorize/continue"
-            headers = self._json_headers(f"{auth_base}/log-in?usernameKind=email")
-            headers["openai-sentinel-token"] = build_sentinel_token(self.session, self.device_id, "authorize_continue", self.fingerprint)
-            headers = _headers_with_clearance(headers, url, self.proxy, self.clearance_user_agent)
-            step(index, "开始提交邮箱")
-            resp, error = request_with_local_retry(
-                self.session,
-                "post",
-                url,
-                json={"username": {"kind": "email", "value": email}},
-                headers=headers,
-                allow_redirects=False,
-            )
-            if resp is not None and resp.status_code == 409 and attempt == 0:
-                step(index, "邮箱提交 invalid_state，重新 authorize 后重试", "yellow")
-                self._reset_auth_cookies()
-                self._platform_authorize(email, index, screen_hint="login_or_signup")
-                continue
-            if resp is not None and resp.status_code == 429:
-                raise RuntimeError("email_submit_http_429: rate limited, relogin discarded")
-            if resp is None or resp.status_code != 200:
-                data = _response_json(resp) if resp is not None else {}
-                detail = json.dumps(data, ensure_ascii=False) if data else ""
-                diagnostic = error or f"email_submit_http_{getattr(resp, 'status_code', 'unknown')}" + (
-                    f": {detail}" if detail else ""
-                )
-                raise RuntimeError(redact_auth_diagnostic(diagnostic))
-            step(index, "邮箱提交完成")
-            break
-
-        step(index, "开始密码校验")
-        password_url = f"{auth_base}/api/accounts/password/verify"
-        headers = self._json_headers(f"{auth_base}/log-in/password")
-        headers["openai-sentinel-token"] = build_sentinel_token(self.session, self.device_id, "password_verify", self.fingerprint)
-        headers = _headers_with_clearance(headers, password_url, self.proxy, self.clearance_user_agent)
-        resp, error = request_with_local_retry(
-            self.session,
-            "post",
-            password_url,
-            json={"password": password},
-            headers=headers,
-            allow_redirects=False,
-        )
-        if resp is None or resp.status_code != 200:
-            body = ""
-            try:
-                body = (resp.text or "")[:500] if resp is not None else ""
-            except Exception:
-                pass
-            raise RuntimeError(
-                redact_auth_diagnostic(
-                    error or f"password_verify_http_{getattr(resp, 'status_code', '')}_body={body}"
-                )
-            )
-        step(index, "密码校验完成")
-
-        payload = _response_json(resp)
-        continue_url = str(payload.get("continue_url") or "").strip()
-        page_type = str(((payload.get("page") or {}).get("type")) or "")
-        if page_type == "email_otp_verification" or "email-verification" in continue_url or "email-otp" in continue_url:
-            step(index, "独立登录需要邮箱验证码")
-            original_timeout = int(config["mail"].get("wait_timeout", 30) or 30)
-            config["mail"]["wait_timeout"] = max(original_timeout, 60)
-            try:
-                code = _wait_for_relogin_code(mailbox, register_proxy=self.proxy)
-            finally:
-                config["mail"]["wait_timeout"] = original_timeout
-            if not code:
-                raise RuntimeError("独立登录等待验证码超时")
-            step(index, "收到登录验证码")
-            resp, reason = validate_otp(self.session, self.device_id, code, self.fingerprint)
-            if resp is None or resp.status_code != 200:
-                data = _response_json(resp) if resp is not None else {}
-                message = str((data.get("error") or {}).get("message") or data.get("message") or "").strip()
-                raise RuntimeError(
-                    redact_auth_diagnostic(
-                        reason or f"独立登录验证码校验失败{': ' + message if message else ''}"
-                    )
-                )
-            otp_payload = _response_json(resp)
-            continue_url = str(otp_payload.get("continue_url") or continue_url).strip()
-            step(index, "独立登录验证码校验完成")
-
-        if not continue_url:
-            continue_url = f"{auth_base}/sign-in-with-chatgpt/platform/consent"
-        exchange_errors: list[str] = []
-        tokens = exchange_tokens_from_continue_url(
-            self.session,
-            self.device_id,
-            self.code_verifier,
-            continue_url,
-            self.proxy,
-            self.clearance_user_agent,
-            exchange_errors,
-            self.fingerprint,
-        )
-        if not tokens:
-            detail = "；".join(exchange_errors[-4:]) if exchange_errors else "未返回 token"
-            raise RuntimeError(redact_auth_diagnostic(f"token换取失败: {detail}"))
-        expires_in = int(tokens.get("expires_in") or 86400)
-        tokens["token_expires_at"] = (datetime.now(timezone.utc) + timedelta(seconds=expires_in)).strftime("%Y-%m-%d %H:%M:%S")
-        step(index, "token 换取完成")
-        return tokens
 
     def _register_user(self, email: str, password: str, index: int) -> None:
         step(index, "开始提交注册密码")
@@ -1730,13 +1618,6 @@ def worker(index: int) -> dict:
         refresh_result = account_service.refresh_accounts([access_token])
         if refresh_result.get("errors"):
             step(index, f"账号已保存，刷新状态暂未成功，稍后可重试: {refresh_result['errors']}", "yellow")
-        configured_max_retries = config.get("max_relogin_retries")
-        max_retries = max(
-            0,
-            min(10, int(3 if configured_max_retries in (None, "") else configured_max_retries)),
-        )
-        if max_retries > 0:
-            _verify_and_fix(index, access_token, account_payload, registrar.proxy, registrar.fingerprint, max_retries)
         with stats_lock:
             stats["done"] += 1
             stats["success"] += 1
@@ -1754,115 +1635,3 @@ def worker(index: int) -> dict:
     finally:
         registrar.close()
 
-
-def _ahem_domains_from_entry(entry: dict) -> list[str]:
-    raw = entry.get("domain") or []
-    if isinstance(raw, list):
-        return [str(item).strip().lower() for item in raw if str(item).strip()]
-    text = str(raw).strip().lower()
-    return [text] if text else []
-
-
-def _reconstruct_mailbox(email: str) -> dict:
-    """从 email 重建 relogin 所需 mailbox；仅支持 AHEM。
-
-    域名规则与注册对齐：
-    - 配置了「允许域名」→ 邮箱后缀必须命中列表
-    - 留空 → 不校验后缀，只要该 AHEM 条目已启用且有 api_base（收信只靠 api_base + 完整地址）
-    """
-    if "@" not in email:
-        return {}
-    local_part, _, domain = email.partition("@")
-    local_part = local_part.strip()
-    domain = domain.strip().lower()
-    if not local_part or not domain:
-        return {}
-
-    raw_mail_config = config.get("mail")
-    mail_config: dict = raw_mail_config if isinstance(raw_mail_config, dict) else {}
-    raw_providers = mail_config.get("providers")
-    providers: list[dict] = (
-        [entry for entry in raw_providers if isinstance(entry, dict)]
-        if isinstance(raw_providers, list)
-        else []
-    )
-    for index, entry in enumerate(providers, start=1):
-        if not entry.get("enable") and not entry.get("schedule_enable") and not entry.get("enable_scheduled"):
-            continue
-        provider_type = str(entry.get("type") or "").strip().lower()
-        if provider_type != "ahem":
-            continue
-        api_base = str(entry.get("api_base") or "").rstrip("/")
-        if not api_base:
-            continue
-        configured_domains = _ahem_domains_from_entry(entry)
-        if configured_domains and domain not in configured_domains:
-            continue
-        return {
-            "provider": "ahem",
-            "provider_ref": f"ahem#{index}",
-            "address": email,
-            "prefix": local_part,
-            "domain": domain,
-            "api_base": api_base,
-        }
-    return {}
-
-
-def relogin(email: str, password: str, proxy: str = "", fp: dict | None = None) -> dict:
-    """重新登录并换取 token；无密码的 AHEM 账号使用 Passwordless OTP。"""
-    mailbox = _reconstruct_mailbox(email)
-    if not mailbox:
-        raise RuntimeError(f"无法为 {email} 重建收件箱，该邮箱的 provider 不支持 relogin")
-    registrar = PlatformRegistrar(proxy=proxy, fingerprint=fp if isinstance(fp, dict) else None)
-    try:
-        if password:
-            return registrar._login_and_exchange_tokens(email, password, mailbox, 0)
-        registrar._platform_authorize(email, 0, screen_hint="login_or_signup")
-        return registrar._passwordless_login(email, mailbox, 0)
-    finally:
-        registrar.close()
-
-
-def _verify_and_fix(index: int, access_token: str, result: dict, proxy: str, fp: dict, max_retries: int) -> None:
-    """注册成功后验证 token；仅 401 时按上限 relogin 并旋转账号池 token。"""
-    from services.openai_backend_api import InvalidAccessTokenError, OpenAIBackendAPI
-
-    email = str(result.get("email") or "").strip()
-    password = str(result.get("password") or "").strip()
-    if not email:
-        return
-
-    current_token = str(access_token or "").strip()
-    for attempt in range(max_retries + 1):
-        try:
-            with OpenAIBackendAPI(access_token=current_token) as backend:
-                info = backend.get_user_info()
-            updates = {key: value for key, value in info.items() if value is not None}
-            if updates:
-                account_service.update_account(current_token, updates, quiet=True)
-            step(index, f"注册后验证通过 (attempt={attempt})", "green")
-            return
-        except InvalidAccessTokenError:
-            if attempt >= max_retries:
-                step(index, f"注册后验证失败，已达最大重试次数 {max_retries}", "yellow")
-                return
-            step(index, f"注册后验证 401，尝试 relogin (attempt={attempt + 1}/{max_retries})", "yellow")
-            try:
-                tokens = relogin(email, password, proxy=proxy, fp=fp)
-                new_token = str(tokens.get("access_token") or "").strip()
-                if not new_token:
-                    step(index, "relogin 返回空 token", "yellow")
-                    return
-                tokens = {**tokens, "email": email, "password": password, "proxy": proxy, "fp": fp}
-                current_token = str(
-                    account_service.apply_relogin_tokens(current_token, tokens, "register_relogin_verify")
-                    or new_token
-                )
-                step(index, "relogin 成功，已替换 token")
-            except Exception as relogin_error:
-                step(index, f"relogin 失败: {redact_auth_diagnostic(relogin_error)}", "yellow")
-                return
-        except Exception as error:
-            step(index, f"注册后验证出错（非401），跳过: {redact_auth_diagnostic(error)}", "yellow")
-            return

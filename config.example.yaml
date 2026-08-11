@@ -30,7 +30,6 @@ image_timeout_retry_secs: 30
 
 auto_remove_rate_limited_accounts: false
 auto_remove_invalid_accounts: true
-auto_relogin_after_refresh: false
 
 log_levels:
   - debug
