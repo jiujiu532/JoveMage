@@ -26,11 +26,11 @@ class ChannelMeter(Protocol):
         ...
 
     def min_cost(self) -> int:
-        """最便宜一档几分（用于「余额不足=受限」判定与废号分层）。默认 1：只要有余额就算可用。"""
+        """最便宜一档几分（用于「余额不足=限流」判定与废号分层）。默认 1：只要有余额就算可用。"""
         return 1
 
     def is_exhausted_error(self, exc: BaseException) -> bool:
-        """这个异常是不是「分不够」。是 → 标受限 + 换号。"""
+        """这个异常是不是「分不够」。是 → 标限流 + 换号。"""
         return False
 
     def can_afford(self, account: dict, cost: int | None) -> bool:

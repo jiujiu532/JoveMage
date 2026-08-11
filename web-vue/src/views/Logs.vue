@@ -935,7 +935,7 @@ const statusOptions = computed(() => [
   { label: '全部状态', value: '' },
   { label: '成功', value: 'success' },
   { label: '失败', value: 'failed' },
-  { label: '限流/受限', value: 'limited' },
+  { label: '限流', value: 'limited' },
 ])
 
 /** 模型下拉：选中渠道后级联收窄（防渠道×模型不存在组合） */
@@ -1167,7 +1167,7 @@ function summaryText(item: LogRow): string {
 function statusLabel(item: LogRow): string {
   if (isSuccess(item)) return '成功'
   if (isFailed(item)) return '失败'
-  if (isLimited(item)) return '受限'
+  if (isLimited(item)) return '限流'
   return item.status || '记录'
 }
 

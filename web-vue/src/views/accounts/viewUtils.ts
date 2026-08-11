@@ -341,7 +341,7 @@ function accountCreditsBalance(item: Account): number | null {
   return null
 }
 
-/** 积分渠道余额不足最便宜一档（vivify=6 等，min_cost 由后端透出）→ 视为「受限」 */
+/** 积分渠道余额不足最便宜一档（vivify=6 等，min_cost 由后端透出）→ 视为「限流」 */
 function accountCreditsInsufficient(item: Account): boolean {
   if (!accountUsesCreditsMeter(item)) return false
   const channelId = resolveAccountChannelId(item.source_type)
@@ -389,9 +389,9 @@ export function statusText(item: Account): string {
     errorKind === 'media_degraded' ||
     errorKind === 'lane_degraded' ||
     errorKind === 'text_pending'
-  ) return '受限'
-  // 积分渠道余额不足最便宜一档（连最便宜的图都出不了）→ 视同受限
-  if (accountCreditsInsufficient(item)) return '受限'
+  ) return '限流'
+  // 积分渠道余额不足最便宜一档（连最便宜的图都出不了）→ 视同限流
+  if (accountCreditsInsufficient(item)) return '限流'
   return '正常'
 }
 
@@ -399,14 +399,14 @@ export function statusCategory(item: Account): Exclude<AccountStatusFilter, 'all
   const text = statusText(item)
   if (text === '已禁用') return 'disabled'
   if (text === '正常') return 'normal'
-  if (text === '受限' || text.includes('避让')) return 'limited'
+  if (text === '限流' || text.includes('避让')) return 'limited'
   return 'abnormal'
 }
 
 export function statusClass(item: Account): string {
   const text = statusText(item)
   if (text === '正常') return PILL_TONE_CLASS.success
-  if (text === '受限' || text.includes('避让')) return PILL_TONE_CLASS.warning
+  if (text === '限流' || text.includes('避让')) return PILL_TONE_CLASS.warning
   if (text === '异常') return PILL_TONE_CLASS.danger
   if (text === '不完整') return PILL_TONE_CLASS.info
   return PILL_TONE_CLASS.neutral
@@ -438,7 +438,7 @@ export function statusRawError(item: Account): string {
   return raw === human ? '' : raw
 }
 
-/* 整行状态染色：异常泛淡红、受限泛淡黄、禁用泛灰，深浅色下都能一眼扫出状态。
+/* 整行状态染色：异常泛淡红、限流泛淡黄、禁用泛灰，深浅色下都能一眼扫出状态。
  * 用 tone-* 令牌（深色自动适配暗底），左侧另配状态色条（见账号表 CSS）。 */
 export function rowClass(item: Account): string {
   const category = statusCategory(item)

@@ -26,7 +26,7 @@ export interface ChannelDescriptor {
   capabilities: ChannelCapability[]
   enabled: boolean
   meter_kind: ChannelMeterKind
-  /** 硬积分渠道最便宜一档所需积分（后端透出，用于「余额不足=受限」展示）；quota 渠道为 undefined */
+  /** 硬积分渠道最便宜一档所需积分（后端透出，用于「余额不足=限流」展示）；quota 渠道为 undefined */
   min_cost?: number
   /** 运行时字段：来自 /api/channels，本地表可无 */
   account_count?: number
