@@ -19,7 +19,6 @@ class RegisterConfigRequest(BaseModel):
     mail: dict | None = None
     proxy: str | None = None
     proxy_pool: list[str] | None = None
-    max_relogin_retries: int | None = None
     total: int | None = None
     threads: int | None = None
     mode: str | None = None
