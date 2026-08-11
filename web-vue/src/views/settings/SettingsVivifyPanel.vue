@@ -127,6 +127,61 @@
           </div>
         </section>
 
+        <section class="vv-card">
+          <header class="vv-card__header">
+            <span class="vv-card__icon" aria-hidden="true"><Icon icon="mdi:account-cog-outline" class="h-4 w-4" /></span>
+            <div class="vv-card__headtext">
+              <p class="vv-card__title">账号策略</p>
+              <p class="vv-card__desc">未设置则用全局默认。建议 Vivify 开启自动移除异常与额度耗尽账号。</p>
+            </div>
+            <span class="vv-card__tag">override · probe</span>
+          </header>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormField label="自动移除异常账号">
+              <template #label-extra>
+                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.vivify.auto_remove_invalid。" />
+              </template>
+              <GroupedSelectMenu
+                :model-value="invalidPolicy"
+                :options="triStateOptions"
+                selected-indicator="none"
+                aria-label="Vivify 自动移除异常账号"
+                block
+                @update:model-value="setInvalidPolicy"
+              />
+            </FormField>
+            <FormField label="自动移除额度耗尽账号">
+              <template #label-extra>
+                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.vivify.auto_remove_exhausted。" />
+              </template>
+              <GroupedSelectMenu
+                :model-value="exhaustedPolicy"
+                :options="triStateOptions"
+                selected-indicator="none"
+                aria-label="Vivify 自动移除额度耗尽账号"
+                block
+                @update:model-value="setExhaustedPolicy"
+              />
+            </FormField>
+            <FormField label="探活间隔">
+              <template #label-extra>
+                <HelpTip text="单位分钟。写入 channels.vivify.probe_interval_minutes，控制 vivify 账号探活频率。" />
+              </template>
+              <Input
+                :model-value="probeIntervalField.input.value"
+                type="number"
+                step="1"
+                block
+                placeholder="30"
+                @update:model-value="probeIntervalField.update"
+              />
+            </FormField>
+          </div>
+          <p class="vv-card__hint">
+            当前全局：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
+          </p>
+        </section>
+
         <SurfaceBox tone="muted" density="compact" class="text-xs leading-5 text-muted-foreground">
           账号请在「注册机」选择渠道 Vivify，或在「账号管理」以 source_type = vivify 录入（session_token 作 access_token，密码需保留以便续期）。
           本渠道与 ChatGPT / Firefly 的代理与 CF 清障链路相互独立。
@@ -142,11 +197,21 @@ import { Icon } from '@iconify/vue'
 import { Checkbox, FormField, HelpTip, Input } from 'nanocat-ui'
 import FormSection from '@/components/ai/FormSection.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
-import type { Settings } from '@/types/api'
+import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
+import type { ChannelSettingsEntry, Settings } from '@/types/api'
 
 const props = defineProps<{
   settings: Settings
 }>()
+
+const CHANNEL_ID = 'vivify'
+
+/** 三态：follow=null 跟随全局；on/off 写入 channels.vivify */
+const triStateOptions = [
+  { label: '跟随全局', value: 'follow' },
+  { label: '开启', value: 'on' },
+  { label: '关闭', value: 'off' },
+]
 
 const defaultModelSuggestions = ['vivify-gpt-image-2']
 
@@ -185,6 +250,43 @@ function createNumberField(
 
   return { input, update }
 }
+
+function ensureChannelEntry(): ChannelSettingsEntry {
+  if (!props.settings.channels || typeof props.settings.channels !== 'object') {
+    props.settings.channels = {}
+  }
+  if (!props.settings.channels[CHANNEL_ID]) {
+    props.settings.channels[CHANNEL_ID] = {}
+  }
+  return props.settings.channels[CHANNEL_ID]
+}
+
+function triStateFrom(value: boolean | null | undefined): string {
+  if (value === true) return 'on'
+  if (value === false) return 'off'
+  return 'follow'
+}
+
+function applyTriState(key: 'auto_remove_invalid' | 'auto_remove_exhausted', mode: string) {
+  const entry = ensureChannelEntry()
+  if (mode === 'on') entry[key] = true
+  else if (mode === 'off') entry[key] = false
+  else entry[key] = null
+}
+
+const invalidPolicy = computed(() => triStateFrom(props.settings.channels?.[CHANNEL_ID]?.auto_remove_invalid))
+const exhaustedPolicy = computed(() => triStateFrom(props.settings.channels?.[CHANNEL_ID]?.auto_remove_exhausted))
+
+function setInvalidPolicy(value: string | number) {
+  applyTriState('auto_remove_invalid', String(value))
+}
+
+function setExhaustedPolicy(value: string | number) {
+  applyTriState('auto_remove_exhausted', String(value))
+}
+
+const globalInvalidLabel = computed(() => (props.settings.auto_remove_invalid_accounts ? '开' : '关'))
+const globalExhaustedLabel = computed(() => (props.settings.auto_remove_rate_limited_accounts ? '开' : '关'))
 
 const genTimeoutField = createNumberField(
   () => Number(props.settings.vivify_gen_timeout_sec ?? 180),
@@ -228,6 +330,14 @@ const creditsTtlField = createNumberField(
   () => Number(props.settings.vivify_credits_ttl_minutes ?? 30),
   (value) => {
     props.settings.vivify_credits_ttl_minutes = value
+  },
+  { min: 1, fallback: 30 },
+)
+
+const probeIntervalField = createNumberField(
+  () => Number(props.settings.channels?.[CHANNEL_ID]?.probe_interval_minutes ?? 30),
+  (value) => {
+    ensureChannelEntry().probe_interval_minutes = value
   },
   { min: 1, fallback: 30 },
 )
@@ -347,5 +457,12 @@ const creditsTtlField = createNumberField(
   color: #6d28d9;
   background: color-mix(in srgb, #8b5cf6 12%, transparent);
   border: 1px solid color-mix(in srgb, #8b5cf6 22%, transparent);
+}
+
+.vv-card__hint {
+  margin: 0.65rem 0 0;
+  font-size: 0.72rem;
+  line-height: 1.45;
+  color: var(--muted-foreground);
 }
 </style>

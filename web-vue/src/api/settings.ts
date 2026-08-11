@@ -86,6 +86,9 @@ const SETTINGS_SAVE_KEYS = [
   'image_timeout_retry_secs',
   'auto_remove_invalid_accounts',
   'auto_remove_rate_limited_accounts',
+  'image_upscale_enabled',
+  'image_upscale_engine',
+  'channels',
   'log_levels',
   'global_system_prompt',
   'sensitive_words',
@@ -226,6 +229,61 @@ function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
 }
 
+/** 三态布尔：null/缺省=跟随全局；true/false=渠道覆盖 */
+function triBoolValue(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'null') return null
+  return boolValue(value, false)
+}
+
+function normalizeChannelSettingsEntry(raw: unknown): Settings['channels'] extends Record<string, infer T> | undefined ? T : never {
+  const source = raw && typeof raw === 'object' ? raw as RawSettings : {}
+  const entry: NonNullable<Settings['channels']>[string] = {}
+  if ('auto_remove_invalid' in source) {
+    entry.auto_remove_invalid = triBoolValue(source.auto_remove_invalid) ?? null
+  }
+  if ('auto_remove_exhausted' in source) {
+    entry.auto_remove_exhausted = triBoolValue(source.auto_remove_exhausted) ?? null
+  }
+  if ('probe_interval_minutes' in source && source.probe_interval_minutes != null && source.probe_interval_minutes !== '') {
+    entry.probe_interval_minutes = Math.trunc(numberValue(source.probe_interval_minutes, 5, 1))
+  }
+  return entry
+}
+
+function normalizeChannelsMap(raw: unknown): Settings['channels'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: NonNullable<Settings['channels']> = {}
+  for (const [key, value] of Object.entries(raw as RawSettings)) {
+    const id = cleanString(key).toLowerCase()
+    if (!id) continue
+    result[id] = normalizeChannelSettingsEntry(value)
+  }
+  return result
+}
+
+function cloneChannelsForSave(raw: Settings['channels'] | undefined): RawSettings {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  const payload: RawSettings = {}
+  for (const [key, value] of Object.entries(source)) {
+    const id = cleanString(key).toLowerCase()
+    if (!id || !value || typeof value !== 'object') continue
+    const entry: RawSettings = {}
+    if ('auto_remove_invalid' in value) {
+      entry.auto_remove_invalid = value.auto_remove_invalid == null ? null : Boolean(value.auto_remove_invalid)
+    }
+    if ('auto_remove_exhausted' in value) {
+      entry.auto_remove_exhausted = value.auto_remove_exhausted == null ? null : Boolean(value.auto_remove_exhausted)
+    }
+    if (typeof value.probe_interval_minutes === 'number' && Number.isFinite(value.probe_interval_minutes)) {
+      entry.probe_interval_minutes = Math.trunc(Math.max(1, value.probe_interval_minutes))
+    }
+    payload[id] = entry
+  }
+  return payload
+}
+
 export function normalizeSettings(raw: RawSettings | null | undefined): Settings {
   const source = { ...(raw || {}) }
   const basic = source.basic && typeof source.basic === 'object' ? source.basic : {}
@@ -261,6 +319,13 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     image_timeout_retry_secs: numberValue(source.image_timeout_retry_secs, 30, 1),
     auto_remove_invalid_accounts: boolValue(source.auto_remove_invalid_accounts, false),
     auto_remove_rate_limited_accounts: boolValue(source.auto_remove_rate_limited_accounts, false),
+    image_upscale_enabled: boolValue(source.image_upscale_enabled, false),
+    image_upscale_engine: (() => {
+      const engine = cleanString(source.image_upscale_engine).toLowerCase()
+      if (engine === 'pillow_lanczos' || engine === 'sharp_lanczos3') return engine
+      return 'sharp_lanczos3'
+    })(),
+    channels: normalizeChannelsMap(source.channels),
     log_levels: Array.isArray(source.log_levels)
       ? source.log_levels.map((item) => cleanString(item).toLowerCase()).filter((item) => ['debug', 'info', 'warning', 'error'].includes(item))
       : [],
@@ -407,6 +472,13 @@ function toBackendSettings(settings: Settings): RawSettings {
     image_timeout_retry_secs: numberValue(normalized.image_timeout_retry_secs, 30, 1),
     auto_remove_invalid_accounts: boolValue(normalized.auto_remove_invalid_accounts, false),
     auto_remove_rate_limited_accounts: boolValue(normalized.auto_remove_rate_limited_accounts, false),
+    image_upscale_enabled: boolValue(normalized.image_upscale_enabled, false),
+    image_upscale_engine: (() => {
+      const engine = cleanString(normalized.image_upscale_engine).toLowerCase()
+      if (engine === 'pillow_lanczos' || engine === 'sharp_lanczos3') return engine
+      return 'sharp_lanczos3'
+    })(),
+    channels: cloneChannelsForSave(normalized.channels),
     log_levels: Array.isArray(normalized.log_levels) ? [...normalized.log_levels] : [],
     global_system_prompt: cleanString(normalized.global_system_prompt),
     sensitive_words: Array.isArray(normalized.sensitive_words) ? [...normalized.sensitive_words] : [],

@@ -291,6 +291,7 @@ export function channelShortName(channel: ChannelDescriptor | string | null | un
   const descriptor = typeof channel === 'string' || !channel ? getChannel(channel as string) : channel
   if (!descriptor) return typeof channel === 'string' ? channel : ''
   if (descriptor.id === 'firefly') return 'Firefly'
+  if (descriptor.id === 'vivify') return 'Vivify'
   return descriptor.name
 }
 
