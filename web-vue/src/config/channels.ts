@@ -112,6 +112,18 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     enabled: true,
     meter_kind: 'credits',
   },
+  {
+    id: 'vivify',
+    name: 'Vivify',
+    icon: 'mdi:image-filter-center-focus',
+    color: 'violet',
+    is_default: false,
+    credential_type: 'cookie',
+    registerable: true,
+    capabilities: ['image', 'edit'],
+    enabled: false,
+    meter_kind: 'credits',
+  },
 ] as const satisfies readonly ChannelDescriptor[])
 
 /** 运行时注册表（响应式）；初始=本地默认，可被 setChannelsFromApi 替换 */
@@ -276,6 +288,7 @@ export function channelShortName(channel: ChannelDescriptor | string | null | un
   const descriptor = typeof channel === 'string' || !channel ? getChannel(channel as string) : channel
   if (!descriptor) return typeof channel === 'string' ? channel : ''
   if (descriptor.id === 'firefly') return 'Firefly'
+  if (descriptor.id === 'vivify') return 'Vivify'
   return descriptor.name
 }
 

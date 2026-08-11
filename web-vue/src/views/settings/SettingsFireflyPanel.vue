@@ -180,6 +180,62 @@
           </section>
         </div>
 
+        <!-- 账号策略 + 探活间隔：三态覆盖 / channels.firefly.* -->
+        <section class="ff-card">
+          <header class="ff-card__header">
+            <span class="ff-card__icon" aria-hidden="true"><Icon icon="mdi:account-cog-outline" class="h-4 w-4" /></span>
+            <div class="ff-card__headtext">
+              <p class="ff-card__title">账号策略</p>
+              <p class="ff-card__desc">未设置则用全局默认。建议 Firefly 开启自动移除异常与额度耗尽账号。</p>
+            </div>
+            <span class="ff-card__tag">override · probe</span>
+          </header>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormField label="自动移除异常账号">
+              <template #label-extra>
+                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.firefly.auto_remove_invalid。" />
+              </template>
+              <GroupedSelectMenu
+                :model-value="invalidPolicy"
+                :options="triStateOptions"
+                selected-indicator="none"
+                aria-label="Firefly 自动移除异常账号"
+                block
+                @update:model-value="setInvalidPolicy"
+              />
+            </FormField>
+            <FormField label="自动移除额度耗尽账号">
+              <template #label-extra>
+                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.firefly.auto_remove_exhausted。" />
+              </template>
+              <GroupedSelectMenu
+                :model-value="exhaustedPolicy"
+                :options="triStateOptions"
+                selected-indicator="none"
+                aria-label="Firefly 自动移除额度耗尽账号"
+                block
+                @update:model-value="setExhaustedPolicy"
+              />
+            </FormField>
+            <FormField label="探活间隔">
+              <template #label-extra>
+                <HelpTip text="单位分钟。写入 channels.firefly.probe_interval_minutes，控制 Firefly 账号探活频率。" />
+              </template>
+              <Input
+                :model-value="probeIntervalField.input.value"
+                type="number"
+                step="1"
+                block
+                placeholder="15"
+                @update:model-value="probeIntervalField.update"
+              />
+            </FormField>
+          </div>
+          <p class="ff-card__hint">
+            当前全局：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
+          </p>
+        </section>
+
         <!-- Credits 对账 -->
         <section class="ff-card">
           <header class="ff-card__header">
@@ -270,15 +326,62 @@ import { Icon } from '@iconify/vue'
 import { Checkbox, FormField, HelpTip, Input } from 'nanocat-ui'
 import FormSection from '@/components/ai/FormSection.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
+import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import {
   channelsApi,
   type FireflyReconcileResponse,
 } from '@/api/channels'
-import type { Settings } from '@/types/api'
+import type { ChannelSettingsEntry, Settings } from '@/types/api'
 
 const props = defineProps<{
   settings: Settings
 }>()
+
+const CHANNEL_ID = 'firefly'
+
+/** 三态：follow=null 跟随全局；on/off 写入 channels.firefly */
+const triStateOptions = [
+  { label: '跟随全局', value: 'follow' },
+  { label: '开启', value: 'on' },
+  { label: '关闭', value: 'off' },
+]
+
+function ensureChannelEntry(): ChannelSettingsEntry {
+  if (!props.settings.channels || typeof props.settings.channels !== 'object') {
+    props.settings.channels = {}
+  }
+  if (!props.settings.channels[CHANNEL_ID]) {
+    props.settings.channels[CHANNEL_ID] = {}
+  }
+  return props.settings.channels[CHANNEL_ID]
+}
+
+function triStateFrom(value: boolean | null | undefined): string {
+  if (value === true) return 'on'
+  if (value === false) return 'off'
+  return 'follow'
+}
+
+function applyTriState(key: 'auto_remove_invalid' | 'auto_remove_exhausted', mode: string) {
+  const entry = ensureChannelEntry()
+  if (mode === 'on') entry[key] = true
+  else if (mode === 'off') entry[key] = false
+  else entry[key] = null
+}
+
+const invalidPolicy = computed(() => triStateFrom(props.settings.channels?.[CHANNEL_ID]?.auto_remove_invalid))
+const exhaustedPolicy = computed(() => triStateFrom(props.settings.channels?.[CHANNEL_ID]?.auto_remove_exhausted))
+
+function setInvalidPolicy(value: string | number) {
+  applyTriState('auto_remove_invalid', String(value))
+}
+
+function setExhaustedPolicy(value: string | number) {
+  applyTriState('auto_remove_exhausted', String(value))
+}
+
+const globalInvalidLabel = computed(() => (props.settings.auto_remove_invalid_accounts ? '开' : '关'))
+const globalExhaustedLabel = computed(() => (props.settings.auto_remove_rate_limited_accounts ? '开' : '关'))
 
 const reconcileLoading = ref(false)
 const reconcileError = ref('')
@@ -450,6 +553,14 @@ const videoDefaultModelProxy = computed({
     props.settings.firefly_video_default_model = value.trim()
   },
 })
+
+const probeIntervalField = createNumberField(
+  () => Number(props.settings.channels?.[CHANNEL_ID]?.probe_interval_minutes ?? 15),
+  (value) => {
+    ensureChannelEntry().probe_interval_minutes = value
+  },
+  { integer: true, min: 1, fallback: 15 },
+)
 </script>
 
 <style scoped>
@@ -586,6 +697,13 @@ const videoDefaultModelProxy = computed({
   background: hsl(var(--accent));
   color: hsl(var(--accent-foreground));
   border-color: var(--bauhaus-ink);
+}
+
+.ff-card__hint {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
 }
 
 /* 视频开关行 */

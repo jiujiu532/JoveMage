@@ -86,6 +86,9 @@ const SETTINGS_SAVE_KEYS = [
   'image_timeout_retry_secs',
   'auto_remove_invalid_accounts',
   'auto_remove_rate_limited_accounts',
+  'image_upscale_enabled',
+  'image_upscale_engine',
+  'channels',
   'log_levels',
   'global_system_prompt',
   'sensitive_words',
@@ -108,6 +111,13 @@ const SETTINGS_SAVE_KEYS = [
   'firefly_video_poll_interval_sec',
   'firefly_video_timeout_sec',
   'firefly_video_default_model',
+  'vivify_enabled',
+  'vivify_poll_interval_sec',
+  'vivify_gen_timeout_sec',
+  'vivify_retry_max_attempts',
+  'vivify_default_model',
+  'vivify_base_url',
+  'vivify_credits_ttl_minutes',
   'domain_ban_rules',
 ] as const
 
@@ -219,6 +229,61 @@ function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
 }
 
+/** 三态布尔：null/缺省=跟随全局；true/false=渠道覆盖 */
+function triBoolValue(value: unknown): boolean | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null) return null
+  if (typeof value === 'string' && value.trim().toLowerCase() === 'null') return null
+  return boolValue(value, false)
+}
+
+function normalizeChannelSettingsEntry(raw: unknown): Settings['channels'] extends Record<string, infer T> | undefined ? T : never {
+  const source = raw && typeof raw === 'object' ? raw as RawSettings : {}
+  const entry: NonNullable<Settings['channels']>[string] = {}
+  if ('auto_remove_invalid' in source) {
+    entry.auto_remove_invalid = triBoolValue(source.auto_remove_invalid) ?? null
+  }
+  if ('auto_remove_exhausted' in source) {
+    entry.auto_remove_exhausted = triBoolValue(source.auto_remove_exhausted) ?? null
+  }
+  if ('probe_interval_minutes' in source && source.probe_interval_minutes != null && source.probe_interval_minutes !== '') {
+    entry.probe_interval_minutes = Math.trunc(numberValue(source.probe_interval_minutes, 5, 1))
+  }
+  return entry
+}
+
+function normalizeChannelsMap(raw: unknown): Settings['channels'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const result: NonNullable<Settings['channels']> = {}
+  for (const [key, value] of Object.entries(raw as RawSettings)) {
+    const id = cleanString(key).toLowerCase()
+    if (!id) continue
+    result[id] = normalizeChannelSettingsEntry(value)
+  }
+  return result
+}
+
+function cloneChannelsForSave(raw: Settings['channels'] | undefined): RawSettings {
+  const source = raw && typeof raw === 'object' ? raw : {}
+  const payload: RawSettings = {}
+  for (const [key, value] of Object.entries(source)) {
+    const id = cleanString(key).toLowerCase()
+    if (!id || !value || typeof value !== 'object') continue
+    const entry: RawSettings = {}
+    if ('auto_remove_invalid' in value) {
+      entry.auto_remove_invalid = value.auto_remove_invalid == null ? null : Boolean(value.auto_remove_invalid)
+    }
+    if ('auto_remove_exhausted' in value) {
+      entry.auto_remove_exhausted = value.auto_remove_exhausted == null ? null : Boolean(value.auto_remove_exhausted)
+    }
+    if (typeof value.probe_interval_minutes === 'number' && Number.isFinite(value.probe_interval_minutes)) {
+      entry.probe_interval_minutes = Math.trunc(Math.max(1, value.probe_interval_minutes))
+    }
+    payload[id] = entry
+  }
+  return payload
+}
+
 export function normalizeSettings(raw: RawSettings | null | undefined): Settings {
   const source = { ...(raw || {}) }
   const basic = source.basic && typeof source.basic === 'object' ? source.basic : {}
@@ -254,6 +319,13 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     image_timeout_retry_secs: numberValue(source.image_timeout_retry_secs, 30, 1),
     auto_remove_invalid_accounts: boolValue(source.auto_remove_invalid_accounts, false),
     auto_remove_rate_limited_accounts: boolValue(source.auto_remove_rate_limited_accounts, false),
+    image_upscale_enabled: boolValue(source.image_upscale_enabled, false),
+    image_upscale_engine: (() => {
+      const engine = cleanString(source.image_upscale_engine).toLowerCase()
+      if (engine === 'pillow_lanczos' || engine === 'sharp_lanczos3') return engine
+      return 'sharp_lanczos3'
+    })(),
+    channels: normalizeChannelsMap(source.channels),
     log_levels: Array.isArray(source.log_levels)
       ? source.log_levels.map((item) => cleanString(item).toLowerCase()).filter((item) => ['debug', 'info', 'warning', 'error'].includes(item))
       : [],
@@ -359,6 +431,13 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     firefly_video_poll_interval_sec: Math.trunc(numberValue(source.firefly_video_poll_interval_sec, 3, 1)),
     firefly_video_timeout_sec: numberValue(source.firefly_video_timeout_sec, 600, 1),
     firefly_video_default_model: cleanString(source.firefly_video_default_model) || 'firefly-sora2-4s-16x9',
+    vivify_enabled: boolValue(source.vivify_enabled, false),
+    vivify_poll_interval_sec: Math.trunc(numberValue(source.vivify_poll_interval_sec, 2, 1)),
+    vivify_gen_timeout_sec: numberValue(source.vivify_gen_timeout_sec, 180, 1),
+    vivify_retry_max_attempts: numberValue(source.vivify_retry_max_attempts, 3, 1),
+    vivify_default_model: cleanString(source.vivify_default_model) || 'vivify-gpt-image-2',
+    vivify_base_url: cleanString(source.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
+    vivify_credits_ttl_minutes: numberValue(source.vivify_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(source.domain_ban_rules),
     proxy_profiles: Array.isArray(source.proxy_profiles) ? source.proxy_profiles : [],
   } as Settings
@@ -393,6 +472,13 @@ function toBackendSettings(settings: Settings): RawSettings {
     image_timeout_retry_secs: numberValue(normalized.image_timeout_retry_secs, 30, 1),
     auto_remove_invalid_accounts: boolValue(normalized.auto_remove_invalid_accounts, false),
     auto_remove_rate_limited_accounts: boolValue(normalized.auto_remove_rate_limited_accounts, false),
+    image_upscale_enabled: boolValue(normalized.image_upscale_enabled, false),
+    image_upscale_engine: (() => {
+      const engine = cleanString(normalized.image_upscale_engine).toLowerCase()
+      if (engine === 'pillow_lanczos' || engine === 'sharp_lanczos3') return engine
+      return 'sharp_lanczos3'
+    })(),
+    channels: cloneChannelsForSave(normalized.channels),
     log_levels: Array.isArray(normalized.log_levels) ? [...normalized.log_levels] : [],
     global_system_prompt: cleanString(normalized.global_system_prompt),
     sensitive_words: Array.isArray(normalized.sensitive_words) ? [...normalized.sensitive_words] : [],
@@ -415,6 +501,13 @@ function toBackendSettings(settings: Settings): RawSettings {
     firefly_video_poll_interval_sec: Math.trunc(numberValue(normalized.firefly_video_poll_interval_sec, 3, 1)),
     firefly_video_timeout_sec: numberValue(normalized.firefly_video_timeout_sec, 600, 1),
     firefly_video_default_model: cleanString(normalized.firefly_video_default_model) || 'firefly-sora2-4s-16x9',
+    vivify_enabled: boolValue(normalized.vivify_enabled, false),
+    vivify_poll_interval_sec: Math.trunc(numberValue(normalized.vivify_poll_interval_sec, 2, 1)),
+    vivify_gen_timeout_sec: numberValue(normalized.vivify_gen_timeout_sec, 180, 1),
+    vivify_retry_max_attempts: numberValue(normalized.vivify_retry_max_attempts, 3, 1),
+    vivify_default_model: cleanString(normalized.vivify_default_model) || 'vivify-gpt-image-2',
+    vivify_base_url: cleanString(normalized.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
+    vivify_credits_ttl_minutes: numberValue(normalized.vivify_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(normalized.domain_ban_rules),
   }
   payload.image_retention_days = numberValue(

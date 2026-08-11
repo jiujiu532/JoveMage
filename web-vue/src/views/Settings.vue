@@ -40,23 +40,10 @@
                     <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:lan-connect" /></span>
                     <div class="settings-block__headtext">
                       <p class="settings-block__title">连接与访问</p>
-                      <p class="settings-block__desc">账号刷新、图片访问前缀与默认出站。</p>
+                      <p class="settings-block__desc">图片访问前缀与默认出站（探活间隔已迁至 ChatGPT 渠道页）。</p>
                     </div>
                   </header>
                   <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <FormField label="账号刷新间隔">
-                      <template #label-extra>
-                        <HelpTip text="单位分钟，控制账号自动刷新频率。" />
-                      </template>
-                      <Input
-                        :model-value="refreshAccountIntervalField.input.value"
-                        type="number"
-                        block
-                        placeholder="5"
-                        @update:model-value="refreshAccountIntervalField.update"
-                      />
-                    </FormField>
-
                     <FormField label="图片访问地址">
                       <template #label-extra>
                         <HelpTip text="用于生成图片结果的访问前缀地址。" />
@@ -140,37 +127,11 @@
                   <header class="settings-block__header">
                     <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:timer-sand" /></span>
                     <div class="settings-block__headtext">
-                      <p class="settings-block__title">图片任务超时</p>
-                      <p class="settings-block__desc">轮询、SSE 流与超时后的额外等待。</p>
+                      <p class="settings-block__title">图片任务公共项</p>
+                      <p class="settings-block__desc">跨渠道并发；ChatGPT 出图超时已迁至 ChatGPT 渠道页。</p>
                     </div>
                   </header>
                   <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <FormField label="图片轮询超时">
-                      <template #label-extra>
-                        <HelpTip text="单位秒，等待上游图片结果的最长时间。" />
-                      </template>
-                      <Input
-                        :model-value="imagePollTimeoutField.input.value"
-                        type="number"
-                        block
-                        placeholder="120"
-                        @update:model-value="imagePollTimeoutField.update"
-                      />
-                    </FormField>
-
-                    <FormField label="上游流超时">
-                      <template #label-extra>
-                        <HelpTip text="单位秒，限制 ChatGPT 生图 SSE 流最长等待时间。" />
-                      </template>
-                      <Input
-                        :model-value="imageStreamTimeoutField.input.value"
-                        type="number"
-                        block
-                        placeholder="300"
-                        @update:model-value="imageStreamTimeoutField.update"
-                      />
-                    </FormField>
-
                     <FormField label="单账号图片并发">
                       <template #label-extra>
                         <HelpTip text="限制每个账号同时处理的图片请求数量。" />
@@ -183,17 +144,43 @@
                         @update:model-value="imageAccountConcurrencyField.update"
                       />
                     </FormField>
+                  </div>
+                </section>
 
-                    <FormField label="超时继续等待">
+                <section class="settings-block">
+                  <header class="settings-block__header">
+                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:image-size-select-large" /></span>
+                    <div class="settings-block__headtext">
+                      <p class="settings-block__title">图片放大</p>
+                      <p class="settings-block__desc">公共后处理引擎；默认关闭。</p>
+                    </div>
+                  </header>
+                  <div class="settings-check-grid settings-check-grid--single">
+                    <div class="settings-check-item">
+                      <div class="settings-check-control">
+                        <Checkbox
+                          :model-value="Boolean(localSettings.image_upscale_enabled)"
+                          @update:model-value="localSettings.image_upscale_enabled = Boolean($event)"
+                        >
+                          启用图片放大
+                        </Checkbox>
+                        <HelpTip text="开启后按所选引擎对出图结果做放大后处理。" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="mt-3">
+                    <FormField label="放大引擎">
                       <template #label-extra>
-                        <HelpTip text="单位秒，图片超时后继续等待的额外时间。" />
+                        <HelpTip text="sharp_lanczos3 依赖 Node sharp；pillow_lanczos 走 Python Pillow。" />
                       </template>
-                      <Input
-                        :model-value="imageTimeoutRetryField.input.value"
-                        type="number"
+                      <GroupedSelectMenu
+                        :model-value="localSettings.image_upscale_engine || 'sharp_lanczos3'"
+                        :options="imageUpscaleEngineOptions"
+                        selected-indicator="none"
+                        aria-label="图片放大引擎"
                         block
-                        placeholder="30"
-                        @update:model-value="imageTimeoutRetryField.update"
+                        :disabled="!localSettings.image_upscale_enabled"
+                        @update:model-value="localSettings.image_upscale_engine = String($event)"
                       />
                     </FormField>
                   </div>
@@ -477,50 +464,24 @@
           </div>
 
           <div class="space-y-4">
-            <FormSection collapsible icon="mdi:account-cog-outline" title="账号策略" subtitle="异常与额度耗尽后的账号处理。">
+            <FormSection collapsible icon="mdi:account-cog-outline" title="账号策略（全局默认）" subtitle="未按渠道覆盖时使用；各渠道页可单独设置。">
               <div class="settings-check-grid settings-check-grid--single">
                 <div class="settings-check-item">
                   <div class="settings-check-control">
                     <Checkbox v-model="localSettings.auto_remove_invalid_accounts">自动移除异常账号</Checkbox>
-                    <HelpTip text="确认鉴权无效的账号会进入异常处理；开启后直接移除，关闭后保留异常状态。" />
+                    <HelpTip text="全局默认。渠道页选择「跟随全局」时使用本项；确认鉴权无效的账号会进入异常处理。" />
                   </div>
                 </div>
                 <div class="settings-check-item">
                   <div class="settings-check-control">
                     <Checkbox v-model="localSettings.auto_remove_rate_limited_accounts">自动移除额度耗尽账号</Checkbox>
-                    <HelpTip text="只有远程明确确认图片额度为 0 时才会处理，代理错误、断流或上游 429 不会删除账号。" />
+                    <HelpTip text="全局默认。只有远程明确确认图片额度为 0 时才会处理；渠道页可覆盖。" />
                   </div>
                 </div>
               </div>
-            </FormSection>
-
-            <FormSection collapsible icon="mdi:image-check-outline" title="图片确认" subtitle="结果稳定后再返回，可选清理官网会话。">
-              <div class="settings-check-grid settings-check-grid--single">
-                <div class="settings-check-item">
-                  <div class="settings-check-control">
-                    <Checkbox v-model="localSettings.image_settle_enabled">图片二次确认机制</Checkbox>
-                    <HelpTip text="找到图片结果后再等待指定秒数复查一次，减少结果尚未稳定时提前返回。" />
-                  </div>
-                </div>
-                <div class="settings-check-item">
-                  <div class="settings-check-control">
-                    <Checkbox v-model="localSettings.image_remove_conversation_after_result">图片成功后删除官网会话</Checkbox>
-                    <HelpTip text="默认关闭。仅在图片已成功保存后尝试隐藏 ChatGPT 官网 conversation；失败只记录日志，不影响图片返回。关闭时保留官网会话，便于恢复和排查。" />
-                  </div>
-                </div>
-              </div>
-              <div class="mt-3">
-                <FormField label="二次确认等待（秒）">
-                  <Input
-                    :model-value="imageSettleSecondsField.input.value"
-                    type="number"
-                    block
-                    placeholder="5"
-                    :disabled="!localSettings.image_settle_enabled"
-                    @update:model-value="imageSettleSecondsField.update"
-                  />
-                </FormField>
-              </div>
+              <p class="mt-3 text-xs leading-5 text-muted-foreground">
+                ChatGPT / Firefly / Vivify 渠道页的账号策略优先；未设置则回落此处。
+              </p>
             </FormSection>
 
             <FormSection collapsible icon="mdi:console" title="控制台日志级别" subtitle="至少保留一类级别；全不选时回落默认 info / warning / error。">
@@ -548,6 +509,11 @@
 
       <SettingsImageErrorsPanel
         v-else-if="activeSettingsTab === 'image-errors'"
+        :settings="localSettings"
+      />
+
+      <SettingsChatGptPanel
+        v-else-if="isChatGptSettingsTab && localSettings"
         :settings="localSettings"
       />
 
@@ -582,6 +548,11 @@
 
       <SettingsFireflyPanel
         v-else-if="isFireflySettingsTab && localSettings"
+        :settings="localSettings"
+      />
+
+      <SettingsVivifyPanel
+        v-else-if="isVivifySettingsTab && localSettings"
         :settings="localSettings"
       />
 
@@ -651,6 +622,8 @@ const SettingsStoragePanel = defineAsyncComponent(() => import('@/views/settings
 const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/SettingsCanvasPanel.vue'))
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
 const SettingsFireflyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsFireflyPanel.vue'))
+const SettingsVivifyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsVivifyPanel.vue'))
+const SettingsChatGptPanel = defineAsyncComponent(() => import('@/views/settings/SettingsChatGptPanel.vue'))
 
 type NumberFieldBinding = {
   input: ReturnType<typeof ref<string>>
@@ -681,10 +654,14 @@ const settingsTabs = computed(() => {
   // 设置页展示全部已注册旁路渠道（含未启用），否则关了开关就回不去
   const channelTabs = bypassChannels.value.map((channel) => ({
     value: `channel:${channel.id}`,
-    label: channel.id === 'firefly' ? 'Firefly' : channel.name,
+    label:
+      channel.id === 'firefly' ? 'Firefly'
+        : channel.id === 'vivify' ? 'Vivify'
+          : channel.name,
   }))
   return [
     { value: 'basic', label: '基础配置' },
+    { value: 'channel:chatgpt', label: 'ChatGPT' },
     { value: 'image-errors', label: '图片错误' },
     ...channelTabs,
     { value: 'storage', label: '图片存储与审核' },
@@ -699,9 +676,19 @@ const settingsTabs = computed(() => {
   ]
 })
 
+const isChatGptSettingsTab = computed(() => {
+  if (activeSettingsTab.value === 'chatgpt') return true
+  return activeSettingsTab.value === 'channel:chatgpt'
+})
+
 const isFireflySettingsTab = computed(() => {
   if (activeSettingsTab.value === 'firefly') return true
   return activeSettingsTab.value === 'channel:firefly'
+})
+
+const isVivifySettingsTab = computed(() => {
+  if (activeSettingsTab.value === 'vivify') return true
+  return activeSettingsTab.value === 'channel:vivify'
 })
 
 watch(settingsTabs, (tabs) => {
@@ -712,6 +699,11 @@ watch(settingsTabs, (tabs) => {
 })
 
 const logLevelOptions = ['debug', 'info', 'warning', 'error']
+
+const imageUpscaleEngineOptions = [
+  { label: 'sharp_lanczos3', value: 'sharp_lanczos3' },
+  { label: 'pillow_lanczos', value: 'pillow_lanczos' },
+]
 
 const proxyRuntimeEgressOptions = [
   { label: '直连', value: 'direct' },
@@ -853,30 +845,6 @@ const logRetentionDaysField = createNumberField(
   },
   { integer: true, min: 1, fallback: 30 },
 )
-const refreshAccountIntervalField = createNumberField(
-  () => localSettings.value?.refresh_account_interval_minute ?? 5,
-  (value) => {
-    if (!localSettings.value) return
-    localSettings.value.refresh_account_interval_minute = value
-  },
-  { integer: true, min: 1, fallback: 5 },
-)
-const imagePollTimeoutField = createNumberField(
-  () => localSettings.value?.image_poll_timeout_secs ?? 120,
-  (value) => {
-    if (!localSettings.value) return
-    localSettings.value.image_poll_timeout_secs = value
-  },
-  { integer: true, min: 1, fallback: 120 },
-)
-const imageStreamTimeoutField = createNumberField(
-  () => localSettings.value?.image_stream_timeout_secs ?? 300,
-  (value) => {
-    if (!localSettings.value) return
-    localSettings.value.image_stream_timeout_secs = value
-  },
-  { integer: true, min: 1, fallback: 300 },
-)
 const imageAccountConcurrencyField = createNumberField(
   () => localSettings.value?.image_account_concurrency ?? 3,
   (value) => {
@@ -884,22 +852,6 @@ const imageAccountConcurrencyField = createNumberField(
     localSettings.value.image_account_concurrency = value
   },
   { integer: true, min: 1, fallback: 3 },
-)
-const imageTimeoutRetryField = createNumberField(
-  () => localSettings.value?.image_timeout_retry_secs ?? 30,
-  (value) => {
-    if (!localSettings.value) return
-    localSettings.value.image_timeout_retry_secs = value
-  },
-  { integer: true, min: 1, fallback: 30 },
-)
-const imageSettleSecondsField = createNumberField(
-  () => localSettings.value?.image_settle_secs ?? 5,
-  (value) => {
-    if (!localSettings.value) return
-    localSettings.value.image_settle_secs = value
-  },
-  { min: 0.5, fallback: 5 },
 )
 const clearanceTimeoutField = createNumberField(
   () => localSettings.value?.proxy_runtime?.clearance.timeout_sec ?? 60,

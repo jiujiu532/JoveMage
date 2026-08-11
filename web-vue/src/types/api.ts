@@ -71,6 +71,14 @@ export interface ImageErrorMessages {
   text_reply: string
 }
 
+/** 单渠道设置覆盖；布尔为 null/缺省 = 跟随全局默认 */
+export interface ChannelSettingsEntry {
+  auto_remove_invalid?: boolean | null
+  auto_remove_exhausted?: boolean | null
+  /** 探活间隔（分钟）；ChatGPT 仍兼容顶层 refresh_account_interval_minute */
+  probe_interval_minutes?: number
+}
+
 export interface Settings {
   proxy?: string
   fallback_proxy?: string
@@ -92,8 +100,18 @@ export interface Settings {
   image_check_before_hit_enabled?: boolean
   image_settle_secs?: number
   image_timeout_retry_secs?: number
+  /** 全局默认：未按渠道覆盖时使用 */
   auto_remove_invalid_accounts?: boolean
   auto_remove_rate_limited_accounts?: boolean
+  /** 图片放大（公共）：默认关 */
+  image_upscale_enabled?: boolean
+  /** sharp_lanczos3 | pillow_lanczos */
+  image_upscale_engine?: string
+  /**
+   * 按渠道覆盖：auto_remove_* / probe_interval_minutes。
+   * 三态：true/false 覆盖；null 或缺省 = 跟随全局 auto_remove_*。
+   */
+  channels?: Record<string, ChannelSettingsEntry>
   log_levels: string[]
   global_system_prompt?: string
   sensitive_words?: string[]
@@ -215,6 +233,15 @@ export interface Settings {
   firefly_video_poll_interval_sec?: number
   firefly_video_timeout_sec?: number
   firefly_video_default_model?: string
+  /** Vivify 旁路图像渠道（vivify.video / kie） */
+  vivify_enabled?: boolean
+  vivify_poll_interval_sec?: number
+  vivify_gen_timeout_sec?: number
+  vivify_retry_max_attempts?: number
+  vivify_default_model?: string
+  vivify_base_url?: string
+  /** 余额缓存有效期（分钟） */
+  vivify_credits_ttl_minutes?: number
   /** 域名黑名单自定义匹配规则；名单条目本身不走设置保存 */
   domain_ban_rules?: DomainBanRule[]
   proxy_profiles?: Array<{
