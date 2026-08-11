@@ -956,6 +956,18 @@ class ConfigStore:
         return value or "https://vivify.video"
 
     @property
+    def vivify_credits_ttl_minutes(self) -> int:
+        """余额有效期（分钟）：超过则选中时顺手刷新一次余额。默认 30。"""
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_VIVIFY_CREDITS_TTL_MINUTES")
+        raw = (
+            env
+            if env is not None and str(env).strip() != ""
+            else self.data.get("vivify_credits_ttl_minutes", 30)
+        )
+        return _normalize_positive_int(raw, 30, 1)
+
+    @property
     def image_remove_conversation_after_result(self) -> bool:
         self.reload_if_changed()
         return _normalize_bool(self.data.get("image_remove_conversation_after_result"), False)
@@ -1130,6 +1142,7 @@ class ConfigStore:
             data["vivify_retry_max_attempts"] = self.vivify_retry_max_attempts
             data["vivify_default_model"] = self.vivify_default_model
             data["vivify_base_url"] = self.vivify_base_url
+            data["vivify_credits_ttl_minutes"] = self.vivify_credits_ttl_minutes
             data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
             data["image_error_friendly_enabled"] = self.image_error_friendly_enabled
             data["image_error_messages"] = self.get_image_error_messages()

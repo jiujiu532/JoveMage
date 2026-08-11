@@ -222,6 +222,8 @@ export interface Settings {
   vivify_retry_max_attempts?: number
   vivify_default_model?: string
   vivify_base_url?: string
+  /** 余额有效期（分钟）：超过则选中该号时顺手刷新一次余额 */
+  vivify_credits_ttl_minutes?: number
   /** 域名黑名单自定义匹配规则；名单条目本身不走设置保存 */
   domain_ban_rules?: DomainBanRule[]
   proxy_profiles?: Array<{

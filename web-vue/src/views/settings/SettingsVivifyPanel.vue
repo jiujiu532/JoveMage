@@ -110,6 +110,20 @@
                 placeholder="https://vivify.video"
               />
             </FormField>
+
+            <FormField label="余额有效期" class="sm:col-span-2">
+              <template #label-extra>
+                <HelpTip text="单位分钟。余额查询结果超过该时长视为待确认，选中该号时会顺手刷新一次余额；余额不足最便宜档的账号不会参与生图轮询。" />
+              </template>
+              <Input
+                :model-value="creditsTtlField.input.value"
+                type="number"
+                step="1"
+                block
+                placeholder="30"
+                @update:model-value="creditsTtlField.update"
+              />
+            </FormField>
           </div>
         </section>
 
@@ -209,6 +223,14 @@ const baseUrlProxy = computed({
     props.settings.vivify_base_url = value.trim().replace(/\/+$/, '')
   },
 })
+
+const creditsTtlField = createNumberField(
+  () => Number(props.settings.vivify_credits_ttl_minutes ?? 30),
+  (value) => {
+    props.settings.vivify_credits_ttl_minutes = value
+  },
+  { min: 1, fallback: 30 },
+)
 </script>
 
 <style scoped>

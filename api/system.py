@@ -92,6 +92,7 @@ SETTINGS_UPDATE_KEYS = {
     "vivify_retry_max_attempts",
     "vivify_default_model",
     "vivify_base_url",
+    "vivify_credits_ttl_minutes",
 }
 
 

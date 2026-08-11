@@ -37,6 +37,13 @@ class ChannelEntry:
 
     def to_public_dict(self) -> dict[str, Any]:
         """描述符对外字段（不含 callable 占位）。"""
+        min_cost = None
+        meter = get_meter(self.id)
+        if meter is not None:
+            try:
+                min_cost = int(meter.min_cost())
+            except Exception:
+                min_cost = None
         return {
             "id": self.id,
             "name": self.name,
@@ -49,6 +56,7 @@ class ChannelEntry:
             "enabled": self.enabled,
             "config_ns": self.config_ns,
             "meter_kind": self.meter_kind,
+            "min_cost": min_cost,
         }
 
 
@@ -156,6 +164,48 @@ def list_channel_entries() -> list[ChannelEntry]:
 def list_channels() -> list[dict[str, Any]]:
     """返回全部渠道的公共描述（无账号统计），enabled 现读。"""
     return [entry.to_public_dict() for entry in list_channel_entries()]
+
+
+def get_meter(channel_id: str):
+    """取渠道的硬积分计量器；非 credits 渠道或未挂载返回 None。
+
+    meter 由各渠道模块在 import 时通过 register_meter 自我登记（惰性，避免循环依赖）。
+    首次访问某渠道时尝试引导其 meter 模块。
+    """
+    key = str(channel_id or "").strip().lower()
+    if key and key not in _METER_REGISTRY:
+        _bootstrap_meter(key)
+    return _METER_REGISTRY.get(key)
+
+
+# 渠道 id → meter 实例；由渠道模块 register_meter 填入
+_METER_REGISTRY: dict[str, Any] = {}
+
+# 渠道 id → 其 meter 模块的 import 路径（首次 get_meter 时惰性引导）
+_METER_BOOTSTRAP: dict[str, str] = {
+    "vivify": "services.backends.vivify_meter",
+}
+
+
+def register_meter(channel_id: str, meter: Any) -> None:
+    """渠道模块在 import 时登记自己的 meter。"""
+    key = str(channel_id or "").strip().lower()
+    if key:
+        _METER_REGISTRY[key] = meter
+
+
+def _bootstrap_meter(channel_id: str) -> None:
+    """按注册路径惰性导入渠道 meter 模块（其模块级代码会 register_meter）。"""
+    path = _METER_BOOTSTRAP.get(channel_id)
+    if not path:
+        return
+    try:
+        import importlib
+
+        importlib.import_module(path)
+    except Exception:
+        # 引导失败不阻塞选号；视为无 meter（不预筛）
+        pass
 
 
 def channel_for_model(model_id: object) -> str:

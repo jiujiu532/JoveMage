@@ -114,6 +114,7 @@ const SETTINGS_SAVE_KEYS = [
   'vivify_retry_max_attempts',
   'vivify_default_model',
   'vivify_base_url',
+  'vivify_credits_ttl_minutes',
   'domain_ban_rules',
 ] as const
 
@@ -371,6 +372,7 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     vivify_retry_max_attempts: numberValue(source.vivify_retry_max_attempts, 3, 1),
     vivify_default_model: cleanString(source.vivify_default_model) || 'vivify-gpt-image-2',
     vivify_base_url: cleanString(source.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
+    vivify_credits_ttl_minutes: numberValue(source.vivify_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(source.domain_ban_rules),
     proxy_profiles: Array.isArray(source.proxy_profiles) ? source.proxy_profiles : [],
   } as Settings
@@ -433,6 +435,7 @@ function toBackendSettings(settings: Settings): RawSettings {
     vivify_retry_max_attempts: numberValue(normalized.vivify_retry_max_attempts, 3, 1),
     vivify_default_model: cleanString(normalized.vivify_default_model) || 'vivify-gpt-image-2',
     vivify_base_url: cleanString(normalized.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
+    vivify_credits_ttl_minutes: numberValue(normalized.vivify_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(normalized.domain_ban_rules),
   }
   payload.image_retention_days = numberValue(

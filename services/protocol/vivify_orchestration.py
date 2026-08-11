@@ -9,6 +9,7 @@ from __future__ import annotations
 import base64
 import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
+from datetime import datetime, timezone
 from typing import Any, Callable, Iterator
 
 from services.account_service import ImageAccountSelectionError, account_service
@@ -538,17 +539,20 @@ def _refresh_account_credits(
     if remaining is None:
         return
     remaining = max(0, int(remaining))
+    checked_at = datetime.now(timezone.utc).isoformat()
     try:
         account_service.update_account(
             token,
             {
                 "remaining_credits": remaining,
                 "credits": {"remaining": remaining, "available": remaining},
+                "last_credits_checked_at": checked_at,
             },
             quiet=True,
         )
         account["remaining_credits"] = remaining
         account["credits"] = {"remaining": remaining, "available": remaining}
+        account["last_credits_checked_at"] = checked_at
     except Exception as exc:
         logger.warning({
             "event": "vivify_credits_persist_failed",
@@ -588,6 +592,20 @@ def _generate_single_image_vivify(
     max_attempts = max(1, int(_cfg("vivify_retry_max_attempts", 3)))
     single_started = time.perf_counter()
     base_url = str(_cfg("vivify_base_url", "https://vivify.video"))
+
+    # 本次费用（按已解析分辨率）：用于选号余额预筛，6 分号可接 1K、拒 2K/4K
+    required_credits = int(
+        resolved.get("credits")
+        or credits_for_resolution(resolved.get("resolution") or request.size, 1)
+        or 0
+    ) or None
+
+    def _select_with_credits(attempted_tokens: set[str]) -> str:
+        return account_service.get_available_access_token(
+            source_type=CHANNEL,
+            excluded_tokens=attempted_tokens,
+            required_credits=required_credits,
+        )
 
     def execute(
         token: str,
@@ -798,6 +816,7 @@ def _generate_single_image_vivify(
         total=total,
         execute=execute,
         max_attempts=max_attempts,
+        select_token=_select_with_credits,
     )
 
 

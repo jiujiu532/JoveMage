@@ -936,18 +936,64 @@ class AccountService:
         with self._lock:
             return list(self._accounts)
 
+    @staticmethod
+    def _credits_balance_is_fresh(account: dict) -> bool:
+        """余额是否在「余额有效期」内。无时间戳或已过期 → False（视为待确认，不据此预筛拦截）。"""
+        checked_at = AccountService._parse_time(account.get("last_credits_checked_at"))
+        if checked_at is None:
+            return False
+        source_type = AccountService._normalize_source_type(account.get("source_type"))
+        ttl_minutes = 30
+        try:
+            getter = getattr(config, f"{source_type}_credits_ttl_minutes", None)
+            if callable(getter):
+                ttl_minutes = max(1, int(getter))
+        except Exception:
+            ttl_minutes = 30
+        age = (datetime.now(timezone.utc) - checked_at).total_seconds()
+        return age <= ttl_minutes * 60
+
+    @staticmethod
+    def _account_affords_required_credits(account: dict, required_credits: int | None) -> bool:
+        """硬积分渠道余额预筛：余额不足以覆盖本次费用 → 不进候选。
+
+        required_credits 为 None（费用未知/未传）时一律放行，退回现状（不预筛）。
+        余额已超「余额有效期」视为待确认，同样放行（由选中后顺手刷新校准），不据此拦截。
+        仅对挂了 meter 的 credits 渠道生效；quota 渠道（ChatGPT）不受此影响。
+        只读本地余额，绝不远程查询（防限流红线）。
+        """
+        if required_credits is None:
+            return True
+        try:
+            from services.channels.registry import get_meter
+        except Exception:
+            return True
+        source_type = AccountService._normalize_source_type(account.get("source_type"))
+        meter = get_meter(source_type)
+        if meter is None:
+            return True
+        # 余额过期 → 待确认 → 不预筛拦截（避免拿陈旧数字误判；选中后顺手刷新）
+        if not AccountService._credits_balance_is_fresh(account):
+            return True
+        try:
+            return bool(meter.can_afford(account, required_credits))
+        except Exception:
+            return True
+
     def _list_ready_candidate_tokens(
             self,
             excluded_tokens: set[str] | None = None,
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            required_credits: int | None = None,
     ) -> list[str]:
         excluded = set(excluded_tokens or set())
         return [
             token
             for item in self._accounts.values()
             if self._is_image_account_available(item)
+               and self._account_affords_required_credits(item, required_credits)
                and self._account_matches_plan_type(item, plan_type)
                and self._account_matches_any_plan_type(item, plan_types)
                and self._account_matches_source_type(item, source_type)
@@ -961,11 +1007,12 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            required_credits: int | None = None,
     ) -> list[str]:
         max_concurrency = max(1, int(config.image_account_concurrency or 1))
         return [
             token
-            for token in self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
+            for token in self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types, required_credits)
             if int(self._image_inflight.get(token, 0)) < max_concurrency
         ]
 
@@ -975,12 +1022,13 @@ class AccountService:
             plan_type: str | None = None,
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
+            required_credits: int | None = None,
     ) -> str:
         with self._image_slot_condition:
             while True:
-                if not self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types):
+                if not self._list_ready_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types, required_credits):
                     raise self._no_ready_candidate_error(plan_type, source_type, plan_types, excluded_tokens)
-                tokens = self._list_available_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types)
+                tokens = self._list_available_candidate_tokens(excluded_tokens, plan_type, source_type, plan_types, required_credits)
                 if tokens:
                     access_token = tokens[self._index % len(tokens)]
                     self._index += 1
@@ -1084,6 +1132,7 @@ class AccountService:
             source_type: str | None = None,
             plan_types: set[str] | tuple[str, ...] | None = None,
             excluded_tokens: set[str] | None = None,
+            required_credits: int | None = None,
     ) -> str:
         """从候选池中获取一个可用的图片生图 token。
 
@@ -1091,6 +1140,7 @@ class AccountService:
         限制最大尝试次数防止 token rotation 导致无限循环。
 
         旁路 source_type（firefly / vivify）跳过 OpenAI 远程预检，纯本地 RR + status 过滤。
+        required_credits：硬积分渠道本次费用，用于余额不足预筛；None 则不预筛。
         """
         # 旁路无 ChatGPT limits_progress；额度靠各自 exhausted 回调
         if self._normalize_source_type(source_type) in _bypass_source_types():
@@ -1099,6 +1149,7 @@ class AccountService:
                 plan_type=plan_type,
                 source_type=source_type,
                 plan_types=plan_types,
+                required_credits=required_credits,
             )
 
         max_attempts = 20  # 防止无限循环

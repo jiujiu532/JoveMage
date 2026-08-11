@@ -26,6 +26,8 @@ export interface ChannelDescriptor {
   capabilities: ChannelCapability[]
   enabled: boolean
   meter_kind: ChannelMeterKind
+  /** 硬积分渠道最便宜一档所需积分（后端透出，用于「余额不足=受限」展示）；quota 渠道为 undefined */
+  min_cost?: number
   /** 运行时字段：来自 /api/channels，本地表可无 */
   account_count?: number
   /** 新鲜 + 正常（调度口径） */
@@ -158,6 +160,7 @@ function normalizeDescriptor(raw: Partial<ChannelDescriptor> & { id: string }): 
     capabilities: capabilities.length ? capabilities : (fromDefault?.capabilities || []),
     enabled: raw.enabled === undefined ? (fromDefault?.enabled ?? true) : Boolean(raw.enabled),
     meter_kind: (raw.meter_kind || fromDefault?.meter_kind || 'quota') as ChannelMeterKind,
+    min_cost: raw.min_cost != null && Number.isFinite(Number(raw.min_cost)) ? Number(raw.min_cost) : undefined,
     account_count: raw.account_count,
     healthy_count: raw.healthy_count,
     normal_count: raw.normal_count,

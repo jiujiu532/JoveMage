@@ -1,6 +1,6 @@
 import type { Account, AccountLane } from '@/api/accounts'
 import { proxyReferenceLabel } from '@/api/proxy'
-import { resolveAccountChannelId } from '@/config/channels'
+import { getChannel, resolveAccountChannelId } from '@/config/channels'
 import { maskToken } from '@/lib/mask'
 import { isFireflySourceType } from './accountPageShared'
 
@@ -324,6 +324,34 @@ export function quotaIssueDetailLines(item: Account): string[] {
   ]
 }
 
+/** 读账号本地余额（积分渠道）；对齐后端 read_credits_balance。无法解析返回 null */
+function accountCreditsBalance(item: Account): number | null {
+  const credits = item.credits
+  const candidates: unknown[] = [
+    credits?.available,
+    credits?.total != null && credits?.used != null ? credits.total - credits.used : undefined,
+    credits?.total,
+    item.quota,
+  ]
+  for (const value of candidates) {
+    if (value === undefined || value === null || value === '') continue
+    const num = Number(value)
+    if (Number.isFinite(num)) return Math.max(0, Math.trunc(num))
+  }
+  return null
+}
+
+/** 积分渠道余额不足最便宜一档（vivify=6 等，min_cost 由后端透出）→ 视为「受限」 */
+function accountCreditsInsufficient(item: Account): boolean {
+  if (!accountUsesCreditsMeter(item)) return false
+  const channelId = resolveAccountChannelId(item.source_type)
+  const minCost = getChannel(channelId)?.min_cost
+  if (minCost == null || !Number.isFinite(minCost)) return false
+  const balance = accountCreditsBalance(item)
+  if (balance == null) return false
+  return balance < minCost
+}
+
 export function statusText(item: Account): string {
   const reasonCode = String(item.status_reason_code || '').toLowerCase()
   const errorKind = String(item.last_error_kind || '').toLowerCase()
@@ -362,6 +390,8 @@ export function statusText(item: Account): string {
     errorKind === 'lane_degraded' ||
     errorKind === 'text_pending'
   ) return '受限'
+  // 积分渠道余额不足最便宜一档（连最便宜的图都出不了）→ 视同受限
+  if (accountCreditsInsufficient(item)) return '受限'
   return '正常'
 }
 
