@@ -2090,6 +2090,45 @@ class AccountService:
         """清理过期进度记录。"""
         with self._refresh_progress_lock:
             self._refresh_progress.pop(progress_id, None)
+    def _refresh_one_account(
+        self,
+        token: str,
+        *,
+        remove_invalid: bool | None = None,
+        event: str = "refresh_accounts",
+    ) -> dict[str, Any] | None:
+        """单账号刷新：ChatGPT 走 fetch_remote_info，旁路渠道走 probe 分流。"""
+        from services.channels.probe_dispatch import (
+            is_chatgpt_channel,
+            channel_id_of_account,
+            refresh_bypass_account,
+            ProbeOutcome,
+        )
+
+        account = self.get_account(token)
+        if account is None:
+            # 账号已不存在时仍尝试 ChatGPT 老路径（兼容 token 别名）
+            return self.fetch_remote_info(token, event, remove_invalid)
+
+        channel_id = channel_id_of_account(account)
+        if is_chatgpt_channel(channel_id):
+            return self.fetch_remote_info(token, event, remove_invalid)
+
+        # 旁路：探活 + 刷新余额 + 按渠道策略删/标
+        apply_result = refresh_bypass_account(
+            self,
+            account,
+            event=event,
+            remove_invalid=remove_invalid,
+        )
+        if apply_result.outcome == ProbeOutcome.UNREACHABLE and apply_result.error:
+            # 与 ChatGPT 路径一致：不可达抛错让外层记 errors（TLS 除外）
+            raise RuntimeError(apply_result.error or "unreachable")
+        if apply_result.removed:
+            return {"access_token": token, "_removed_after_refresh": True}
+        updated = self.get_account(token)
+        return updated
+
     def refresh_accounts(
         self,
         access_tokens: list[str],
@@ -2113,8 +2152,14 @@ class AccountService:
 
         executor = ThreadPoolExecutor(max_workers=max_workers)
         try:
+            # 按渠道分流：ChatGPT → fetch_remote_info；旁路 → dispatch_probe + 写余额
             futures = {
-                executor.submit(self.fetch_remote_info, token, "refresh_accounts", remove_invalid): token
+                executor.submit(
+                    self._refresh_one_account,
+                    token,
+                    remove_invalid=remove_invalid,
+                    event="refresh_accounts",
+                ): token
                 for token in access_tokens
             }
             for future in as_completed(futures):

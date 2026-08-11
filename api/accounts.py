@@ -538,9 +538,41 @@ def _empty_inspect_stats() -> dict[str, Any]:
         "marked_invalid": 0,
         "marked_rate_limited": 0,
         "refresh_failed": 0,
+        "skipped_disabled": 0,
         "stopped": False,
         "errors": [],
+        # 四态统计（按渠道探活口径）
+        "outcome_ok": 0,
+        "outcome_invalid": 0,
+        "outcome_exhausted": 0,
+        "outcome_unreachable": 0,
+        # 按渠道分组：{channel_id: {ok, removed_invalid, ...}}
+        "by_channel": {},
     }
+
+
+def _channel_bucket(stats: dict[str, Any], channel_id: str) -> dict[str, int]:
+    """确保 by_channel[channel_id] 存在并返回可变计数桶。"""
+    by_channel = stats.setdefault("by_channel", {})
+    key = str(channel_id or "chatgpt").strip().lower() or "chatgpt"
+    bucket = by_channel.get(key)
+    if not isinstance(bucket, dict):
+        bucket = {
+            "processed": 0,
+            "ok": 0,
+            "removed_invalid": 0,
+            "removed_quota_exhausted": 0,
+            "marked_invalid": 0,
+            "marked_rate_limited": 0,
+            "refresh_failed": 0,
+            "skipped_disabled": 0,
+            "outcome_ok": 0,
+            "outcome_invalid": 0,
+            "outcome_exhausted": 0,
+            "outcome_unreachable": 0,
+        }
+        by_channel[key] = bucket
+    return bucket
 
 
 def _resolve_account_task_tier(
@@ -935,16 +967,109 @@ def _run_account_status(
         task.complete(**summary)
 
 
+def _inspect_one_account(token: str) -> dict[str, Any]:
+    """单账号巡检：按渠道分流。
+
+    ChatGPT 仍走 fetch_remote_info（保留删除/打标老行为）；
+    旁路渠道走 dispatch_probe + apply_probe_outcome。
+    禁用号跳过不探活。
+    """
+    from services.channels.probe_dispatch import (
+        ProbeOutcome,
+        apply_probe_outcome,
+        channel_id_of_account,
+        is_chatgpt_channel,
+        refresh_bypass_account,
+    )
+
+    account = account_service.get_account(token)
+    if account is None:
+        return {
+            "token": token,
+            "channel_id": "chatgpt",
+            "skipped": False,
+            "raised": True,
+            "error": "account not found",
+            "outcome": None,
+        }
+
+    channel_id = channel_id_of_account(account)
+    status = _clean_text(account.get("status"))
+    if status == "禁用":
+        return {
+            "token": token,
+            "channel_id": channel_id,
+            "skipped": True,
+            "raised": False,
+            "error": "",
+            "outcome": None,
+        }
+
+    if is_chatgpt_channel(channel_id):
+        try:
+            account_service.fetch_remote_info(token, "inspect", None)
+            return {
+                "token": token,
+                "channel_id": channel_id,
+                "skipped": False,
+                "raised": False,
+                "error": "",
+                "outcome": None,  # ChatGPT 仍靠事后状态归类
+            }
+        except Exception as exc:
+            return {
+                "token": token,
+                "channel_id": channel_id,
+                "skipped": False,
+                "raised": True,
+                "error": redact_auth_diagnostic(exc),
+                "outcome": None,
+            }
+
+    # 旁路：探活 + 按策略删/标（vivify 顺带刷新余额）
+    try:
+        apply_result = refresh_bypass_account(
+            account_service,
+            account,
+            event="inspect",
+            remove_invalid=None,
+        )
+        outcome = apply_result.outcome
+        error = apply_result.error
+        raised = outcome == ProbeOutcome.UNREACHABLE
+        return {
+            "token": token,
+            "channel_id": channel_id,
+            "skipped": False,
+            "raised": raised,
+            "error": redact_auth_diagnostic(error) if error else "",
+            "outcome": outcome.value if isinstance(outcome, ProbeOutcome) else str(outcome or ""),
+            "removed": bool(apply_result.removed),
+            "marked_invalid": bool(apply_result.marked_invalid),
+            "marked_rate_limited": bool(apply_result.marked_rate_limited),
+        }
+    except Exception as exc:
+        return {
+            "token": token,
+            "channel_id": channel_id,
+            "skipped": False,
+            "raised": True,
+            "error": redact_auth_diagnostic(exc),
+            "outcome": "unreachable",
+        }
+
+
 def _run_account_inspect(
         task,
         tokens: list[str],
         *,
         scope: str,
 ) -> None:
-    """巡检任务体：分批探活，对比前后状态汇总报告。
+    """巡检任务体：按渠道分流探活，对比前后状态汇总报告。
 
-    删除动作完全交给 fetch_remote_info(remove_invalid=None) → 配置 auto_remove_*，
-    不写第二套删除规则。分批并发模式对齐 refresh_accounts，但保留原始 token 便于统计。
+    ChatGPT：删除动作仍交给 fetch_remote_info(remove_invalid=None) → 配置 auto_remove_*。
+    旁路：dispatch_probe 四态 + channel_auto_remove_*（骨架未就绪时回落全局开关）。
+    禁用号默认跳过不计入探活。
 
     注意：InvalidAccessTokenError 会在 handle_invalid_token 之后 re-raise，
     所以「抛错」不等于网络失败——需结合事后账号状态判定。
@@ -953,15 +1078,18 @@ def _run_account_inspect(
     stats["total"] = len(tokens)
     errors: list[str] = []
 
-    # 记录执行前快照（status / last_remote_check_result）
+    # 记录执行前快照（status / last_remote_check_result / channel）
     before_snapshot: dict[str, dict[str, str]] = {}
     for token in tokens:
         account = account_service.get_account(token)
         if account is None:
             continue
+        from services.channels.probe_dispatch import channel_id_of_account
+
         before_snapshot[token] = {
             "status": _clean_text(account.get("status")),
             "last_remote_check_result": _clean_text(account.get("last_remote_check_result")),
+            "channel_id": channel_id_of_account(account),
         }
 
     log_service.add(
@@ -974,52 +1102,89 @@ def _run_account_inspect(
         },
     )
 
-    def _tally_one(token: str, *, raised: bool, error_text: str = "") -> None:
-        """按事后状态归类单个账号。
+    def _bump_stat(key: str, channel_id: str, n: int = 1) -> None:
+        stats[key] = int(stats.get(key) or 0) + n
+        bucket = _channel_bucket(stats, channel_id)
+        bucket[key] = int(bucket.get(key) or 0) + n
 
-        消失口径（优先执行前 status，再辅以本次是否抛错）：
-        - 执行前 status==异常 → removed_invalid
-        - 执行前 status==限流 → removed_quota_exhausted
-        - 其它：抛错后消失 → removed_invalid（handle_invalid_token 删除）
-                 未抛错却消失 → removed_quota_exhausted（auto_remove 额度尽）
-                 仍看 last_remote_check_result 兜底
-        """
-        stats["processed"] += 1
+    def _tally_one(token: str, result: dict[str, Any]) -> None:
+        """按事后状态 / 探活结论归类单个账号。"""
+        channel_id = str(
+            result.get("channel_id")
+            or (before_snapshot.get(token) or {}).get("channel_id")
+            or "chatgpt"
+        )
+        if result.get("skipped"):
+            _bump_stat("skipped_disabled", channel_id)
+            # 禁用号不计入 processed / total 探活口径（total 仍是输入规模）
+            return
+
+        stats["processed"] = int(stats.get("processed") or 0) + 1
+        bucket = _channel_bucket(stats, channel_id)
+        bucket["processed"] = int(bucket.get("processed") or 0) + 1
+
+        outcome = str(result.get("outcome") or "").strip().lower()
+        if outcome == "ok":
+            _bump_stat("outcome_ok", channel_id)
+        elif outcome == "invalid":
+            _bump_stat("outcome_invalid", channel_id)
+        elif outcome == "exhausted":
+            _bump_stat("outcome_exhausted", channel_id)
+        elif outcome == "unreachable":
+            _bump_stat("outcome_unreachable", channel_id)
+
+        raised = bool(result.get("raised"))
+        error_text = str(result.get("error") or "")
         account = account_service.get_account(token)
         before = before_snapshot.get(token) or {}
+
+        # 旁路渠道若 apply 已给出 removed/marked 标记，优先采用
+        if result.get("removed"):
+            if outcome == "exhausted" or before.get("status") == "限流":
+                _bump_stat("removed_quota_exhausted", channel_id)
+            else:
+                _bump_stat("removed_invalid", channel_id)
+            return
+        if result.get("marked_invalid"):
+            _bump_stat("marked_invalid", channel_id)
+            return
+        if result.get("marked_rate_limited"):
+            _bump_stat("marked_rate_limited", channel_id)
+            return
+
         if account is None:
             before_status = before.get("status", "")
             if before_status == "异常":
-                stats["removed_invalid"] += 1
+                _bump_stat("removed_invalid", channel_id)
             elif before_status == "限流":
-                stats["removed_quota_exhausted"] += 1
+                _bump_stat("removed_quota_exhausted", channel_id)
             elif raised:
                 # InvalidAccessToken → handle_invalid_token 删除后 re-raise
-                stats["removed_invalid"] += 1
+                _bump_stat("removed_invalid", channel_id)
             else:
                 # 探活成功但账号被 update_account 因额度尽自动移除
                 before_result = before.get("last_remote_check_result", "")
-                if before_result == "invalid":
-                    stats["removed_invalid"] += 1
+                if before_result == "invalid" or outcome == "invalid":
+                    _bump_stat("removed_invalid", channel_id)
                 else:
-                    stats["removed_quota_exhausted"] += 1
+                    _bump_stat("removed_quota_exhausted", channel_id)
             return
 
         status = _clean_text(account.get("status"))
         if status == "异常":
-            stats["marked_invalid"] += 1
+            _bump_stat("marked_invalid", channel_id)
             return
         if status == "限流":
-            stats["marked_rate_limited"] += 1
+            _bump_stat("marked_rate_limited", channel_id)
             return
-        if raised:
-            # 状态未变却抛错 → 网络/上游类，不删
-            stats["refresh_failed"] += 1
+        if raised or outcome == "unreachable":
+            # 状态未变却抛错 / 不可达 → 网络/上游类，不删
+            _bump_stat("refresh_failed", channel_id)
             if error_text:
                 errors.append(f"{anonymize_token(token)}: {error_text}")
             return
-        # 正常 / 禁用 / 其它：禁用参与探活但不删，计入 ok
-        stats["ok"] += 1
+        # 正常 / 其它
+        _bump_stat("ok", channel_id)
 
     try:
         for batch_start in range(0, len(tokens), _INSPECT_BATCH_SIZE):
@@ -1032,33 +1197,41 @@ def _run_account_inspect(
             task.bump_batch_progress(len(batch), 0)
             max_workers = min(10, len(batch)) or 1
             executor = ThreadPoolExecutor(max_workers=max_workers)
-            outcomes: dict[str, tuple[bool, str]] = {}
+            outcomes: dict[str, dict[str, Any]] = {}
             try:
                 futures = {
-                    executor.submit(
-                        account_service.fetch_remote_info,
-                        token,
-                        "inspect",
-                        None,  # remove_invalid=None → 读配置
-                    ): token
+                    executor.submit(_inspect_one_account, token): token
                     for token in batch
                 }
                 batch_done = 0
                 for future in as_completed(futures):
                     token = futures[future]
                     try:
-                        future.result()
-                        outcomes[token] = (False, "")
+                        outcomes[token] = future.result()
                     except Exception as exc:
-                        outcomes[token] = (True, redact_auth_diagnostic(exc))
+                        outcomes[token] = {
+                            "token": token,
+                            "channel_id": (before_snapshot.get(token) or {}).get("channel_id", "chatgpt"),
+                            "skipped": False,
+                            "raised": True,
+                            "error": redact_auth_diagnostic(exc),
+                            "outcome": "unreachable",
+                        }
                     batch_done += 1
                     task.bump_batch_progress(len(batch), batch_done)
             finally:
                 executor.shutdown(wait=True, cancel_futures=False)
 
             for token in batch:
-                raised, err_text = outcomes.get(token, (True, "missing outcome"))
-                _tally_one(token, raised=raised, error_text=err_text)
+                result = outcomes.get(token) or {
+                    "token": token,
+                    "channel_id": "chatgpt",
+                    "skipped": False,
+                    "raised": True,
+                    "error": "missing outcome",
+                    "outcome": "unreachable",
+                }
+                _tally_one(token, result)
 
             task.bump(
                 progress=stats["processed"],
@@ -1069,6 +1242,12 @@ def _run_account_inspect(
                 marked_invalid=stats["marked_invalid"],
                 marked_rate_limited=stats["marked_rate_limited"],
                 refresh_failed=stats["refresh_failed"],
+                skipped_disabled=stats["skipped_disabled"],
+                outcome_ok=stats["outcome_ok"],
+                outcome_invalid=stats["outcome_invalid"],
+                outcome_exhausted=stats["outcome_exhausted"],
+                outcome_unreachable=stats["outcome_unreachable"],
+                by_channel=stats["by_channel"],
                 stopped=stats["stopped"],
             )
     except Exception as exc:
@@ -1098,6 +1277,8 @@ def _run_account_inspect(
             "marked_invalid": stats["marked_invalid"],
             "marked_rate_limited": stats["marked_rate_limited"],
             "refresh_failed": stats["refresh_failed"],
+            "skipped_disabled": stats["skipped_disabled"],
+            "by_channel": stats.get("by_channel") or {},
             "stopped": stopped,
         },
     )

@@ -208,6 +208,24 @@ def _bootstrap_meter(channel_id: str) -> None:
         pass
 
 
+# 渠道 id → probe 实例；由渠道模块 register_probe 填入
+_PROBE_REGISTRY: dict[str, Any] = {}
+
+# 渠道 id → 其 probe 模块的 import 路径（首次 get_probe 时惰性引导）
+_PROBE_BOOTSTRAP: dict[str, str] = {
+    "chatgpt": "services.backends.chatgpt_probe",
+    "vivify": "services.backends.vivify_probe",
+    "firefly": "services.backends.firefly_probe",
+}
+
+
+def register_probe(channel_id: str, probe: Any) -> None:
+    """渠道模块在 import 时登记自己的 probe。"""
+    key = str(channel_id or "").strip().lower()
+    if key:
+        _PROBE_REGISTRY[key] = probe
+
+
 def get_probe(channel_id: str):
     """取渠道的探活适配器；未挂载返回 None。
 
@@ -220,22 +238,6 @@ def get_probe(channel_id: str):
     return _PROBE_REGISTRY.get(key)
 
 
-# 渠道 id → probe 实例；由渠道模块 register_probe 填入
-_PROBE_REGISTRY: dict[str, Any] = {}
-
-# 渠道 id → 其 probe 模块的 import 路径（首次 get_probe 时惰性引导）
-_PROBE_BOOTSTRAP: dict[str, str] = {
-    "chatgpt": "services.backends.chatgpt_probe",
-}
-
-
-def register_probe(channel_id: str, probe: Any) -> None:
-    """渠道模块在 import 时登记自己的 probe。"""
-    key = str(channel_id or "").strip().lower()
-    if key:
-        _PROBE_REGISTRY[key] = probe
-
-
 def _bootstrap_probe(channel_id: str) -> None:
     """按注册路径惰性导入渠道 probe 模块（其模块级代码会 register_probe）。"""
     path = _PROBE_BOOTSTRAP.get(channel_id)
@@ -246,7 +248,7 @@ def _bootstrap_probe(channel_id: str) -> None:
 
         importlib.import_module(path)
     except Exception:
-        # 引导失败不阻塞巡检；视为无 probe（调用方走安全兜底）
+        # 引导失败不阻塞巡检；视为无 probe → 调用方安全兜底 UNREACHABLE
         pass
 
 

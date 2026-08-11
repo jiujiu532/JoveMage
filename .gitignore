@@ -93,6 +93,8 @@ tests/
 !/test/test_vivify_channel.py
 !/test/test_credits_meter.py
 !/test/test_channel_probe.py
+!/test/test_vivify_probe.py
+!/test/test_probe_dispatch.py
 docs/*.md
 scripts/test_*.py
 web/
