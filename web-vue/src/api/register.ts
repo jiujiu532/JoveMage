@@ -87,7 +87,6 @@ export type RegisterScheduleConfig = {
   /** 仅前端编辑用，保存时解析为 windows */
   windows_text?: string
   threads?: number
-  max_relogin_retries?: number
   preempt_minutes?: number
   drain_timeout_minutes?: number
   next_window?: {
@@ -109,8 +108,6 @@ export type LegacyRegisterConfig = {
   }
   proxy: string
   proxy_pool?: string[]
-  /** 日常重登重试；定时抢注另有 schedule.max_relogin_retries */
-  max_relogin_retries?: number
   total: number
   threads: number
   mode: 'total' | 'quota' | 'available' | string
@@ -118,8 +115,6 @@ export type LegacyRegisterConfig = {
   target_available: number
   check_interval: number
   enabled: boolean
-  /** 注册渠道：chatgpt | vivify */
-  channel?: 'chatgpt' | 'vivify' | string
   /** 定时抢注配置 */
   schedule?: RegisterScheduleConfig
   /** 运行相位（后端可选返回） */

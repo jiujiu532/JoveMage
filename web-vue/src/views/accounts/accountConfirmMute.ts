@@ -26,7 +26,6 @@ export function muteKey(action: AccountGlobalAction, scope: AccountGlobalScope, 
 export function getConfirmLevel(action: AccountGlobalAction, scope: AccountGlobalScope, policyLimited?: boolean): ConfirmLevel {
   if (action === 'delete' && (scope === 'channel' || scope === 'all')) return 'critical'
   if (action === 'delete') return 'high'
-  if (action === 'relogin') return 'high'
   // 巡检含「删额度尽」→ 高危（可误删能恢复的号），只允许 3 天免
   if (action === 'inspect' && policyLimited) return 'high'
   if (action === 'inspect') return 'medium'
@@ -136,8 +135,6 @@ export function actionTitle(action: AccountGlobalAction): string {
       return '一键巡检'
     case 'delete':
       return '清理删除'
-    case 'relogin':
-      return '批量重新登录'
     default:
       return '确认操作'
   }
@@ -146,8 +143,6 @@ export function actionTitle(action: AccountGlobalAction): string {
 export function consequenceText(action: AccountGlobalAction, options?: {
   autoRemoveInvalid?: boolean | null
   autoRemoveRateLimited?: boolean | null
-  reloginCan?: number
-  reloginSkip?: number
   skipReasons?: Record<string, number>
 }): string {
   if (action === 'refresh') {
@@ -166,15 +161,6 @@ export function consequenceText(action: AccountGlobalAction, options?: {
   }
   if (action === 'delete') {
     return '删除后不可恢复，请确认渠道与数量无误。'
-  }
-  if (action === 'relogin') {
-    const can = Math.max(0, Number(options?.reloginCan || 0))
-    const skip = Math.max(0, Number(options?.reloginSkip || 0))
-    const reasonParts = Object.entries(options?.skipReasons || {})
-      .filter(([, count]) => Number(count) > 0)
-      .map(([reason, count]) => `${reason} ${count}`)
-    const reasonText = reasonParts.length ? `（${reasonParts.join('；')}）` : ''
-    return `仅 AHEM 邮箱账号可重登。可重登 ${can}，跳过 ${skip}${reasonText}。`
   }
   return ''
 }

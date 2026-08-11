@@ -1,8 +1,8 @@
 import type { AccountBackendStatus } from '@/api/accounts'
 
-export type BulkAction = 'refresh' | 'relogin' | 'reset' | 'enable' | 'disable' | 'delete'
+export type BulkAction = 'refresh' | 'reset' | 'enable' | 'disable' | 'delete'
 export type BulkProgressKind = 'refresh' | 'mutation' | 'inspect'
-export type AccountGlobalAction = 'refresh' | 'inspect' | 'delete' | 'relogin'
+export type AccountGlobalAction = 'refresh' | 'inspect' | 'delete'
 export type AccountGlobalScope = 'selected' | 'filter' | 'channel' | 'all'
 export type AccountProxyMode = 'global' | 'direct' | 'group' | 'custom'
 
