@@ -181,7 +181,7 @@ export function useAccountsPage() {
     runBulkAction,
   } = bulk
 
-  // ── 顶栏全局批量操作（巡检 / 刷新 / 清理 / 导出四档 / 重登预检）────
+  // ── 顶栏全局批量操作（巡检 / 刷新 / 清理 / 导出四档）────
   // exportAccounts 定义在下方，用闭包延迟引用，避免暂时性死区。
   const globalActions = useAccountGlobalActions({
     setError,

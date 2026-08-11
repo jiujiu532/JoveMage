@@ -21,7 +21,7 @@ export type UseAccountBulkActionsOptions = {
 }
 
 /**
- * 批量操作：刷新/启用禁用/删除/重登 → 提交后端任务 + 统一进度跟踪。
+ * 批量操作：刷新/启用禁用/删除 → 提交后端任务 + 统一进度跟踪。
  * 确认框仍在提交前；跑起来后的停止/最小化由 taskProgress 负责。
  */
 export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
