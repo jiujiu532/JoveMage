@@ -277,12 +277,13 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
         // 读取失败时用 null 兜底
       }
     }
-    const autoInvalid = settingsStore.settings ? Boolean(settingsStore.settings.auto_remove_invalid_accounts) : null
-    const autoLimited = settingsStore.settings ? Boolean(settingsStore.settings.auto_remove_rate_limited_accounts) : null
 
-    const policyLines = [
-      `以下策略作用于本次「${scopeLabelText(scope)}」巡检的账号（渠道：${channelLabel.value}）。`,
-    ]
+    // 巡检预览参数：与下方实际巡检请求同源，保证「预估=将执行的范围」
+    const previewParams = scope === 'filter'
+      ? filterParams(true)
+      : scope === 'channel'
+        ? { keyword: '', status: 'all' as const, group_id: 'all', source_type: sourceFilter.value || 'all' }
+        : { keyword: '', status: 'all' as const, group_id: 'all', source_type: 'all' }
 
     const res = await confirm.ask({
       action: 'inspect',
@@ -290,31 +291,12 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
       count,
       channelLabel: channelLabel.value,
       scopeDetail: scopeDetailText(scope),
-      policyLines,
-      autoRemoveInvalid: autoInvalid,
-      autoRemoveRateLimited: autoLimited,
+      inspectParams: { scope, ...previewParams },
     })
     if (!res.confirmed) return
 
-    if (res.policyInvalid != null || res.policyLimited != null) {
-      try {
-        await settingsStore.updateSettingsPatch({
-          auto_remove_invalid_accounts: Boolean(res.policyInvalid),
-          auto_remove_rate_limited_accounts: Boolean(res.policyLimited),
-        })
-      } catch (error) {
-        setError('保存巡检策略失败', error)
-        return
-      }
-    }
-
     const title = `巡检${scopeLabelText(scope)}账号`
-    const filter = filterParams(true)
-    const params = scope === 'filter'
-      ? filter
-      : scope === 'channel'
-        ? { keyword: '', status: 'all' as const, group_id: 'all', source_type: sourceFilter.value || 'all' }
-        : { keyword: '', status: 'all' as const, group_id: 'all', source_type: 'all' }
+    const params = previewParams
 
     const ok = await taskProgress.submitAndTrack({
       title,

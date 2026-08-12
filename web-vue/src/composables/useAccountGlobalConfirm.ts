@@ -34,6 +34,14 @@ export type GlobalConfirmAskOptions = {
   autoRemoveInvalid?: boolean | null
   autoRemoveRateLimited?: boolean | null
   skipReasons?: Record<string, number>
+  /** 巡检预览参数（action=inspect 时提供，用于拉取后果预估与按渠道策略） */
+  inspectParams?: {
+    scope: 'filter' | 'channel' | 'all'
+    keyword?: string
+    status?: string
+    group_id?: string
+    source_type?: string
+  } | null
   /** 为 true 时忽略 mute，强制弹窗（例如极高危之外的特殊场景） */
   force?: boolean
 }
@@ -59,6 +67,7 @@ export type GlobalConfirmState = {
   cancelText: string
   muteOptions: Array<{ value: ConfirmMuteMode; label: string }>
   showPolicy: boolean
+  inspectParams: GlobalConfirmAskOptions['inspectParams']
   policyInvalid: boolean
   policyLimited: boolean
 }
@@ -80,6 +89,7 @@ const state = ref<GlobalConfirmState>({
   cancelText: '取消',
   muteOptions: [],
   showPolicy: false,
+  inspectParams: null,
   policyInvalid: false,
   policyLimited: false,
 })
@@ -158,6 +168,7 @@ export function useAccountGlobalConfirm() {
         cancelText: options.cancelText || '取消',
         muteOptions: requireTyped ? [] : buildMuteOptions(action, scope, policyLimited),
         showPolicy: isInspect,
+        inspectParams: isInspect ? (options.inspectParams || null) : null,
         policyInvalid: isInspect ? Boolean(options.autoRemoveInvalid) : false,
         policyLimited: isInspect ? Boolean(options.autoRemoveRateLimited) : false,
       }

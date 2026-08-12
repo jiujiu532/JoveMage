@@ -998,6 +998,7 @@
       :cancel-text="globalActions.confirm.state.value.cancelText"
       :mute-options="globalActions.confirm.state.value.muteOptions"
       :show-policy="globalActions.confirm.state.value.showPolicy"
+      :inspect-params="globalActions.confirm.state.value.inspectParams"
       :policy-invalid="globalActions.confirm.state.value.policyInvalid"
       :policy-limited="globalActions.confirm.state.value.policyLimited"
       @confirm="globalActions.confirm.confirm($event)"

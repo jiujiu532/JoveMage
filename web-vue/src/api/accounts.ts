@@ -278,6 +278,30 @@ export interface AccountInspectResult {
   errors?: string[]
 }
 
+/** 巡检预估：单渠道切片（GET /api/accounts/inspect-preview） */
+export interface AccountInspectPreviewChannel {
+  id: string
+  name: string
+  count: number
+  probe_available: boolean
+  auto_remove_invalid: boolean
+  auto_remove_invalid_source: 'channel' | 'global' | string
+  auto_remove_exhausted: boolean
+  auto_remove_exhausted_source: 'channel' | 'global' | string
+  estimated_delete: number
+  estimated_mark: number
+  estimated_ok: number
+}
+
+/** 巡检预估总览（失败时前端降级不展示） */
+export interface AccountInspectPreview {
+  total: number
+  estimated_delete: number
+  estimated_mark: number
+  estimated_ok: number
+  channels: AccountInspectPreviewChannel[]
+}
+
 type BackendAccount = Record<string, any>
 
 type BackendAccountsResponse = {
@@ -1057,6 +1081,44 @@ export const accountsApi = {
       source_type: payload.source_type ?? 'all',
       tier: payload.tier ?? 'heavy',
     }),
+
+  /**
+   * 巡检后果预估（只读）。
+   * 404/失败由调用方吞掉并降级：不展示预估区。
+   */
+  inspectPreview: async (params: AccountInspectRequest): Promise<AccountInspectPreview> => {
+    const response = await apiClient.get<never, AccountInspectPreview>('/api/accounts/inspect-preview', {
+      params: {
+        scope: params.scope,
+        keyword: params.keyword ?? '',
+        status: params.status ?? 'all',
+        group_id: params.group_id ?? 'all',
+        source_type: params.source_type ?? 'all',
+      },
+    })
+    const channels = Array.isArray(response?.channels)
+      ? response.channels.map((item) => ({
+          id: String(item?.id || '').trim(),
+          name: String(item?.name || item?.id || '').trim(),
+          count: Number(item?.count) || 0,
+          probe_available: Boolean(item?.probe_available),
+          auto_remove_invalid: Boolean(item?.auto_remove_invalid),
+          auto_remove_invalid_source: String(item?.auto_remove_invalid_source || 'global'),
+          auto_remove_exhausted: Boolean(item?.auto_remove_exhausted),
+          auto_remove_exhausted_source: String(item?.auto_remove_exhausted_source || 'global'),
+          estimated_delete: Number(item?.estimated_delete) || 0,
+          estimated_mark: Number(item?.estimated_mark) || 0,
+          estimated_ok: Number(item?.estimated_ok) || 0,
+        })).filter((item) => item.id)
+      : []
+    return {
+      total: Number(response?.total) || 0,
+      estimated_delete: Number(response?.estimated_delete) || 0,
+      estimated_mark: Number(response?.estimated_mark) || 0,
+      estimated_ok: Number(response?.estimated_ok) || 0,
+      channels,
+    }
+  },
 
   resetAccountState: async (accountId: string) => {
     return updateStatus(accountId, STATUS_NORMAL)
