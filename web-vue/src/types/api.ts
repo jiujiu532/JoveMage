@@ -35,6 +35,9 @@ export interface DomainBanRule {
   enabled?: boolean
 }
 
+/** 自定义拉黑规则按渠道分桶：global=公用，其余为渠道 id */
+export type DomainBanRulesByChannel = Record<string, DomainBanRule[]>
+
 export interface ProxyRuntimeStatus {
   enabled: boolean
   egress_mode: string
@@ -242,8 +245,8 @@ export interface Settings {
   vivify_base_url?: string
   /** 余额有效期（分钟）：超过则选中该号时顺手刷新一次余额 */
   vivify_credits_ttl_minutes?: number
-  /** 域名黑名单自定义匹配规则；名单条目本身不走设置保存 */
-  domain_ban_rules?: DomainBanRule[]
+  /** 域名黑名单自定义匹配规则（按渠道分桶，global=公用）；名单条目本身不走设置保存 */
+  domain_ban_rules?: DomainBanRulesByChannel
   proxy_profiles?: Array<{
     id: string
     name: string

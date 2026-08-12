@@ -115,21 +115,11 @@ def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | 
 
 
 def _load_domain_ban_rules(channel_id: str) -> list | None:
-    """读取该渠道 + 公用的自定义拉黑规则（dict 结构）；旧 list 结构视为公用。"""
+    """取该渠道生效的自定义拉黑规则（公用 + 渠道桶）。"""
     try:
-        rules = app_config.get_domain_ban_rules()
+        return app_config.get_domain_ban_rules_for(channel_id)
     except Exception:
-        rules = None
-    if isinstance(rules, dict):
-        combined: list = []
-        for bucket in ("global", channel_id):
-            items = rules.get(bucket)
-            if isinstance(items, list):
-                combined.extend(items)
-        return combined
-    if isinstance(rules, list):
-        return rules
-    return None
+        return None
 
 
 def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str, Any]:

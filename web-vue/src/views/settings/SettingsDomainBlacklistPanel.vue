@@ -1,5 +1,27 @@
 <template>
   <div class="space-y-4">
+    <!-- 渠道 tab：公用规则全渠道生效；渠道独立规则仅当前渠道 -->
+    <div class="flex flex-wrap items-center gap-2">
+      <span class="text-xs font-medium text-muted-foreground">渠道:</span>
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="tab in CHANNEL_TABS"
+          :key="tab.value"
+          type="button"
+          class="rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors"
+          :class="activeChannel === tab.value
+            ? 'border-foreground bg-foreground text-background'
+            : 'border-border bg-card text-foreground hover:bg-muted/40'"
+          @click="switchChannel(tab.value)"
+        >
+          {{ tab.label }}
+        </button>
+      </div>
+      <span class="text-[11px] text-muted-foreground">
+        {{ activeChannel === 'global' ? '公用规则/域名对所有渠道生效' : '此处仅管理当前渠道 + 公用；公用条目带「公用」徽标' }}
+      </span>
+    </div>
+
     <FormSection collapsible icon="mdi:shield-lock-outline" title="自动拉黑规则" subtitle="内置规则始终生效；自定义规则随右上角保存设置写入。">
       <SurfaceBox density="compact">
         <p class="text-xs leading-5 text-muted-foreground">
@@ -234,7 +256,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { Button, Checkbox, FormField, Input } from 'nanocat-ui'
 import CollapseCaret from '@/components/ai/CollapseCaret.vue'
 import FormSection from '@/components/ai/FormSection.vue'
@@ -253,14 +275,14 @@ import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import { saveBlob } from '@/lib/downloads'
-import type { DomainBanRule } from '@/types/api'
+import type { DomainBanRule, DomainBanRulesByChannel } from '@/types/api'
 
 const props = defineProps<{
-  rules: DomainBanRule[]
+  rules: DomainBanRulesByChannel
 }>()
 
 const emit = defineEmits<{
-  'update:rules': [value: DomainBanRule[]]
+  'update:rules': [value: DomainBanRulesByChannel]
 }>()
 
 const toast = useToast()
@@ -284,9 +306,44 @@ let pendingReload = false
 
 const LEGACY_GROUP_KEY = '__legacy__'
 
-const localRules = computed({
-  get: () => (Array.isArray(props.rules) ? props.rules : []),
-  set: (value: DomainBanRule[]) => emit('update:rules', value),
+// 渠道 tab：公用(global) + ChatGPT + Vivify
+type BanChannel = 'global' | 'chatgpt' | 'vivify'
+const CHANNEL_TABS: Array<{ value: BanChannel; label: string }> = [
+  { value: 'global', label: '公用' },
+  { value: 'chatgpt', label: 'ChatGPT' },
+  { value: 'vivify', label: 'Vivify' },
+]
+const activeChannel = ref<BanChannel>('global')
+
+// 当前渠道生效的自定义规则（本渠道桶 + 公用桶）；公用 tab 只显公用桶
+const localRules = computed<DomainBanRule[]>({
+  get: () => {
+    const buckets = props.rules && typeof props.rules === 'object' ? props.rules : {}
+    if (activeChannel.value === 'global') {
+      return Array.isArray(buckets.global) ? buckets.global : []
+    }
+    const own = Array.isArray(buckets[activeChannel.value]) ? buckets[activeChannel.value]! : []
+    const shared = Array.isArray(buckets.global) ? buckets.global : []
+    return [...shared, ...own]
+  },
+  set: (list: DomainBanRule[]) => {
+    const buckets: DomainBanRulesByChannel = { ...(props.rules || {}) }
+    if (activeChannel.value === 'global') {
+      buckets.global = list
+    } else {
+      // 编辑视图是 公用+本渠道 合并；写回时按 id 分流：公用桶已存在的留在 global，其余进本渠道桶
+      const sharedIds = new Set((Array.isArray(buckets.global) ? buckets.global : []).map(r => r.id))
+      const nextShared: DomainBanRule[] = []
+      const nextOwn: DomainBanRule[] = []
+      for (const rule of list) {
+        if (rule.id && sharedIds.has(rule.id)) nextShared.push(rule)
+        else nextOwn.push(rule)
+      }
+      buckets.global = nextShared
+      buckets[activeChannel.value] = nextOwn
+    }
+    emit('update:rules', buckets)
+  },
 })
 
 type DisplayGroup = {
@@ -307,6 +364,7 @@ function normalizeEntry(raw: unknown): DomainBlacklistEntry | null {
     ...source,
     provider_ref,
     domain,
+    channel_id: source.channel_id != null ? String(source.channel_id) : undefined,
     source: source.source != null ? String(source.source) : undefined,
     reason: source.reason != null ? String(source.reason) : undefined,
     hit_count: Number.isFinite(Number(source.hit_count)) ? Number(source.hit_count) : 0,
@@ -470,7 +528,7 @@ async function loadList() {
   loadError.value = ''
   const seq = ++loadSeq
   try {
-    const data = await registerApi.getDomainBlacklist()
+    const data = await registerApi.getDomainBlacklist(activeChannel.value)
     if (seq !== loadSeq) return
     applyListResponse(data || {})
   } catch (error: any) {
@@ -504,6 +562,7 @@ async function addDomain(providerRef: string) {
     await registerApi.addDomainBlacklist({
       provider_ref: providerRef,
       domain,
+      channel_id: activeChannel.value,
       ...(reason ? { reason } : {}),
     })
     addDomainDraft[providerRef] = ''
@@ -531,6 +590,7 @@ async function removeEntry(entry: DomainBlacklistEntry) {
     await registerApi.removeDomainBlacklist({
       provider_ref: entry.provider_ref,
       domain: entry.domain,
+      channel_id: String(entry.channel_id || activeChannel.value),
     })
     toast.success('已解除')
     await refreshAfterMutation()
@@ -648,6 +708,15 @@ async function onImportFileChange(event: Event) {
 }
 
 onMounted(() => {
+  void loadList()
+})
+
+function switchChannel(channel: BanChannel) {
+  if (activeChannel.value === channel) return
+  activeChannel.value = channel
+}
+
+watch(activeChannel, () => {
   void loadList()
 })
 </script>

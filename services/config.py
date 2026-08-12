@@ -329,10 +329,10 @@ def _normalize_third_party_apps_settings(value: object) -> dict[str, object]:
     }
 
 
-def _normalize_domain_ban_rules(value: object) -> list[dict[str, object]]:
-    """规范化自定义自动拉黑规则；空 match / 过短 match 丢弃，enabled 默认 True。"""
+def _normalize_ban_rule_list(value: object) -> list[dict[str, object]]:
+    """规范化单桶自定义拉黑规则；空 match / 过短 match 丢弃，enabled 默认 True。"""
     if not isinstance(value, list):
-        return list(DEFAULT_DOMAIN_BAN_RULES)
+        return []
     result: list[dict[str, object]] = []
     for item in value:
         if not isinstance(item, dict):
@@ -349,6 +349,27 @@ def _normalize_domain_ban_rules(value: object) -> list[dict[str, object]]:
             rule["id"] = rid
         result.append(rule)
     return result
+
+
+def _normalize_domain_ban_rules(value: object) -> dict[str, list[dict[str, object]]]:
+    """自定义拉黑规则按渠道分桶：{"global": [...], "chatgpt": [...], "vivify": [...]}。
+
+    旧版为全局 list，迁移归 chatgpt 桶（历史规则都是为 ChatGPT 注册加的）。
+    """
+    if isinstance(value, dict):
+        result: dict[str, list[dict[str, object]]] = {}
+        for bucket, items in value.items():
+            key = str(bucket or "").strip().lower()
+            if not key:
+                continue
+            result[key] = _normalize_ban_rule_list(items)
+        result.setdefault("global", [])
+        result.setdefault("chatgpt", [])
+        return result
+    if isinstance(value, list):
+        # 旧全局 list → chatgpt 桶
+        return {"global": [], "chatgpt": _normalize_ban_rule_list(value)}
+    return {"global": [], "chatgpt": list(DEFAULT_DOMAIN_BAN_RULES)}
 
 
 def _legacy_basic_from_settings(value: object, settings: dict[str, object]) -> dict[str, object]:
@@ -1285,8 +1306,19 @@ class ConfigStore:
     def get_third_party_apps_settings(self) -> dict[str, object]:
         return _normalize_third_party_apps_settings(self.data.get("third_party_apps"))
 
-    def get_domain_ban_rules(self) -> list[dict[str, object]]:
+    def get_domain_ban_rules(self) -> dict[str, list[dict[str, object]]]:
+        """自定义拉黑规则按渠道分桶：{"global": [...], "chatgpt": [...], ...}。"""
         return _normalize_domain_ban_rules(self.data.get("domain_ban_rules"))
+
+    def get_domain_ban_rules_for(self, channel_id: str) -> list[dict[str, object]]:
+        """取某渠道生效的自定义规则：公用(global) + 该渠道桶。"""
+        buckets = self.get_domain_ban_rules()
+        cid = str(channel_id or "").strip().lower() or "chatgpt"
+        combined: list[dict[str, object]] = []
+        combined.extend(buckets.get("global") or [])
+        if cid != "global":
+            combined.extend(buckets.get(cid) or [])
+        return combined
 
     def update(self, data: dict[str, object]) -> dict[str, object]:
         with self._lock:

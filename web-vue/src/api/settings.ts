@@ -1,5 +1,5 @@
 import apiClient from './client'
-import type { ImageErrorMessages, ProxyRuntimeSettings, Settings, SettingsUpdateResponse } from '@/types/api'
+import type { DomainBanRule, ImageErrorMessages, ProxyRuntimeSettings, Settings, SettingsUpdateResponse } from '@/types/api'
 
 export type RawSettings = Record<string, any>
 
@@ -212,7 +212,7 @@ function normalizeImageErrorMessages(raw: unknown): ImageErrorMessages {
   ) as ImageErrorMessages
 }
 
-function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
+function normalizeBanRuleList(raw: unknown): DomainBanRule[] {
   if (!Array.isArray(raw)) return []
   return raw
     .map((item, index) => {
@@ -227,6 +227,25 @@ function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
       }
     })
     .filter((item): item is NonNullable<typeof item> => Boolean(item))
+}
+
+/** 自定义拉黑规则按渠道分桶：{global:[], chatgpt:[], vivify:[]...}；旧全局 list 迁移归 chatgpt */
+function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
+  if (Array.isArray(raw)) {
+    return { global: [], chatgpt: normalizeBanRuleList(raw) }
+  }
+  if (raw && typeof raw === 'object') {
+    const result: Record<string, DomainBanRule[]> = {}
+    for (const [bucket, items] of Object.entries(raw as Record<string, unknown>)) {
+      const key = String(bucket || '').trim().toLowerCase()
+      if (!key) continue
+      result[key] = normalizeBanRuleList(items)
+    }
+    if (!result.global) result.global = []
+    if (!result.chatgpt) result.chatgpt = []
+    return result
+  }
+  return { global: [], chatgpt: [] }
 }
 
 /** 三态布尔：null/缺省=跟随全局；true/false=渠道覆盖 */

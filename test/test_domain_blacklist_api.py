@@ -131,6 +131,7 @@ class DomainBanRulesConfigTests(unittest.TestCase):
     def test_normalize_domain_ban_rules(self) -> None:
         from services.config import _normalize_domain_ban_rules
 
+        # 旧全局 list → 迁移归 chatgpt 桶
         rules = _normalize_domain_ban_rules(
             [
                 {"id": "ok", "match": "long enough phrase", "enabled": False},
@@ -140,11 +141,27 @@ class DomainBanRulesConfigTests(unittest.TestCase):
                 {"match": "another valid match string"},
             ]
         )
-        self.assertEqual(len(rules), 2)
-        self.assertEqual(rules[0]["id"], "ok")
-        self.assertFalse(rules[0]["enabled"])
-        self.assertEqual(rules[1]["match"], "another valid match string")
-        self.assertTrue(rules[1]["enabled"])
+        self.assertEqual(rules["global"], [])
+        chatgpt_rules = rules["chatgpt"]
+        self.assertEqual(len(chatgpt_rules), 2)
+        self.assertEqual(chatgpt_rules[0]["id"], "ok")
+        self.assertFalse(chatgpt_rules[0]["enabled"])
+        self.assertEqual(chatgpt_rules[1]["match"], "another valid match string")
+        self.assertTrue(chatgpt_rules[1]["enabled"])
+
+    def test_normalize_domain_ban_rules_bucketed(self) -> None:
+        from services.config import _normalize_domain_ban_rules
+
+        # 新分桶结构直读
+        rules = _normalize_domain_ban_rules(
+            {
+                "global": [{"id": "g1", "match": "shared phrase here"}],
+                "vivify": [{"id": "v1", "match": "vivify only phrase"}],
+            }
+        )
+        self.assertEqual(rules["global"][0]["id"], "g1")
+        self.assertEqual(rules["vivify"][0]["id"], "v1")
+        self.assertEqual(rules["chatgpt"], [])
 
 
 if __name__ == "__main__":

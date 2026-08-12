@@ -49,17 +49,20 @@ class DomainBlacklistBanRequest(BaseModel):
     provider_ref: str
     domain: str
     reason: str | None = None
+    channel_id: str | None = None  # 缺省 chatgpt；"global" = 公用
 
 
 class DomainBlacklistUnbanRequest(BaseModel):
     provider_ref: str
     domain: str
+    channel_id: str | None = None
 
 
 class DomainBlacklistImportRequest(BaseModel):
     payload: dict | list
     mode: Literal["merge", "replace"] = "merge"
     provider_ref: str | None = None
+    channel_id: str | None = None
 
 
 def _provider_list_for_blacklist() -> list[dict[str, Any]]:
@@ -154,11 +157,15 @@ def create_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/api/register/domain-blacklist")
-    async def get_domain_blacklist(authorization: str | None = Header(default=None)):
+    async def get_domain_blacklist(
+        channel_id: str | None = Query(default=None),
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
+        chan = str(channel_id or "").strip().lower() or None
         try:
             return {
-                "entries": domain_blacklist.list_entries(include_inactive=True),
+                "entries": domain_blacklist.list_entries(channel_id=chan, include_inactive=True),
                 "providers": _provider_list_for_blacklist(),
                 "builtin_rules": domain_blacklist.BUILTIN_BAN_RULES,
                 "custom_rules": config.get_domain_ban_rules(),
@@ -176,6 +183,7 @@ def create_router() -> APIRouter:
             entry = domain_blacklist.ban(
                 body.provider_ref,
                 body.domain,
+                channel_id=str(body.channel_id or "chatgpt").strip().lower() or "chatgpt",
                 reason=str(body.reason or "").strip(),
                 source="manual",
             )
@@ -194,15 +202,17 @@ def create_router() -> APIRouter:
         body: DomainBlacklistUnbanRequest | None = Body(default=None),
         provider_ref: str = Query(default=""),
         domain: str = Query(default=""),
+        channel_id: str = Query(default=""),
         authorization: str | None = Header(default=None),
     ):
         require_admin(authorization)
         pref = str((body.provider_ref if body else "") or provider_ref or "").strip()
         dom = str((body.domain if body else "") or domain or "").strip()
+        chan = str((body.channel_id if body else "") or channel_id or "chatgpt").strip().lower() or "chatgpt"
         if not pref or not dom:
             raise HTTPException(status_code=400, detail="provider_ref and domain are required")
         try:
-            removed = domain_blacklist.unban(pref, dom)
+            removed = domain_blacklist.unban(pref, dom, channel_id=chan)
             return {"removed": bool(removed)}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -212,12 +222,14 @@ def create_router() -> APIRouter:
     @router.get("/api/register/domain-blacklist/export")
     async def export_domain_blacklist(
         provider_ref: str | None = Query(default=None),
+        channel_id: str | None = Query(default=None),
         authorization: str | None = Header(default=None),
     ):
         require_admin(authorization)
         try:
             scope = str(provider_ref).strip() if provider_ref else None
-            return domain_blacklist.export_payload(scope)
+            chan = str(channel_id).strip().lower() if channel_id else None
+            return domain_blacklist.export_payload(scope, channel_id=chan)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
         except Exception as exc:
@@ -231,7 +243,8 @@ def create_router() -> APIRouter:
         require_admin(authorization)
         try:
             scope = str(body.provider_ref).strip() if body.provider_ref else None
-            stats = domain_blacklist.import_payload(body.payload, mode=body.mode, provider_ref=scope)
+            chan = str(body.channel_id).strip().lower() if body.channel_id else None
+            stats = domain_blacklist.import_payload(body.payload, mode=body.mode, provider_ref=scope, channel_id=chan)
             return {"result": stats}
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc

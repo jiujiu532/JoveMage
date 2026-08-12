@@ -172,6 +172,8 @@ export type GptMailStatus = {
 export type DomainBlacklistEntry = {
   provider_ref: string
   domain: string
+  /** 渠道：global=公用，其余为渠道 id；缺省按 chatgpt */
+  channel_id?: string
   source?: string
   reason?: string
   hit_count?: number
@@ -215,6 +217,7 @@ export type DomainBlacklistImportPayload = {
   payload: unknown
   mode: DomainBlacklistImportMode
   provider_ref?: string
+  channel_id?: string
 }
 
 function providerRefOf(provider: DomainBlacklistProvider): string {
@@ -247,18 +250,19 @@ export const registerApi = {
     return apiClient.post<any, { status: GptMailStatus }>('/api/register/gptmail/refresh-key', { provider, force })
   },
 
-  getDomainBlacklist() {
-    return apiClient.get<never, DomainBlacklistResponse>('/api/register/domain-blacklist')
+  getDomainBlacklist(channel_id?: string) {
+    const params = channel_id ? { channel_id } : undefined
+    return apiClient.get<never, DomainBlacklistResponse>('/api/register/domain-blacklist', { params })
   },
 
-  addDomainBlacklist(body: { provider_ref: string; domain: string; reason?: string }) {
+  addDomainBlacklist(body: { provider_ref: string; domain: string; reason?: string; channel_id?: string }) {
     return apiClient.post<
-      { provider_ref: string; domain: string; reason?: string },
+      { provider_ref: string; domain: string; reason?: string; channel_id?: string },
       DomainBlacklistResponse | { ok?: boolean }
     >('/api/register/domain-blacklist', body)
   },
 
-  removeDomainBlacklist(body: { provider_ref: string; domain: string }) {
+  removeDomainBlacklist(body: { provider_ref: string; domain: string; channel_id?: string }) {
     // axios delete 可带 body；若后端不支持再改 POST /remove
     return apiClient.delete<never, DomainBlacklistResponse | { ok?: boolean }>(
       '/api/register/domain-blacklist',
@@ -266,9 +270,13 @@ export const registerApi = {
     )
   },
 
-  exportDomainBlacklist(provider_ref?: string) {
-    const params = provider_ref ? { provider_ref } : undefined
-    return apiClient.get<never, unknown>('/api/register/domain-blacklist/export', { params })
+  exportDomainBlacklist(provider_ref?: string, channel_id?: string) {
+    const params: Record<string, string> = {}
+    if (provider_ref) params.provider_ref = provider_ref
+    if (channel_id) params.channel_id = channel_id
+    return apiClient.get<never, unknown>('/api/register/domain-blacklist/export', {
+      params: Object.keys(params).length ? params : undefined,
+    })
   },
 
   importDomainBlacklist(body: DomainBlacklistImportPayload) {

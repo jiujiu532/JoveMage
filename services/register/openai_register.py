@@ -459,25 +459,13 @@ def _authorize_landed_page(resp) -> str:
 
 
 def _load_domain_ban_rules() -> list | None:
-    """从主 config 读取自定义域名拉黑规则；失败返回 None。"""
+    """取 chatgpt 渠道生效的自定义拉黑规则（公用 + chatgpt 桶）；失败返回 None。"""
     try:
         from services.config import config as app_config
 
-        rules = None
-        if hasattr(app_config, "data") and isinstance(getattr(app_config, "data", None), dict):
-            rules = app_config.data.get("domain_ban_rules")
-        if rules is None and hasattr(app_config, "get"):
-            try:
-                snapshot = app_config.get()
-                if isinstance(snapshot, dict):
-                    rules = snapshot.get("domain_ban_rules")
-            except Exception:
-                pass
-        if isinstance(rules, list):
-            return rules
+        return app_config.get_domain_ban_rules_for("chatgpt")
     except Exception:
-        pass
-    return None
+        return None
 
 
 def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | None, *, index: int | None = None) -> None:

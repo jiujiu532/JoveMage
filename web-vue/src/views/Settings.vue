@@ -608,7 +608,7 @@ import SettingsBackupPanel from '@/views/settings/SettingsBackupPanel.vue'
 import SettingsCpaPanel from '@/views/settings/SettingsCpaPanel.vue'
 import SettingsSub2ApiPanel from '@/views/settings/SettingsSub2ApiPanel.vue'
 import SettingsUserKeysPanel from '@/views/settings/SettingsUserKeysPanel.vue'
-import type { DomainBanRule, Settings } from '@/types/api'
+import type { DomainBanRulesByChannel, Settings } from '@/types/api'
 
 const SettingsPromptSourcesPanel = defineAsyncComponent(() => import('@/views/settings/SettingsPromptSourcesPanel.vue'))
 const SettingsDomainBlacklistPanel = defineAsyncComponent(() => import('@/views/settings/SettingsDomainBlacklistPanel.vue'))
@@ -801,9 +801,9 @@ async function confirmDiscardUnsavedSettings(message: string) {
   return true
 }
 
-function onDomainBanRulesUpdate(rules: DomainBanRule[]) {
+function onDomainBanRulesUpdate(rules: DomainBanRulesByChannel) {
   if (!localSettings.value) return
-  localSettings.value.domain_ban_rules = Array.isArray(rules) ? rules : []
+  localSettings.value.domain_ban_rules = rules && typeof rules === 'object' ? rules : { global: [], chatgpt: [] }
 }
 
 async function handleSettingsTabChange(nextTab: string | number) {
