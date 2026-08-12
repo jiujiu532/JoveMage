@@ -28,6 +28,7 @@ from services.account_service import account_service
 from services.backends.firefly_auth import decode_jwt_account_id, refresh_access_token
 from services.channel_usage_service import channel_usage_service
 from services.config import config
+from services.inspect_preview import estimate_inspect_preview
 from services.cpa_service import cpa_config, cpa_import_service, list_remote_files
 from services.log_service import LOG_TYPE_ACCOUNT, log_service
 from services.task_manager import task_manager
@@ -1618,6 +1619,43 @@ def create_router() -> APIRouter:
             "tier": tier,
             "task_type": "account_refresh",
         }
+
+    @router.get("/api/accounts/inspect-preview")
+    async def inspect_accounts_preview(
+            scope: str = Query(default="filter"),
+            keyword: str = "",
+            status: str = "all",
+            group_id: str = "all",
+            source_type: str = "all",
+            authorization: str | None = Header(default=None),
+    ):
+        """一键巡检后果预估：只读本地缓存 + 渠道策略，不调上游、不改状态。
+
+        scope 语义对齐 runInspect / POST inspect：
+        - filter：keyword/status/group_id/source_type 全套筛选
+        - channel：仅 source_type
+        - all：全部账号
+        """
+        require_admin(authorization)
+        normalized_scope = (scope or "filter").strip().lower()
+        if normalized_scope not in ("filter", "channel", "all"):
+            raise HTTPException(status_code=400, detail={"error": "scope must be filter|channel|all"})
+
+        params = _resolve_inspect_filter_params(
+            normalized_scope,
+            keyword=keyword,
+            status=status,
+            group_id=group_id,
+            source_type=source_type,
+        )
+        filtered = _filter_accounts(
+            keyword=params["keyword"],
+            status=params["status"],
+            group_id=params["group_id"],
+            source_type=params["source_type"],
+            exclude_demo=True,
+        )
+        return estimate_inspect_preview(filtered, config_obj=config)
 
     @router.post("/api/accounts/inspect")
     async def inspect_accounts(body: AccountInspectRequest, authorization: str | None = Header(default=None)):

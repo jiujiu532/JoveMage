@@ -169,6 +169,9 @@ def probe_firefly_details(
 class FireflyProbe:
     """Firefly 探活适配器：Cookie/IMS + Credits 远端判活。"""
 
+    # inspect-preview / 前端用：真探活落地前标 stub，避免误显示为可用
+    is_stub = True
+
     def probe(self, account: dict[str, Any]) -> ProbeOutcome:
         outcome, _remaining, _error = probe_firefly_details(account)
         return outcome
