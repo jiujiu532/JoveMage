@@ -132,7 +132,7 @@
             <span class="vv-card__icon" aria-hidden="true"><Icon icon="mdi:account-cog-outline" class="h-4 w-4" /></span>
             <div class="vv-card__headtext">
               <p class="vv-card__title">账号策略</p>
-              <p class="vv-card__desc">未设置则用全局默认。建议 Vivify 开启自动移除异常与额度耗尽账号。</p>
+              <p class="vv-card__desc">未设置则用全局默认。余额低于最便宜档（1K=6 分）会标「限流」；开启下方「额度耗尽」后才会自动删除。</p>
             </div>
             <span class="vv-card__tag">override · probe</span>
           </header>
@@ -152,7 +152,7 @@
             </FormField>
             <FormField label="自动移除额度耗尽账号">
               <template #label-extra>
-                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.vivify.auto_remove_exhausted。" />
+                <HelpTip text="探活余额 &lt; 最便宜档（1K=6）会先标限流。本项开启后才会删除这类废号；跟随全局时按全局「自动移除额度耗尽」开关。" />
               </template>
               <GroupedSelectMenu
                 :model-value="exhaustedPolicy"
@@ -345,124 +345,136 @@ const probeIntervalField = createNumberField(
 
 <style scoped>
 .vv-panel {
-  min-width: 0;
+  width: 100%;
+  max-width: none;
 }
 
 .vv-stack {
   display: flex;
   flex-direction: column;
-  gap: 1rem;
+  gap: 14px;
 }
 
+/* 渠道总开关：对齐 Firefly Bauhaus 墨线卡片 */
 .vv-hero {
   display: flex;
   align-items: center;
-  gap: 0.85rem;
-  padding: 0.95rem 1rem;
-  border-radius: 0.9rem;
-  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
-  background: color-mix(in srgb, var(--card) 92%, transparent);
-  transition: border-color 0.15s ease, background 0.15s ease;
+  gap: 14px;
+  padding: 14px 16px;
+  border: 2px solid var(--bauhaus-line-soft);
+  border-radius: var(--radius);
+  background: hsl(var(--card));
+  transition: border-color 0.15s ease, box-shadow 0.15s ease, background 0.15s ease;
 }
-
 .vv-hero--on {
-  border-color: color-mix(in srgb, #8b5cf6 42%, var(--border));
-  background: color-mix(in srgb, #8b5cf6 8%, var(--card));
+  border-color: var(--bauhaus-ink);
+  box-shadow: var(--shadow-hard-sm);
 }
-
 .vv-hero__icon {
   display: grid;
   place-items: center;
-  width: 2.4rem;
-  height: 2.4rem;
-  border-radius: 0.75rem;
-  color: #7c3aed;
-  background: color-mix(in srgb, #8b5cf6 14%, transparent);
+  width: 40px;
+  height: 40px;
   flex-shrink: 0;
+  border: 2px solid var(--bauhaus-ink);
+  border-radius: var(--radius);
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  transition: background 0.15s ease, color 0.15s ease;
 }
-
+.vv-hero--on .vv-hero__icon {
+  background: #7c3aed;
+  color: #fff;
+  border-color: var(--bauhaus-ink);
+}
 .vv-hero__text {
   min-width: 0;
   flex: 1;
 }
-
 .vv-hero__title {
   margin: 0;
-  font-size: 0.92rem;
-  font-weight: 650;
-  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 700;
+  color: hsl(var(--foreground));
 }
-
 .vv-hero__desc {
-  margin: 0.15rem 0 0;
-  font-size: 0.78rem;
-  line-height: 1.45;
-  color: var(--muted-foreground);
+  margin: 2px 0 0;
+  font-size: 12px;
+  line-height: 1.5;
+  color: hsl(var(--muted-foreground));
 }
-
 .vv-hero__control {
   flex-shrink: 0;
 }
 
+/* 分区卡片 */
 .vv-card {
-  border: 1px solid color-mix(in srgb, var(--border) 88%, transparent);
-  border-radius: 0.9rem;
-  padding: 0.95rem 1rem 1rem;
-  background: color-mix(in srgb, var(--card) 96%, transparent);
+  padding: 14px 16px;
+  border: 2px solid var(--bauhaus-ink);
+  border-radius: var(--radius);
+  background: hsl(var(--card));
+  box-shadow: var(--shadow-hard-sm);
 }
-
 .vv-card__header {
   display: flex;
-  align-items: flex-start;
-  gap: 0.7rem;
-  margin-bottom: 0.85rem;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--bauhaus-line-soft);
 }
-
 .vv-card__icon {
   display: grid;
   place-items: center;
-  width: 1.85rem;
-  height: 1.85rem;
-  border-radius: 0.55rem;
-  color: #7c3aed;
-  background: color-mix(in srgb, #8b5cf6 12%, transparent);
+  width: 28px;
+  height: 28px;
   flex-shrink: 0;
+  border: 2px solid var(--bauhaus-ink);
+  border-radius: var(--radius);
+  background: color-mix(in srgb, #8b5cf6 16%, hsl(var(--card)));
+  color: #7c3aed;
 }
-
 .vv-card__headtext {
   min-width: 0;
   flex: 1;
 }
-
 .vv-card__title {
   margin: 0;
-  font-size: 0.88rem;
-  font-weight: 650;
+  font-size: 13px;
+  font-weight: 700;
+  color: hsl(var(--foreground));
 }
-
 .vv-card__desc {
-  margin: 0.12rem 0 0;
-  font-size: 0.75rem;
+  margin: 1px 0 0;
+  font-size: 12px;
   line-height: 1.45;
-  color: var(--muted-foreground);
+  color: hsl(var(--muted-foreground));
 }
-
 .vv-card__tag {
   flex-shrink: 0;
-  margin-top: 0.15rem;
-  padding: 0.12rem 0.45rem;
+  padding: 2px 8px;
+  font-size: 10px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  border: 1px solid var(--bauhaus-line-soft);
   border-radius: 999px;
-  font-size: 0.68rem;
-  letter-spacing: 0.02em;
-  color: #6d28d9;
-  background: color-mix(in srgb, #8b5cf6 12%, transparent);
-  border: 1px solid color-mix(in srgb, #8b5cf6 22%, transparent);
+  background: hsl(var(--muted));
+  color: hsl(var(--muted-foreground));
+  font-family: var(--font-mono, monospace);
+}
+.vv-card__hint {
+  margin: 10px 0 0;
+  font-size: 11px;
+  line-height: 1.45;
+  color: hsl(var(--muted-foreground));
 }
 
-.vv-card__hint {
-  margin: 0.65rem 0 0;
-  font-size: 0.72rem;
-  line-height: 1.45;
-  color: var(--muted-foreground);
+html[data-theme='dark'] .vv-card,
+html[data-theme='dark'] .vv-hero {
+  background: var(--bauhaus-card);
+}
+html[data-theme='dark'] .vv-hero--on,
+html[data-theme='dark'] .vv-card {
+  box-shadow: var(--shadow-hard-soft);
 }
 </style>
