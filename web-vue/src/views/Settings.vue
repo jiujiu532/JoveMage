@@ -656,9 +656,10 @@ const settingsTabs = computed(() => {
   }))
   return [
     { value: 'basic', label: '基础配置' },
+    // 渠道连续排在一起：chatgpt 特办 + 旁路渠道
     { value: 'channel:chatgpt', label: 'ChatGPT' },
-    { value: 'image-errors', label: '图片错误' },
     ...channelTabs,
+    { value: 'image-errors', label: '图片错误' },
     { value: 'storage', label: '图片存储与审核' },
     { value: 'prompts', label: '提示词源' },
     { value: 'domain-blacklist', label: '域名黑名单' },
