@@ -510,7 +510,7 @@ def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | 
     except Exception:
         error_text = str(error or "")
     custom_rules = _load_domain_ban_rules()
-    ok, reason = should_ban_from_error(error_text, custom_rules)
+    ok, reason = should_ban_from_error(error_text, custom_rules, channel_id="chatgpt")
     if not ok:
         return
 
@@ -518,6 +518,7 @@ def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | 
         ban(
             provider_ref,
             domain,
+            channel_id="chatgpt",
             reason=reason or "auto",
             source="auto",
             sample_email=email,

@@ -62,6 +62,76 @@ def _display_name(email: str) -> str:
     return (local or "Vivify User")[:32]
 
 
+def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | None, *, index: int) -> None:
+    """vivify 注册失败时按错误文案自动拉黑邮箱域名（channel_id=vivify，不污染 chatgpt）。
+
+    内置 ChatGPT 风控短语不会在 vivify 命中（should_ban_from_error 按渠道隔离）；
+    只有公用规则 / vivify 自定义规则命中才会拉黑。
+    """
+    if not mailbox or error is None:
+        return
+    try:
+        from services.register.domain_blacklist import (
+            ban,
+            is_excluded_provider,
+            should_ban_from_error,
+        )
+    except Exception:
+        return
+    provider_ref = str(mailbox.get("provider_ref") or "").strip()
+    provider_type = str(mailbox.get("provider") or "").strip()
+    email = str(mailbox.get("address") or mailbox.get("email") or "").strip()
+    if not provider_ref or not email or "@" not in email:
+        return
+    if is_excluded_provider(provider_type=provider_type, provider_ref=provider_ref):
+        return
+    domain = email.rsplit("@", 1)[-1].strip()
+    if not domain:
+        return
+    try:
+        error_text = redact_auth_diagnostic(error)
+    except Exception:
+        error_text = str(error or "")
+    custom_rules = _load_domain_ban_rules("vivify")
+    ok, reason = should_ban_from_error(error_text, custom_rules, channel_id="vivify")
+    if not ok:
+        return
+    try:
+        ban(
+            provider_ref,
+            domain,
+            channel_id="vivify",
+            reason=reason or "auto",
+            source="auto",
+            sample_email=email,
+            raw_hint=error_text[:500],
+            provider_type=provider_type,
+            provider_label=str(mailbox.get("label") or ""),
+        )
+    except Exception as ban_exc:
+        step(index, f"自动拉黑失败: {domain} ({ban_exc})", "yellow")
+        return
+    step(index, f"域名已拉黑: {domain} ({reason})", "yellow")
+
+
+def _load_domain_ban_rules(channel_id: str) -> list | None:
+    """读取该渠道 + 公用的自定义拉黑规则（dict 结构）；旧 list 结构视为公用。"""
+    try:
+        rules = app_config.get_domain_ban_rules()
+    except Exception:
+        rules = None
+    if isinstance(rules, dict):
+        combined: list = []
+        for bucket in ("global", channel_id):
+            items = rules.get(bucket)
+            if isinstance(items, list):
+                combined.extend(items)
+        return combined
+    if isinstance(rules, list):
+        return rules
+    return None
+
+
 def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str, Any]:
     """单任务：建箱 → OTP 注册 → 验邮 → 积分 → 落库。"""
     # 无 runtime 时用当前默认（编排器应总是传入）
@@ -175,6 +245,8 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
                     mail_provider.mark_mailbox_result(mailbox, success=False, error=exc)
                 except Exception:
                     pass
+                # 注册失败按错误文案自动拉黑域名（channel_id=vivify，独立规则）
+                _maybe_ban_domain_from_error(mailbox, exc, index=index)
             rt.bump_done(False)
             log(f"任务{index} vivify 注册失败，耗时{cost:.1f}s，原因: {safe_error}", "red")
             return {"ok": False, "index": index, "error": safe_error}

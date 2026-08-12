@@ -14,7 +14,11 @@ from services.json_file import write_json_file
 EXCLUDED_PROVIDER_TYPES = frozenset({"outlook_token", "outlook_email_api"})
 DOMAIN_BLACKLIST_FILE = DATA_DIR / "domain_blacklist.json"
 _RAW_HINT_MAX = 500
-_SCHEMA_VERSION = 1
+_SCHEMA_VERSION = 2
+
+# 公用渠道标识：channel_id == GLOBAL_CHANNEL 的条目对所有渠道生效
+GLOBAL_CHANNEL = "global"
+_DEFAULT_CHANNEL = "chatgpt"
 
 _LOCK = threading.Lock()
 
@@ -257,10 +261,17 @@ def _load_unlocked(path: Path | None = None) -> dict[str, Any]:
     cleaned: list[dict[str, Any]] = []
     for item in entries:
         if isinstance(item, dict):
-            cleaned.append(dict(item))
+            entry = dict(item)
+            # schema v1 → v2：旧条目缺 channel_id，迁移归 chatgpt（历史全由 openai 注册产生）
+            if not str(entry.get("channel_id") or "").strip():
+                entry["channel_id"] = _DEFAULT_CHANNEL
+            cleaned.append(entry)
     try:
         version = int(data.get("version") or _SCHEMA_VERSION)
     except (TypeError, ValueError):
+        version = _SCHEMA_VERSION
+    # 迁移后统一按 v2 写回
+    if version < _SCHEMA_VERSION:
         version = _SCHEMA_VERSION
     return {"version": version, "entries": cleaned}
 
@@ -274,14 +285,23 @@ def _save_unlocked(store: dict[str, Any], path: Path | None = None) -> None:
     write_json_file(target, payload)
 
 
-def _entry_key(provider_ref: str, domain: str) -> tuple[str, str]:
-    return str(provider_ref or "").strip(), normalize_domain(domain)
+def _normalize_channel(channel_id: object) -> str:
+    """规范化渠道 id；空 → 默认渠道（chatgpt）；保留 global。"""
+    cid = str(channel_id or "").strip().lower()
+    return cid or _DEFAULT_CHANNEL
 
 
-def _find_index(entries: list[dict[str, Any]], provider_ref: str, domain: str) -> int:
+def _entry_key(channel_id: str, provider_ref: str, domain: str) -> tuple[str, str, str]:
+    return _normalize_channel(channel_id), str(provider_ref or "").strip(), normalize_domain(domain)
+
+
+def _find_index(entries: list[dict[str, Any]], channel_id: str, provider_ref: str, domain: str) -> int:
+    chan = _normalize_channel(channel_id)
     pref = str(provider_ref or "").strip()
     dom = normalize_domain(domain)
     for idx, item in enumerate(entries):
+        if _normalize_channel(item.get("channel_id")) != chan:
+            continue
         if str(item.get("provider_ref") or "").strip() != pref:
             continue
         try:
@@ -292,9 +312,15 @@ def _find_index(entries: list[dict[str, Any]], provider_ref: str, domain: str) -
     return -1
 
 
-def is_banned(provider_ref: str, domain: str) -> bool:
+def _entry_channel(item: dict[str, Any]) -> str:
+    """读条目渠道：缺 channel_id 的旧数据视为 chatgpt（历史全由 openai 注册产生）。"""
+    return _normalize_channel(item.get("channel_id"))
+
+
+def is_banned(provider_ref: str, domain: str, *, channel_id: str = _DEFAULT_CHANNEL) -> bool:
     """
-    查询域名是否在黑名单。
+    查询域名是否在黑名单（对当前渠道生效）。
+    命中 = 该渠道条目 或 公用(global)条目。
     fail-closed：
     - 空 provider_ref：无法绑定账号来源，视为已 ban（返回 True）
     - 黑名单文件损坏：_load_unlocked 抛 ValueError，由调用方按检查失败处理
@@ -304,6 +330,7 @@ def is_banned(provider_ref: str, domain: str) -> bool:
     if not pref:
         # 无 provider 上下文时不可安全放行
         return True
+    chan = _normalize_channel(channel_id)
     try:
         cand = normalize_domain(domain)
     except ValueError:
@@ -313,6 +340,9 @@ def is_banned(provider_ref: str, domain: str) -> bool:
         store = _load_unlocked()
         for item in store["entries"]:
             if str(item.get("status") or "active").lower() not in {"", "active"}:
+                continue
+            # 只匹配本渠道 或 公用条目
+            if _entry_channel(item) not in {chan, GLOBAL_CHANNEL}:
                 continue
             if str(item.get("provider_ref") or "").strip() != pref:
                 continue
@@ -326,18 +356,21 @@ def is_banned(provider_ref: str, domain: str) -> bool:
     return False
 
 
-def filter_domains(provider_ref: str, domains: list[str]) -> list[str]:
-    """去掉已 ban 的域名（含父子域 / 通配），保持原顺序。"""
+def filter_domains(provider_ref: str, domains: list[str], *, channel_id: str = _DEFAULT_CHANNEL) -> list[str]:
+    """去掉已 ban 的域名（含父子域 / 通配），保持原顺序。匹配本渠道 + 公用条目。"""
     pref = str(provider_ref or "").strip()
     if not domains:
         return []
     # 空 provider_ref：无法判定归属，fail-closed 全部剔除
     if not pref:
         return []
+    chan = _normalize_channel(channel_id)
     with _LOCK:
         store = _load_unlocked()
         banned: list[str] = []
         for item in store["entries"]:
+            if _entry_channel(item) not in {chan, GLOBAL_CHANNEL}:
+                continue
             if str(item.get("provider_ref") or "").strip() != pref:
                 continue
             if str(item.get("status") or "active").lower() not in {"", "active"}:
@@ -363,6 +396,7 @@ def ban(
     provider_ref: str,
     domain: str,
     *,
+    channel_id: str = _DEFAULT_CHANNEL,
     reason: str = "",
     source: str = "auto",
     sample_email: str = "",
@@ -370,7 +404,7 @@ def ban(
     provider_type: str = "",
     provider_label: str = "",
 ) -> dict[str, Any]:
-    """写入/累加 ban；排除类型 no-op 返回 skipped。"""
+    """写入/累加 ban；排除类型 no-op 返回 skipped。channel_id="global" 表示公用（全渠道生效）。"""
     pref = str(provider_ref or "").strip()
     ptype = str(provider_type or "").strip()
     if is_excluded_provider(ptype, pref):
@@ -379,6 +413,7 @@ def ban(
     dom = normalize_domain(domain)
     if not pref:
         raise ValueError("provider_ref is required")
+    chan = _normalize_channel(channel_id)
 
     src = str(source or "auto").strip() or "auto"
     if src not in {"auto", "manual", "import"}:
@@ -394,9 +429,10 @@ def ban(
     with _LOCK:
         store = _load_unlocked()
         entries: list[dict[str, Any]] = store["entries"]
-        idx = _find_index(entries, pref, dom)
+        idx = _find_index(entries, chan, pref, dom)
         if idx >= 0:
             item = dict(entries[idx])
+            item["channel_id"] = chan
             item["hit_count"] = int(item.get("hit_count") or 0) + 1
             item["last_banned_at"] = now
             item["status"] = "active"
@@ -418,6 +454,7 @@ def ban(
             return copy.deepcopy(item)
 
         item = {
+            "channel_id": chan,
             "provider_ref": pref,
             "provider_type": ptype,
             "provider_label": label or pref,
@@ -437,11 +474,12 @@ def ban(
         return copy.deepcopy(item)
 
 
-def unban(provider_ref: str, domain: str) -> bool:
+def unban(provider_ref: str, domain: str, *, channel_id: str = _DEFAULT_CHANNEL) -> bool:
     """删除条目，返回是否删过。"""
     pref = str(provider_ref or "").strip()
     if not pref:
         return False
+    chan = _normalize_channel(channel_id)
     try:
         dom = normalize_domain(domain)
     except ValueError:
@@ -449,7 +487,7 @@ def unban(provider_ref: str, domain: str) -> bool:
     with _LOCK:
         store = _load_unlocked()
         entries: list[dict[str, Any]] = store["entries"]
-        idx = _find_index(entries, pref, dom)
+        idx = _find_index(entries, chan, pref, dom)
         if idx < 0:
             return False
         del entries[idx]
@@ -461,14 +499,19 @@ def unban(provider_ref: str, domain: str) -> bool:
 def list_entries(
     provider_ref: str | None = None,
     *,
+    channel_id: str | None = None,
     include_inactive: bool = False,
 ) -> list[dict[str, Any]]:
     pref = None if provider_ref is None else str(provider_ref).strip()
+    chan = None if channel_id is None else _normalize_channel(channel_id)
     with _LOCK:
         store = _load_unlocked()
         result: list[dict[str, Any]] = []
         for item in store["entries"]:
             if pref is not None and str(item.get("provider_ref") or "").strip() != pref:
+                continue
+            # 指定渠道时：返回该渠道 + 公用条目
+            if chan is not None and _entry_channel(item) not in {chan, GLOBAL_CHANNEL}:
                 continue
             status = str(item.get("status") or "active").lower()
             if not include_inactive and status not in {"", "active"}:
@@ -477,10 +520,10 @@ def list_entries(
         return result
 
 
-def export_payload(provider_ref: str | None = None) -> dict[str, Any]:
+def export_payload(provider_ref: str | None = None, *, channel_id: str | None = None) -> dict[str, Any]:
     return {
         "version": _SCHEMA_VERSION,
-        "entries": list_entries(provider_ref, include_inactive=True),
+        "entries": list_entries(provider_ref, channel_id=channel_id, include_inactive=True),
     }
 
 
@@ -507,12 +550,14 @@ def import_payload(
     *,
     mode: str = "merge",
     provider_ref: str | None = None,
+    channel_id: str | None = None,
 ) -> dict[str, int]:
-    """merge | replace；replace 且带 provider_ref 时只清该组。"""
+    """merge | replace；replace 且带 provider_ref 时只清该组。channel_id 限定渠道范围。"""
     mode_s = str(mode or "merge").strip().lower()
     if mode_s not in {"merge", "replace"}:
         raise ValueError("mode must be merge or replace")
     scope = None if provider_ref is None else str(provider_ref).strip() or None
+    chan_scope = None if channel_id is None else _normalize_channel(channel_id)
     incoming = _coerce_import_entries(payload)
 
     added = updated = removed = skipped = 0
@@ -526,12 +571,15 @@ def import_payload(
         entries: list[dict[str, Any]] = list(store["entries"])
 
         if mode_s == "replace":
-            if scope is not None:
+            if scope is not None or chan_scope is not None:
                 before = len(entries)
                 entries = [
                     e
                     for e in entries
-                    if str(e.get("provider_ref") or "").strip() != scope
+                    if not (
+                        (scope is None or str(e.get("provider_ref") or "").strip() == scope)
+                        and (chan_scope is None or _entry_channel(e) == chan_scope)
+                    )
                 ]
                 removed = before - len(entries)
             else:
@@ -541,11 +589,17 @@ def import_payload(
         for raw in incoming:
             pref = str(raw.get("provider_ref") or scope or "").strip()
             ptype = str(raw.get("provider_type") or "").strip()
+            # 渠道：条目自带 > 导入作用域 > 默认 chatgpt
+            entry_chan = _normalize_channel(raw.get("channel_id") or chan_scope or _DEFAULT_CHANNEL)
             if not pref:
                 skipped += 1
                 continue
             if scope is not None and pref != scope:
                 # 限定组导入时跳过其它组
+                skipped += 1
+                continue
+            if chan_scope is not None and entry_chan != chan_scope:
+                # 限定渠道导入时跳过其它渠道
                 skipped += 1
                 continue
             if is_excluded_provider(ptype, pref):
@@ -557,16 +611,7 @@ def import_payload(
                 skipped += 1
                 continue
 
-            idx = -1
-            for i, item in enumerate(entries):
-                if str(item.get("provider_ref") or "").strip() != pref:
-                    continue
-                try:
-                    if normalize_domain(str(item.get("domain") or "")) == dom:
-                        idx = i
-                        break
-                except ValueError:
-                    continue
+            idx = _find_index(entries, entry_chan, pref, dom)
 
             now = _now_iso()
             reason_s = str(raw.get("reason") or "").strip()
@@ -583,6 +628,7 @@ def import_payload(
 
             if idx >= 0:
                 item = dict(entries[idx])
+                item["channel_id"] = entry_chan
                 item["hit_count"] = int(item.get("hit_count") or 0) + 1
                 item["last_banned_at"] = now
                 item["status"] = "active"
@@ -602,6 +648,7 @@ def import_payload(
             else:
                 entries.append(
                     {
+                        "channel_id": entry_chan,
                         "provider_ref": pref,
                         "provider_type": ptype,
                         "provider_label": label or pref,
@@ -627,24 +674,31 @@ def import_payload(
 def should_ban_from_error(
     error_text: str,
     custom_rules: list[dict] | None = None,
+    *,
+    channel_id: str = _DEFAULT_CHANNEL,
 ) -> tuple[bool, str]:
     """
     返回 (是否应 ban, reason_id_or_label)。
     内置：cannot-create / failed-to-create / email-not-supported 短语（不依赖 HTTP 状态前缀）。
     自定义 match 子串包含（忽略大小写），长度 >= 8。
+
+    按渠道：内置 ChatGPT 短语仅在 channel_id="chatgpt" 时生效；vivify 等新渠道不命中。
+    custom_rules 由调用方传入「该渠道 + 公用」的自定义规则。
     """
     text = str(error_text or "")
     if not text.strip():
         return False, ""
     lower = text.lower()
+    chan = _normalize_channel(channel_id)
 
-    # 绝对拉黑短语：不要求 create_account_http_xxx 前缀，覆盖 400/403/user_register 等变体
-    if _CANNOT_CREATE_PHRASE in lower:
-        return True, "create_account_rejected"
-    if _FAILED_CREATE_PHRASE in lower:
-        return True, "failed_to_create_account"
-    if _EMAIL_NOT_SUPPORTED_PHRASE in lower:
-        return True, "email_not_supported"
+    # ChatGPT 专属风控短语：仅 chatgpt 渠道命中（不污染 vivify 等硬积分渠道）
+    if chan == "chatgpt":
+        if _CANNOT_CREATE_PHRASE in lower:
+            return True, "create_account_rejected"
+        if _FAILED_CREATE_PHRASE in lower:
+            return True, "failed_to_create_account"
+        if _EMAIL_NOT_SUPPORTED_PHRASE in lower:
+            return True, "email_not_supported"
 
     for rule in custom_rules or []:
         if not isinstance(rule, dict):

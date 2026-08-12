@@ -297,9 +297,10 @@ class DomainBlacklistTests(unittest.TestCase):
     def test_export_payload(self) -> None:
         db.ban("gptmail:1", "a.com")
         payload = db.export_payload("gptmail:1")
-        self.assertEqual(payload["version"], 1)
+        self.assertEqual(payload["version"], 2)
         self.assertEqual(len(payload["entries"]), 1)
         self.assertEqual(payload["entries"][0]["domain"], "a.com")
+        self.assertEqual(payload["entries"][0]["channel_id"], "chatgpt")
 
     def test_raw_hint_truncated(self) -> None:
         long_hint = "x" * 800
@@ -375,6 +376,74 @@ class ProviderRefStabilityTests(unittest.TestCase):
         # 内容不同 → ref 不同
         other = {**a, "label": "secondary"}
         self.assertNotEqual(build_provider_ref(a), build_provider_ref(other))
+
+
+class DomainBlacklistChannelTests(unittest.TestCase):
+    """M4：黑名单按渠道隔离（三维键 + 公用/渠道独立）。"""
+
+    def setUp(self) -> None:
+        self._tmpdir = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmpdir.cleanup)
+        self.file_path = Path(self._tmpdir.name) / "domain_blacklist.json"
+        self._patcher = mock.patch.object(db, "DOMAIN_BLACKLIST_FILE", self.file_path)
+        self._patcher.start()
+        self.addCleanup(self._patcher.stop)
+
+    def test_chatgpt_ban_does_not_affect_vivify(self) -> None:
+        pref = "ahem:src1"
+        db.ban(pref, "bad.com", channel_id="chatgpt", reason="email_not_supported", source="auto")
+        # chatgpt 命中，vivify 不命中
+        self.assertTrue(db.is_banned(pref, "bad.com", channel_id="chatgpt"))
+        self.assertFalse(db.is_banned(pref, "bad.com", channel_id="vivify"))
+        # 选域过滤也按渠道隔离
+        self.assertEqual(db.filter_domains(pref, ["bad.com", "ok.com"], channel_id="chatgpt"), ["ok.com"])
+        self.assertEqual(db.filter_domains(pref, ["bad.com", "ok.com"], channel_id="vivify"), ["bad.com", "ok.com"])
+
+    def test_global_ban_applies_to_all_channels(self) -> None:
+        pref = "ahem:src1"
+        db.ban(pref, "evil.com", channel_id="global", reason="manual", source="manual")
+        self.assertTrue(db.is_banned(pref, "evil.com", channel_id="chatgpt"))
+        self.assertTrue(db.is_banned(pref, "evil.com", channel_id="vivify"))
+        self.assertEqual(db.filter_domains(pref, ["evil.com", "ok.com"], channel_id="vivify"), ["ok.com"])
+
+    def test_same_domain_different_channels_independent(self) -> None:
+        pref = "ahem:src1"
+        db.ban(pref, "dup.com", channel_id="chatgpt", source="manual")
+        db.ban(pref, "dup.com", channel_id="vivify", source="manual")
+        # 两条独立条目
+        entries = db.list_entries(pref)
+        chans = {e.get("channel_id") for e in entries}
+        self.assertEqual(chans, {"chatgpt", "vivify"})
+        # 解除 chatgpt 不影响 vivify
+        self.assertTrue(db.unban(pref, "dup.com", channel_id="chatgpt"))
+        self.assertFalse(db.is_banned(pref, "dup.com", channel_id="chatgpt"))
+        self.assertTrue(db.is_banned(pref, "dup.com", channel_id="vivify"))
+
+    def test_should_ban_chatgpt_phrases_only_on_chatgpt(self) -> None:
+        text = "create_account_http_400: The email you provided is not supported"
+        hit, reason = db.should_ban_from_error(text, channel_id="chatgpt")
+        self.assertTrue(hit)
+        self.assertEqual(reason, "email_not_supported")
+        # vivify 不命中 ChatGPT 内置短语
+        hit2, _ = db.should_ban_from_error(text, channel_id="vivify")
+        self.assertFalse(hit2)
+
+    def test_should_ban_custom_rules_apply_any_channel(self) -> None:
+        rules = [{"id": "r1", "match": "vivify specific风控文案", "enabled": True}]
+        hit, reason = db.should_ban_from_error("err: vivify specific风控文案", rules, channel_id="vivify")
+        self.assertTrue(hit)
+        self.assertEqual(reason, "r1")
+
+    def test_v1_entries_migrate_to_chatgpt(self) -> None:
+        # 手写 v1 数据（无 channel_id）
+        self.file_path.write_text(
+            '{"version": 1, "entries": [{"provider_ref": "ahem:s", "domain": "old.com", "status": "active"}]}',
+            encoding="utf-8",
+        )
+        # 旧条目对 chatgpt 生效
+        self.assertTrue(db.is_banned("ahem:s", "old.com", channel_id="chatgpt"))
+        # 对 vivify 不生效
+        self.assertFalse(db.is_banned("ahem:s", "old.com", channel_id="vivify"))
 
 
 if __name__ == "__main__":
