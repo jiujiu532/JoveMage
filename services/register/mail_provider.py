@@ -39,10 +39,10 @@ OUTLOOK_CREDENTIAL_FATAL_STATES = OUTLOOK_INVALID_STATES
 OUTLOOK_REFRESHED_CREDENTIAL_RESET_STATES = OUTLOOK_RETRYABLE_STATES | OUTLOOK_INVALID_STATES
 
 # 多渠道并行时的进程内邮箱互斥：mailbox_key → (channel_id, 占用时间戳)
-# 超时兜底约 wait_timeout(120s) + 余量，避免 worker 崩溃导致死锁
+# 兜底超时：覆盖 wait_timeout + 注册链路余量；Outlook 另有 OUTLOOK_IN_USE_STALE_SECONDS 持久池状态
 _in_use_lock = Lock()
 _in_use: dict[str, tuple[str, float]] = {}
-MAILBOX_IN_USE_STALE_SECONDS = 180
+MAILBOX_IN_USE_STALE_SECONDS = 900
 
 
 def _load_ddg_aliases() -> set[str]:
