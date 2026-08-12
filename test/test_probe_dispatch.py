@@ -61,9 +61,11 @@ class DispatchProbeTests(unittest.TestCase):
         self.assertEqual(len(fake.calls), 1)
 
     def test_dispatch_unknown_channel_fallback_unreachable(self) -> None:
-        # 未注册 probe 的旁路渠道 → UNREACHABLE，不误删
-        outcome = dispatch_probe({"source_type": "some-unknown-channel", "access_token": "t"})
-        # some-unknown-channel 归 chatgpt；chatgpt 无本地 probe 时也 UNREACHABLE
+        # 未知 source_type 归 chatgpt；若无 probe 则 UNREACHABLE，不误删
+        with mock.patch.object(probe_dispatch, "get_probe", return_value=None):
+            outcome = dispatch_probe(
+                {"source_type": "some-unknown-channel", "access_token": "t"}
+            )
         self.assertEqual(outcome, ProbeOutcome.UNREACHABLE)
 
     def test_dispatch_missing_probe_unreachable(self) -> None:

@@ -96,6 +96,8 @@ tests/
 !/test/test_vivify_probe.py
 !/test/test_probe_dispatch.py
 !/test/test_account_watcher_throttle.py
+!/test/test_firefly_probe.py
+!/test/test_inspect_preview.py
 docs/*.md
 scripts/test_*.py
 web/

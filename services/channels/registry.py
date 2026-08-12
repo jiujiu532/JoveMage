@@ -184,6 +184,7 @@ _METER_REGISTRY: dict[str, Any] = {}
 # 渠道 id → 其 meter 模块的 import 路径（首次 get_meter 时惰性引导）
 _METER_BOOTSTRAP: dict[str, str] = {
     "vivify": "services.backends.vivify_meter",
+    "firefly": "services.backends.firefly_meter",
 }
 
 
