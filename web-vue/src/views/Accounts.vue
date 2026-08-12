@@ -988,6 +988,7 @@
       :title="globalActions.confirm.state.value.title"
       :channel-label="globalActions.confirm.state.value.channelLabel"
       :scope-text="globalActions.confirm.state.value.scopeText"
+      :scope-detail="globalActions.confirm.state.value.scopeDetail"
       :count="globalActions.confirm.state.value.count"
       :consequence="globalActions.confirm.state.value.consequence"
       :policy-lines="globalActions.confirm.state.value.policyLines"

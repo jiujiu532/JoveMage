@@ -16,6 +16,9 @@
           <span class="text-muted-foreground">范围：</span>
           <span class="font-medium text-foreground">{{ scopeText }}</span>
         </p>
+        <p v-if="scopeDetail" class="leading-relaxed text-muted-foreground">
+          {{ scopeDetail }}
+        </p>
         <p>
           <span class="text-muted-foreground">数量：</span>
           <span class="font-medium tabular-nums text-foreground">{{ count }}</span>
@@ -116,6 +119,8 @@ const props = withDefaults(defineProps<{
   title?: string
   channelLabel?: string
   scopeText?: string
+  /** 范围补充说明（如「当前筛选」具体条件、「当前渠道」具体渠道） */
+  scopeDetail?: string
   count?: number
   consequence?: string
   policyLines?: string[]
@@ -133,6 +138,7 @@ const props = withDefaults(defineProps<{
   title: '确认操作',
   channelLabel: '当前渠道',
   scopeText: '',
+  scopeDetail: '',
   count: 0,
   consequence: '',
   policyLines: () => [],

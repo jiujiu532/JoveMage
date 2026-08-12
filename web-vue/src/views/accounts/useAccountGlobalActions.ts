@@ -7,6 +7,7 @@ import {
 import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
 import { useAccountGlobalConfirm } from '@/composables/useAccountGlobalConfirm'
+import { channelShortName, getChannel } from '@/config/channels'
 import {
   normalizeErrorMessage,
   type AccountGlobalAction,
@@ -70,13 +71,43 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
   const confirm = useAccountGlobalConfirm()
 
   const isFireflyChannel = computed(() => sourceFilter.value === 'firefly')
-  const channelLabel = computed(() => (
-    sourceFilter.value === 'firefly'
-      ? 'Firefly'
-      : sourceFilter.value === 'chatgpt'
-        ? 'ChatGPT'
-        : '全部渠道'
-  ))
+  // 渠道显示名走注册表（含 vivify 等旁路），不再只认 firefly/chatgpt
+  const channelLabel = computed(() => {
+    const current = sourceFilter.value
+    if (!current || current === 'all') return '全部渠道'
+    const channel = getChannel(current)
+    return channel ? channelShortName(channel) : current
+  })
+
+  /** 状态筛选值 → 中文（与 statusFilterOptions 对齐） */
+  function statusText(status: string): string {
+    switch (status) {
+      case 'normal': return '正常'
+      case 'limited': return '限流'
+      case 'abnormal': return '异常'
+      case 'disabled': return '禁用'
+      default: return '全部状态'
+    }
+  }
+
+  /** 把当前筛选条件拼成可读明细，用于「当前筛选」说明 */
+  function filterSummary(): string {
+    const parts: string[] = []
+    const kw = keyword.value.trim()
+    if (kw) parts.push(`关键词「${kw}」`)
+    if (statusFilter.value && statusFilter.value !== 'all') parts.push(`状态=${statusText(statusFilter.value)}`)
+    if (groupFilter.value && groupFilter.value !== 'all') parts.push(`账号组=${groupFilter.value}`)
+    if (sourceFilter.value && sourceFilter.value !== 'all') parts.push(`渠道=${channelLabel.value}`)
+    return parts.length ? parts.join('、') : '未设任何筛选（即全部账号）'
+  }
+
+  /** 范围补充说明：把「当前筛选/当前渠道」讲清楚 */
+  function scopeDetailText(scope: AccountGlobalScope): string {
+    if (scope === 'filter') return `即：${filterSummary()}`
+    if (scope === 'channel') return `即：${channelLabel.value} 渠道下的全部账号`
+    if (scope === 'all') return '即：所有渠道的全部账号'
+    return ''
+  }
 
   const inspectSummary = ref<InspectSummary | null>(null)
   const showInspectSummary = ref(false)
@@ -249,11 +280,17 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
     const autoInvalid = settingsStore.settings ? Boolean(settingsStore.settings.auto_remove_invalid_accounts) : null
     const autoLimited = settingsStore.settings ? Boolean(settingsStore.settings.auto_remove_rate_limited_accounts) : null
 
+    const policyLines = [
+      `以下策略作用于本次「${scopeLabelText(scope)}」巡检的账号（渠道：${channelLabel.value}）。`,
+    ]
+
     const res = await confirm.ask({
       action: 'inspect',
       scope,
       count,
       channelLabel: channelLabel.value,
+      scopeDetail: scopeDetailText(scope),
+      policyLines,
       autoRemoveInvalid: autoInvalid,
       autoRemoveRateLimited: autoLimited,
     })

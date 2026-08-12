@@ -23,6 +23,8 @@ export type GlobalConfirmAskOptions = {
   channelLabel: string
   /** 覆盖范围文案；默认 scopeLabel(scope) */
   scopeText?: string
+  /** 范围补充说明（「当前筛选」具体条件 / 「当前渠道」具体渠道） */
+  scopeDetail?: string
   title?: string
   consequence?: string
   policyLines?: string[]
@@ -47,6 +49,7 @@ export type GlobalConfirmState = {
   title: string
   channelLabel: string
   scopeText: string
+  scopeDetail: string
   count: number
   consequence: string
   policyLines: string[]
@@ -67,6 +70,7 @@ const state = ref<GlobalConfirmState>({
   title: '确认操作',
   channelLabel: '',
   scopeText: '',
+  scopeDetail: '',
   count: 0,
   consequence: '',
   policyLines: [],
@@ -144,6 +148,7 @@ export function useAccountGlobalConfirm() {
         title: options.title || actionTitle(action),
         channelLabel,
         scopeText: options.scopeText || scopeLabel(scope),
+        scopeDetail: options.scopeDetail || '',
         count: Math.max(0, Number(count) || 0),
         consequence: isInspect ? '' : consequence,
         policyLines: options.policyLines || [],
