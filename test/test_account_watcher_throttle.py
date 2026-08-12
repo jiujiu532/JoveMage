@@ -246,6 +246,81 @@ class WatcherWorkerThrottleIntegrationTests(unittest.TestCase):
         self.assertIn("chatgpt", support_mod._account_watcher_channel_last_run)
         self.assertEqual(support_mod._account_watcher_channel_last_run["vivify"], time_now)
 
+    def _run_one_worker_round(self, *, limited, expiring, last_run_vivify, now):
+        accounts = {
+            "tok-cg": {"access_token": "tok-cg", "source_type": "web", "status": "限流"},
+            "tok-vv": {"access_token": "tok-vv", "source_type": "vivify", "status": "限流"},
+            "tok-exp": {"access_token": "tok-exp", "source_type": "vivify", "status": "正常"},
+        }
+        if last_run_vivify is not None:
+            support_mod._account_watcher_channel_last_run["vivify"] = last_run_vivify
+        refreshed: list[list[str]] = []
+        with (
+            patch.object(support_mod.account_service, "list_limited_tokens", return_value=list(limited)),
+            patch.object(support_mod.account_service, "list_normal_tokens", return_value=[]),
+            patch.object(support_mod.account_service, "list_expiring_access_tokens", return_value=list(expiring)),
+            patch.object(support_mod.account_service, "list_refresh_token_keepalive_tokens", return_value=[]),
+            patch.object(support_mod.account_service, "get_account", side_effect=lambda t: accounts.get(t)),
+            patch.object(support_mod.account_service, "refresh_accounts", side_effect=lambda t: refreshed.append(list(t)) or {"ok": True}),
+            patch.object(support_mod.time, "time", return_value=now),
+            patch.object(support_mod, "_watcher_tick_seconds", return_value=60),
+        ):
+            stop = support_mod.Event()
+
+            def wait_once(seconds):
+                stop.set()
+                return True
+
+            with patch.object(stop, "wait", side_effect=wait_once):
+                thread = support_mod.start_limited_account_watcher(stop)
+                thread.join(timeout=2)
+        return refreshed
+
+    def test_expiring_refreshed_even_when_channel_not_due(self) -> None:
+        """M1 回归：expiring 走独立时钟，渠道未到点也照常续期。"""
+        # vivify 1 分钟前刚探过（30min 间隔未到点），但 tok-exp 是 vivify 的 expiring
+        refreshed = self._run_one_worker_round(
+            limited=[],
+            expiring=["tok-exp"],
+            last_run_vivify=10_000.0,
+            now=10_060.0,  # 仅过 1 分钟，vivify 渠道未到点
+        )
+        # expiring 单独 refresh，不受渠道节流影响
+        self.assertEqual(len(refreshed), 1)
+        self.assertEqual(refreshed[0], ["tok-exp"])
+
+    def test_last_run_not_advanced_on_refresh_failure(self) -> None:
+        """L1 回归：refresh 失败（返回 None/异常）不推进 last_run，下轮重试。"""
+        support_mod._account_watcher_channel_last_run.clear()
+        accounts = {"tok-cg": {"access_token": "tok-cg", "source_type": "web", "status": "限流"}}
+
+        def boom(tokens):
+            raise RuntimeError("upstream down")
+
+        with (
+            patch.object(support_mod.account_service, "list_limited_tokens", return_value=["tok-cg"]),
+            patch.object(support_mod.account_service, "list_normal_tokens", return_value=[]),
+            patch.object(support_mod.account_service, "list_expiring_access_tokens", return_value=[]),
+            patch.object(support_mod.account_service, "list_refresh_token_keepalive_tokens", return_value=[]),
+            patch.object(support_mod.account_service, "get_account", side_effect=lambda t: accounts.get(t)),
+            patch.object(support_mod.account_service, "refresh_accounts", side_effect=boom),
+            patch.object(support_mod.time, "time", return_value=20_000.0),
+            patch.object(support_mod, "_watcher_tick_seconds", return_value=60),
+        ):
+            stop = support_mod.Event()
+
+            def wait_once(seconds):
+                stop.set()
+                return True
+
+            with patch.object(stop, "wait", side_effect=wait_once):
+                thread = support_mod.start_limited_account_watcher(stop)
+                thread.join(timeout=2)
+
+        # 失败：chatgpt 的 last_run 不应被推进
+        self.assertNotIn("chatgpt", support_mod._account_watcher_channel_last_run)
+
+
 
 if __name__ == "__main__":
     unittest.main()

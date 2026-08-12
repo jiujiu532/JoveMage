@@ -189,21 +189,24 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
                 normal_tokens = account_service.list_normal_tokens()
                 expiring_tokens = account_service.list_expiring_access_tokens()
                 keepalive_tokens = account_service.list_refresh_token_keepalive_tokens()
-                tokens = _account_watcher_refresh_tokens(limited_tokens, expiring_tokens)
                 expiring_token_set = set(expiring_tokens)
                 # keepalive 是 ChatGPT 专属机制，不受渠道探活节流影响
                 keepalive_tokens = [token for token in keepalive_tokens if token not in expiring_token_set]
 
                 now = time.time()
+                # 探活节流只作用「限流号的额度恢复巡检」；token 续期（expiring）独立时钟、始终到期即刷，
+                # 不绑渠道 probe_interval（否则调大间隔会拖住 OAuth 续期）
                 due_tokens, due_counts, skipped = _partition_tokens_by_channel_due(
-                    tokens,
+                    limited_tokens,
                     resolve_channel=_resolve_token_channel_id,
                     now=now,
                     last_run=_account_watcher_channel_last_run,
                 )
-                # 到点渠道记 last_run（整批探完再写；单线程无锁）
-                for cid in due_counts:
-                    _account_watcher_channel_last_run[cid] = now
+                if due_tokens:
+                    account_service.refresh_accounts(due_tokens)
+                    # 探活成功返回后才推进 last_run：本轮失败（网络/上游挂）不算已探，下轮重试
+                    for cid in due_counts:
+                        _account_watcher_channel_last_run[cid] = now
 
                 if due_tokens or skipped:
                     probe_parts = [f"{cid}探{count}个" for cid, count in due_counts.items()]
@@ -214,8 +217,8 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
                         f"(候选 limited={len(limited_tokens)} expiring={len(expiring_tokens)} "
                         f"normal跳过={len(normal_tokens)})"
                     )
-                if due_tokens:
-                    account_service.refresh_accounts(due_tokens)
+                if expiring_tokens:
+                    account_service.refresh_accounts(list(expiring_token_set))
                 if keepalive_tokens:
                     print(f"[account-watcher] keepalive {len(keepalive_tokens)} refresh tokens")
                     result = account_service.keepalive_refresh_tokens(keepalive_tokens)
