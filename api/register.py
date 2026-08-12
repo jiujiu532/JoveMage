@@ -97,8 +97,15 @@ def create_router() -> APIRouter:
     router = APIRouter()
 
     @router.get("/api/register")
-    async def get_register_config(authorization: str | None = Header(default=None)):
+    async def get_register_config(
+        channel: str | None = Query(default=None),
+        legacy: bool = Query(default=False),
+        authorization: str | None = Header(default=None),
+    ):
         require_admin(authorization)
+        if legacy:
+            # 旧前端兼容：返回扁平 v1 结构（shared + 指定渠道合并）
+            return {"register": register_service.get_legacy(channel or "chatgpt")}
         return {"register": register_service.get()}
 
     @router.post("/api/register")
@@ -115,7 +122,8 @@ def create_router() -> APIRouter:
         # 渠道段：剩余字段写入指定渠道
         if data:
             register_service.update_channel(channel, data)
-        return {"register": register_service.get()}
+        # 返回 legacy 投影（旧前端直接可用）
+        return {"register": register_service.get_legacy(channel)}
 
     @router.post("/api/register/start")
     async def start_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
@@ -252,13 +260,16 @@ def create_router() -> APIRouter:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
 
     @router.get("/api/register/events")
-    async def register_events(token: str = ""):
+    async def register_events(token: str = "", channel: str = "", legacy: bool = False):
         require_admin(f"Bearer {token}")
 
         async def stream():
             last = ""
             while True:
-                payload = json.dumps(register_service.get(), ensure_ascii=False)
+                if legacy:
+                    payload = json.dumps(register_service.get_legacy(channel or "chatgpt"), ensure_ascii=False)
+                else:
+                    payload = json.dumps(register_service.get(), ensure_ascii=False)
                 if payload != last:
                     last = payload
                     yield f"data: {payload}\n\n"

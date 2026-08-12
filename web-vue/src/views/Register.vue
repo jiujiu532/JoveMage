@@ -1272,6 +1272,22 @@ const runtimeLogLines = computed<RuntimeLogPanelLine[]>(() => legacyLogs.value.m
 })))
 
 function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfig {
+  // v2 快照适配：{version, shared, channels, phase} → 扁平 LegacyRegisterConfig
+  const rawAny = raw as any
+  if (rawAny.version === 2 && rawAny.shared && rawAny.channels) {
+    const channelId = String(rawAny.channel || registerConfig.value?.channel || 'chatgpt').trim().toLowerCase()
+    const shared = rawAny.shared || {}
+    const channelCfg = rawAny.channels[channelId] || rawAny.channels.chatgpt || {}
+    // 合并：shared 的 mail/proxy/proxy_pool + 渠道段的任务字段
+    raw = {
+      ...shared,
+      ...channelCfg,
+      channel: channelId,
+      phase: rawAny.phase?.[channelId] || channelCfg.phase,
+      run_kind: channelCfg.run_kind,
+    } as LegacyRegisterConfig
+  }
+
   const mail = {
     ...defaultRegisterConfig.mail,
     ...(raw.mail || {}),
@@ -2272,7 +2288,8 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
 async function loadRegisterConfig(silent = false) {
   if (!silent) legacyLoading.value = true
   try {
-    const response = await registerApi.getConfig()
+    const channel = registerConfig.value?.channel || 'chatgpt'
+    const response = await registerApi.getConfig(channel)
     applyRegisterConfig(response.register)
   } catch (error: any) {
     if (!silent) toast.error(error?.message || '加载注册配置失败')
@@ -2327,7 +2344,8 @@ async function toggleLegacyTask() {
       }
       await registerApi.updateConfig(payload)
     }
-    const response = starting ? await registerApi.startLegacy() : await registerApi.stopLegacy()
+    const channel = registerConfig.value.channel || 'chatgpt'
+    const response = starting ? await registerApi.startLegacy(channel) : await registerApi.stopLegacy(channel)
     applyRegisterConfig(response.register)
     toast.success(starting ? '注册任务已启动' : '已请求停止注册任务')
     if (starting) startLiveUpdates()
@@ -2347,7 +2365,8 @@ async function resetLegacyStats() {
   if (!ok) return
   legacySaving.value = true
   try {
-    const response = await registerApi.resetLegacy()
+    const channel = registerConfig.value.channel || 'chatgpt'
+    const response = await registerApi.resetLegacy(channel)
     applyRegisterConfig(response.register)
     toast.success('注册统计已重置')
   } catch (error: any) {
@@ -2424,7 +2443,8 @@ function startLiveUpdates() {
   }
   try {
     const baseUrl = String(import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
-    const source = new EventSource(`${baseUrl}/api/register/events?token=${encodeURIComponent(token)}`)
+    const channel = registerConfig.value?.channel || 'chatgpt'
+    const source = new EventSource(`${baseUrl}/api/register/events?token=${encodeURIComponent(token)}&channel=${encodeURIComponent(channel)}&legacy=true`)
     source.onmessage = (event) => {
       try {
         applyRegisterConfig(JSON.parse(event.data) as LegacyRegisterConfig)

@@ -225,20 +225,21 @@ function providerRefOf(provider: DomainBlacklistProvider): string {
 }
 
 export const registerApi = {
-  getConfig() {
-    return apiClient.get<any, { register: LegacyRegisterConfig }>('/api/register')
+  getConfig(channel?: string) {
+    const params = channel ? { channel, legacy: true } : { legacy: true }
+    return apiClient.get<any, { register: LegacyRegisterConfig }>('/api/register', { params })
   },
   updateConfig(payload: Partial<LegacyRegisterConfig>) {
     return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register', payload)
   },
-  startLegacy() {
-    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/start')
+  startLegacy(channel?: string) {
+    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/start', { channel })
   },
-  stopLegacy() {
-    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/stop')
+  stopLegacy(channel?: string) {
+    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/stop', { channel })
   },
-  resetLegacy() {
-    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/reset')
+  resetLegacy(channel?: string) {
+    return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/reset', { channel })
   },
   resetOutlookPool(scope: 'all' | 'retryable' | 'invalid' | 'unused' | 'failed' = 'all') {
     return apiClient.post<any, { register: LegacyRegisterConfig }>('/api/register/outlook-pool/reset', { scope })

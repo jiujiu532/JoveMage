@@ -436,6 +436,7 @@ class ChannelRegisterTask:
         self._owner._save()
 
     def _set_phase(self, phase: str, kind: str | None = None) -> None:
+        """只改内存状态，不落盘；调用方在锁外统一 _save。"""
         with self._lock:
             self._phase = phase
             if kind is not None:
@@ -443,22 +444,26 @@ class ChannelRegisterTask:
             elif phase == "idle":
                 self._current_kind = None
             self.cfg["stats"]["updated_at"] = _now()
-        self._owner._save()
 
     # ---- 启动 / 停止 ----
 
     def start(self) -> None:
+        need_start = False
         with self._lock:
             self._user_stop.clear()
             self.cfg["enabled"] = True
             if self._runner and self._runner.is_alive():
-                self._owner._save()
-                self._wake_event.set()
-                return
-            self._owner._save()
-            self._runner = threading.Thread(target=self._orchestrate, daemon=True, name=f"register-{self.channel_id}")
-            self._runner.start()
-            self._append_log("注册任务已启动", "yellow")
+                pass  # 已运行，只需 wake
+            else:
+                need_start = True
+        # 锁外落盘 + 启动线程，避免 task→service 锁顺序
+        self._owner._save()
+        if not need_start:
+            self._wake_event.set()
+            return
+        self._runner = threading.Thread(target=self._orchestrate, daemon=True, name=f"register-{self.channel_id}")
+        self._runner.start()
+        self._append_log("注册任务已启动", "yellow")
 
     def stop(self) -> None:
         with self._lock:
@@ -748,17 +753,39 @@ class RegisterService:
 
     def get(self) -> dict:
         """全量快照：{shared, channels: {cid: 快照}, phase: {cid: phase}}。"""
+        # 先拿 service lock 复制 shared，再释放后逐 task 取快照（避免 service→task 锁顺序）
         with self._lock:
             shared = json.loads(json.dumps(self._config["shared"], ensure_ascii=False))
-            channels: dict[str, dict] = {}
-            phase: dict[str, str] = {}
-            for cid, task in self._tasks.items():
-                snap = task.snapshot()
-                phase[cid] = snap.get("phase") or "idle"
-                channels[cid] = snap
-            snapshot = {"version": 2, "shared": shared, "channels": channels, "phase": phase}
+            task_ids = list(self._tasks.keys())
+        channels: dict[str, dict] = {}
+        phase: dict[str, str] = {}
+        for cid in task_ids:
+            snap = self._tasks[cid].snapshot()
+            phase[cid] = snap.get("phase") or "idle"
+            channels[cid] = snap
+        snapshot = {"version": 2, "shared": shared, "channels": channels, "phase": phase}
         self._redact_outlook_pools(snapshot)
         return snapshot
+
+    def get_legacy(self, channel_id: str = "chatgpt") -> dict:
+        """旧前端兼容投影：v2 → 扁平 v1 结构。
+
+        shared.mail/proxy/proxy_pool + 指定渠道的 mode/total/threads/schedule/stats/logs
+        合并为单渠道扁平配置，供旧前端直接消费。
+        """
+        full = self.get()
+        shared = full.get("shared") or {}
+        channels = full.get("channels") or {}
+        cid = _resolve_channel_id(channel_id)
+        channel_cfg = channels.get(cid) or {}
+        # 扁平合并：shared 的 mail/proxy/proxy_pool + 渠道段的任务字段
+        legacy = {
+            **{k: v for k, v in shared.items() if k in ("mail", "proxy", "proxy_pool")},
+            **{k: v for k, v in channel_cfg.items() if k not in ("logs",)},
+            "channel": cid,
+            "logs": channel_cfg.get("logs") or [],
+        }
+        return legacy
 
     @staticmethod
     def _mask_email(email: str) -> str:
