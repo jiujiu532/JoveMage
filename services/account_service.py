@@ -1479,13 +1479,29 @@ class AccountService:
         freshness_seconds: object = None,
         target_quota: int | None = None,
         target_available: int | None = None,
+        source_types: tuple[str, ...] | list[str] | None = None,
     ) -> dict[str, Any]:
         freshness = self._pool_health_freshness_seconds(freshness_seconds)
         refreshed = 0
         refresh_errors: list[Any] = []
+        allowed_source_types: set[str] | None = None
+        if source_types:
+            allowed_source_types = {
+                self._normalize_source_type(item)
+                for item in source_types
+                if str(item or "").strip()
+            }
+            if not allowed_source_types:
+                allowed_source_types = None
 
         while True:
             accounts = self.list_accounts()
+            if allowed_source_types is not None:
+                accounts = [
+                    account
+                    for account in accounts
+                    if self._normalize_source_type(account.get("source_type")) in allowed_source_types
+                ]
             now = datetime.now(timezone.utc)
             metrics = self._pool_health_metrics_from_accounts(
                 accounts,
