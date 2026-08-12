@@ -210,75 +210,142 @@ def _known_register_channel_ids() -> set[str]:
     return {"chatgpt", "vivify"}
 
 
-def _default_config() -> dict:
+def _resolve_channel_id(channel_id: object) -> str:
+    """规范化渠道 id；未知/空回落 chatgpt。"""
+    cid = str(channel_id or "chatgpt").strip().lower() or "chatgpt"
+    if cid not in _known_register_channel_ids():
+        return "chatgpt"
+    return cid
+
+
+# ---------------------------------------------------------------------------
+# 配置 schema v2：shared（共享）+ channels（按渠道独立）
+# ---------------------------------------------------------------------------
+
+def _default_stats(threads: int = 1) -> dict:
     return {
-        **openai_register.config,
-        "channel": "chatgpt",  # 注册渠道：chatgpt | vivify（与相位 run_kind 无关）
-        "mode": "total",
-        "target_quota": 100,
-        "target_available": 10,
-        "check_interval": 5,
-        "enabled": False,
-        "stats": {
-            "success": 0,
-            "fail": 0,
-            "done": 0,
-            "running": 0,
-            "threads": openai_register.config["threads"],
-            "elapsed_seconds": 0,
-            "avg_seconds": 0,
-            "success_rate": 0,
-            "current_quota": 0,
-            "current_available": 0,
-        },
+        "success": 0,
+        "fail": 0,
+        "done": 0,
+        "running": 0,
+        "threads": max(1, int(threads or 1)),
+        "elapsed_seconds": 0,
+        "avg_seconds": 0,
+        "success_rate": 0,
+        "current_quota": 0,
+        "current_available": 0,
     }
 
 
-def _normalize(raw: dict) -> dict:
-    cfg = _default_config()
-    cfg.update({k: v for k, v in raw.items() if k not in {"stats", "logs"}})
+def _default_channel_config() -> dict:
+    """单渠道默认配置段（enabled/mode/total/threads/schedule/stats）。"""
+    return {
+        "enabled": False,
+        "mode": "total",
+        "total": 1,
+        "threads": 1,
+        "target_quota": 100,
+        "target_available": 10,
+        "check_interval": 5,
+        "schedule": _normalize_schedule({}),
+        "stats": _default_stats(1),
+        "logs": [],
+    }
+
+
+def _default_shared_config() -> dict:
+    """共享段默认（mail/proxy/proxy_pool），取自 openai_register.config。"""
+    base = openai_register.config
+    return {
+        "mail": dict(base.get("mail") or {}),
+        "proxy": str(base.get("proxy") or "").strip(),
+        "proxy_pool": list(base.get("proxy_pool") or []),
+    }
+
+
+def _normalize_channel_config(raw: object) -> dict:
+    """规范化单个渠道段。"""
+    source = raw if isinstance(raw, dict) else {}
+    cfg = _default_channel_config()
+    for key in ("enabled", "mode", "total", "threads", "target_quota", "target_available", "check_interval"):
+        if key in source:
+            cfg[key] = source[key]
+    cfg["enabled"] = bool(cfg.get("enabled"))
     cfg["total"] = max(1, int(cfg.get("total") or 1))
     cfg["threads"] = max(1, int(cfg.get("threads") or 1))
     cfg["mode"] = str(cfg.get("mode") or "total").strip() if str(cfg.get("mode") or "total").strip() in {"total", "quota", "available"} else "total"
     cfg["target_quota"] = max(1, int(cfg.get("target_quota") or 1))
     cfg["target_available"] = max(1, int(cfg.get("target_available") or 1))
     cfg["check_interval"] = max(1, int(cfg.get("check_interval") or 5))
-    cfg["proxy"] = str(cfg.get("proxy") or "").strip()
-    raw_proxy_pool = cfg.get("proxy_pool")
-    if isinstance(raw_proxy_pool, list):
-        cfg["proxy_pool"] = [str(item).strip() for item in raw_proxy_pool if str(item or "").strip()]
-    else:
-        cfg["proxy_pool"] = []
-    if cfg["proxy"] and not cfg["proxy_pool"]:
-        cfg["proxy_pool"] = [cfg["proxy"]]
-    default_config = _default_config()
-    default_mail = default_config["mail"] if isinstance(default_config.get("mail"), dict) else {}
-    merged_mail = dict(default_mail)
-    mail = cfg.get("mail")
-    if isinstance(mail, dict):
-        merged_mail.update(mail)
-    cfg["mail"] = merged_mail
-    cfg["mail"]["api_use_register_proxy"] = _safe_bool(cfg["mail"].get("api_use_register_proxy"), True)
-    cfg["mail"].pop("proxy", None)
-    cfg["enabled"] = bool(cfg.get("enabled"))
-    channel = str(cfg.get("channel") or "chatgpt").strip().lower()
-    if channel not in _known_register_channel_ids():
-        channel = "chatgpt"
-    cfg["channel"] = channel
-    cfg["schedule"] = _normalize_schedule(raw.get("schedule"))
-    default_stats = default_config["stats"] if isinstance(default_config.get("stats"), dict) else {}
-    stats = dict(default_stats)
-    raw_stats = raw.get("stats")
+    cfg["schedule"] = _normalize_schedule(source.get("schedule"))
+    stats = _default_stats(cfg["threads"])
+    raw_stats = source.get("stats")
     if isinstance(raw_stats, dict):
         stats.update(raw_stats)
     stats["threads"] = cfg["threads"]
     cfg["stats"] = stats
+    raw_logs = source.get("logs")
+    cfg["logs"] = list(raw_logs) if isinstance(raw_logs, list) else []
     return cfg
 
 
-class RegisterService:
-    def __init__(self, store_file: Path):
-        self._store_file = store_file
+def _normalize_shared_config(raw: object) -> dict:
+    """规范化共享段（mail/proxy/proxy_pool）。"""
+    source = raw if isinstance(raw, dict) else {}
+    default = _default_shared_config()
+    proxy = str(source.get("proxy") or "").strip()
+    raw_pool = source.get("proxy_pool")
+    proxy_pool = [str(i).strip() for i in raw_pool if str(i or "").strip()] if isinstance(raw_pool, list) else []
+    if proxy and not proxy_pool:
+        proxy_pool = [proxy]
+    merged_mail = dict(default["mail"])
+    mail = source.get("mail")
+    if isinstance(mail, dict):
+        merged_mail.update(mail)
+    merged_mail["api_use_register_proxy"] = _safe_bool(merged_mail.get("api_use_register_proxy"), True)
+    merged_mail.pop("proxy", None)
+    return {"mail": merged_mail, "proxy": proxy, "proxy_pool": proxy_pool}
+
+
+def _normalize_v2(raw: dict) -> dict:
+    """规范化为 schema v2：{version, shared, channels}。兼容 v1 扁平数据自动迁移。"""
+    source = raw if isinstance(raw, dict) else {}
+
+    # 共享段：优先取 source.shared；v1 则从顶层 mail/proxy/proxy_pool 迁移
+    shared_raw = source.get("shared") if isinstance(source.get("shared"), dict) else None
+    if shared_raw is None:
+        shared_raw = {
+            "mail": source.get("mail"),
+            "proxy": source.get("proxy"),
+            "proxy_pool": source.get("proxy_pool"),
+        }
+    shared = _normalize_shared_config(shared_raw)
+
+    # 渠道段
+    channels: dict[str, dict] = {}
+    channels_raw = source.get("channels") if isinstance(source.get("channels"), dict) else None
+    if channels_raw is None:
+        # v1 迁移：扁平配置全归 chatgpt（历史数据全是 chatgpt 产出）
+        channels["chatgpt"] = _normalize_channel_config(source)
+        channels["vivify"] = _default_channel_config()
+    else:
+        for cid, cconf in channels_raw.items():
+            channels[_resolve_channel_id(cid)] = _normalize_channel_config(cconf)
+        # 保证已登记渠道都有段
+        for cid in _known_register_channel_ids():
+            if cid not in channels:
+                channels[cid] = _default_channel_config()
+
+    return {"version": 2, "shared": shared, "channels": channels}
+
+
+
+class ChannelRegisterTask:
+    """单渠道注册任务：独立 runner/scheduler/stats/logs/runtime，多渠道并行互不干扰。"""
+
+    def __init__(self, channel_id: str, owner: "RegisterService") -> None:
+        self.channel_id = channel_id
+        self._owner = owner  # 编排器（共享段读 + 落盘回调）
         self._lock = threading.RLock()
         self._runner: threading.Thread | None = None
         self._scheduler: threading.Thread | None = None
@@ -287,43 +354,402 @@ class RegisterService:
         self._user_stop = threading.Event()
         self._schedule_active = threading.Event()
         self._drain_event = threading.Event()
-        self._resubmit_event = threading.Event()
         self._phase = "idle"  # idle|daily_running|preempt_drain|schedule_running|post_drain
         self._current_kind: str | None = None  # "daily" | "schedule"
         self._restore_daily_after = False
-        self._logs: list[dict] = []
-        # 当前注册任务 runtime（按 channel 重建）；log 走编排器 sink
-        self._runtime = SharedRegisterRuntime("chatgpt", log_sink=self._append_log)
-        set_default_runtime(self._runtime)
-        # 兼容旧路径：openai_register 模块级 sink 仍指向编排器
-        openai_register.register_log_sink = self._append_log
-        self._config = self._load()
-        self._ensure_runtime_for_channel(self._register_channel())
-        self._ensure_scheduler()
-        if self._config["enabled"]:
-            self.start()
+        # 本渠道 runtime：log 走编排器按渠道分流
+        self._runtime = SharedRegisterRuntime(channel_id, log_sink=self._append_log)
 
-    def _load(self) -> dict:
-        return _normalize(read_json_object(self._store_file, name="register.json"))
+    # ---- 配置访问（经编排器读写本渠道段 / 共享段）----
 
-    def _save(self) -> None:
-        write_json_file(self._store_file, self._config)
+    @property
+    def cfg(self) -> dict:
+        return self._owner._channel_config(self.channel_id)
 
-    def get(self) -> dict:
+    @property
+    def shared(self) -> dict:
+        return self._owner._shared_config()
+
+    @property
+    def runtime(self) -> SharedRegisterRuntime:
+        return self._runtime
+
+    def _append_log(self, text: str, color: str = "") -> None:
         with self._lock:
-            schedule = dict(self._config.get("schedule") or {})
+            logs = self.cfg.setdefault("logs", [])
+            logs.append({"time": _now(), "text": str(text), "level": str(color or "info")})
+            del logs[:-300]
+
+    def _worker(self):
+        entry = get_register_channel(self.channel_id) or get_register_channel("chatgpt")
+        if entry is None:
+            return openai_register.worker
+        return entry.worker
+
+    def _pool_metrics(self, *, refresh_stale: bool = False, target_quota: int | None = None, target_available: int | None = None) -> dict:
+        entry = get_register_channel(self.channel_id)
+        source_types = entry.source_types if entry is not None else None
+        return account_service.evaluate_account_pool(
+            refresh_stale=refresh_stale,
+            target_quota=target_quota,
+            target_available=target_available,
+            source_types=source_types,
+        )
+
+    # ---- 运行参数同步（写本渠道 runtime 单份）----
+
+    def _sync_run_params(self, kind: str) -> None:
+        if kind == "schedule":
+            schedule = self.cfg.get("schedule") or {}
+            threads = _clamp_int(schedule.get("threads"), fallback=10, lower=1, upper=200)
+        else:
+            threads = _clamp_int(self.cfg.get("threads"), fallback=3, lower=1, upper=200)
+        shared = self.shared
+        payload = {
+            "mail": shared.get("mail"),
+            "proxy": shared.get("proxy"),
+            "proxy_pool": shared.get("proxy_pool"),
+            "total": self.cfg.get("total"),
+            "threads": threads,
+            "mail_purpose": "schedule" if kind == "schedule" else "daily",
+            "channel": self.channel_id,
+        }
+        self._runtime.apply_run_params(payload)
+        self._runtime.config["channel"] = self.channel_id
+
+    def _reset_run_state(self, threads: int) -> None:
+        with self._lock:
+            self.cfg["logs"] = []
+            metrics = self._pool_metrics()
+            self.cfg["stats"] = {
+                "job_id": uuid.uuid4().hex, "success": 0, "fail": 0, "done": 0, "running": 0,
+                "threads": threads, **metrics, "started_at": _now(), "updated_at": _now(),
+            }
+            self._runtime.reset_stats(start=True)
+        self._owner._save()
+
+    def _set_phase(self, phase: str, kind: str | None = None) -> None:
+        with self._lock:
+            self._phase = phase
+            if kind is not None:
+                self._current_kind = kind
+            elif phase == "idle":
+                self._current_kind = None
+            self.cfg["stats"]["updated_at"] = _now()
+        self._owner._save()
+
+    # ---- 启动 / 停止 ----
+
+    def start(self) -> None:
+        with self._lock:
+            self._user_stop.clear()
+            self.cfg["enabled"] = True
+            if self._runner and self._runner.is_alive():
+                self._owner._save()
+                self._wake_event.set()
+                return
+            self._owner._save()
+            self._runner = threading.Thread(target=self._orchestrate, daemon=True, name=f"register-{self.channel_id}")
+            self._runner.start()
+            self._append_log("注册任务已启动", "yellow")
+
+    def stop(self) -> None:
+        with self._lock:
+            self._user_stop.set()
+            self.cfg["enabled"] = False
+            self._restore_daily_after = False
+            self.cfg["stats"]["updated_at"] = _now()
+        self._owner._save()
+        self._append_log("已请求停止注册任务，正在等待当前运行任务结束", "yellow")
+
+    def reset(self) -> None:
+        with self._lock:
+            self.cfg["logs"] = []
+            self.cfg["stats"] = {**_default_stats(self.cfg.get("threads") or 1), **self._pool_metrics(), "updated_at": _now()}
+            self._runtime.reset_stats(start=False)
+        self._owner._save()
+
+    # ---- 状态快照（供编排器 get）----
+
+    def snapshot(self) -> dict:
+        with self._lock:
+            cfg = self.cfg
+            schedule = dict(cfg.get("schedule") or {})
             windows = schedule.get("windows") if isinstance(schedule.get("windows"), list) else []
-            if windows:
-                schedule["next_window"] = _format_schedule_hint(_next_schedule_window(beijing_now(), windows))
-            else:
-                schedule["next_window"] = None
-            snapshot = json.loads(json.dumps({
-                **self._config,
+            schedule["next_window"] = _format_schedule_hint(_next_schedule_window(beijing_now(), windows)) if windows else None
+            return json.loads(json.dumps({
+                **cfg,
                 "schedule": schedule,
                 "phase": self._phase,
                 "run_kind": self._current_kind,
-                "logs": self._logs[-300:],
+                "logs": list(cfg.get("logs") or [])[-300:],
             }, ensure_ascii=False))
+
+    # ---- 目标判定 / 统计 ----
+
+    def _target_reached(self, submitted: int) -> bool:
+        cfg = self.cfg
+        mode = str(cfg.get("mode") or "total")
+        if mode == "quota":
+            target_quota = max(1, int(cfg.get("target_quota") or 1))
+            metrics = self._pool_metrics(refresh_stale=True, target_quota=target_quota)
+            self._bump(**metrics)
+            reached = metrics["current_quota"] >= target_quota
+            self._append_log(f"检查号池：当前正常账号={metrics['current_available']}，当前剩余额度={metrics['current_quota']}，目标额度={target_quota}，{'跳过注册' if reached else '继续注册'}", "yellow")
+            return reached
+        if mode == "available":
+            target_available = max(1, int(cfg.get("target_available") or 1))
+            metrics = self._pool_metrics(refresh_stale=True, target_available=target_available)
+            self._bump(**metrics)
+            reached = metrics["current_available"] >= target_available
+            self._append_log(f"检查号池：当前正常账号={metrics['current_available']}，目标账号={target_available}，当前剩余额度={metrics['current_quota']}，{'跳过注册' if reached else '继续注册'}", "yellow")
+            return reached
+        return submitted >= int(cfg.get("total") or 1)
+
+    def _bump(self, **updates) -> None:
+        with self._lock:
+            stats = self.cfg["stats"]
+            stats.update(updates)
+            started_at = str(stats.get("started_at") or "")
+            if started_at:
+                try:
+                    elapsed = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(started_at)).total_seconds())
+                except Exception:
+                    elapsed = 0.0
+                success = int(stats.get("success") or 0)
+                fail = int(stats.get("fail") or 0)
+                stats["elapsed_seconds"] = round(elapsed, 1)
+                stats["avg_seconds"] = round(elapsed / success, 1) if success else 0
+                stats["success_rate"] = round(success * 100 / max(1, success + fail), 1)
+            stats["updated_at"] = _now()
+        self._owner._save()
+
+    # ---- 单相位运行器 ----
+
+    def _run_batch(self, kind: str) -> dict:
+        self._sync_run_params(kind)
+        threads = int(self._runtime.threads or self.cfg.get("threads") or 1)
+        self._reset_run_state(threads)
+        submitted, done, success, fail = 0, 0, 0, 0
+        with ThreadPoolExecutor(max_workers=threads) as executor:
+            futures = set()
+            while True:
+                enabled = bool(self.cfg.get("enabled"))
+                if kind == "schedule":
+                    allow_dispatch = (
+                        self._schedule_active.is_set()
+                        and not self._user_stop.is_set()
+                        and not self._drain_event.is_set()
+                    )
+                else:
+                    allow_dispatch = (
+                        enabled
+                        and not self._user_stop.is_set()
+                        and not self._drain_event.is_set()
+                        and not self._schedule_active.is_set()
+                    )
+                worker_fn = self._worker()
+                while allow_dispatch and not self._target_reached(submitted) and len(futures) < threads:
+                    submitted += 1
+                    futures.add(executor.submit(worker_fn, submitted, self._runtime))
+                self._bump(running=len(futures), done=done, success=success, fail=fail, phase=self._phase, run_kind=kind)
+                if not futures:
+                    if self._drain_event.is_set() or self._user_stop.is_set():
+                        break
+                    if kind == "schedule" and not self._schedule_active.is_set():
+                        break
+                    if kind == "daily" and (not enabled or str(self.cfg.get("mode") or "total") == "total"):
+                        break
+                    if kind == "daily" and self._schedule_active.is_set():
+                        break
+                    time.sleep(max(1, int(self.cfg.get("check_interval") or 5)))
+                    continue
+                finished, futures = wait(futures, timeout=1.0, return_when=FIRST_COMPLETED)
+                for future in finished:
+                    done += 1
+                    try:
+                        result = future.result()
+                        success += 1 if result.get("ok") else 0
+                        fail += 0 if result.get("ok") else 1
+                    except Exception:
+                        fail += 1
+        self._bump(running=0, done=done, success=success, fail=fail, finished_at=_now(), phase=self._phase, run_kind=kind)
+        return {"success": success, "fail": fail, "done": done}
+
+    # ---- 相位编排器 ----
+
+    def _orchestrate(self) -> None:
+        while not self._user_stop.is_set():
+            schedule_cfg = self.cfg.get("schedule") or {}
+            windows = schedule_cfg.get("windows") if isinstance(schedule_cfg.get("windows"), list) else []
+            now = beijing_now()
+            active = _active_schedule_window(now, windows) if (schedule_cfg.get("enabled") and windows) else None
+
+            if active:
+                self._schedule_active.set()
+                self._drain_event.clear()
+                self._set_phase("schedule_running", "schedule")
+                self._append_log(f"[{self.channel_id}] 进入定时抢注时段 {active['start']}-{active['end']}（Asia/Shanghai），线程={schedule_cfg.get('threads')}", "yellow")
+                result = self._run_batch("schedule")
+                self._schedule_active.clear()
+                self._append_log(f"[{self.channel_id}] 定时抢注结束，成功{result['success']}，失败{result['fail']}", "yellow")
+                if self._user_stop.is_set():
+                    break
+                self._post_drain(schedule_cfg)
+                if self._user_stop.is_set():
+                    break
+                if self._restore_daily_after and self.cfg.get("enabled"):
+                    self._append_log(f"[{self.channel_id}] 恢复日常注册", "yellow")
+                    continue
+                break
+
+            self._schedule_active.clear()
+            self._drain_event.clear()
+            if not self.cfg.get("enabled"):
+                break
+            self._set_phase("daily_running", "daily")
+            self._append_log(f"[{self.channel_id}] 日常注册运行中，模式={self.cfg['mode']}，线程数={self.cfg['threads']}", "yellow")
+            result = self._run_batch("daily")
+            if self._user_stop.is_set():
+                break
+            if self._schedule_active.is_set():
+                self._restore_daily_after = bool(self.cfg.get("enabled"))
+                self._preempt_drain(schedule_cfg)
+                continue
+            self._append_log(f"[{self.channel_id}] 日常注册结束，成功{result['success']}，失败{result['fail']}", "yellow")
+            break
+
+        with self._lock:
+            self._schedule_active.clear()
+            self._drain_event.clear()
+            if not self._restore_daily_after or self._user_stop.is_set():
+                self.cfg["enabled"] = False
+            self._set_phase("idle", None)
+        self._owner._save()
+
+    def _preempt_drain(self, schedule_cfg: dict) -> None:
+        self._set_phase("preempt_drain")
+        self._drain_event.set()
+        timeout = _clamp_int(schedule_cfg.get("drain_timeout_minutes"), fallback=15, lower=0, upper=360) * 60
+        deadline = time.monotonic() + timeout
+        self._append_log(f"[{self.channel_id}] 定时抢注即将开始，停止派发日常任务，等待在途归零（最长{timeout // 60}分钟）", "yellow")
+        while not self._user_stop.is_set():
+            running = int(self.cfg["stats"].get("running") or 0)
+            if running <= 0 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        self._drain_event.clear()
+
+    def _post_drain(self, schedule_cfg: dict) -> None:
+        self._set_phase("post_drain", "schedule")
+        self._drain_event.set()
+        timeout = _clamp_int(schedule_cfg.get("drain_timeout_minutes"), fallback=15, lower=0, upper=360) * 60
+        deadline = time.monotonic() + timeout
+        self._append_log(f"[{self.channel_id}] 定时抢注时段结束，等待在途任务归零（最长{timeout // 60}分钟）", "yellow")
+        while not self._user_stop.is_set():
+            running = int(self.cfg["stats"].get("running") or 0)
+            if running <= 0 or time.monotonic() >= deadline:
+                break
+            time.sleep(0.5)
+        self._drain_event.clear()
+
+    # ---- 常驻调度器 ----
+
+    def ensure_scheduler(self) -> None:
+        schedule_cfg = self.cfg.get("schedule") or {}
+        if schedule_cfg.get("enabled") and schedule_cfg.get("windows"):
+            if not (self._scheduler and self._scheduler.is_alive()):
+                self._stop_event.clear()
+                self._scheduler = threading.Thread(target=self._scheduler_loop, daemon=True, name=f"register-scheduler-{self.channel_id}")
+                self._scheduler.start()
+
+    def _scheduler_loop(self) -> None:
+        while not self._stop_event.is_set():
+            schedule_cfg = self.cfg.get("schedule") or {}
+            windows = schedule_cfg.get("windows") if isinstance(schedule_cfg.get("windows"), list) else []
+            if not (schedule_cfg.get("enabled") and windows):
+                time.sleep(1.0)
+                continue
+            now = beijing_now()
+            active = _active_schedule_window(now, windows)
+            if active:
+                if self._phase != "schedule_running" and not self._user_stop.is_set():
+                    self._schedule_active.set()
+                    self._wake_event.set()
+                    if not (self._runner and self._runner.is_alive()) and self.cfg.get("enabled"):
+                        self._runner = threading.Thread(target=self._orchestrate, daemon=True, name=f"register-{self.channel_id}")
+                        self._runner.start()
+                time.sleep(1.0)
+                continue
+            nxt = _next_schedule_window(now, windows)
+            if nxt and self._phase == "daily_running":
+                preempt = _clamp_int(schedule_cfg.get("preempt_minutes"), fallback=5, lower=0, upper=60)
+                seconds_to_start = (nxt["start_dt"] - now).total_seconds()
+                if 0 < seconds_to_start <= preempt * 60:
+                    self._append_log(f"[{self.channel_id}] 距离定时抢注 {nxt['start']} 还有 {int(seconds_to_start)} 秒，提前收束日常派发", "yellow")
+                    self._schedule_active.set()
+            self._wake_event.wait(timeout=1.0)
+            self._wake_event.clear()
+
+
+class RegisterService:
+    """多渠道注册编排器：管理多个 ChannelRegisterTask，共享 mail/proxy/proxy_pool。"""
+
+    def __init__(self, store_file: Path):
+        self._store_file = store_file
+        self._lock = threading.RLock()
+        self._config = self._load()  # {version, shared, channels}
+        self._tasks: dict[str, ChannelRegisterTask] = {}
+        # 兼容：openai_register 模块级 sink 指向 chatgpt 任务日志（旧读路径）
+        for cid in self._config["channels"]:
+            self._tasks[cid] = ChannelRegisterTask(cid, self)
+        if "chatgpt" in self._tasks:
+            set_default_runtime(self._tasks["chatgpt"].runtime)
+            openai_register.register_log_sink = self._tasks["chatgpt"]._append_log
+        # 恢复：开定时 / 已启用的渠道
+        for cid, task in self._tasks.items():
+            task.ensure_scheduler()
+            if task.cfg.get("enabled"):
+                task.start()
+
+    # ---- 配置访问 ----
+
+    def _load(self) -> dict:
+        return _normalize_v2(read_json_object(self._store_file, name="register.json"))
+
+    def _save(self) -> None:
+        with self._lock:
+            write_json_file(self._store_file, self._config)
+
+    def _shared_config(self) -> dict:
+        return self._config["shared"]
+
+    def _channel_config(self, channel_id: str) -> dict:
+        cid = _resolve_channel_id(channel_id)
+        channels = self._config["channels"]
+        if cid not in channels:
+            channels[cid] = _default_channel_config()
+        return channels[cid]
+
+    def _task(self, channel_id: str) -> ChannelRegisterTask:
+        cid = _resolve_channel_id(channel_id)
+        if cid not in self._tasks:
+            self._tasks[cid] = ChannelRegisterTask(cid, self)
+        return self._tasks[cid]
+
+    # ---- 对外快照 ----
+
+    def get(self) -> dict:
+        """全量快照：{shared, channels: {cid: 快照}, phase: {cid: phase}}。"""
+        with self._lock:
+            shared = json.loads(json.dumps(self._config["shared"], ensure_ascii=False))
+            channels: dict[str, dict] = {}
+            phase: dict[str, str] = {}
+            for cid, task in self._tasks.items():
+                snap = task.snapshot()
+                phase[cid] = snap.get("phase") or "idle"
+                channels[cid] = snap
+            snapshot = {"version": 2, "shared": shared, "channels": channels, "phase": phase}
         self._redact_outlook_pools(snapshot)
         return snapshot
 
@@ -336,17 +762,15 @@ class RegisterService:
         return f"{masked}@{domain}"
 
     def _redact_outlook_pools(self, snapshot: dict) -> None:
-        """把 outlook_token 邮箱池里的密码/refresh_token 从对外输出中抹掉，仅保留脱敏预览与统计。
-
-        mailboxes 改为只写导入框（输出为空），避免把密码与 refresh_token 通过 GET/SSE 反复广播。
-        """
-        mail = snapshot.get("mail")
+        """抹掉 outlook_token 邮箱池里的密码/refresh_token，仅保留脱敏预览与统计。"""
+        shared = snapshot.get("shared")
+        mail = shared.get("mail") if isinstance(shared, dict) else None
         if not isinstance(mail, dict):
             return
         providers = mail.get("providers")
         if not isinstance(providers, list):
             return
-        for index, provider in enumerate(providers):
+        for provider in providers:
             if not isinstance(provider, dict) or provider.get("type") != "outlook_token":
                 continue
             pool_text = str(provider.get("mailboxes") or "")
@@ -360,36 +784,23 @@ class RegisterService:
             provider["mailboxes_stats"] = mail_provider.outlook_token_pool_stats(credentials)
             provider["mailboxes_parse_stats"] = mail_provider.inspect_outlook_credentials(pool_text)
 
-    def _drop_mail_proxy(self) -> None:
-        if isinstance(self._config.get("mail"), dict):
-            self._config["mail"].pop("proxy", None)
+    # ---- 共享段更新 ----
 
-    def _merge_outlook_pools(self, updates: dict) -> None:
-        """对 outlook_token provider：把前端新导入的 mailboxes 与已存池按邮箱合并去重。
-
-        前端 mailboxes 是只写导入框，留空表示不改动；填入的新行追加/覆盖已存凭据。
-        按数组下标与已存的同类型 provider 对齐。
-        """
-        mail = updates.get("mail")
+    def _merge_outlook_pools(self, mail: dict) -> None:
+        """outlook_token provider：把前端新导入的 mailboxes 与已存池按邮箱合并去重。"""
         if not isinstance(mail, dict) or not isinstance(mail.get("providers"), list):
             return
-        current_mail = self._config.get("mail")
-        old_mail = current_mail if isinstance(current_mail, dict) else {}
-        current_providers = old_mail.get("providers")
-        old_providers = current_providers if isinstance(current_providers, list) else []
+        current_mail = self._config["shared"].get("mail")
+        old_providers = current_mail.get("providers") if isinstance(current_mail, dict) and isinstance(current_mail.get("providers"), list) else []
         old_outlook_by_id = {
-            _provider_id(provider): provider
-            for provider in old_providers
-            if isinstance(provider, dict) and provider.get("type") == "outlook_token" and _provider_id(provider)
+            _provider_id(p): p for p in old_providers
+            if isinstance(p, dict) and p.get("type") == "outlook_token" and _provider_id(p)
         }
         old_outlook_by_order = [
-            provider
-            for provider in old_providers
-            if isinstance(provider, dict) and provider.get("type") == "outlook_token"
+            p for p in old_providers if isinstance(p, dict) and p.get("type") == "outlook_token"
         ]
         outlook_index = 0
-        providers = mail["providers"]
-        for index, provider in enumerate(providers):
+        for index, provider in enumerate(mail["providers"]):
             if not isinstance(provider, dict):
                 continue
             _ensure_provider_id(provider)
@@ -404,28 +815,14 @@ class RegisterService:
             outlook_index += 1
             old_text = str(old.get("mailboxes") or "") if old.get("type") == "outlook_token" else ""
             new_text = str(provider.get("mailboxes") or "")
-            old_credentials = {
-                credential["email"].strip().lower(): credential
-                for credential in mail_provider.parse_outlook_credentials(old_text or "")
-            }
+            old_credentials = {c["email"].strip().lower(): c for c in mail_provider.parse_outlook_credentials(old_text or "")}
             new_credentials = mail_provider.parse_outlook_credentials(new_text or "")
             if new_text.strip():
                 provider["mailboxes"] = _merge_outlook_pool(old_text, new_text)
-                refreshed_credentials = [
-                    credential
-                    for credential in new_credentials
-                    if _outlook_credential_changed(old_credentials.get(credential["email"].strip().lower()), credential)
-                ]
-                if refreshed_credentials:
-                    refreshed_addresses = [
-                        item["email"]
-                        for credential in refreshed_credentials
-                        for item in mail_provider.expand_outlook_aliases([credential], provider)
-                    ]
-                    mail_provider.clear_outlook_token_states(
-                        refreshed_addresses,
-                        states=mail_provider.OUTLOOK_REFRESHED_CREDENTIAL_RESET_STATES,
-                    )
+                refreshed = [c for c in new_credentials if _outlook_credential_changed(old_credentials.get(c["email"].strip().lower()), c)]
+                if refreshed:
+                    addresses = [item["email"] for c in refreshed for item in mail_provider.expand_outlook_aliases([c], provider)]
+                    mail_provider.clear_outlook_token_states(addresses, states=mail_provider.OUTLOOK_REFRESHED_CREDENTIAL_RESET_STATES)
             elif old_text:
                 provider["mailboxes"] = _merge_outlook_pool(old_text, "")
             else:
@@ -433,8 +830,72 @@ class RegisterService:
             for key in ("mailboxes_count", "mailboxes_base_count", "mailboxes_alias_count", "mailboxes_preview", "mailboxes_stats", "mailboxes_parse_stats"):
                 provider.pop(key, None)
 
+    def update_shared(self, payload: dict) -> dict:
+        """更新共享段（mail/proxy/proxy_pool）。payload 可含 mail/proxy/proxy_pool。"""
+        with self._lock:
+            if isinstance(payload.get("mail"), dict):
+                self._merge_outlook_pools(payload["mail"])
+            merged = _normalize_shared_config({**self._config["shared"], **payload})
+            self._config["shared"] = merged
+            # 同步 openai_register.config 兼容旧读路径 / _default_shared_config
+            openai_register.config.update({
+                "mail": merged["mail"], "proxy": merged["proxy"], "proxy_pool": merged["proxy_pool"],
+            })
+            self._save()
+        return self.get()
+
+    def update_channel(self, channel_id: str, payload: dict) -> dict:
+        """更新指定渠道段（enabled/mode/total/threads/target_*/check_interval/schedule）。"""
+        cid = _resolve_channel_id(channel_id)
+        with self._lock:
+            current = self._channel_config(cid)
+            merged = _normalize_channel_config({**current, **payload})
+            # 保留运行期 logs/stats 不被配置更新冲掉
+            if "stats" not in payload:
+                merged["stats"] = current.get("stats") or merged["stats"]
+            if "logs" not in payload:
+                merged["logs"] = current.get("logs") or merged["logs"]
+            self._config["channels"][cid] = merged
+            self._save()
+            task = self._task(cid)
+            task.ensure_scheduler()
+            task._wake_event.set()
+        return self.get()
+
+    # ---- 启停（按渠道）----
+
+    def start(self, channel_id: str = "chatgpt") -> dict:
+        task = self._task(channel_id)
+        task.start()
+        return self.get()
+
+    def stop(self, channel_id: str = "chatgpt") -> dict:
+        task = self._task(channel_id)
+        task.stop()
+        return self.get()
+
+    def reset(self, channel_id: str = "chatgpt") -> dict:
+        task = self._task(channel_id)
+        task.reset()
+        return self.get()
+
+    def reset_outlook_pool(self, scope: str = "all") -> dict:
+        scope = str(scope or "all").strip().lower()
+        if scope == "unused":
+            with self._lock:
+                removed = self._prune_unused_outlook_pools()
+                self._save()
+            self._task("chatgpt")._append_log(f"已清空 Outlook 邮箱池未使用邮箱，移除 {removed} 个", "yellow")
+            return self.get()
+        scope_aliases = {"failed": "retryable", "retryable": "retryable", "invalid": "invalid", "all": "all"}
+        scope = scope_aliases.get(scope, "all")
+        cleared = mail_provider.reset_outlook_token_pool_state(scope)
+        scope_label = {"retryable": "占用/临时失败", "invalid": "异常", "all": "全部"}[scope]
+        self._task("chatgpt")._append_log(f"已重置 Outlook 邮箱池状态（范围={scope_label}），清除 {cleared} 条记录", "yellow")
+        return self.get()
+
     def _prune_unused_outlook_pools(self) -> int:
-        mail = self._config.get("mail")
+        mail = self._config["shared"].get("mail")
         if not isinstance(mail, dict):
             return 0
         providers = mail.get("providers")
@@ -453,164 +914,14 @@ class RegisterService:
                 provider.pop(key, None)
         return total_removed
 
-    def update(self, updates: dict) -> dict:
-        with self._lock:
-            self._merge_outlook_pools(updates)
-            self._config = _normalize({**self._config, **updates})
-            self._drop_mail_proxy()
-            payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")}
-            # 写当前渠道 runtime 一份；同步默认 openai_register.config 供 _default_config 读取
-            self._ensure_runtime_for_channel(self._register_channel())
-            self._runtime.apply_run_params(payload)
-            openai_register.config.update(payload)
-            self._save()
-            self._ensure_scheduler()
-            self._wake_event.set()
-            return self.get()
-
-    # ---- 运行参数同步 ----
-
-    def _register_channel(self) -> str:
-        channel = str(self._config.get("channel") or "chatgpt").strip().lower()
-        entry = get_register_channel(channel)
-        if entry is not None:
-            return entry.id
-        # 查不到回落 chatgpt（与 Phase A 行为一致）
-        return "chatgpt"
-
-    def _ensure_runtime_for_channel(self, channel_id: str) -> SharedRegisterRuntime:
-        """保证 self._runtime 对应当前渠道，并挂好 log_sink / 默认 runtime。"""
-        channel = str(channel_id or "chatgpt").strip().lower() or "chatgpt"
-        if self._runtime is None or self._runtime.channel_id != channel:
-            # 保留已有 mail/proxy 等参数
-            prev = self._runtime.config if self._runtime is not None else {}
-            self._runtime = SharedRegisterRuntime(channel, log_sink=self._append_log)
-            if prev:
-                self._runtime.apply_run_params(prev)
-            set_default_runtime(self._runtime)
-        else:
-            self._runtime.log_sink = self._append_log
-            set_default_runtime(self._runtime)
-        return self._runtime
-
-    def _worker_for_channel(self):
-        """查表取 worker；未知渠道回落 chatgpt。"""
-        channel = self._register_channel()
-        entry = get_register_channel(channel) or get_register_channel("chatgpt")
-        if entry is None:
-            # 极端：bootstrap 全失败，直接用 openai_register.worker
-            return openai_register.worker
-        return entry.worker
-
-    def _sync_run_params(self, kind: str) -> None:
-        """把当前相位的线程数/选源 purpose 同步进 runtime 单份（不再双写模块）。"""
-        if kind == "schedule":
-            schedule = self._config.get("schedule") or {}
-            threads = _clamp_int(schedule.get("threads"), fallback=10, lower=1, upper=200)
-        else:
-            threads = _clamp_int(self._config.get("threads"), fallback=3, lower=1, upper=200)
-        channel = self._register_channel()
-        payload = {
-            "mail": self._config.get("mail"),
-            "proxy": self._config.get("proxy"),
-            "proxy_pool": self._config.get("proxy_pool"),
-            "total": self._config.get("total"),
-            "threads": threads,
-            "mail_purpose": "schedule" if kind == "schedule" else "daily",
-            # 供 mail_provider 互斥锁与 schedule_enable 按渠道过滤
-            "channel": channel,
-        }
-        runtime = self._ensure_runtime_for_channel(channel)
-        runtime.apply_run_params(payload)
-        # channel 写入 runtime.config（apply_run_params 只认固定键，额外补一次）
-        runtime.config["channel"] = channel
-        # 保持 openai_register.config 同步，兼容 _default_config / 旧读路径
-        openai_register.config.update(payload)
-
-    def _reset_run_state(self, threads: int) -> None:
-        self._logs = []
-        metrics = self._pool_metrics()
-        self._config["stats"] = {
-            "job_id": uuid.uuid4().hex, "success": 0, "fail": 0, "done": 0, "running": 0,
-            "threads": threads, **metrics, "started_at": _now(), "updated_at": _now(),
-        }
-        runtime = self._ensure_runtime_for_channel(self._register_channel())
-        runtime.reset_stats(start=True)
-
-    def _set_phase(self, phase: str, kind: str | None = None) -> None:
-        with self._lock:
-            self._phase = phase
-            if kind is not None:
-                self._current_kind = kind
-            elif phase == "idle":
-                self._current_kind = None
-            self._config["stats"]["updated_at"] = _now()
-            self._save()
-
-    # ---- 启动 / 停止 ----
-
-    def start(self) -> dict:
-        with self._lock:
-            self._user_stop.clear()
-            self._config["enabled"] = True
-            self._drop_mail_proxy()
-            if self._runner and self._runner.is_alive():
-                self._save()
-                self._wake_event.set()
-                return self.get()
-            self._save()
-            self._runner = threading.Thread(target=self._orchestrate, daemon=True, name="openai-register")
-            self._runner.start()
-            self._append_log("注册任务已启动", "yellow")
-            return self.get()
-
-    def stop(self) -> dict:
-        """上帝键：停止一切相位，不做自动恢复；调度配置保留待后续自动触发。"""
-        with self._lock:
-            self._user_stop.set()
-            self._config["enabled"] = False
-            self._restore_daily_after = False
-            self._config["stats"]["updated_at"] = _now()
-            self._save()
-            self._append_log("已请求停止注册任务，正在等待当前运行任务结束", "yellow")
-            return self.get()
-
-    def reset(self) -> dict:
-        with self._lock:
-            self._logs = []
-            self._config["stats"] = {"success": 0, "fail": 0, "done": 0, "running": 0, "threads": self._config["threads"], "elapsed_seconds": 0, "avg_seconds": 0, "success_rate": 0, **self._pool_metrics(), "updated_at": _now()}
-            runtime = self._ensure_runtime_for_channel(self._register_channel())
-            runtime.reset_stats(start=False)
-            self._save()
-            return self.get()
-
-    def reset_outlook_pool(self, scope: str = "all") -> dict:
-        scope = str(scope or "all").strip().lower()
-        if scope == "unused":
-            with self._lock:
-                removed = self._prune_unused_outlook_pools()
-                payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")}
-                self._ensure_runtime_for_channel(self._register_channel()).apply_run_params(payload)
-                openai_register.config.update(payload)
-                self._save()
-                self._append_log(f"已清空 Outlook 邮箱池未使用邮箱，移除 {removed} 个", "yellow")
-            return self.get()
-        scope_aliases = {"failed": "retryable", "retryable": "retryable", "invalid": "invalid", "all": "all"}
-        scope = scope_aliases.get(scope, "all")
-        cleared = mail_provider.reset_outlook_token_pool_state(scope)
-        scope_label = {"retryable": "占用/临时失败", "invalid": "异常", "all": "全部"}[scope]
-        with self._lock:
-            self._append_log(
-                f"已重置 Outlook 邮箱池状态（范围={scope_label}），清除 {cleared} 条记录",
-                "yellow",
-            )
-        return self.get()
+    # ---- GPTMail（共享邮箱，与渠道无关）----
 
     def _mail_config_with_proxy(self) -> dict:
-        mail = json.loads(json.dumps(self._config.get("mail") if isinstance(self._config.get("mail"), dict) else {}, ensure_ascii=False))
+        shared = self._config["shared"]
+        mail = json.loads(json.dumps(shared.get("mail") if isinstance(shared.get("mail"), dict) else {}, ensure_ascii=False))
         use_register_proxy = _safe_bool(mail.get("api_use_register_proxy"), True)
         mail["api_use_register_proxy"] = use_register_proxy
-        mail["proxy"] = str(self._config.get("proxy") or "").strip() if use_register_proxy else ""
+        mail["proxy"] = str(shared.get("proxy") or "").strip() if use_register_proxy else ""
         return mail
 
     def gptmail_status(self, provider: dict | None = None, force: bool = False) -> dict:
@@ -622,254 +933,6 @@ class RegisterService:
         with self._lock:
             mail = self._mail_config_with_proxy()
         return mail_provider.refresh_gptmail_public_key(mail, provider, force=force)
-
-    def _append_log(self, text: str, color: str = "") -> None:
-        with self._lock:
-            self._logs.append({"time": _now(), "text": str(text), "level": str(color or "info")})
-            self._logs = self._logs[-300:]
-
-    def _pool_metrics(
-        self,
-        *,
-        refresh_stale: bool = False,
-        target_quota: int | None = None,
-        target_available: int | None = None,
-    ) -> dict:
-        return account_service.evaluate_account_pool(
-            refresh_stale=refresh_stale,
-            target_quota=target_quota,
-            target_available=target_available,
-        )
-
-    def _target_reached(self, cfg: dict, submitted: int) -> bool:
-        mode = str(cfg.get("mode") or "total")
-        if mode == "quota":
-            target_quota = max(1, int(cfg.get("target_quota") or 1))
-            metrics = self._pool_metrics(refresh_stale=True, target_quota=target_quota)
-            self._bump(**metrics)
-            reached = metrics["current_quota"] >= target_quota
-            self._append_log(f"检查号池：当前正常账号={metrics['current_available']}，当前剩余额度={metrics['current_quota']}，目标额度={cfg.get('target_quota')}，{'跳过注册' if reached else '继续注册'}", "yellow")
-            return reached
-        if mode == "available":
-            target_available = max(1, int(cfg.get("target_available") or 1))
-            metrics = self._pool_metrics(refresh_stale=True, target_available=target_available)
-            self._bump(**metrics)
-            reached = metrics["current_available"] >= target_available
-            self._append_log(f"检查号池：当前正常账号={metrics['current_available']}，目标账号={cfg.get('target_available')}，当前剩余额度={metrics['current_quota']}，{'跳过注册' if reached else '继续注册'}", "yellow")
-            return reached
-        return submitted >= int(cfg.get("total") or 1)
-
-    def _bump(self, **updates) -> None:
-        with self._lock:
-            self._config["stats"].update(updates)
-            stats = self._config["stats"]
-            started_at = str(stats.get("started_at") or "")
-            if started_at:
-                try:
-                    elapsed = max(0.0, (datetime.now(timezone.utc) - datetime.fromisoformat(started_at)).total_seconds())
-                except Exception:
-                    elapsed = 0.0
-                success = int(stats.get("success") or 0)
-                fail = int(stats.get("fail") or 0)
-                stats["elapsed_seconds"] = round(elapsed, 1)
-                stats["avg_seconds"] = round(elapsed / success, 1) if success else 0
-                stats["success_rate"] = round(success * 100 / max(1, success + fail), 1)
-            self._config["stats"]["updated_at"] = _now()
-            self._save()
-
-    # ---- 单相位运行器：dispatch / drain 受 _schedule_active / _drain_event 控制 ----
-
-    def _run_batch(self, kind: str) -> dict:
-        """跑一个相位（daily 或 schedule），返回 {success, fail, done}。
-
-        - 派发受 `_schedule_active`（schedule 相位）/ enabled（daily 相位）控制；
-        - `_drain_event` 置位后立即停止派发，仅等待在途任务归零；
-        - 每次进入都重建 ThreadPoolExecutor，线程数取该相位配置。
-        """
-        self._sync_run_params(kind)
-        runtime = self._ensure_runtime_for_channel(self._register_channel())
-        threads = int(runtime.threads or openai_register.config.get("threads") or 1)
-        self._reset_run_state(threads)
-        submitted, done, success, fail = 0, 0, 0, 0
-        with ThreadPoolExecutor(max_workers=threads) as executor:
-            futures = set()
-            while True:
-                cfg = self.get()
-                # 该相位是否还允许派发
-                if kind == "schedule":
-                    allow_dispatch = (
-                        self._schedule_active.is_set()
-                        and not self._user_stop.is_set()
-                        and not self._drain_event.is_set()
-                    )
-                else:
-                    allow_dispatch = (
-                        cfg["enabled"]
-                        and not self._user_stop.is_set()
-                        and not self._drain_event.is_set()
-                        and not self._schedule_active.is_set()  # 被定时抢占时停发
-                    )
-                worker_fn = self._worker_for_channel()
-                while allow_dispatch and not self._target_reached(cfg, submitted) and len(futures) < threads:
-                    submitted += 1
-                    # worker(index, runtime)：显式传 runtime，消灭模块全局
-                    futures.add(executor.submit(worker_fn, submitted, runtime))
-                self._bump(running=len(futures), done=done, success=success, fail=fail, phase=self._phase, run_kind=kind)
-                if not futures:
-                    # 无在途任务：drain 完成 / 被停 / 目标达成 都退出
-                    if self._drain_event.is_set() or self._user_stop.is_set():
-                        break
-                    if kind == "schedule" and not self._schedule_active.is_set():
-                        break
-                    if kind == "daily" and (not cfg["enabled"] or str(cfg.get("mode") or "total") == "total"):
-                        break
-                    if kind == "daily" and self._schedule_active.is_set():
-                        break
-                    time.sleep(max(1, int(cfg.get("check_interval") or 5)))
-                    continue
-                finished, futures = wait(futures, timeout=1.0, return_when=FIRST_COMPLETED)
-                for future in finished:
-                    done += 1
-                    try:
-                        result = future.result()
-                        success += 1 if result.get("ok") else 0
-                        fail += 0 if result.get("ok") else 1
-                    except Exception:
-                        fail += 1
-        self._bump(running=0, done=done, success=success, fail=fail, finished_at=_now(), phase=self._phase, run_kind=kind)
-        return {"success": success, "fail": fail, "done": done}
-
-    # ---- 相位编排器 ----
-
-    def _orchestrate(self) -> None:
-        """主运行循环：决定跑 daily 还是 schedule，处理抢占与恢复。"""
-        while not self._user_stop.is_set():
-            schedule_cfg = self._config.get("schedule") or {}
-            windows = schedule_cfg.get("windows") if isinstance(schedule_cfg.get("windows"), list) else []
-            now = beijing_now()
-            active = _active_schedule_window(now, windows) if (schedule_cfg.get("enabled") and windows) else None
-
-            if active:
-                # 定时抢注时段内（含重启落在窗口内 → 继续抢注直到结束）
-                self._schedule_active.set()
-                self._drain_event.clear()
-                self._set_phase("schedule_running", "schedule")
-                self._append_log(
-                    f"进入定时抢注时段 {active['start']}-{active['end']}（Asia/Shanghai），线程={schedule_cfg.get('threads')}",
-                    "yellow",
-                )
-                result = self._run_batch("schedule")
-                self._schedule_active.clear()
-                self._append_log(f"定时抢注结束，成功{result['success']}，失败{result['fail']}", "yellow")
-
-                if self._user_stop.is_set():
-                    break
-                # 时段结束后 drain 在途任务（等零或超时强制归零）
-                self._post_drain(schedule_cfg)
-                if self._user_stop.is_set():
-                    break
-                # 恢复日常：仅当之前是日常在跑且用户未按上帝键
-                if self._restore_daily_after and self._config.get("enabled"):
-                    self._append_log("恢复日常注册", "yellow")
-                    continue
-                break
-
-            # 非时段：日常模式
-            self._schedule_active.clear()
-            self._drain_event.clear()
-            if not self._config.get("enabled"):
-                break
-            self._set_phase("daily_running", "daily")
-            self._append_log(f"日常注册运行中，模式={self._config['mode']}，线程数={self._config['threads']}", "yellow")
-            was_daily = True
-            result = self._run_batch("daily")
-            # daily 退出原因判断
-            if self._user_stop.is_set():
-                break
-            if self._schedule_active.is_set():
-                # 被定时抢占：drain 在途 → 标记恢复 → 回到循环进入 schedule
-                self._restore_daily_after = was_daily and self._config.get("enabled")
-                self._preempt_drain(schedule_cfg)
-                continue
-            # 正常跑完（total 达成 / 用户停用 enabled）→ 结束
-            self._append_log(f"日常注册结束，成功{result['success']}，失败{result['fail']}", "yellow")
-            break
-
-        with self._lock:
-            self._schedule_active.clear()
-            self._drain_event.clear()
-            if not self._restore_daily_after or self._user_stop.is_set():
-                self._config["enabled"] = False
-            self._set_phase("idle", None)
-            self._save()
-
-    def _preempt_drain(self, schedule_cfg: dict) -> None:
-        """定时开始前抢占 drain：停止派发，等待在途归零。"""
-        self._set_phase("preempt_drain")
-        self._drain_event.set()
-        timeout = _clamp_int(schedule_cfg.get("drain_timeout_minutes"), fallback=15, lower=0, upper=360) * 60
-        deadline = time.monotonic() + timeout
-        self._append_log(f"定时抢注即将开始，停止派发日常任务，等待在途归零（最长{timeout // 60}分钟）", "yellow")
-        while not self._user_stop.is_set():
-            running = int(self._config["stats"].get("running") or 0)
-            if running <= 0 or time.monotonic() >= deadline:
-                break
-            time.sleep(0.5)
-        self._drain_event.clear()
-
-    def _post_drain(self, schedule_cfg: dict) -> None:
-        """定时结束后 drain：等待在途归零或超时强制归零。"""
-        self._set_phase("post_drain", "schedule")
-        self._drain_event.set()
-        timeout = _clamp_int(schedule_cfg.get("drain_timeout_minutes"), fallback=15, lower=0, upper=360) * 60
-        deadline = time.monotonic() + timeout
-        self._append_log(f"定时抢注时段结束，等待在途任务归零（最长{timeout // 60}分钟）", "yellow")
-        while not self._user_stop.is_set():
-            running = int(self._config["stats"].get("running") or 0)
-            if running <= 0 or time.monotonic() >= deadline:
-                break
-            time.sleep(0.5)
-        self._drain_event.clear()
-
-    # ---- 常驻调度器：定时到点抢占 / 提前收束 ----
-
-    def _ensure_scheduler(self) -> None:
-        schedule_cfg = self._config.get("schedule") or {}
-        if schedule_cfg.get("enabled") and schedule_cfg.get("windows"):
-            if not (self._scheduler and self._scheduler.is_alive()):
-                self._stop_event.clear()
-                self._scheduler = threading.Thread(target=self._scheduler_loop, daemon=True, name="register-scheduler")
-                self._scheduler.start()
-
-    def _scheduler_loop(self) -> None:
-        while not self._stop_event.is_set():
-            schedule_cfg = self._config.get("schedule") or {}
-            windows = schedule_cfg.get("windows") if isinstance(schedule_cfg.get("windows"), list) else []
-            if not (schedule_cfg.get("enabled") and windows):
-                time.sleep(1.0)
-                continue
-            now = beijing_now()
-            active = _active_schedule_window(now, windows)
-            if active:
-                # 窗口内：若当前没在跑 schedule，唤醒 orchestrator 接管
-                if self._phase != "schedule_running" and not self._user_stop.is_set():
-                    self._schedule_active.set()
-                    self._wake_event.set()
-                    if not (self._runner and self._runner.is_alive()) and self._config.get("enabled"):
-                        self._runner = threading.Thread(target=self._orchestrate, daemon=True, name="openai-register")
-                        self._runner.start()
-                time.sleep(1.0)
-                continue
-            # 窗口外：检查是否临近下一时段（提前 preempt_minutes 收束日常）
-            nxt = _next_schedule_window(now, windows)
-            if nxt and self._phase == "daily_running":
-                preempt = _clamp_int(schedule_cfg.get("preempt_minutes"), fallback=5, lower=0, upper=60)
-                seconds_to_start = (nxt["start_dt"] - now).total_seconds()
-                if 0 < seconds_to_start <= preempt * 60:
-                    self._append_log(f"距离定时抢注 {nxt['start']} 还有 {int(seconds_to_start)} 秒，提前收束日常派发", "yellow")
-                    self._schedule_active.set()  # 触发 daily 停发 + preempt_drain
-            self._wake_event.wait(timeout=1.0)
-            self._wake_event.clear()
 
 
 register_service = RegisterService(REGISTER_FILE)

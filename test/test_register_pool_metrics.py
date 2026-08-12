@@ -700,6 +700,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
         # Given
         with tempfile.TemporaryDirectory() as tmp_dir:
             register = RegisterService(Path(tmp_dir) / "register.json")
+            task = register._task("chatgpt")
             metrics = _pool_metrics(
                 current_quota=5,
                 current_available=1,
@@ -715,10 +716,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
                 return_value=metrics,
                 create=True,
             ) as evaluate:
-                reached = register._target_reached(
-                    {"mode": "quota", "target_quota": 5},
-                    submitted=0,
-                )
+                reached = (task.cfg.update({"mode": "quota", "target_quota": 5}), task._target_reached(0))[1]
 
         # Then
         self.assertTrue(reached)
@@ -726,12 +724,14 @@ class RegisterTargetDecisionTests(unittest.TestCase):
             refresh_stale=True,
             target_quota=5,
             target_available=None,
+            source_types=("web", "microsoft"),
         )
 
     def test_available_target_requests_fresh_remote_metrics(self) -> None:
         # Given
         with tempfile.TemporaryDirectory() as tmp_dir:
             register = RegisterService(Path(tmp_dir) / "register.json")
+            task = register._task("chatgpt")
             metrics = _pool_metrics(current_quota=3, current_available=2)
 
             # When
@@ -740,10 +740,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
                 return_value=metrics,
                 create=True,
             ) as evaluate:
-                reached = register._target_reached(
-                    {"mode": "available", "target_available": 2},
-                    submitted=0,
-                )
+                reached = (task.cfg.update({"mode": "available", "target_available": 2}), task._target_reached(0))[1]
 
         # Then
         self.assertTrue(reached)
@@ -751,19 +748,21 @@ class RegisterTargetDecisionTests(unittest.TestCase):
             refresh_stale=True,
             target_quota=None,
             target_available=2,
+            source_types=("web", "microsoft"),
         )
 
     def test_total_target_does_not_request_remote_metrics(self) -> None:
         # Given
         with tempfile.TemporaryDirectory() as tmp_dir:
             register = RegisterService(Path(tmp_dir) / "register.json")
+            task = register._task("chatgpt")
 
             # When
             with mock.patch(
                 "services.register_service.account_service.evaluate_account_pool",
                 create=True,
             ) as evaluate:
-                reached = register._target_reached({"mode": "total", "total": 3}, submitted=3)
+                reached = (task.cfg.update({"mode": "total", "total": 3}), task._target_reached(3))[1]
 
         # Then
         self.assertTrue(reached)
@@ -773,6 +772,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
         # Given
         with tempfile.TemporaryDirectory() as tmp_dir:
             register = RegisterService(Path(tmp_dir) / "register.json")
+            task = register._task("chatgpt")
             metrics = _pool_metrics(current_quota=0, estimated_quota=100)
 
             # When
@@ -781,7 +781,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
                 return_value=metrics,
                 create=True,
             ):
-                reached = register._target_reached({"mode": "quota", "target_quota": 10}, submitted=0)
+                reached = (task.cfg.update({"mode": "quota", "target_quota": 10}), task._target_reached(0))[1]
 
         # Then
         self.assertFalse(reached)
@@ -790,6 +790,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
         # Given
         with tempfile.TemporaryDirectory() as tmp_dir:
             register = RegisterService(Path(tmp_dir) / "register.json")
+            task = register._task("chatgpt")
             metrics = _pool_metrics(current_available=0, estimated_available=100)
 
             # When
@@ -798,10 +799,7 @@ class RegisterTargetDecisionTests(unittest.TestCase):
                 return_value=metrics,
                 create=True,
             ):
-                reached = register._target_reached(
-                    {"mode": "available", "target_available": 10},
-                    submitted=0,
-                )
+                reached = (task.cfg.update({"mode": "available", "target_available": 10}), task._target_reached(0))[1]
 
         # Then
         self.assertFalse(reached)

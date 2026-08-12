@@ -25,13 +25,13 @@ class DomainBlacklistApiTests(unittest.TestCase):
         self.addCleanup(self.path_patch.stop)
         self.addCleanup(self._tmpdir.cleanup)
 
-        # 隔离 provider 列表：无 register 配置时 providers 为空
+        # 隔离 provider 列表：无 register 配置时 providers 为空（v2 结构 shared.mail）
         self.register_patch = mock.patch(
             "api.register.register_service.get",
-            return_value={"mail": {"providers": [
+            return_value={"shared": {"mail": {"providers": [
                 {"id": "p1", "type": "gptmail", "enable": True, "label": "Gpt"},
                 {"id": "o1", "type": "outlook_token", "enable": True},
-            ]}},
+            ]}}},
         )
         self.register_patch.start()
         self.addCleanup(self.register_patch.stop)

@@ -16,6 +16,9 @@ from services.register_service import register_service
 
 
 class RegisterConfigRequest(BaseModel):
+    channel: str | None = None  # 目标渠道；缺省 chatgpt（兼容旧前端）
+    shared: dict | None = None  # 共享段更新（mail/proxy/proxy_pool）
+    # 以下为渠道段字段（写入 channel 指定渠道）
     mail: dict | None = None
     proxy: str | None = None
     proxy_pool: list[str] | None = None
@@ -25,7 +28,12 @@ class RegisterConfigRequest(BaseModel):
     target_quota: int | None = None
     target_available: int | None = None
     check_interval: int | None = None
-    channel: Literal["chatgpt", "vivify"] | None = None
+    enabled: bool | None = None
+    schedule: dict | None = None
+
+
+class ChannelActionRequest(BaseModel):
+    channel: str | None = None  # 缺省 chatgpt
 
 
 class OutlookPoolResetRequest(BaseModel):
@@ -57,7 +65,8 @@ class DomainBlacklistImportRequest(BaseModel):
 def _provider_list_for_blacklist() -> list[dict[str, Any]]:
     """构建非 excluded 的 provider 列表，供前端分组展示。"""
     register = register_service.get() or {}
-    mail = register.get("mail") if isinstance(register, dict) else None
+    shared = register.get("shared") if isinstance(register, dict) else None
+    mail = shared.get("mail") if isinstance(shared, dict) else None
     mail_config = mail if isinstance(mail, dict) else {}
     providers_raw = mail_config.get("providers")
     if not isinstance(providers_raw, list):
@@ -92,22 +101,36 @@ def create_router() -> APIRouter:
     @router.post("/api/register")
     async def update_register_config(body: RegisterConfigRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"register": register_service.update(body.model_dump(exclude_none=True))}
+        data = body.model_dump(exclude_none=True)
+        channel = str(data.pop("channel", None) or "chatgpt").strip().lower() or "chatgpt"
+        shared_payload = data.pop("shared", None)
+        # 共享段：显式 shared 段，或旧前端的顶层 mail/proxy/proxy_pool
+        shared_keys = {k: data.pop(k) for k in ("mail", "proxy", "proxy_pool") if k in data}
+        if shared_payload is not None or shared_keys:
+            merged_shared = {**(shared_payload or {}), **shared_keys}
+            register_service.update_shared(merged_shared)
+        # 渠道段：剩余字段写入指定渠道
+        if data:
+            register_service.update_channel(channel, data)
+        return {"register": register_service.get()}
 
     @router.post("/api/register/start")
-    async def start_register(authorization: str | None = Header(default=None)):
+    async def start_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"register": register_service.start()}
+        channel = (body.channel if body else None) or "chatgpt"
+        return {"register": register_service.start(channel)}
 
     @router.post("/api/register/stop")
-    async def stop_register(authorization: str | None = Header(default=None)):
+    async def stop_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"register": register_service.stop()}
+        channel = (body.channel if body else None) or "chatgpt"
+        return {"register": register_service.stop(channel)}
 
     @router.post("/api/register/reset")
-    async def reset_register(authorization: str | None = Header(default=None)):
+    async def reset_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
-        return {"register": register_service.reset()}
+        channel = (body.channel if body else None) or "chatgpt"
+        return {"register": register_service.reset(channel)}
 
     @router.post("/api/register/outlook-pool/reset")
     async def reset_outlook_pool(body: OutlookPoolResetRequest, authorization: str | None = Header(default=None)):
