@@ -74,7 +74,7 @@
             </FormField>
           </div>
           <p class="cg-card__hint">
-            当前全局：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
+            全局默认（未单独设置时生效）：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
           </p>
         </section>
 
