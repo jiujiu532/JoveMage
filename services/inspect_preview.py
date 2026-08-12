@@ -50,10 +50,13 @@ def is_probe_available(channel_id: str) -> bool:
 
 
 def policy_source(config_obj: Any, channel_id: str, key: str) -> str:
-    """渠道段是否显式配置了 key：是 → channel，否 → global。"""
+    """渠道段是否显式覆盖了 key：true/false → channel；缺省/None(跟随全局) → global。"""
     cid = str(channel_id or "").strip().lower() or "chatgpt"
     section = config_obj._channel_section(cid)
-    return "channel" if key in section else "global"
+    # 三态：None 也是「跟随全局」，不算渠道覆盖（与 channel_auto_remove_* 读路径一致）
+    if key in section and section.get(key) is not None:
+        return "channel"
+    return "global"
 
 
 def estimate_inspect_preview(

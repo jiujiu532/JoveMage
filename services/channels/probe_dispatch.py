@@ -362,12 +362,12 @@ def refresh_bypass_account(
     remaining: int | None = None
     error = ""
 
-    # vivify：一次 get_credits 同时完成判活与余额刷新，避免 double hop
-    if channel_id == "vivify":
+    # credits 渠道：一次探活同时完成判活与余额回写，避免 double hop。
+    # 能 details 就 details（vivify/firefly），去硬编码特判；其它渠道走 dispatch_probe。
+    details_probe = _CREDITS_DETAILS_PROBES.get(channel_id)
+    if details_probe is not None:
         try:
-            from services.backends.vivify_probe import probe_vivify_details
-
-            outcome, remaining, error = probe_vivify_details(account)
+            outcome, remaining, error = details_probe(account)
         except Exception as exc:
             outcome, remaining, error = ProbeOutcome.UNREACHABLE, None, str(exc)
     else:
@@ -383,3 +383,30 @@ def refresh_bypass_account(
         remove_invalid=remove_invalid,
         remove_exhausted=None,
     )
+
+
+def _load_credits_details_probes() -> dict[str, Any]:
+    """惰性收集 credits 渠道的 details 探活函数（一次拿 outcome+余额）。
+
+    新 credits 渠道只要实现 probe_<id>_details 并在此登记 import 路径即可，
+    refresh_bypass_account 无需再改。
+    """
+    table: dict[str, Any] = {}
+    import importlib
+
+    path_map = {
+        "vivify": ("services.backends.vivify_probe", "probe_vivify_details"),
+        "firefly": ("services.backends.firefly_probe", "probe_firefly_details"),
+    }
+    for cid, (module_path, func_name) in path_map.items():
+        try:
+            module = importlib.import_module(module_path)
+            fn = getattr(module, func_name, None)
+            if callable(fn):
+                table[cid] = fn
+        except Exception:
+            continue
+    return table
+
+
+_CREDITS_DETAILS_PROBES: dict[str, Any] = _load_credits_details_probes()

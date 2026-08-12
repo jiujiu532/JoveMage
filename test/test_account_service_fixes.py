@@ -120,6 +120,8 @@ class B4RefreshAccessTokenFailureTests(unittest.TestCase):
                 "services.account_service.config"
             ) as cfg:
                 cfg.auto_remove_invalid_accounts = False
+                # 渠道级判定（#2 起 invalid 走 channel_auto_remove_invalid）：不删
+                cfg.channel_auto_remove_invalid = lambda cid: False
                 returned = service.refresh_access_token("at-1", force=True, event="test_terminal")
             self.assertEqual(returned, "at-1")
             account = service.get_account("at-1")

@@ -1099,8 +1099,10 @@ class AccountService:
             account = self._normalize_account(next_item)
             if account is None:
                 return None
-            # 对齐 update_account：自动移除额度耗尽账号时清 inflight / alias
-            if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+            # 对齐 update_account：自动移除额度耗尽账号时清 inflight / alias；按账号所属渠道判定
+            if account.get("status") == "限流" and config.channel_auto_remove_exhausted(
+                self._normalize_source_type(account.get("source_type"))
+            ):
                 self._accounts.pop(access_token, None)
                 self._image_inflight.pop(access_token, None)
                 self._token_aliases = {
@@ -1268,7 +1270,13 @@ class AccountService:
         口径固定为：先记录异常，再按“自动移除异常账号”配置删除或保留异常状态。
         """
         self._record_invalid_token_seen(access_token, event, str(error or "invalid access token"))
-        should_remove = config.auto_remove_invalid_accounts if remove is None else remove
+        if remove is None:
+            # 按账号所属渠道判定（渠道覆盖优先、回落全局），与旁路 probe 路径同口径
+            account = self._accounts.get(self._resolve_access_token_locked(access_token)) if access_token else None
+            cid = self._normalize_source_type((account or {}).get("source_type")) if account else "chatgpt"
+            should_remove = config.channel_auto_remove_invalid(cid)
+        else:
+            should_remove = remove
         if not should_remove:
             return False
         removed = bool(self.delete_accounts([access_token], return_items=False)["removed"])
@@ -1678,7 +1686,10 @@ class AccountService:
             account = self._normalize_account({**current, **updates, "access_token": access_token})
             if account is None:
                 return None
-            if account.get("status") == "限流" and config.auto_remove_rate_limited_accounts:
+            # 限流删号按账号所属渠道判定（渠道覆盖优先、回落全局），不再只认全局
+            if account.get("status") == "限流" and config.channel_auto_remove_exhausted(
+                self._normalize_source_type(account.get("source_type"))
+            ):
                 # 对齐 delete_accounts：清理 inflight / alias，并唤醒等槽位的线程。
                 self._accounts.pop(access_token, None)
                 self._image_inflight.pop(access_token, None)

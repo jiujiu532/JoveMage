@@ -1078,7 +1078,8 @@ class ConfigStore:
         self.reload_if_changed()
         cid = str(channel_id or "").strip().lower() or "chatgpt"
         section = self._channel_section(cid)
-        if "auto_remove_invalid" in section:
+        # 三态：仅 true/false 视为渠道覆盖；null/缺省 = 跟随全局（None 也是「跟随」，不是覆盖）
+        if "auto_remove_invalid" in section and section.get("auto_remove_invalid") is not None:
             return _normalize_bool(section.get("auto_remove_invalid"), True)
         if "auto_remove_invalid_accounts" in self.data:
             return self.auto_remove_invalid_accounts
@@ -1093,7 +1094,8 @@ class ConfigStore:
         self.reload_if_changed()
         cid = str(channel_id or "").strip().lower() or "chatgpt"
         section = self._channel_section(cid)
-        if "auto_remove_exhausted" in section:
+        # 三态：仅 true/false 视为渠道覆盖；null/缺省 = 跟随全局
+        if "auto_remove_exhausted" in section and section.get("auto_remove_exhausted") is not None:
             return _normalize_bool(
                 section.get("auto_remove_exhausted"),
                 self._default_auto_remove_exhausted(cid),
@@ -1278,7 +1280,21 @@ class ConfigStore:
         with self._lock:
             self.reload_if_changed()
             next_data = _promote_legacy_settings(self.data)
-            next_data.update(_promote_legacy_settings(dict(data or {})))
+            incoming = _promote_legacy_settings(dict(data or {}))
+            # channels 需按渠道深合并：整键浅替换会让「只改单渠道」的 patch 抹掉其它渠道/该渠道其它键
+            incoming_channels = incoming.pop("channels", None)
+            next_data.update(incoming)
+            if isinstance(incoming_channels, dict):
+                merged = dict(next_data.get("channels") if isinstance(next_data.get("channels"), dict) else {})
+                for cid, section in incoming_channels.items():
+                    key = str(cid or "").strip().lower()
+                    if not key or not isinstance(section, dict):
+                        continue
+                    existing = merged.get(key)
+                    base = dict(existing) if isinstance(existing, dict) else {}
+                    base.update(section)
+                    merged[key] = base
+                next_data["channels"] = merged
             next_data = _promote_legacy_settings(next_data)
             _preserve_masked_secrets(self.data, next_data)
             if "backup" in next_data:
