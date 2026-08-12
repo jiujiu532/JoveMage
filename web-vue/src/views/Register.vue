@@ -35,6 +35,17 @@
           <FormSection title="任务参数" density="roomy">
             <div class="register-form-grid">
               <label class="register-field">
+                <span class="register-label">注册渠道</span>
+                <GroupedSelectMenu
+                  v-model="registerConfig.channel"
+                  :groups="registerChannelGroups"
+                  selected-indicator="none"
+                  :disabled="registerConfig.enabled"
+                  block
+                />
+              </label>
+
+              <label class="register-field">
                 <span class="register-label">任务模式</span>
                 <GroupedSelectMenu
                   v-model="registerConfig.mode"
@@ -864,6 +875,7 @@ import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
+import { listChannels, channelShortName } from '@/config/channels'
 
 type RegisterMode = 'total' | 'quota' | 'available'
 type OutlookResetScope = 'all' | 'retryable' | 'invalid' | 'unused'
@@ -923,6 +935,7 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   target_available: 10,
   check_interval: 5,
   enabled: false,
+  channel: 'chatgpt',
   schedule: { ...defaultScheduleConfig },
   stats: {
     success: 0,
@@ -947,6 +960,15 @@ const registerModeOptions = [
   { value: 'available', label: '达到账号数停止' },
 ]
 const registerModeGroups = [{ options: registerModeOptions }]
+const registerChannelGroups = computed(() => {
+  const opts = listChannels()
+    .filter(c => c.registerable)
+    .map(c => ({ value: c.id, label: channelShortName(c) || c.name }))
+  return [{ options: opts.length ? opts : [
+    { value: 'chatgpt', label: 'ChatGPT' },
+    { value: 'vivify', label: 'Vivify' },
+  ] }]
+})
 const registerProxyModeOptions = [
   { value: 'global', label: '使用默认代理' },
   { value: 'direct', label: '直连' },
@@ -1158,9 +1180,12 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   if (!mail.providers.length) {
     mail.providers = [defaultProvider()]
   }
+  const channelRaw = String((raw as any).channel || 'chatgpt').trim().toLowerCase()
+  const channel = channelRaw === 'vivify' ? 'vivify' : 'chatgpt'
   return {
     ...defaultRegisterConfig,
     ...raw,
+    channel,
     mail,
     proxy_pool: Array.isArray(raw.proxy_pool)
       ? raw.proxy_pool.map(item => String(item || '').trim()).filter(Boolean)
@@ -2110,6 +2135,8 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
   }
 
   return {
+    channel: (String(registerConfig.value.channel || 'chatgpt').toLowerCase() === 'vivify'
+      ? 'vivify' : 'chatgpt') as 'chatgpt' | 'vivify',
     mail: {
       ...registerConfig.value.mail,
       providers: registerProviders.value.map(sanitizeProvider),

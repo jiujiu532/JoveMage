@@ -115,6 +115,8 @@ export type LegacyRegisterConfig = {
   target_available: number
   check_interval: number
   enabled: boolean
+  /** 注册目标渠道：chatgpt | vivify */
+  channel?: 'chatgpt' | 'vivify' | string
   /** 定时抢注配置 */
   schedule?: RegisterScheduleConfig
   /** 运行相位（后端可选返回） */
