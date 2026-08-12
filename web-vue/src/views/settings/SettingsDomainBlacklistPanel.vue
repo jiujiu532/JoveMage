@@ -31,9 +31,9 @@
 
       <div class="space-y-2">
         <p class="text-xs font-medium text-foreground">内置规则</p>
-        <div v-if="builtinRules.length" class="space-y-2">
+        <div v-if="visibleBuiltinRules.length" class="space-y-2">
           <div
-            v-for="(rule, index) in builtinRules"
+            v-for="(rule, index) in visibleBuiltinRules"
             :key="rule.id || `builtin_${index}`"
             class="settings-list-row"
           >
@@ -42,11 +42,11 @@
               <p class="font-mono text-muted-foreground">{{ rule.match }}</p>
               <p v-if="rule.description && rule.label" class="text-muted-foreground">{{ rule.description }}</p>
             </div>
-            <MetaChip size="xs" tone="muted" variant="outline">始终生效</MetaChip>
+            <MetaChip size="xs" tone="muted" variant="outline">ChatGPT 始终生效</MetaChip>
           </div>
         </div>
         <StateBlock v-else compact dashed>
-          暂无内置规则（或接口尚未返回）。
+          {{ activeChannel === 'chatgpt' ? '暂无内置规则（或接口尚未返回）。' : '内置 ChatGPT 风控短语仅在 ChatGPT 渠道生效。' }}
         </StateBlock>
       </div>
 
@@ -62,10 +62,15 @@
             class="settings-list-row settings-list-row--rule"
           >
             <div class="min-w-0 space-y-1">
+              <div class="flex flex-wrap items-center gap-1.5">
+                <MetaChip v-if="isSharedCustomRule(rule)" size="xs" tone="muted" variant="outline">公用</MetaChip>
+                <span v-if="isSharedCustomRule(rule)" class="text-[11px] text-muted-foreground">请在「公用」tab 编辑</span>
+              </div>
               <Input
                 :model-value="rule.match"
                 block
                 root-class="font-mono"
+                :disabled="isSharedCustomRule(rule)"
                 placeholder="错误文案子串，至少 8 字符，例如 cannot create your account"
                 @update:model-value="updateCustomRule(index, { match: String($event || '') })"
               />
@@ -78,11 +83,19 @@
             </div>
             <Checkbox
               :model-value="rule.enabled !== false"
+              :disabled="isSharedCustomRule(rule)"
               @update:model-value="updateCustomRule(index, { enabled: Boolean($event) })"
             >
               启用
             </Checkbox>
-            <Button size="xs" variant="outline" @click="removeCustomRule(index)">删除</Button>
+            <Button
+              size="xs"
+              variant="outline"
+              :disabled="isSharedCustomRule(rule)"
+              @click="removeCustomRule(index)"
+            >
+              删除
+            </Button>
           </div>
         </div>
         <StateBlock v-else compact dashed>
@@ -203,6 +216,7 @@
                 <thead>
                   <tr class="border-b border-border text-muted-foreground">
                     <th class="px-2 py-1.5 font-medium">域名</th>
+                    <th class="px-2 py-1.5 font-medium">渠道</th>
                     <th class="px-2 py-1.5 font-medium">来源</th>
                     <th class="px-2 py-1.5 font-medium">原因</th>
                     <th class="px-2 py-1.5 font-medium">命中</th>
@@ -214,10 +228,19 @@
                 <tbody>
                   <tr
                     v-for="entry in group.entries"
-                    :key="`${entry.provider_ref}:${entry.domain}`"
+                    :key="entryRowKey(entry)"
                     class="border-b border-border/70 last:border-b-0"
                   >
                     <td class="px-2 py-2 font-mono text-foreground">{{ entry.domain }}</td>
+                    <td class="px-2 py-2">
+                      <MetaChip
+                        size="xs"
+                        :tone="entryChannelOf(entry) === 'global' ? 'muted' : 'default'"
+                        variant="outline"
+                      >
+                        {{ channelLabel(entryChannelOf(entry)) }}
+                      </MetaChip>
+                    </td>
                     <td class="px-2 py-2 text-muted-foreground">{{ entry.source || '—' }}</td>
                     <td class="max-w-[12rem] truncate px-2 py-2 text-muted-foreground" :title="entry.reason || ''">
                       {{ entry.reason || '—' }}
@@ -231,7 +254,7 @@
                       <Button
                         size="xs"
                         variant="outline"
-                        :disabled="busy === `remove:${entry.provider_ref}:${entry.domain}`"
+                        :disabled="busy === `remove:${entryRowKey(entry)}`"
                         @click="removeEntry(entry)"
                       >
                         解除
@@ -315,6 +338,25 @@ const CHANNEL_TABS: Array<{ value: BanChannel; label: string }> = [
 ]
 const activeChannel = ref<BanChannel>('global')
 
+function globalRuleIdSet(): Set<string> {
+  const buckets = props.rules && typeof props.rules === 'object' ? props.rules : {}
+  const shared = Array.isArray(buckets.global) ? buckets.global : []
+  return new Set(shared.map((r) => String(r.id || '')).filter(Boolean))
+}
+
+/** 渠道 tab 里展示的公用规则只读，避免从渠道页误改/误删公用桶 */
+function isSharedCustomRule(rule: DomainBanRule): boolean {
+  if (activeChannel.value === 'global') return false
+  const id = String(rule.id || '').trim()
+  return Boolean(id && globalRuleIdSet().has(id))
+}
+
+// ChatGPT 内置风控短语仅 chatgpt 渠道生效；其它 tab 不展示以免误导
+const visibleBuiltinRules = computed(() => {
+  if (activeChannel.value !== 'chatgpt') return []
+  return builtinRules.value
+})
+
 // 当前渠道生效的自定义规则（本渠道桶 + 公用桶）；公用 tab 只显公用桶
 const localRules = computed<DomainBanRule[]>({
   get: () => {
@@ -331,15 +373,16 @@ const localRules = computed<DomainBanRule[]>({
     if (activeChannel.value === 'global') {
       buckets.global = list
     } else {
-      // 编辑视图是 公用+本渠道 合并；写回时按 id 分流：公用桶已存在的留在 global，其余进本渠道桶
-      const sharedIds = new Set((Array.isArray(buckets.global) ? buckets.global : []).map(r => r.id))
-      const nextShared: DomainBanRule[] = []
+      // 渠道 tab：公用规则只读展示，写回时强制保留原公用桶；列表中非公用 id 进本渠道桶
+      const prevShared = Array.isArray(buckets.global) ? buckets.global : []
+      const sharedIds = new Set(prevShared.map((r) => String(r.id || '')).filter(Boolean))
       const nextOwn: DomainBanRule[] = []
       for (const rule of list) {
-        if (rule.id && sharedIds.has(rule.id)) nextShared.push(rule)
-        else nextOwn.push(rule)
+        const id = String(rule.id || '').trim()
+        if (id && sharedIds.has(id)) continue
+        nextOwn.push(rule)
       }
-      buckets.global = nextShared
+      buckets.global = prevShared
       buckets[activeChannel.value] = nextOwn
     }
     emit('update:rules', buckets)
@@ -406,6 +449,22 @@ function applyListResponse(data: {
   builtinRules.value = nextBuiltin
 }
 
+function entryChannelOf(entry: DomainBlacklistEntry): string {
+  return String(entry.channel_id || activeChannel.value || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+}
+
+function entryRowKey(entry: DomainBlacklistEntry): string {
+  return `${entryChannelOf(entry)}:${entry.provider_ref}:${entry.domain}`
+}
+
+function channelLabel(channelId: string): string {
+  const cid = String(channelId || '').trim().toLowerCase()
+  if (cid === 'global') return '公用'
+  if (cid === 'chatgpt') return 'ChatGPT'
+  if (cid === 'vivify') return 'Vivify'
+  return cid || '—'
+}
+
 function entryMatchesSearch(entry: DomainBlacklistEntry, query: string) {
   if (!query) return true
   const hay = [
@@ -414,6 +473,8 @@ function entryMatchesSearch(entry: DomainBlacklistEntry, query: string) {
     entry.reason,
     entry.sample_email,
     entry.provider_ref,
+    entry.channel_id,
+    channelLabel(entryChannelOf(entry)),
   ]
     .map((part) => String(part || '').toLowerCase())
     .join(' ')
@@ -503,6 +564,8 @@ function addCustomRule() {
 }
 
 function updateCustomRule(index: number, patch: Partial<DomainBanRule>) {
+  const current = localRules.value[index]
+  if (!current || isSharedCustomRule(current)) return
   const next = cloneRules(localRules.value)
   if (!next[index]) return
   next[index] = {
@@ -514,6 +577,8 @@ function updateCustomRule(index: number, patch: Partial<DomainBanRule>) {
 }
 
 function removeCustomRule(index: number) {
+  const current = localRules.value[index]
+  if (!current || isSharedCustomRule(current)) return
   const next = cloneRules(localRules.value)
   next.splice(index, 1)
   localRules.value = next
@@ -585,12 +650,12 @@ async function removeEntry(entry: DomainBlacklistEntry) {
   })
   if (!confirmed) return
 
-  busy.value = `remove:${entry.provider_ref}:${entry.domain}`
+  busy.value = `remove:${entryRowKey(entry)}`
   try {
     await registerApi.removeDomainBlacklist({
       provider_ref: entry.provider_ref,
       domain: entry.domain,
-      channel_id: String(entry.channel_id || activeChannel.value),
+      channel_id: entryChannelOf(entry),
     })
     toast.success('已解除')
     await refreshAfterMutation()
@@ -609,9 +674,10 @@ function downloadJson(payload: unknown, filename: string) {
 async function exportAll() {
   busy.value = 'export-all'
   try {
-    const data = await registerApi.exportDomainBlacklist()
-    downloadJson(data, `domain-blacklist-all-${Date.now()}.json`)
-    toast.success('已导出全部黑名单 JSON')
+    // 按当前 tab 导出（渠道 tab 含该渠道 + 公用条目）
+    const data = await registerApi.exportDomainBlacklist(undefined, activeChannel.value)
+    downloadJson(data, `domain-blacklist-${activeChannel.value}-${Date.now()}.json`)
+    toast.success(`已导出「${channelLabel(activeChannel.value)}」黑名单 JSON`)
   } catch (error: any) {
     toast.error(error?.message || '导出失败')
   } finally {
@@ -622,9 +688,9 @@ async function exportAll() {
 async function exportGroup(providerRef: string) {
   busy.value = `export:${providerRef}`
   try {
-    const data = await registerApi.exportDomainBlacklist(providerRef)
+    const data = await registerApi.exportDomainBlacklist(providerRef, activeChannel.value)
     const safe = providerRef.replace(/[^\w.-]+/g, '_')
-    downloadJson(data, `domain-blacklist-${safe}-${Date.now()}.json`)
+    downloadJson(data, `domain-blacklist-${activeChannel.value}-${safe}-${Date.now()}.json`)
     toast.success('已导出本组 JSON')
   } catch (error: any) {
     toast.error(error?.message || '导出失败')
@@ -662,10 +728,12 @@ async function onImportFileChange(event: Event) {
     return
   }
 
+  const channelScope = activeChannel.value
+  const channelName = channelLabel(channelScope)
   // 第一步：合并 or 否（否再问是否替换）；第二步取消 = 中止导入
   const merge = await confirmDialog.ask({
-    title: providerRef ? '导入本组黑名单' : '导入全部黑名单',
-    message: '使用合并模式导入？选「否」可改用替换模式，或在下一步取消。',
+    title: providerRef ? `导入本组（${channelName}）` : `导入黑名单（${channelName}）`,
+    message: `当前作用域：${channelName}。使用合并模式导入？选「否」可改用替换模式，或在下一步取消。`,
     confirmText: '合并导入',
     cancelText: '否，其它方式',
   })
@@ -677,8 +745,8 @@ async function onImportFileChange(event: Event) {
     const replace = await confirmDialog.ask({
       title: '替换导入',
       message: providerRef
-        ? `将以文件内容替换「${providerRef}」分组黑名单（该组原有条目会被清空后写入）。确定继续？选取消则中止导入。`
-        : '将以文件内容替换全部黑名单（整表清空后写入文件内容）。确定继续？选取消则中止导入。',
+        ? `将以文件内容替换「${providerRef}」在「${channelName}」下的黑名单（该组该渠道原有条目会被清空后写入；其它渠道不受影响）。确定继续？选取消则中止导入。`
+        : `将以文件内容替换「${channelName}」渠道黑名单（仅清空该渠道条目后写入；其它渠道保留）。确定继续？选取消则中止导入。`,
       confirmText: '替换导入',
       cancelText: '取消导入',
     })
@@ -695,6 +763,7 @@ async function onImportFileChange(event: Event) {
     await registerApi.importDomainBlacklist({
       payload,
       mode,
+      channel_id: channelScope,
       ...(providerRef ? { provider_ref: providerRef } : {}),
     })
     toast.success(mode === 'merge' ? '合并导入完成' : '替换导入完成')
