@@ -33,7 +33,7 @@
 
         <div class="grid gap-4 xl:grid-cols-3">
           <div class="space-y-4 xl:col-span-2">
-            <FormSection collapsible icon="mdi:cog-outline" title="基础配置" subtitle="按连接、清理、生图超时拆开，先改常用项。">
+            <FormSection collapsible icon="mdi:cog-outline" title="基础配置" subtitle="连接、访问与默认出站；清理与图片项在右列。">
               <div class="settings-block-stack">
                 <section class="settings-block">
                   <header class="settings-block__header">
@@ -82,106 +82,6 @@
                           {{ proxyTestResult.ok ? `出口可用：HTTP ${proxyTestResult.status}，${proxyTestResult.latency_ms} ms` : `出口不可用：${proxyTestResult.error || '未知错误'}` }}
                         </p>
                       </div>
-                    </FormField>
-                  </div>
-                </section>
-
-                <section class="settings-block">
-                  <header class="settings-block__header">
-                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:broom" /></span>
-                    <div class="settings-block__headtext">
-                      <p class="settings-block__title">自动清理</p>
-                      <p class="settings-block__desc">按天数清理本地图片与调用日志。</p>
-                    </div>
-                  </header>
-                  <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <FormField label="图片自动清理">
-                      <template #label-extra>
-                        <HelpTip text="自动删除多少天前的本地图片。" />
-                      </template>
-                      <Input
-                        :model-value="imageRetentionDaysField.input.value"
-                        type="number"
-                        block
-                        placeholder="15"
-                        @update:model-value="imageRetentionDaysField.update"
-                      />
-                    </FormField>
-
-                    <FormField label="日志自动清理">
-                      <template #label-extra>
-                        <HelpTip text="自动删除多少天前的控制台调用日志，清理对象是 data/logs.jsonl。" />
-                      </template>
-                      <Input
-                        :model-value="logRetentionDaysField.input.value"
-                        type="number"
-                        block
-                        placeholder="30"
-                        @update:model-value="logRetentionDaysField.update"
-                      />
-                    </FormField>
-                  </div>
-                </section>
-
-                <section class="settings-block">
-                  <header class="settings-block__header">
-                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:timer-sand" /></span>
-                    <div class="settings-block__headtext">
-                      <p class="settings-block__title">图片任务公共项</p>
-                      <p class="settings-block__desc">跨渠道并发；ChatGPT 出图超时已迁至 ChatGPT 渠道页。</p>
-                    </div>
-                  </header>
-                  <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
-                    <FormField label="单账号图片并发">
-                      <template #label-extra>
-                        <HelpTip text="限制每个账号同时处理的图片请求数量。" />
-                      </template>
-                      <Input
-                        :model-value="imageAccountConcurrencyField.input.value"
-                        type="number"
-                        block
-                        placeholder="3"
-                        @update:model-value="imageAccountConcurrencyField.update"
-                      />
-                    </FormField>
-                  </div>
-                </section>
-
-                <section class="settings-block">
-                  <header class="settings-block__header">
-                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:image-size-select-large" /></span>
-                    <div class="settings-block__headtext">
-                      <p class="settings-block__title">图片放大</p>
-                      <p class="settings-block__desc">公共后处理引擎；默认关闭。</p>
-                    </div>
-                  </header>
-                  <div class="settings-check-grid settings-check-grid--single">
-                    <div class="settings-check-item">
-                      <div class="settings-check-control">
-                        <Checkbox
-                          :model-value="Boolean(localSettings.image_upscale_enabled)"
-                          @update:model-value="localSettings.image_upscale_enabled = Boolean($event)"
-                        >
-                          启用图片放大
-                        </Checkbox>
-                        <HelpTip text="开启后按所选引擎对出图结果做放大后处理。" />
-                      </div>
-                    </div>
-                  </div>
-                  <div class="mt-3">
-                    <FormField label="放大引擎">
-                      <template #label-extra>
-                        <HelpTip text="sharp_lanczos3 依赖 Node sharp；pillow_lanczos 走 Python Pillow。" />
-                      </template>
-                      <GroupedSelectMenu
-                        :model-value="localSettings.image_upscale_engine || 'sharp_lanczos3'"
-                        :options="imageUpscaleEngineOptions"
-                        selected-indicator="none"
-                        aria-label="图片放大引擎"
-                        block
-                        :disabled="!localSettings.image_upscale_enabled"
-                        @update:model-value="localSettings.image_upscale_engine = String($event)"
-                      />
                     </FormField>
                   </div>
                 </section>
@@ -464,6 +364,101 @@
           </div>
 
           <div class="space-y-4">
+            <FormSection collapsible icon="mdi:broom" title="自动清理" subtitle="按天数清理本地图片与调用日志。">
+              <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <FormField label="图片自动清理">
+                  <template #label-extra>
+                    <HelpTip text="自动删除多少天前的本地图片。" />
+                  </template>
+                  <Input
+                    :model-value="imageRetentionDaysField.input.value"
+                    type="number"
+                    block
+                    placeholder="15"
+                    @update:model-value="imageRetentionDaysField.update"
+                  />
+                </FormField>
+
+                <FormField label="日志自动清理">
+                  <template #label-extra>
+                    <HelpTip text="自动删除多少天前的控制台调用日志，清理对象是 data/logs.jsonl。" />
+                  </template>
+                  <Input
+                    :model-value="logRetentionDaysField.input.value"
+                    type="number"
+                    block
+                    placeholder="30"
+                    @update:model-value="logRetentionDaysField.update"
+                  />
+                </FormField>
+              </div>
+            </FormSection>
+
+            <FormSection collapsible icon="mdi:image-multiple-outline" title="图片任务" subtitle="跨渠道并发与图片放大后处理；ChatGPT 出图超时在渠道页。">
+              <div class="settings-block-stack">
+                <section class="settings-block">
+                  <header class="settings-block__header">
+                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:timer-sand" /></span>
+                    <div class="settings-block__headtext">
+                      <p class="settings-block__title">并发</p>
+                      <p class="settings-block__desc">跨渠道的单账号图片并发上限。</p>
+                    </div>
+                  </header>
+                  <FormField label="单账号图片并发">
+                    <template #label-extra>
+                      <HelpTip text="限制每个账号同时处理的图片请求数量。" />
+                    </template>
+                    <Input
+                      :model-value="imageAccountConcurrencyField.input.value"
+                      type="number"
+                      block
+                      placeholder="3"
+                      @update:model-value="imageAccountConcurrencyField.update"
+                    />
+                  </FormField>
+                </section>
+
+                <section class="settings-block">
+                  <header class="settings-block__header">
+                    <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:image-size-select-large" /></span>
+                    <div class="settings-block__headtext">
+                      <p class="settings-block__title">图片放大</p>
+                      <p class="settings-block__desc">本地 Lanczos 插值放大（非 AI 超分），仅当目标尺寸更大时触发；默认关闭。</p>
+                    </div>
+                  </header>
+                  <div class="settings-check-grid settings-check-grid--single">
+                    <div class="settings-check-item">
+                      <div class="settings-check-control">
+                        <Checkbox
+                          :model-value="Boolean(localSettings.image_upscale_enabled)"
+                          @update:model-value="localSettings.image_upscale_enabled = Boolean($event)"
+                        >
+                          启用图片放大
+                        </Checkbox>
+                        <HelpTip text="开启后按所选引擎对出图结果做放大后处理。" />
+                      </div>
+                    </div>
+                  </div>
+                  <div class="mt-3">
+                    <FormField label="放大引擎">
+                      <template #label-extra>
+                        <HelpTip text="sharp_lanczos3 依赖 Node sharp；pillow_lanczos 走 Python Pillow，sharp 不可用时兜底。" />
+                      </template>
+                      <GroupedSelectMenu
+                        :model-value="localSettings.image_upscale_engine || 'sharp_lanczos3'"
+                        :options="imageUpscaleEngineOptions"
+                        selected-indicator="none"
+                        aria-label="图片放大引擎"
+                        block
+                        :disabled="!localSettings.image_upscale_enabled"
+                        @update:model-value="localSettings.image_upscale_engine = String($event)"
+                      />
+                    </FormField>
+                  </div>
+                </section>
+              </div>
+            </FormSection>
+
             <FormSection collapsible icon="mdi:account-cog-outline" title="账号策略（全局默认）" subtitle="未按渠道覆盖时使用；各渠道页可单独设置。">
               <div class="settings-check-grid settings-check-grid--single">
                 <div class="settings-check-item">
