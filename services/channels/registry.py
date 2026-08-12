@@ -253,6 +253,30 @@ def _bootstrap_probe(channel_id: str) -> None:
         pass
 
 
+def is_credits_channel(channel_id: str) -> bool | None:
+    """是否硬积分渠道。
+
+    判定顺序：
+    1. 注册表 entry.meter_kind == "credits"
+    2. get_meter 能取到（渠道已挂载 meter）
+    3. 无法判断时返回 None，由调用方兜底
+
+    不抛异常；get_channel / get_meter 失败都当「无法判断」。
+    """
+    key = str(channel_id or "").strip().lower()
+    if not key:
+        return None
+    try:
+        entry = get_channel(key)
+        if entry is not None:
+            return str(entry.meter_kind or "").strip().lower() == "credits"
+        if get_meter(key) is not None:
+            return True
+    except Exception:
+        return None
+    return None
+
+
 def channel_for_model(model_id: object) -> str:
     """模型 id → 渠道 id。
 

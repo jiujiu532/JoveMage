@@ -89,27 +89,25 @@ def get_probe(channel_id: str) -> Any | None:
 
 
 def _bootstrap_probe(channel_id: str) -> None:
-    """惰性导入渠道 probe 模块（模块级会 register_probe）。"""
-    # 与 meter 同源约定；registry 有 _PROBE_BOOTSTRAP 时也可由其引导
-    path_map = {
-        "vivify": "services.backends.vivify_probe",
-        "firefly": "services.backends.firefly_probe",
-    }
+    """惰性导入渠道 probe 模块（模块级会 register_probe）。
+
+    权威表：registry._PROBE_BOOTSTRAP（单表；新渠道只登记一处）。
+    """
+    path = None
     try:
         from services.channels import registry as channel_registry
 
         bootstrap = getattr(channel_registry, "_PROBE_BOOTSTRAP", None)
-        if isinstance(bootstrap, dict) and channel_id in bootstrap:
-            path_map[channel_id] = str(bootstrap[channel_id])
+        if isinstance(bootstrap, dict):
+            path = bootstrap.get(channel_id)
     except Exception:
         pass
-    path = path_map.get(channel_id)
     if not path:
         return
     try:
         import importlib
 
-        importlib.import_module(path)
+        importlib.import_module(str(path))
     except Exception:
         pass
 
