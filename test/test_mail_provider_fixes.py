@@ -1,4 +1,5 @@
 import os
+import time
 import unittest
 from datetime import datetime, timedelta, timezone
 from unittest import mock
@@ -275,6 +276,165 @@ class ProviderRefStabilityTests(unittest.TestCase):
         # label 仍可含 #，但 provider_ref 不应是 type#index
         for ref in refs:
             self.assertNotRegex(ref, r"^ahem#\d+$")
+
+
+class MailboxInUseMutexTests(unittest.TestCase):
+    """M5: 进程内邮箱互斥锁——防多渠道抢同一邮箱 + 超时回收。"""
+
+    def setUp(self):
+        with mail_provider._in_use_lock:
+            mail_provider._in_use.clear()
+
+    def tearDown(self):
+        with mail_provider._in_use_lock:
+            mail_provider._in_use.clear()
+
+    def _mail_config(self):
+        return {
+            "providers": [{"type": "ahem", "enable": True, "id": "p1"}],
+            "wait_timeout": 1,
+            "wait_interval": 0.05,
+            "request_timeout": 5,
+            "user_agent": "test-agent",
+            "proxy": "",
+        }
+
+    def test_claim_blocks_second_channel_until_release(self):
+        first = {"provider": "ahem", "provider_ref": "ahem:p1", "address": "same@example.com"}
+        second = {"provider": "ahem", "provider_ref": "ahem:p1", "address": "same@example.com"}
+        self.assertTrue(mail_provider._claim_mailbox(first, "chatgpt"))
+        self.assertFalse(mail_provider._claim_mailbox(second, "vivify"))
+        mail_provider.mark_mailbox_result(first, success=True)
+        self.assertTrue(mail_provider._claim_mailbox(second, "vivify"))
+        mail_provider.release_mailbox(second)
+
+    def test_create_mailbox_skips_in_use_address(self):
+        provider = mock.Mock()
+        provider.name = "ahem"
+        provider.provider_ref = "ahem:p1"
+        provider.create_mailbox.return_value = {
+            "provider": "ahem",
+            "provider_ref": "ahem:p1",
+            "address": "busy@example.com",
+        }
+        provider.close = mock.Mock()
+        mail_config = self._mail_config()
+        # 先占用
+        mail_provider._claim_mailbox(
+            {"provider": "ahem", "address": "busy@example.com"},
+            "chatgpt",
+        )
+        with (
+            mock.patch.object(mail_provider, "_create_provider", return_value=provider),
+            mock.patch.object(
+                mail_provider,
+                "_enabled_entries",
+                return_value=[{"type": "ahem", "enable": True, "provider_ref": "ahem:p1"}],
+            ),
+            mock.patch(
+                "services.register.domain_blacklist.is_excluded_provider",
+                return_value=False,
+            ),
+            mock.patch(
+                "services.register.domain_blacklist.is_banned",
+                return_value=False,
+            ),
+        ):
+            with self.assertRaisesRegex(RuntimeError, "邮箱占用中"):
+                mail_provider.create_mailbox(mail_config, channel_id="vivify")
+
+    def test_stale_in_use_is_reclaimed(self):
+        key = "stale@example.com"
+        with mail_provider._in_use_lock:
+            mail_provider._in_use[key] = ("chatgpt", time.time() - mail_provider.MAILBOX_IN_USE_STALE_SECONDS - 5)
+        mailbox = {"provider": "ahem", "address": key}
+        self.assertTrue(mail_provider._claim_mailbox(mailbox, "vivify"))
+        with mail_provider._in_use_lock:
+            holder, _ = mail_provider._in_use[key]
+        self.assertEqual(holder, "vivify")
+        mail_provider.release_mailbox(mailbox)
+
+    def test_mark_and_release_both_free_mutex(self):
+        mailbox = {"provider": "ahem", "address": "free@example.com"}
+        self.assertTrue(mail_provider._claim_mailbox(mailbox, "chatgpt"))
+        with mail_provider._in_use_lock:
+            self.assertIn("free@example.com", mail_provider._in_use)
+        mail_provider.mark_mailbox_result(mailbox, success=False, error="x")
+        with mail_provider._in_use_lock:
+            self.assertNotIn("free@example.com", mail_provider._in_use)
+
+        self.assertTrue(mail_provider._claim_mailbox(mailbox, "vivify"))
+        mail_provider.release_mailbox(mailbox)
+        with mail_provider._in_use_lock:
+            self.assertNotIn("free@example.com", mail_provider._in_use)
+
+
+class ScheduleEnableByChannelTests(unittest.TestCase):
+    """M5: schedule_enable 按渠道过滤；旧 bool 兼容全渠道。"""
+
+    def test_legacy_bool_true_applies_all_channels(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": True, "schedule_enable": True},
+            ]
+        }
+        for channel in ("chatgpt", "vivify"):
+            items = mail_provider._enabled_entries(cfg, purpose="schedule", channel_id=channel)
+            self.assertEqual(len(items), 1)
+
+    def test_legacy_bool_false_excludes_all(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": True, "schedule_enable": False},
+            ]
+        }
+        with self.assertRaisesRegex(RuntimeError, "定时参与"):
+            mail_provider._enabled_entries(cfg, purpose="schedule", channel_id="chatgpt")
+
+    def test_dict_filters_by_channel(self):
+        cfg = {
+            "providers": [
+                {
+                    "type": "ahem",
+                    "id": "p1",
+                    "enable": True,
+                    "schedule_enable": {"chatgpt": True, "vivify": False},
+                },
+                {
+                    "type": "jovemail",
+                    "id": "p2",
+                    "enable": True,
+                    "schedule_enable": {"chatgpt": False, "vivify": True},
+                },
+            ]
+        }
+        chatgpt_items = mail_provider._enabled_entries(cfg, purpose="schedule", channel_id="chatgpt")
+        self.assertEqual([i["id"] for i in chatgpt_items], ["p1"])
+        vivify_items = mail_provider._enabled_entries(cfg, purpose="schedule", channel_id="vivify")
+        self.assertEqual([i["id"] for i in vivify_items], ["p2"])
+
+    def test_daily_purpose_ignores_schedule_enable(self):
+        cfg = {
+            "providers": [
+                {
+                    "type": "ahem",
+                    "id": "p1",
+                    "enable": True,
+                    "schedule_enable": {"chatgpt": False, "vivify": False},
+                },
+            ]
+        }
+        items = mail_provider._enabled_entries(cfg, purpose="daily", channel_id="chatgpt")
+        self.assertEqual(len(items), 1)
+
+    def test_enable_scheduled_alias_still_works(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": True, "enable_scheduled": True},
+            ]
+        }
+        items = mail_provider._enabled_entries(cfg, purpose="schedule", channel_id="vivify")
+        self.assertEqual(len(items), 1)
 
 
 if __name__ == "__main__":

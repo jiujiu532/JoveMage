@@ -38,6 +38,12 @@ OUTLOOK_INVALID_STATES = {"login_required", "token_invalid"}
 OUTLOOK_CREDENTIAL_FATAL_STATES = OUTLOOK_INVALID_STATES
 OUTLOOK_REFRESHED_CREDENTIAL_RESET_STATES = OUTLOOK_RETRYABLE_STATES | OUTLOOK_INVALID_STATES
 
+# 多渠道并行时的进程内邮箱互斥：mailbox_key → (channel_id, 占用时间戳)
+# 超时兜底约 wait_timeout(120s) + 余量，避免 worker 崩溃导致死锁
+_in_use_lock = Lock()
+_in_use: dict[str, tuple[str, float]] = {}
+MAILBOX_IN_USE_STALE_SECONDS = 180
+
 
 def _load_ddg_aliases() -> set[str]:
     data = read_json_file(
@@ -2866,11 +2872,74 @@ def _entries(mail_config: dict) -> list[dict]:
     return result
 
 
-def _enabled_entries(mail_config: dict, purpose: str = "daily") -> list[dict]:
+def _normalize_channel_id(channel_id: str | None) -> str:
+    value = str(channel_id or "").strip().lower()
+    return value or "chatgpt"
+
+
+def _mailbox_key(mailbox: dict | str | None) -> str:
+    if isinstance(mailbox, dict):
+        return str(mailbox.get("address") or mailbox.get("email") or "").strip().lower()
+    return str(mailbox or "").strip().lower()
+
+
+def _purge_stale_in_use(now: float | None = None) -> None:
+    """回收超时未释放的进程内占用（须在 _in_use_lock 内调用）。"""
+    ts_now = time.time() if now is None else now
+    stale = [key for key, (_, claimed_at) in _in_use.items() if ts_now - float(claimed_at) > MAILBOX_IN_USE_STALE_SECONDS]
+    for key in stale:
+        _in_use.pop(key, None)
+
+
+def _claim_mailbox(mailbox: dict, channel_id: str) -> bool:
+    """登记邮箱占用；已被其它任务占用且未超时则返回 False。"""
+    key = _mailbox_key(mailbox)
+    if not key:
+        return True
+    cid = _normalize_channel_id(channel_id)
+    now = time.time()
+    with _in_use_lock:
+        _purge_stale_in_use(now)
+        if key in _in_use:
+            return False
+        _in_use[key] = (cid, now)
+        mailbox["_in_use_claimed"] = True
+        mailbox["_channel_id"] = cid
+        return True
+
+
+def _release_in_use(mailbox: dict | str | None) -> None:
+    """释放进程内邮箱占用。
+
+    仅当本任务曾成功 claim（mailbox 带 _in_use_claimed）时才 pop，
+    避免建箱后 claim 失败时误清其它渠道的锁。
+    """
+    key = _mailbox_key(mailbox)
+    if not key:
+        return
+    if isinstance(mailbox, dict) and not mailbox.get("_in_use_claimed"):
+        return
+    with _in_use_lock:
+        _in_use.pop(key, None)
+    if isinstance(mailbox, dict):
+        mailbox.pop("_in_use_claimed", None)
+
+
+def _schedule_enabled_for_channel(entry: dict, channel_id: str) -> bool:
+    """schedule_enable 支持 bool（全渠道）与 dict[channel]=bool（按渠道）。"""
+    se = entry.get("schedule_enable")
+    if se is None:
+        se = entry.get("enable_scheduled")
+    if isinstance(se, dict):
+        return bool(se.get(_normalize_channel_id(channel_id), False))
+    return bool(se)
+
+
+def _enabled_entries(mail_config: dict, purpose: str = "daily", channel_id: str = "chatgpt") -> list[dict]:
     purpose = "schedule" if str(purpose or "").strip().lower() == "schedule" else "daily"
     entries = _entries(mail_config)
     if purpose == "schedule":
-        items = [item for item in entries if item.get("schedule_enable") or item.get("enable_scheduled")]
+        items = [item for item in entries if _schedule_enabled_for_channel(item, channel_id)]
         if not items:
             raise RuntimeError("mail.providers 没有勾选「定时参与」的 provider")
         return items
@@ -2880,9 +2949,9 @@ def _enabled_entries(mail_config: dict, purpose: str = "daily") -> list[dict]:
     return items
 
 
-def _next_entry(mail_config: dict, purpose: str = "daily") -> dict:
+def _next_entry(mail_config: dict, purpose: str = "daily", channel_id: str = "chatgpt") -> dict:
     global provider_index
-    items = _enabled_entries(mail_config, purpose)
+    items = _enabled_entries(mail_config, purpose, channel_id=channel_id)
     if len(items) == 1:
         return dict(items[0])
     with provider_lock:
@@ -2891,9 +2960,22 @@ def _next_entry(mail_config: dict, purpose: str = "daily") -> dict:
         return value
 
 
-def _create_provider(mail_config: dict, provider: str = "", provider_ref: str = "", purpose: str = "daily") -> BaseMailProvider:
+def _create_provider(
+    mail_config: dict,
+    provider: str = "",
+    provider_ref: str = "",
+    purpose: str = "daily",
+    channel_id: str = "chatgpt",
+) -> BaseMailProvider:
     entry = next((dict(item) for item in _entries(mail_config) if provider_ref and item["provider_ref"] == provider_ref), None)
-    entry = entry or next((dict(item) for item in _enabled_entries(mail_config, purpose) if provider and item["type"] == provider), None) or _next_entry(mail_config, purpose)
+    entry = entry or next(
+        (
+            dict(item)
+            for item in _enabled_entries(mail_config, purpose, channel_id=channel_id)
+            if provider and item["type"] == provider
+        ),
+        None,
+    ) or _next_entry(mail_config, purpose, channel_id=channel_id)
     conf = _config(mail_config)
     if entry["type"] == "cloudmail_gen":
         return CloudMailGenProvider(entry, conf)
@@ -2924,20 +3006,29 @@ def _create_provider(mail_config: dict, provider: str = "", provider_ref: str = 
     raise RuntimeError(f"不支持的 mail.provider: {entry['type']}")
 
 
-def create_mailbox(mail_config: dict, username: str | None = None, purpose: str = "daily") -> dict:
-    enabled = _enabled_entries(mail_config, purpose)
+def create_mailbox(
+    mail_config: dict,
+    username: str | None = None,
+    purpose: str = "daily",
+    *,
+    channel_id: str = "chatgpt",
+) -> dict:
+    channel = _normalize_channel_id(channel_id)
+    enabled = _enabled_entries(mail_config, purpose, channel_id=channel)
+    # 同 provider 可能多次建出不同邮箱；互斥命中时允许继续重试
+    max_attempts = max(len(enabled) * 3, 3)
     tried: set[str] = set()
     last_error = ""
-    for _ in range(len(enabled)):
-        provider = _create_provider(mail_config, purpose=purpose)
+    for _ in range(max_attempts):
+        provider = _create_provider(mail_config, purpose=purpose, channel_id=channel)
         provider_key = f"{provider.name}#{provider.provider_ref}"
-        # 建箱成功后若因 ban / 异常放弃，必须 release，避免 Outlook 等 in_use 永久占用
+        # 建箱成功后若因 ban / 异常 / 互斥冲突放弃，必须 release，避免 Outlook 等 in_use 永久占用
         mailbox: dict[str, Any] | None = None
         keep_mailbox = False
         try:
+            # 仅在「provider 级硬失败」后跳过；邮箱互斥冲突不计入 tried
             if provider_key in tried:
                 continue
-            tried.add(provider_key)
             mailbox = provider.create_mailbox(username)
             # 成功建箱后再校验域名是否已拉黑（覆盖远端随机域 / 默认域）
             address = str(mailbox.get("address") or "").strip()
@@ -2952,15 +3043,22 @@ def create_mailbox(mail_config: dict, username: str | None = None, purpose: str 
                         provider_ref, domain
                     ):
                         last_error = f"域名已拉黑: {domain}"
+                        tried.add(provider_key)
                         continue
                 except RuntimeError as ban_err:
                     last_error = str(ban_err)
                     if "域名已拉黑" in last_error:
+                        tried.add(provider_key)
                         continue
                     raise
                 except Exception as exc:
                     last_error = f"域名已拉黑: 黑名单检查失败 ({exc})"
+                    tried.add(provider_key)
                     continue
+            # 进程内互斥：同一邮箱同一时间只服务一个渠道/任务
+            if not _claim_mailbox(mailbox, channel):
+                last_error = f"邮箱占用中: {address}"
+                continue
             mailbox["_code_not_before"] = datetime.now(timezone.utc)
             keep_mailbox = True
             return mailbox
@@ -2969,6 +3067,7 @@ def create_mailbox(mail_config: dict, username: str | None = None, purpose: str 
             # DDG 日上限 / 域名拉黑：换下一个 provider 继续试
             if "DDG日上限已达" not in last_error and "域名已拉黑" not in last_error:
                 raise
+            tried.add(provider_key)
         finally:
             if mailbox is not None and not keep_mailbox:
                 try:
@@ -2994,55 +3093,63 @@ def mark_mailbox_result(mailbox: dict, *, success: bool, error: Exception | str 
     - token 类失效标记 token_invalid
     - 登录态问题标记 login_required
     - 其余失败标记 failed（可重试但不会自动再次领用）
+    无论成功失败都释放进程内互斥占用。
     """
-    provider_name = str(mailbox.get("provider") or "")
-    address = str(mailbox.get("address") or "").strip()
-    if not address:
-        return
+    try:
+        provider_name = str(mailbox.get("provider") or "")
+        address = str(mailbox.get("address") or "").strip()
+        if not address:
+            return
 
-    if provider_name == OutlookEmailApiProvider.name:
+        if provider_name == OutlookEmailApiProvider.name:
+            if success:
+                _set_outlook_email_api_state(address, "used")
+                return
+            reason = redact_auth_diagnostic(error)
+            if "401" in reason or "403" in reason or "API Key" in reason or "api key" in reason.lower():
+                _set_outlook_email_api_state(address, "token_invalid", reason[:300])
+            else:
+                _set_outlook_email_api_state(address, "failed", reason[:300])
+            return
+
+        if provider_name != OutlookTokenProvider.name:
+            return
         if success:
-            _set_outlook_email_api_state(address, "used")
+            _set_outlook_token_state(address, "used")
             return
         reason = redact_auth_diagnostic(error)
-        if "401" in reason or "403" in reason or "API Key" in reason or "api key" in reason.lower():
-            _set_outlook_email_api_state(address, "token_invalid", reason[:300])
+        if isinstance(error, OutlookTokenRateLimitError) or "AADSTS90055" in reason or "HTTP 429" in reason or "Microsoft 限流" in reason:
+            _set_outlook_token_state(address, "failed", reason[:300])
+        elif isinstance(error, OutlookTokenError) or "OutlookToken 刷新失败" in reason or "access_token" in reason:
+            _set_outlook_token_state(address, "token_invalid", reason[:300])
+            login_email = str(mailbox.get("login_email") or mailbox.get("alias_of") or "").strip()
+            if login_email and login_email.lower() != address.lower():
+                _set_outlook_token_state(login_email, "token_invalid", reason[:300])
+        elif "登录流" in reason or "login flow" in reason or "login_required" in reason:
+            _set_outlook_token_state(address, "login_required", reason[:300])
+            login_email = str(mailbox.get("login_email") or mailbox.get("alias_of") or "").strip()
+            if login_email and login_email.lower() != address.lower():
+                _set_outlook_token_state(login_email, "login_required", reason[:300])
         else:
-            _set_outlook_email_api_state(address, "failed", reason[:300])
-        return
-
-    if provider_name != OutlookTokenProvider.name:
-        return
-    if success:
-        _set_outlook_token_state(address, "used")
-        return
-    reason = redact_auth_diagnostic(error)
-    if isinstance(error, OutlookTokenRateLimitError) or "AADSTS90055" in reason or "HTTP 429" in reason or "Microsoft 限流" in reason:
-        _set_outlook_token_state(address, "failed", reason[:300])
-    elif isinstance(error, OutlookTokenError) or "OutlookToken 刷新失败" in reason or "access_token" in reason:
-        _set_outlook_token_state(address, "token_invalid", reason[:300])
-        login_email = str(mailbox.get("login_email") or mailbox.get("alias_of") or "").strip()
-        if login_email and login_email.lower() != address.lower():
-            _set_outlook_token_state(login_email, "token_invalid", reason[:300])
-    elif "登录流" in reason or "login flow" in reason or "login_required" in reason:
-        _set_outlook_token_state(address, "login_required", reason[:300])
-        login_email = str(mailbox.get("login_email") or mailbox.get("alias_of") or "").strip()
-        if login_email and login_email.lower() != address.lower():
-            _set_outlook_token_state(login_email, "login_required", reason[:300])
-    else:
-        _set_outlook_token_state(address, "failed", reason[:300])
+            _set_outlook_token_state(address, "failed", reason[:300])
+    finally:
+        # 成功/失败都释放进程内互斥，避免多渠道抢同一邮箱
+        _release_in_use(mailbox)
 
 
 def release_mailbox(mailbox: dict) -> None:
     """把占用中的邮箱释放回未使用（流程主动放弃且未消费验证码时）。"""
-    provider_name = str(mailbox.get("provider") or "")
-    address = str(mailbox.get("address") or "")
-    if provider_name == OutlookEmailApiProvider.name:
-        _release_outlook_email_api_state(address)
-        return
-    if provider_name != OutlookTokenProvider.name:
-        return
-    _release_outlook_token_state(address)
+    try:
+        provider_name = str(mailbox.get("provider") or "")
+        address = str(mailbox.get("address") or "")
+        if provider_name == OutlookEmailApiProvider.name:
+            _release_outlook_email_api_state(address)
+            return
+        if provider_name != OutlookTokenProvider.name:
+            return
+        _release_outlook_token_state(address)
+    finally:
+        _release_in_use(mailbox)
 
 
 def get_existing_mailbox(mail_config: dict, email: str) -> dict:

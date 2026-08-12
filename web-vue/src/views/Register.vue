@@ -333,8 +333,13 @@
                     <Checkbox v-model="provider.enable" :disabled="registerConfig.enabled">
                       启用
                     </Checkbox>
-                    <Checkbox v-model="provider.schedule_enable" :disabled="registerConfig.enabled">
+                    <Checkbox
+                      :model-value="isProviderScheduleEnabled(provider)"
+                      :disabled="registerConfig.enabled"
+                      @update:model-value="(v) => setProviderScheduleEnabled(provider, Boolean(v))"
+                    >
                       定时参与
+                      <span class="register-schedule-channel-hint">（{{ currentRegisterChannelLabel }}）</span>
                     </Checkbox>
                     <Button
                       size="sm"
@@ -969,6 +974,99 @@ const registerChannelGroups = computed(() => {
     { value: 'vivify', label: 'Vivify' },
   ] }]
 })
+
+/** 当前注册渠道（M1 选择器；M2 tab 落地前统一由此读取） */
+const currentRegisterChannel = computed(() => {
+  const raw = String(registerConfig.value?.channel || 'chatgpt').trim().toLowerCase()
+  return raw === 'vivify' ? 'vivify' : 'chatgpt'
+})
+
+const currentRegisterChannelLabel = computed(() => {
+  const id = currentRegisterChannel.value
+  const found = listChannels().find(c => c.id === id)
+  return channelShortName(found) || (id === 'vivify' ? 'Vivify' : 'ChatGPT')
+})
+
+/** 可注册渠道 id 列表（用于 schedule_enable 展开/合并） */
+function registerableChannelIds(): string[] {
+  const ids = listChannels().filter(c => c.registerable).map(c => c.id)
+  return ids.length ? ids : ['chatgpt', 'vivify']
+}
+
+/** 读某渠道是否定时参与：dict 按渠道；旧 bool 视为全渠道 */
+function isScheduleEnableForChannel(
+  scheduleEnable: RegisterProvider['schedule_enable'],
+  channelId: string,
+): boolean {
+  if (scheduleEnable && typeof scheduleEnable === 'object' && !Array.isArray(scheduleEnable)) {
+    return scheduleEnable[channelId] === true
+  }
+  return scheduleEnable === true
+}
+
+/** 写某渠道定时参与；保留其它渠道已有开关 */
+function mergeScheduleEnableForChannel(
+  current: RegisterProvider['schedule_enable'],
+  channelId: string,
+  enabled: boolean,
+): Record<string, boolean> {
+  const channels = registerableChannelIds()
+  const next: Record<string, boolean> = {}
+  if (current && typeof current === 'object' && !Array.isArray(current)) {
+    for (const id of channels) {
+      next[id] = current[id] === true
+    }
+    // 保留未知渠道键，避免丢数据
+    for (const [key, value] of Object.entries(current)) {
+      if (!(key in next)) next[key] = value === true
+    }
+  } else {
+    const legacy = current === true
+    for (const id of channels) {
+      next[id] = legacy
+    }
+  }
+  next[channelId] = enabled
+  return next
+}
+
+function isProviderScheduleEnabled(provider: RegisterProvider): boolean {
+  return isScheduleEnableForChannel(provider.schedule_enable, currentRegisterChannel.value)
+}
+
+function setProviderScheduleEnabled(provider: RegisterProvider, enabled: boolean) {
+  provider.schedule_enable = mergeScheduleEnableForChannel(
+    provider.schedule_enable,
+    currentRegisterChannel.value,
+    enabled,
+  )
+}
+
+/** 规范化 schedule_enable：bool 展开为全渠道 dict；dict 钳制为 boolean 值 */
+function normalizeScheduleEnable(value: unknown): Record<string, boolean> {
+  const channels = registerableChannelIds()
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const source = value as Record<string, unknown>
+    const next: Record<string, boolean> = {}
+    for (const id of channels) {
+      next[id] = source[id] === true
+    }
+    for (const [key, item] of Object.entries(source)) {
+      if (!(key in next)) next[key] = item === true
+    }
+    return next
+  }
+  const legacy = value === true
+  return Object.fromEntries(channels.map(id => [id, legacy]))
+}
+
+/** 任意渠道勾选了定时参与即计入「定时来源」 */
+function hasAnyScheduleEnable(scheduleEnable: RegisterProvider['schedule_enable']): boolean {
+  if (scheduleEnable && typeof scheduleEnable === 'object' && !Array.isArray(scheduleEnable)) {
+    return Object.values(scheduleEnable).some(Boolean)
+  }
+  return scheduleEnable === true
+}
 const registerProxyModeOptions = [
   { value: 'global', label: '使用默认代理' },
   { value: 'direct', label: '直连' },
@@ -1069,7 +1167,9 @@ const registerProxyHint = computed(() => {
   return '默认使用系统设置里的默认代理；默认代理设为直连时不使用代理。'
 })
 const enabledProviderCount = computed(() => registerProviders.value.filter(provider => provider.enable !== false).length)
-const scheduleProviderCount = computed(() => registerProviders.value.filter(provider => provider.schedule_enable === true).length)
+const scheduleProviderCount = computed(() =>
+  registerProviders.value.filter(provider => isProviderScheduleEnabled(provider)).length,
+)
 const enabledProviderIssueCount = computed(() =>
   registerProviders.value
     .filter(provider => provider.enable !== false)
@@ -1231,7 +1331,7 @@ function normalizeProvider(provider: RegisterProvider): RegisterProvider {
     id: String(provider.id || provider.provider_id || '').trim() || createProviderId(type),
     type,
     enable: provider.enable !== false,
-    schedule_enable: provider.schedule_enable === true,
+    schedule_enable: normalizeScheduleEnable(provider.schedule_enable),
   }
   if (type === 'gptmail' && !provider.key_mode && isFilled(provider.api_key)) {
     normalized.key_mode = 'custom'
@@ -1240,7 +1340,12 @@ function normalizeProvider(provider: RegisterProvider): RegisterProvider {
 }
 
 function defaultProvider(type = 'cloudmail_gen'): RegisterProvider {
-  const base = { id: createProviderId(type), enable: true, type, schedule_enable: false }
+  const base = {
+    id: createProviderId(type),
+    enable: true,
+    type,
+    schedule_enable: normalizeScheduleEnable(false),
+  }
   switch (type) {
     case 'cloudmail_gen':
       return { ...base, api_base: '', admin_email: '', admin_password: '', domain: [], subdomain: [], email_prefix: '' }
@@ -1356,8 +1461,9 @@ function providerTitle(provider: RegisterProvider, index: number) {
 function providerStatusChips(provider: RegisterProvider) {
   const chips: Array<{ label: string; tone: 'muted' | 'warning' | 'success' | 'info' | 'danger' }> = []
   const dailyEnabled = provider.enable !== false
-  const scheduleEnabled = provider.schedule_enable === true
-  if (!dailyEnabled && !scheduleEnabled) {
+  const scheduleEnabled = isProviderScheduleEnabled(provider)
+  const anySchedule = hasAnyScheduleEnable(provider.schedule_enable)
+  if (!dailyEnabled && !anySchedule) {
     chips.push({ label: '未启用', tone: 'warning' })
     return chips
   }
@@ -1370,7 +1476,9 @@ function providerStatusChips(provider: RegisterProvider) {
     }
   }
   if (scheduleEnabled) {
-    chips.push({ label: '可定时', tone: 'info' })
+    chips.push({ label: `可定时·${currentRegisterChannelLabel.value}`, tone: 'info' })
+  } else if (anySchedule) {
+    chips.push({ label: '定时·其它渠道', tone: 'muted' })
   }
   return chips
 }
@@ -1416,7 +1524,7 @@ function providerWithTypeDraft(current: RegisterProvider, type: string): Registe
     id: String(current.id || current.provider_id || defaults.id || '').trim(),
     type,
     enable: current.enable !== false,
-    schedule_enable: current.schedule_enable === true,
+    schedule_enable: normalizeScheduleEnable(current.schedule_enable),
   }
 
   for (const key of providerKeysForType(type, true)) {
@@ -1428,7 +1536,7 @@ function providerWithTypeDraft(current: RegisterProvider, type: string): Registe
 
   next.type = type
   next.enable = current.enable !== false
-  next.schedule_enable = current.schedule_enable === true
+  next.schedule_enable = normalizeScheduleEnable(current.schedule_enable)
 
   return next
 }
@@ -2103,7 +2211,7 @@ function sanitizeProvider(provider: RegisterProvider): RegisterProvider {
   }
 
   output.enable = provider.enable !== false
-  output.schedule_enable = provider.schedule_enable === true
+  output.schedule_enable = normalizeScheduleEnable(provider.schedule_enable)
 
   delete output.mailboxes_count
   delete output.mailboxes_base_count
@@ -2689,6 +2797,13 @@ onBeforeUnmount(() => {
   align-items: center;
   justify-content: flex-end;
   gap: 8px;
+}
+
+.register-schedule-channel-hint {
+  margin-left: 2px;
+  font-size: 11px;
+  color: hsl(var(--muted-foreground));
+  font-weight: 400;
 }
 
 .register-provider-actions--left {
