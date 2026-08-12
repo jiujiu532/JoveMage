@@ -1047,7 +1047,7 @@ class ConfigStore:
         self.reload_if_changed()
         return _normalize_positive_int(self.data.get("unreachable_threshold", 3), 3, 1)
 
-    # 硬积分 credits 渠道：invalid/exhausted 默认都允许自动清理
+    # 硬积分 credits 渠道兜底集合：registry/meter 不可用时用（新渠道应在 entry.meter_kind 声明）
     _CREDITS_CHANNEL_IDS = frozenset({"vivify", "firefly"})
     # 探活间隔公共默认（分钟）；chatgpt 另回落 refresh_account_interval_minute
     _DEFAULT_PROBE_INTERVAL_MINUTES = 30
@@ -1066,8 +1066,20 @@ class ConfigStore:
         return True
 
     def _default_auto_remove_exhausted(self, channel_id: str) -> bool:
-        # 硬积分：分用尽≈废号，默认清；ChatGPT 额度会恢复，默认保留
-        return channel_id in self._CREDITS_CHANNEL_IDS
+        """硬积分：分用尽≈废号，默认清；quota（ChatGPT）额度会恢复，默认保留。
+
+        优先读渠道注册表 meter_kind / 已挂载 meter；找不到可靠来源时回落已知集合。
+        """
+        cid = str(channel_id or "").strip().lower()
+        try:
+            from services.channels.registry import is_credits_channel
+
+            verdict = is_credits_channel(cid)
+            if verdict is not None:
+                return bool(verdict)
+        except Exception:
+            pass
+        return cid in self._CREDITS_CHANNEL_IDS
 
     def channel_auto_remove_invalid(self, channel_id: str) -> bool:
         """渠道级：invalid 是否自动移除。

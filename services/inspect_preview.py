@@ -7,10 +7,9 @@ from typing import Any
 from services.channels.probe_dispatch import channel_id_of_account
 from services.channels.registry import get_channel, get_probe
 
-# 与前端 channelShortName 对齐的短名覆盖
-_CHANNEL_SHORT_NAMES: dict[str, str] = {
-    "firefly": "Firefly",
-    "vivify": "Vivify",
+# 仅当 entry.name 偏长时的展示短名兜底（新渠道用 entry.name 即可，无需再登记）
+_CHANNEL_SHORT_NAME_FALLBACK: dict[str, str] = {
+    "firefly": "Firefly",  # entry.name = "Adobe Firefly"
 }
 
 _STATUS_NORMAL = "正常"
@@ -20,10 +19,15 @@ _STATUS_DISABLED = "禁用"
 
 
 def channel_display_name(channel_id: str) -> str:
-    """渠道展示名：优先短名，否则注册表 name，再回落 id。"""
+    """渠道展示名：优先注册表 entry.name；偏长名走极小短名兜底，再回落 id。
+
+    新渠道只需在 registry 写好 entry.name，无需再改本表。
+    """
     cid = str(channel_id or "").strip().lower() or "chatgpt"
-    if cid in _CHANNEL_SHORT_NAMES:
-        return _CHANNEL_SHORT_NAMES[cid]
+    # 仅 firefly 等 entry.name 偏长时覆盖；vivify 等短名直接用 entry.name
+    short = _CHANNEL_SHORT_NAME_FALLBACK.get(cid)
+    if short:
+        return short
     entry = get_channel(cid)
     if entry is not None and entry.name:
         return str(entry.name)
