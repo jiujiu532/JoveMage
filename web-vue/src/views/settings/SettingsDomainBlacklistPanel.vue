@@ -22,15 +22,20 @@
       </span>
     </div>
 
-    <FormSection collapsible icon="mdi:shield-lock-outline" title="自动拉黑规则" subtitle="内置规则始终生效；自定义规则随右上角保存设置写入。">
+    <FormSection collapsible icon="mdi:shield-lock-outline" title="自动拉黑规则" subtitle="内置规则仅 ChatGPT 生效；自定义规则随右上角保存设置写入。">
       <SurfaceBox density="compact">
         <p class="text-xs leading-5 text-muted-foreground">
-          内置规则始终生效且只读；自定义规则随右上角「保存设置」写入配置。黑名单条目本身点操作即调 API 生效。
+          内置规则只读、仅注册 ChatGPT 账号时触发；自定义规则随右上角「保存设置」写入。黑名单条目本身点操作即调 API 生效。
         </p>
       </SurfaceBox>
 
       <div class="space-y-2">
-        <p class="text-xs font-medium text-foreground">内置规则</p>
+        <div class="flex flex-wrap items-center gap-2">
+          <p class="text-xs font-medium text-foreground">内置规则</p>
+          <span v-if="activeChannel !== 'chatgpt'" class="text-[11px] text-muted-foreground">
+            （仅 ChatGPT 渠道有内置规则；当前 {{ channelLabel(activeChannel) }} 渠道只按下方自定义规则判断）
+          </span>
+        </div>
         <div v-if="visibleBuiltinRules.length" class="space-y-2">
           <div
             v-for="(rule, index) in visibleBuiltinRules"
@@ -45,9 +50,6 @@
             <MetaChip size="xs" tone="muted" variant="outline">ChatGPT 始终生效</MetaChip>
           </div>
         </div>
-        <StateBlock v-else compact dashed>
-          {{ activeChannel === 'chatgpt' ? '暂无内置规则（或接口尚未返回）。' : '内置 ChatGPT 风控短语仅在 ChatGPT 渠道生效。' }}
-        </StateBlock>
       </div>
 
       <div class="space-y-2">
