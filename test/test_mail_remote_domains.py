@@ -46,7 +46,7 @@ class AhemRemoteDomainTests(unittest.TestCase):
         )
         with mock.patch(
             "services.register.domain_blacklist.filter_domains",
-            side_effect=lambda ref, domains: [d for d in domains if d != "banned.example"],
+            side_effect=lambda ref, domains, **_kw: [d for d in domains if d != "banned.example"],
         ) as filt:
             mailbox = provider.create_mailbox("alice")
         self.assertEqual(mailbox["address"], "alice@ok.example")
@@ -123,7 +123,7 @@ class JoveMailRemoteDomainTests(unittest.TestCase):
         provider = self._provider(domain=[])
         with mock.patch(
             "services.register.domain_blacklist.filter_domains",
-            side_effect=lambda ref, domains: [d for d in domains if d != "banned.example"],
+            side_effect=lambda ref, domains, **_kw: [d for d in domains if d != "banned.example"],
         ):
             mailbox = provider.create_mailbox("alice")
         self.assertEqual(mailbox["address"], "alice@pub.example")
@@ -227,7 +227,7 @@ class YydsRemoteDomainTests(unittest.TestCase):
         )
         with mock.patch(
             "services.register.domain_blacklist.filter_domains",
-            side_effect=lambda ref, domains: [d for d in domains if d != "bad.example"],
+            side_effect=lambda ref, domains, **_kw: [d for d in domains if d != "bad.example"],
         ):
             mailbox = provider.create_mailbox("alice")
         self.assertEqual(mailbox["address"], "alice@ok.example")
@@ -301,7 +301,7 @@ class TempMailDomainTests(unittest.TestCase):
         )
         with mock.patch(
             "services.register.domain_blacklist.filter_domains",
-            side_effect=lambda ref, domains: list(domains),
+            side_effect=lambda ref, domains, **_kw: list(domains),
         ):
             provider.create_mailbox("user")
         args, kwargs = self.session.request.call_args

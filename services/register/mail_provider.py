@@ -382,14 +382,14 @@ def _random_subdomain_label() -> str:
     return "".join(random.choices(string.ascii_lowercase + string.digits, k=random.randint(4, 10)))
 
 
-def _next_domain(domains: list[str], provider_ref: str = "") -> str:
+def _next_domain(domains: list[str], provider_ref: str = "", channel_id: str = "chatgpt") -> str:
     global domain_index
     domains = [str(item).strip() for item in domains if str(item).strip()]
     if provider_ref:
         try:
             from services.register.domain_blacklist import filter_domains
 
-            domains = filter_domains(provider_ref, domains)
+            domains = filter_domains(provider_ref, domains, channel_id=channel_id)
         except RuntimeError:
             raise
         except Exception as exc:
@@ -406,7 +406,7 @@ def _next_domain(domains: list[str], provider_ref: str = "") -> str:
         return value
 
 
-def _assert_domain_not_banned(provider_ref: str, domain: str, provider_type: str = "") -> None:
+def _assert_domain_not_banned(provider_ref: str, domain: str, provider_type: str = "", channel_id: str = "chatgpt") -> None:
     """单域名 provider 在建箱前检查黑名单；拉黑则 raise，让上层轮询其它 provider。"""
     pref = str(provider_ref or "").strip()
     dom = str(domain or "").strip()
@@ -417,7 +417,7 @@ def _assert_domain_not_banned(provider_ref: str, domain: str, provider_type: str
 
         if is_excluded_provider(provider_type=provider_type, provider_ref=pref):
             return
-        if is_banned(pref, dom):
+        if is_banned(pref, dom, channel_id=channel_id):
             raise RuntimeError(f"域名已拉黑: {dom}")
     except RuntimeError:
         raise
@@ -806,9 +806,11 @@ def _message_before_code_boundary(mailbox: dict[str, Any], message: dict[str, An
 class BaseMailProvider:
     name = "unknown"
 
-    def __init__(self, conf: dict, provider_ref: str = ""):
+    def __init__(self, conf: dict, provider_ref: str = "", channel_id: str = "chatgpt"):
         self.conf = conf
         self.provider_ref = provider_ref
+        # 建箱选域/黑名单按渠道隔离；由 _create_provider 注入
+        self.channel_id = str(channel_id or "chatgpt").strip().lower() or "chatgpt"
 
     def wait_for(self, mailbox: dict[str, Any], on_message: Callable[[dict[str, Any]], ResultT | None]) -> ResultT | None:
         deadline = time.monotonic() + self.conf["wait_timeout"]
@@ -863,7 +865,7 @@ class CloudflareTempMailProvider(BaseMailProvider):
         return {} if resp.status_code == 204 else resp.json()
 
     def create_mailbox(self, username: str | None = None) -> dict[str, Any]:
-        data = self._request("POST", "/admin/new_address", headers={"x-admin-auth": self.admin_password}, payload={"enablePrefix": True, "name": username or _random_mailbox_name(), "domain": _next_domain(self.domain, self.provider_ref)})
+        data = self._request("POST", "/admin/new_address", headers={"x-admin-auth": self.admin_password}, payload={"enablePrefix": True, "name": username or _random_mailbox_name(), "domain": _next_domain(self.domain, self.provider_ref, self.channel_id)})
         address = str(data.get("address") or "").strip()
         token = str(data.get("jwt") or "").strip()
         if not address or not token:
@@ -1124,7 +1126,7 @@ class CloudMailGenProvider(BaseMailProvider):
         return token
 
     def _resolve_address(self, username: str | None = None) -> str:
-        domain = _next_domain(self.domain, self.provider_ref)
+        domain = _next_domain(self.domain, self.provider_ref, self.channel_id)
         if self.subdomain:
             domain = f"{random.choice(self.subdomain)}.{domain}"
         if username:
@@ -1218,7 +1220,7 @@ class TempMailLolProvider(BaseMailProvider):
         if self.domain:
             # 官方无 list-domains；配置列表走轮询+黑名单（与其它 provider 一致）
             domain, force_random_prefix = self._resolve_domain(
-                _next_domain(self.domain, self.provider_ref)
+                _next_domain(self.domain, self.provider_ref, self.channel_id)
             )
             payload["domain"] = domain
             if force_random_prefix:
@@ -1234,7 +1236,7 @@ class TempMailLolProvider(BaseMailProvider):
         if not self.domain:
             host = address.partition("@")[2].strip()
             if host:
-                _assert_domain_not_banned(self.provider_ref, host, provider_type=self.name)
+                _assert_domain_not_banned(self.provider_ref, host, provider_type=self.name, channel_id=self.channel_id)
         return {"provider": self.name, "provider_ref": self.provider_ref, "address": address, "token": token}
 
     def fetch_latest_message(self, mailbox: dict[str, Any]) -> dict[str, Any] | None:
@@ -1273,7 +1275,7 @@ class DuckMailProvider(BaseMailProvider):
         return data if isinstance(data, list) else data.get("hydra:member") or data.get("member") or data.get("data") or []
 
     def create_mailbox(self, username: str | None = None) -> dict[str, Any]:
-        _assert_domain_not_banned(self.provider_ref, self.default_domain, provider_type=self.name)
+        _assert_domain_not_banned(self.provider_ref, self.default_domain, provider_type=self.name, channel_id=self.channel_id)
         password = "".join(random.choices(string.ascii_letters + string.digits, k=12))
         address = f"{username or _random_mailbox_name()}@{self.default_domain}"
         payload = {"address": address, "password": password}
@@ -1325,7 +1327,7 @@ class GptMailProvider(BaseMailProvider):
 
     def create_mailbox(self, username: str | None = None) -> dict[str, Any]:
         if self.default_domain:
-            _assert_domain_not_banned(self.provider_ref, self.default_domain, provider_type=self.name)
+            _assert_domain_not_banned(self.provider_ref, self.default_domain, provider_type=self.name, channel_id=self.channel_id)
         if self.local_compose:
             if not self.default_domain:
                 raise RuntimeError("GPTMail 本地拼接模式需要配置默认域名")
@@ -1374,7 +1376,7 @@ class MoEmailProvider(BaseMailProvider):
         return data
 
     def create_mailbox(self, username: str | None = None) -> dict[str, Any]:
-        data = self._request("POST", "/api/emails/generate", payload={"name": username or _random_mailbox_name(), "expiryTime": self.expiry_time, "domain": _next_domain(self.domain, self.provider_ref)}, expected=(200, 201))
+        data = self._request("POST", "/api/emails/generate", payload={"name": username or _random_mailbox_name(), "expiryTime": self.expiry_time, "domain": _next_domain(self.domain, self.provider_ref, self.channel_id)}, expected=(200, 201))
         address = str(data.get("email") or "").strip()
         email_id = str(data.get("id") or data.get("email_id") or "").strip()
         if not address or not email_id:
@@ -1439,7 +1441,7 @@ class InbucketMailProvider(BaseMailProvider):
 
     def _resolve_domain(self) -> str:
         if self.domain:
-            return _next_domain(self.domain, self.provider_ref)
+            return _next_domain(self.domain, self.provider_ref, self.channel_id)
         raise RuntimeError("Inbucket 需要至少配置一个 domain")
 
     def _mailbox_name(self, address: str) -> str:
@@ -1606,9 +1608,9 @@ class AhemMailProvider(BaseMailProvider):
     def _resolve_domain(self) -> str:
         # 配置列表或远端允许域 → 黑名单过滤 + 轮询
         if self.domain:
-            return _next_domain(self.domain, self.provider_ref)
+            return _next_domain(self.domain, self.provider_ref, self.channel_id)
         remote = self._fetch_remote_domains()
-        return _next_domain(remote, self.provider_ref)
+        return _next_domain(remote, self.provider_ref, self.channel_id)
 
     @staticmethod
     def _mailbox_prefix(address: str) -> str:
@@ -1855,14 +1857,14 @@ class JoveMailProvider(BaseMailProvider):
         if username:
             payload["prefix"] = str(username).strip()
         if self.domain:
-            payload["domain"] = _next_domain(self.domain, self.provider_ref)
+            payload["domain"] = _next_domain(self.domain, self.provider_ref, self.channel_id)
         else:
             remote = self._fetch_available_domains()
             if not remote:
                 raise RuntimeError(
                     "JoveMail 未配置 domain 且 /api/domains/available 无可用域名"
                 )
-            payload["domain"] = _next_domain(remote, self.provider_ref)
+            payload["domain"] = _next_domain(remote, self.provider_ref, self.channel_id)
         data = self._request("POST", "/api/generate-email", payload=payload, expected=(200, 201))
         if not isinstance(data, dict):
             raise RuntimeError("JoveMail 生成邮箱返回结构异常")
@@ -2212,7 +2214,7 @@ class YydsMailProvider(BaseMailProvider):
     def create_mailbox(self, username: str | None = None) -> dict[str, Any]:
         payload = {"localPart": username or _random_mailbox_name()}
         if self.domain:
-            payload["domain"] = _next_domain(self.domain, self.provider_ref)
+            payload["domain"] = _next_domain(self.domain, self.provider_ref, self.channel_id)
         else:
             remote = self._fetch_remote_domains()
             if not remote:
@@ -2221,7 +2223,7 @@ class YydsMailProvider(BaseMailProvider):
                     f"api_base={self.api_base}。"
                     "可在「允许域名」手动填写，或检查 API Key / 服务类型是否为 YYDS"
                 )
-            payload["domain"] = _next_domain(remote, self.provider_ref)
+            payload["domain"] = _next_domain(remote, self.provider_ref, self.channel_id)
         if self.subdomain:
             payload["subdomain"] = self.subdomain
         data = self._request("POST", "/accounts/wildcard" if self.wildcard else "/accounts", payload=payload)
@@ -2967,43 +2969,47 @@ def _create_provider(
     purpose: str = "daily",
     channel_id: str = "chatgpt",
 ) -> BaseMailProvider:
+    channel = _normalize_channel_id(channel_id)
     entry = next((dict(item) for item in _entries(mail_config) if provider_ref and item["provider_ref"] == provider_ref), None)
     entry = entry or next(
         (
             dict(item)
-            for item in _enabled_entries(mail_config, purpose, channel_id=channel_id)
+            for item in _enabled_entries(mail_config, purpose, channel_id=channel)
             if provider and item["type"] == provider
         ),
         None,
-    ) or _next_entry(mail_config, purpose, channel_id=channel_id)
+    ) or _next_entry(mail_config, purpose, channel_id=channel)
     conf = _config(mail_config)
     if entry["type"] == "cloudmail_gen":
-        return CloudMailGenProvider(entry, conf)
-    if entry["type"] == "cloudflare_temp_email":
-        return CloudflareTempMailProvider(entry, conf)
-    if entry["type"] == "ddg_mail":
-        return DDGMailProvider(entry, conf)
-    if entry["type"] == "tempmail_lol":
-        return TempMailLolProvider(entry, conf)
-    if entry["type"] == "duckmail":
-        return DuckMailProvider(entry, conf)
-    if entry["type"] == "gptmail":
-        return GptMailProvider(entry, conf)
-    if entry["type"] == "moemail":
-        return MoEmailProvider(entry, conf)
-    if entry["type"] == "inbucket":
-        return InbucketMailProvider(entry, conf)
-    if entry["type"] == "ahem":
-        return AhemMailProvider(entry, conf)
-    if entry["type"] == "jovemail":
-        return JoveMailProvider(entry, conf)
-    if entry["type"] == "outlook_email_api":
-        return OutlookEmailApiProvider(entry, conf)
-    if entry["type"] == "yyds_mail":
-        return YydsMailProvider(entry, conf)
-    if entry["type"] == "outlook_token":
-        return OutlookTokenProvider(entry, conf)
-    raise RuntimeError(f"不支持的 mail.provider: {entry['type']}")
+        inst = CloudMailGenProvider(entry, conf)
+    elif entry["type"] == "cloudflare_temp_email":
+        inst = CloudflareTempMailProvider(entry, conf)
+    elif entry["type"] == "ddg_mail":
+        inst = DDGMailProvider(entry, conf)
+    elif entry["type"] == "tempmail_lol":
+        inst = TempMailLolProvider(entry, conf)
+    elif entry["type"] == "duckmail":
+        inst = DuckMailProvider(entry, conf)
+    elif entry["type"] == "gptmail":
+        inst = GptMailProvider(entry, conf)
+    elif entry["type"] == "moemail":
+        inst = MoEmailProvider(entry, conf)
+    elif entry["type"] == "inbucket":
+        inst = InbucketMailProvider(entry, conf)
+    elif entry["type"] == "ahem":
+        inst = AhemMailProvider(entry, conf)
+    elif entry["type"] == "jovemail":
+        inst = JoveMailProvider(entry, conf)
+    elif entry["type"] == "outlook_email_api":
+        inst = OutlookEmailApiProvider(entry, conf)
+    elif entry["type"] == "yyds_mail":
+        inst = YydsMailProvider(entry, conf)
+    elif entry["type"] == "outlook_token":
+        inst = OutlookTokenProvider(entry, conf)
+    else:
+        raise RuntimeError(f"不支持的 mail.provider: {entry['type']}")
+    inst.channel_id = channel
+    return inst
 
 
 def create_mailbox(
@@ -3040,7 +3046,7 @@ def create_mailbox(
                     from services.register.domain_blacklist import is_banned, is_excluded_provider
 
                     if not is_excluded_provider(provider_type=provider_type, provider_ref=provider_ref) and is_banned(
-                        provider_ref, domain
+                        provider_ref, domain, channel_id=channel
                     ):
                         last_error = f"域名已拉黑: {domain}"
                         tried.add(provider_key)
@@ -3079,7 +3085,13 @@ def create_mailbox(
 
 
 def wait_for_code(mail_config: dict, mailbox: dict) -> str | None:
-    provider = _create_provider(mail_config, str(mailbox.get("provider") or ""), str(mailbox.get("provider_ref") or ""))
+    channel = str(mailbox.get("_channel_id") or mailbox.get("channel_id") or "chatgpt")
+    provider = _create_provider(
+        mail_config,
+        str(mailbox.get("provider") or ""),
+        str(mailbox.get("provider_ref") or ""),
+        channel_id=channel,
+    )
     try:
         return provider.wait_for_code(mailbox)
     finally:
