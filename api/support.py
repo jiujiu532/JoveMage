@@ -1,16 +1,25 @@
 from __future__ import annotations
 
+import time
+from collections.abc import Callable
 from pathlib import Path
 from threading import Event, Thread
+from typing import Any
 
 from fastapi import HTTPException, Request
 
 from services.account_service import account_service
 from services.auth_service import auth_service
+from services.channels.probe_dispatch import channel_id_of_account
 from services.config import config
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 WEB_DIST_DIR = BASE_DIR / "web_dist"
+
+# 巡检 tick 下限，避免配置过短时空转过密
+_MIN_WATCHER_TICK_SECONDS = 60
+# 每渠道上次探活 epoch（模块内存；重启重置可接受；watcher 单线程读写）
+_account_watcher_channel_last_run: dict[str, float] = {}
 
 
 def extract_bearer_token(authorization: str | None) -> str:
@@ -99,9 +108,80 @@ def _account_watcher_refresh_tokens(
     return list(dict.fromkeys([*limited_tokens, *expiring_tokens]))
 
 
-def start_limited_account_watcher(stop_event: Event) -> Thread:
-    interval_seconds = config.refresh_account_interval_minute * 60
+def _watcher_channel_interval_seconds(channel_id: str) -> int:
+    """渠道探活间隔（秒），读 config.channel_probe_interval_minutes。"""
+    minutes = max(1, int(config.channel_probe_interval_minutes(channel_id)))
+    return minutes * 60
 
+
+def _watcher_tick_seconds(channel_ids: list[str] | None = None) -> int:
+    """单调度器 tick = 各渠道 probe 间隔最小值，保底 60s。"""
+    ids = [str(cid).strip().lower() for cid in (channel_ids or []) if str(cid or "").strip()]
+    if not ids:
+        try:
+            from services.channels.registry import list_channel_entries
+
+            ids = [entry.id for entry in list_channel_entries()]
+        except Exception:
+            ids = []
+    if not ids:
+        ids = ["chatgpt", "vivify", "firefly"]
+    return max(
+        _MIN_WATCHER_TICK_SECONDS,
+        min(_watcher_channel_interval_seconds(cid) for cid in ids),
+    )
+
+
+def _is_channel_probe_due(
+        channel_id: str,
+        *,
+        now: float,
+        last_run: dict[str, float],
+) -> bool:
+    """该渠道距上次探活是否已到 probe_interval。从未跑过视为到点。"""
+    last = last_run.get(channel_id)
+    if last is None:
+        return True
+    return (now - float(last)) >= _watcher_channel_interval_seconds(channel_id)
+
+
+def _partition_tokens_by_channel_due(
+        tokens: list[str],
+        *,
+        resolve_channel: Callable[[str], str],
+        now: float,
+        last_run: dict[str, float],
+) -> tuple[list[str], dict[str, int], list[str]]:
+    """按渠道间隔过滤本轮应探 token。
+
+    返回 (due_tokens, due_counts_by_channel, skipped_channel_ids)。
+    """
+    by_channel: dict[str, list[str]] = {}
+    for token in tokens:
+        text = str(token or "").strip()
+        if not text:
+            continue
+        cid = str(resolve_channel(text) or "chatgpt").strip().lower() or "chatgpt"
+        by_channel.setdefault(cid, []).append(text)
+
+    due_tokens: list[str] = []
+    due_counts: dict[str, int] = {}
+    skipped: list[str] = []
+    for cid, chan_tokens in by_channel.items():
+        if _is_channel_probe_due(cid, now=now, last_run=last_run):
+            due_tokens.extend(chan_tokens)
+            due_counts[cid] = len(chan_tokens)
+        else:
+            skipped.append(cid)
+    return due_tokens, due_counts, skipped
+
+
+def _resolve_token_channel_id(token: str) -> str:
+    account: dict[str, Any] | None = account_service.get_account(token)
+    return channel_id_of_account(account)
+
+
+def start_limited_account_watcher(stop_event: Event) -> Thread:
     def worker() -> None:
         while not stop_event.is_set():
             try:
@@ -111,15 +191,31 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
                 keepalive_tokens = account_service.list_refresh_token_keepalive_tokens()
                 tokens = _account_watcher_refresh_tokens(limited_tokens, expiring_tokens)
                 expiring_token_set = set(expiring_tokens)
+                # keepalive 是 ChatGPT 专属机制，不受渠道探活节流影响
                 keepalive_tokens = [token for token in keepalive_tokens if token not in expiring_token_set]
-                if tokens:
+
+                now = time.time()
+                due_tokens, due_counts, skipped = _partition_tokens_by_channel_due(
+                    tokens,
+                    resolve_channel=_resolve_token_channel_id,
+                    now=now,
+                    last_run=_account_watcher_channel_last_run,
+                )
+                # 到点渠道记 last_run（整批探完再写；单线程无锁）
+                for cid in due_counts:
+                    _account_watcher_channel_last_run[cid] = now
+
+                if due_tokens or skipped:
+                    probe_parts = [f"{cid}探{count}个" for cid, count in due_counts.items()]
+                    skip_part = f"跳过{'/'.join(skipped)}" if skipped else ""
+                    detail = "，".join([*probe_parts, skip_part] if skip_part else probe_parts)
                     print(
-                        "[account-watcher] checking "
-                        f"{len(limited_tokens)} limited accounts, "
-                        f"{len(expiring_tokens)} expiring access tokens "
-                        f"(skipping {len(normal_tokens)} normal accounts)"
+                        f"[account-watcher] 渠道节流: {detail} "
+                        f"(候选 limited={len(limited_tokens)} expiring={len(expiring_tokens)} "
+                        f"normal跳过={len(normal_tokens)})"
                     )
-                    account_service.refresh_accounts(tokens)
+                if due_tokens:
+                    account_service.refresh_accounts(due_tokens)
                 if keepalive_tokens:
                     print(f"[account-watcher] keepalive {len(keepalive_tokens)} refresh tokens")
                     result = account_service.keepalive_refresh_tokens(keepalive_tokens)
@@ -127,7 +223,8 @@ def start_limited_account_watcher(stop_event: Event) -> Thread:
                         print(f"[account-watcher] keepalive errors: {result['errors']}")
             except Exception as exc:
                 print(f"[account-watcher] fail {exc}")
-            stop_event.wait(interval_seconds)
+            # 每轮重算 tick：取各渠道间隔最小值，保底 60s
+            stop_event.wait(_watcher_tick_seconds())
 
     thread = Thread(target=worker, name="account-watcher", daemon=True)
     thread.start()
