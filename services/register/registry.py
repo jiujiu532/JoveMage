@@ -64,8 +64,8 @@ def _bootstrap(channel_id: str) -> None:
     try:
         importlib.import_module(path)
     except Exception:
-        # 引导失败不阻塞编排；调用方回落 chatgpt
-        logger.debug("register channel bootstrap failed: %s", channel_id, exc_info=True)
+        # 引导失败必须显式报错，禁止静默回落导致跨渠道误注册
+        logger.error("register channel bootstrap failed: %s", channel_id, exc_info=True)
 
 
 def get_register_channel(channel_id: str) -> RegisterChannelEntry | None:

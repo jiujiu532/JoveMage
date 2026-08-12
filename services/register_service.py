@@ -381,9 +381,16 @@ class ChannelRegisterTask:
             del logs[:-300]
 
     def _worker(self):
-        entry = get_register_channel(self.channel_id) or get_register_channel("chatgpt")
+        """取本渠道 worker；bootstrap 失败必须显式失败，禁止跨渠道回落。"""
+        entry = get_register_channel(self.channel_id)
         if entry is None:
-            return openai_register.worker
+            raise RuntimeError(
+                f"注册渠道 '{self.channel_id}' 未登记或 bootstrap 失败，无法启动注册任务"
+            )
+        if entry.id != self.channel_id:
+            raise RuntimeError(
+                f"注册渠道不匹配：期望 '{self.channel_id}'，实际 '{entry.id}'"
+            )
         return entry.worker
 
     def _pool_metrics(self, *, refresh_stale: bool = False, target_quota: int | None = None, target_available: int | None = None) -> dict:

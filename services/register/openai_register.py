@@ -427,31 +427,32 @@ def _truthy(value: object, fallback: bool = False) -> bool:
     return fallback
 
 
-def _sync_config_into_runtime() -> None:
-    """把模块级 config 的 mail/proxy/proxy_pool 同步进当前 runtime。
+def _is_bound_to_task_runtime() -> bool:
+    """当前线程是否 bind 了 task runtime（编排器主路径）。
 
-    兼容旧契约：测试 / 旧代码直接改 openai_register.config 应立即生效；
-    编排器初始化后当前 runtime 可能不是模块默认 runtime，需显式同步。
+    只有未 bind 时（测试/旧代码直接调用）才从模块 config 读；
+    bind 后必须信 task runtime，禁止反向覆盖。
     """
-    runtime = get_runtime()
-    if runtime.config is config:
-        return
-    runtime.apply_run_params({
-        "mail": config.get("mail"),
-        "proxy": config.get("proxy"),
-        "proxy_pool": config.get("proxy_pool"),
-    })
+    try:
+        from services.register.runtime import _tls
+        return getattr(_tls, "runtime", None) is not None
+    except Exception:
+        return False
 
 
 def _mail_config(register_proxy: str = "") -> dict:
     """薄包装：委托当前 runtime.mail_config。"""
-    _sync_config_into_runtime()
+    if not _is_bound_to_task_runtime():
+        # 未 bind：测试/旧代码路径，用模块默认 runtime（config 同源）
+        return _default_runtime.mail_config(register_proxy)
     return get_runtime().mail_config(register_proxy)
 
 
 def _pick_register_proxy() -> str:
     """薄包装：委托当前 runtime.pick_proxy。"""
-    _sync_config_into_runtime()
+    if not _is_bound_to_task_runtime():
+        # 未 bind：测试/旧代码路径，用模块默认 runtime（config 同源）
+        return _default_runtime.pick_proxy()
     return get_runtime().pick_proxy()
 
 
