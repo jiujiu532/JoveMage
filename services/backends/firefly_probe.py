@@ -16,6 +16,9 @@ from services.channels.probe_dispatch import ProbeOutcome, register_probe
 class FireflyProbe:
     """Firefly 占位探活：二期前不判活、不改状态。"""
 
+    # inspect-preview / 前端用：真探活落地前标 stub，避免误显示为可用
+    is_stub = True
+
     def probe(self, account: dict[str, Any]) -> ProbeOutcome:
         # TODO(二期): Cookie 探活 + Credits 对账
         # 现有 firefly Cookie 刷新间隔 / Credits 对账 为二期接入点
