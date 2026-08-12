@@ -423,7 +423,7 @@
                     <span class="settings-block__icon" aria-hidden="true"><Icon icon="mdi:image-size-select-large" /></span>
                     <div class="settings-block__headtext">
                       <p class="settings-block__title">图片放大</p>
-                      <p class="settings-block__desc">本地 Lanczos 插值放大（非 AI 超分），仅当目标尺寸更大时触发；默认关闭。</p>
+                      <p class="settings-block__desc">本地放大：仅把小尺寸图拉大，不增加画面细节（非 AI 超分）。目标尺寸更大时触发；默认关闭。</p>
                     </div>
                   </header>
                   <div class="settings-check-grid settings-check-grid--single">
@@ -442,7 +442,7 @@
                   <div class="mt-3">
                     <FormField label="放大引擎">
                       <template #label-extra>
-                        <HelpTip text="sharp_lanczos3 依赖 Node sharp；pillow_lanczos 走 Python Pillow，sharp 不可用时兜底。" />
+                        <HelpTip text="两个引擎都只是把图拉大（Lanczos 重采样），不增加细节。sharp_lanczos3 依赖 Node sharp；pillow_lanczos 走 Python Pillow，sharp 不可用时兜底。" />
                       </template>
                       <GroupedSelectMenu
                         :model-value="localSettings.image_upscale_engine || 'sharp_lanczos3'"
