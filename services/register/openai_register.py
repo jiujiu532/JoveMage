@@ -22,6 +22,12 @@ from services.account_service import account_service
 from services.json_file import read_json_object
 from services.proxy_service import ClearanceBundle, proxy_settings
 from services.register import mail_provider
+from services.register.runtime import (
+    SharedRegisterRuntime,
+    bind_runtime,
+    get_runtime,
+    set_default_runtime,
+)
 from utils.diagnostics import redact_auth_diagnostic
 from utils.pkce import generate_pkce as _generate_pkce
 from utils.sentinel import (
@@ -29,37 +35,51 @@ from utils.sentinel import (
     build_sentinel_token as _build_sentinel_token_tuple,
     build_sentinel_with_so_token as _build_sentinel_with_so_token_tuple,
 )
-from utils.timezone import TIME_FORMAT, beijing_now_str
-
 base_dir = Path(__file__).resolve().parent
-config = {
-    "mail": {
-        "request_timeout": 30,
-        "wait_timeout": 30,
-        "wait_interval": 2,
-        "api_use_register_proxy": True,
-        "providers": [],
-    },
-    "proxy": "",
-    "proxy_pool": [],
-    "total": 10,
-    "threads": 3,
-}
+
+# 默认 runtime：模块全局 config/stats 与其共享同一 dict，保持 .update 兼容
+_default_runtime = SharedRegisterRuntime("chatgpt")
+_default_runtime.config.update(
+    {
+        "mail": {
+            "request_timeout": 30,
+            "wait_timeout": 30,
+            "wait_interval": 2,
+            "api_use_register_proxy": True,
+            "providers": [],
+        },
+        "proxy": "",
+        "proxy_pool": [],
+        "total": 10,
+        "threads": 3,
+        "mail_purpose": "daily",
+    }
+)
 register_config_file = base_dir.parents[1] / "data" / "register.json"
 try:
     saved_config = read_json_object(register_config_file, name="register.json")
-    config.update({key: saved_config[key] for key in ("mail", "proxy", "proxy_pool", "total", "threads") if key in saved_config})
-    raw_proxy_pool = config.get("proxy_pool")
+    _default_runtime.apply_run_params(
+        {key: saved_config[key] for key in ("mail", "proxy", "proxy_pool", "total", "threads") if key in saved_config}
+    )
+    raw_proxy_pool = _default_runtime.config.get("proxy_pool")
     if isinstance(raw_proxy_pool, list):
-        config["proxy_pool"] = [str(item).strip() for item in raw_proxy_pool if str(item or "").strip()]
+        _default_runtime.config["proxy_pool"] = [
+            str(item).strip() for item in raw_proxy_pool if str(item or "").strip()
+        ]
     else:
-        config["proxy_pool"] = []
-    legacy_proxy = str(config.get("proxy") or "").strip()
-    config["proxy"] = legacy_proxy
-    if legacy_proxy and not config["proxy_pool"]:
-        config["proxy_pool"] = [legacy_proxy]
+        _default_runtime.config["proxy_pool"] = []
+    legacy_proxy = str(_default_runtime.config.get("proxy") or "").strip()
+    _default_runtime.config["proxy"] = legacy_proxy
+    if legacy_proxy and not _default_runtime.config["proxy_pool"]:
+        _default_runtime.config["proxy_pool"] = [legacy_proxy]
 except Exception:
     pass
+
+set_default_runtime(_default_runtime)
+# 兼容导出：外部 openai_register.config.update / stats 仍可用
+config = _default_runtime.config
+stats = _default_runtime.stats
+stats_lock = _default_runtime.stats_lock
 
 auth_base = "https://auth.openai.com"
 platform_base = "https://platform.openai.com"
@@ -135,10 +155,9 @@ user_agent = DEFAULT_BROWSER_FINGERPRINT["user_agent"]
 sec_ch_ua = DEFAULT_BROWSER_FINGERPRINT["sec_ch_ua"]
 sec_ch_ua_full_version_list = DEFAULT_BROWSER_FINGERPRINT["sec_ch_ua_full_version_list"]
 default_timeout = 30
-print_lock = threading.Lock()
-stats_lock = threading.Lock()
-stats = {"done": 0, "success": 0, "fail": 0, "start_time": 0.0}
-register_log_sink = None
+print_lock = _default_runtime._print_lock
+# stats / stats_lock 已在上方与 _default_runtime 共享
+register_log_sink = None  # 兼容 register_service 赋值；优先 runtime.log_sink
 
 common_headers = {
     "accept": "application/json",
@@ -256,16 +275,12 @@ def _session_impersonate(value: str) -> BrowserTypeLiteral:
 
 
 def log(text: str, color: str = "") -> None:
-    colors = {"red": "\033[31m", "green": "\033[32m", "yellow": "\033[33m"}
-    if register_log_sink:
-        try:
-            register_log_sink(text, color)
-        except Exception:
-            pass
-    with print_lock:
-        prefix = colors.get(color, "")
-        suffix = "\033[0m" if prefix else ""
-        print(f"{prefix}{beijing_now_str(TIME_FORMAT)} {text}{suffix}")
+    """薄包装：优先当前 runtime；未绑定时走默认 runtime，并兼容模块级 register_log_sink。"""
+    runtime = get_runtime()
+    # 编排器若只写了模块 sink（旧路径），同步到 runtime 再打日志
+    if runtime.log_sink is None and register_log_sink is not None:
+        runtime.log_sink = register_log_sink
+    runtime.log(text, color)
 
 
 def step(index: int, text: str, color: str = "") -> None:
@@ -413,26 +428,13 @@ def _truthy(value: object, fallback: bool = False) -> bool:
 
 
 def _mail_config(register_proxy: str = "") -> dict:
-    mail = config["mail"] if isinstance(config.get("mail"), dict) else {}
-    use_register_proxy = _truthy(mail.get("api_use_register_proxy"), True)
-    proxy = str(register_proxy or "").strip() if use_register_proxy else ""
-    return {**mail, "api_use_register_proxy": use_register_proxy, "proxy": proxy}
+    """薄包装：委托当前 runtime.mail_config。"""
+    return get_runtime().mail_config(register_proxy)
 
 
 def _pick_register_proxy() -> str:
-    raw_pool = config.get("proxy_pool")
-    candidates = [str(item).strip() for item in raw_pool if str(item or "").strip()] if isinstance(raw_pool, list) else []
-    if not candidates:
-        return str(config.get("proxy") or "").strip()
-
-    bound_count = dict.fromkeys(candidates, 0)
-    for account in account_service.list_accounts():
-        bound_proxy = str(account.get("proxy") or "").strip()
-        if bound_proxy in bound_count:
-            bound_count[bound_proxy] += 1
-    min_count = min(bound_count.values())
-    least_bound = [proxy for proxy, count in bound_count.items() if count == min_count]
-    return random.choice(least_bound)
+    """薄包装：委托当前 runtime.pick_proxy。"""
+    return get_runtime().pick_proxy()
 
 
 def _authorize_landed_page(resp) -> str:
@@ -540,8 +542,15 @@ def _maybe_ban_domain_from_error(mailbox: dict | None, error: Exception | str | 
 
 
 def create_mailbox(username: str | None = None, register_proxy: str = "") -> dict:
-    purpose = str(config.get("mail_purpose") or "daily")
-    return mail_provider.create_mailbox(_mail_config(register_proxy), username, purpose=purpose)
+    runtime = get_runtime()
+    purpose = runtime.mail_purpose
+    channel_id = runtime.channel_id or "chatgpt"
+    return mail_provider.create_mailbox(
+        _mail_config(register_proxy),
+        username,
+        purpose=purpose,
+        channel_id=channel_id,
+    )
 
 
 def wait_for_code(mailbox: dict, register_proxy: str = "") -> str | None:
@@ -1604,34 +1613,53 @@ class PlatformRegistrar:
         }
 
 
-def worker(index: int) -> dict:
-    start = time.time()
-    register_proxy = _pick_register_proxy()
-    registrar = PlatformRegistrar(register_proxy)
-    try:
-        step(index, "任务启动")
-        result = registrar.register(index)
-        cost = time.time() - start
-        access_token = str(result["access_token"])
-        account_payload = {**result, "proxy": registrar.proxy, "fp": registrar.fingerprint}
-        account_service.add_account_items([account_payload])
-        refresh_result = account_service.refresh_accounts([access_token])
-        if refresh_result.get("errors"):
-            step(index, f"账号已保存，刷新状态暂未成功，稍后可重试: {refresh_result['errors']}", "yellow")
-        with stats_lock:
-            stats["done"] += 1
-            stats["success"] += 1
-            avg = (time.time() - stats["start_time"]) / stats["success"]
-        log(f'{result["email"]} 注册成功，本次耗时{cost:.1f}s，全局平均每个号注册耗时{avg:.1f}s', "green")
-        return {"ok": True, "index": index, "result": result}
-    except Exception as e:
-        cost = time.time() - start
-        safe_error = redact_auth_diagnostic(e)
-        with stats_lock:
-            stats["done"] += 1
-            stats["fail"] += 1
-        log(f"任务{index} 注册失败，本次耗时{cost:.1f}s，原因: {safe_error}", "red")
-        return {"ok": False, "index": index, "error": safe_error}
-    finally:
-        registrar.close()
+def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict:
+    """单任务入口。runtime 由编排器传入；缺省用模块默认（兼容旧调用）。"""
+    rt = runtime or _default_runtime
+    with bind_runtime(rt):
+        start = time.time()
+        register_proxy = rt.pick_proxy()
+        registrar = PlatformRegistrar(register_proxy)
+        try:
+            step(index, "任务启动")
+            result = registrar.register(index)
+            cost = time.time() - start
+            access_token = str(result["access_token"])
+            account_payload = {**result, "proxy": registrar.proxy, "fp": registrar.fingerprint}
+            account_service.add_account_items([account_payload])
+            refresh_result = account_service.refresh_accounts([access_token])
+            if refresh_result.get("errors"):
+                step(index, f"账号已保存，刷新状态暂未成功，稍后可重试: {refresh_result['errors']}", "yellow")
+            avg = rt.bump_done(True)
+            avg_text = f"{avg:.1f}" if avg is not None else "0.0"
+            log(f'{result["email"]} 注册成功，本次耗时{cost:.1f}s，全局平均每个号注册耗时{avg_text}s', "green")
+            return {"ok": True, "index": index, "result": result}
+        except Exception as e:
+            cost = time.time() - start
+            safe_error = redact_auth_diagnostic(e)
+            rt.bump_done(False)
+            log(f"任务{index} 注册失败，本次耗时{cost:.1f}s，原因: {safe_error}", "red")
+            return {"ok": False, "index": index, "error": safe_error}
+        finally:
+            registrar.close()
+
+
+def _register_channel_entry() -> None:
+    """向注册机注册表登记 ChatGPT 渠道（import 时执行一次）。"""
+    from services.register.registry import RegisterChannelEntry, register_register_channel
+
+    register_register_channel(
+        RegisterChannelEntry(
+            id="chatgpt",
+            name="ChatGPT",
+            family="oauth_passwordless",
+            worker=worker,
+            source_types=("web", "microsoft"),
+            pool_metric="quota",
+            domain_ban_on_error=True,
+        )
+    )
+
+
+_register_channel_entry()
 

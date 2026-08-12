@@ -12,7 +12,9 @@ from pathlib import Path
 from services.account_service import account_service
 from services.config import DATA_DIR
 from services.json_file import read_json_object, write_json_file
-from services.register import mail_provider, openai_register, vivify_register
+from services.register import mail_provider, openai_register
+from services.register.registry import get_register_channel, list_registerable_channels
+from services.register.runtime import SharedRegisterRuntime, set_default_runtime
 from utils.timezone import BEIJING_TZ, beijing_now
 
 
@@ -197,6 +199,17 @@ def _format_schedule_hint(info: dict | None) -> dict | None:
     }
 
 
+def _known_register_channel_ids() -> set[str]:
+    """已登记的注册机渠道 id；bootstrap 失败时回落静态白名单。"""
+    try:
+        ids = {entry.id for entry in list_registerable_channels()}
+        if ids:
+            return ids
+    except Exception:
+        pass
+    return {"chatgpt", "vivify"}
+
+
 def _default_config() -> dict:
     return {
         **openai_register.config,
@@ -249,7 +262,7 @@ def _normalize(raw: dict) -> dict:
     cfg["mail"].pop("proxy", None)
     cfg["enabled"] = bool(cfg.get("enabled"))
     channel = str(cfg.get("channel") or "chatgpt").strip().lower()
-    if channel not in {"chatgpt", "vivify"}:
+    if channel not in _known_register_channel_ids():
         channel = "chatgpt"
     cfg["channel"] = channel
     cfg["schedule"] = _normalize_schedule(raw.get("schedule"))
@@ -279,8 +292,13 @@ class RegisterService:
         self._current_kind: str | None = None  # "daily" | "schedule"
         self._restore_daily_after = False
         self._logs: list[dict] = []
+        # 当前注册任务 runtime（按 channel 重建）；log 走编排器 sink
+        self._runtime = SharedRegisterRuntime("chatgpt", log_sink=self._append_log)
+        set_default_runtime(self._runtime)
+        # 兼容旧路径：openai_register 模块级 sink 仍指向编排器
         openai_register.register_log_sink = self._append_log
         self._config = self._load()
+        self._ensure_runtime_for_channel(self._register_channel())
         self._ensure_scheduler()
         if self._config["enabled"]:
             self.start()
@@ -441,8 +459,10 @@ class RegisterService:
             self._config = _normalize({**self._config, **updates})
             self._drop_mail_proxy()
             payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")}
+            # 写当前渠道 runtime 一份；同步默认 openai_register.config 供 _default_config 读取
+            self._ensure_runtime_for_channel(self._register_channel())
+            self._runtime.apply_run_params(payload)
             openai_register.config.update(payload)
-            vivify_register.config.update(payload)
             self._save()
             self._ensure_scheduler()
             self._wake_event.set()
@@ -452,20 +472,44 @@ class RegisterService:
 
     def _register_channel(self) -> str:
         channel = str(self._config.get("channel") or "chatgpt").strip().lower()
-        return channel if channel in {"chatgpt", "vivify"} else "chatgpt"
+        entry = get_register_channel(channel)
+        if entry is not None:
+            return entry.id
+        # 查不到回落 chatgpt（与 Phase A 行为一致）
+        return "chatgpt"
+
+    def _ensure_runtime_for_channel(self, channel_id: str) -> SharedRegisterRuntime:
+        """保证 self._runtime 对应当前渠道，并挂好 log_sink / 默认 runtime。"""
+        channel = str(channel_id or "chatgpt").strip().lower() or "chatgpt"
+        if self._runtime is None or self._runtime.channel_id != channel:
+            # 保留已有 mail/proxy 等参数
+            prev = self._runtime.config if self._runtime is not None else {}
+            self._runtime = SharedRegisterRuntime(channel, log_sink=self._append_log)
+            if prev:
+                self._runtime.apply_run_params(prev)
+            set_default_runtime(self._runtime)
+        else:
+            self._runtime.log_sink = self._append_log
+            set_default_runtime(self._runtime)
+        return self._runtime
 
     def _worker_for_channel(self):
-        if self._register_channel() == "vivify":
-            return vivify_register.worker
-        return openai_register.worker
+        """查表取 worker；未知渠道回落 chatgpt。"""
+        channel = self._register_channel()
+        entry = get_register_channel(channel) or get_register_channel("chatgpt")
+        if entry is None:
+            # 极端：bootstrap 全失败，直接用 openai_register.worker
+            return openai_register.worker
+        return entry.worker
 
     def _sync_run_params(self, kind: str) -> None:
-        """把当前相位的线程数/选源 purpose 同步进注册 worker config。"""
+        """把当前相位的线程数/选源 purpose 同步进 runtime 单份（不再双写模块）。"""
         if kind == "schedule":
             schedule = self._config.get("schedule") or {}
             threads = _clamp_int(schedule.get("threads"), fallback=10, lower=1, upper=200)
         else:
             threads = _clamp_int(self._config.get("threads"), fallback=3, lower=1, upper=200)
+        channel = self._register_channel()
         payload = {
             "mail": self._config.get("mail"),
             "proxy": self._config.get("proxy"),
@@ -473,9 +517,15 @@ class RegisterService:
             "total": self._config.get("total"),
             "threads": threads,
             "mail_purpose": "schedule" if kind == "schedule" else "daily",
+            # 供 mail_provider 互斥锁与 schedule_enable 按渠道过滤
+            "channel": channel,
         }
+        runtime = self._ensure_runtime_for_channel(channel)
+        runtime.apply_run_params(payload)
+        # channel 写入 runtime.config（apply_run_params 只认固定键，额外补一次）
+        runtime.config["channel"] = channel
+        # 保持 openai_register.config 同步，兼容 _default_config / 旧读路径
         openai_register.config.update(payload)
-        vivify_register.config.update(payload)
 
     def _reset_run_state(self, threads: int) -> None:
         self._logs = []
@@ -484,8 +534,8 @@ class RegisterService:
             "job_id": uuid.uuid4().hex, "success": 0, "fail": 0, "done": 0, "running": 0,
             "threads": threads, **metrics, "started_at": _now(), "updated_at": _now(),
         }
-        with openai_register.stats_lock:
-            openai_register.stats.update({"done": 0, "success": 0, "fail": 0, "start_time": time.time()})
+        runtime = self._ensure_runtime_for_channel(self._register_channel())
+        runtime.reset_stats(start=True)
 
     def _set_phase(self, phase: str, kind: str | None = None) -> None:
         with self._lock:
@@ -529,8 +579,8 @@ class RegisterService:
         with self._lock:
             self._logs = []
             self._config["stats"] = {"success": 0, "fail": 0, "done": 0, "running": 0, "threads": self._config["threads"], "elapsed_seconds": 0, "avg_seconds": 0, "success_rate": 0, **self._pool_metrics(), "updated_at": _now()}
-            with openai_register.stats_lock:
-                openai_register.stats.update({"done": 0, "success": 0, "fail": 0, "start_time": 0.0})
+            runtime = self._ensure_runtime_for_channel(self._register_channel())
+            runtime.reset_stats(start=False)
             self._save()
             return self.get()
 
@@ -539,7 +589,9 @@ class RegisterService:
         if scope == "unused":
             with self._lock:
                 removed = self._prune_unused_outlook_pools()
-                openai_register.config.update({k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")})
+                payload = {k: self._config[k] for k in ("mail", "proxy", "proxy_pool", "total", "threads")}
+                self._ensure_runtime_for_channel(self._register_channel()).apply_run_params(payload)
+                openai_register.config.update(payload)
                 self._save()
                 self._append_log(f"已清空 Outlook 邮箱池未使用邮箱，移除 {removed} 个", "yellow")
             return self.get()
@@ -635,7 +687,8 @@ class RegisterService:
         - 每次进入都重建 ThreadPoolExecutor，线程数取该相位配置。
         """
         self._sync_run_params(kind)
-        threads = int(openai_register.config.get("threads") or 1)
+        runtime = self._ensure_runtime_for_channel(self._register_channel())
+        threads = int(runtime.threads or openai_register.config.get("threads") or 1)
         self._reset_run_state(threads)
         submitted, done, success, fail = 0, 0, 0, 0
         with ThreadPoolExecutor(max_workers=threads) as executor:
@@ -659,7 +712,8 @@ class RegisterService:
                 worker_fn = self._worker_for_channel()
                 while allow_dispatch and not self._target_reached(cfg, submitted) and len(futures) < threads:
                     submitted += 1
-                    futures.add(executor.submit(worker_fn, submitted))
+                    # worker(index, runtime)：显式传 runtime，消灭模块全局
+                    futures.add(executor.submit(worker_fn, submitted, runtime))
                 self._bump(running=len(futures), done=done, success=success, fail=fail, phase=self._phase, run_kind=kind)
                 if not futures:
                     # 无在途任务：drain 完成 / 被停 / 目标达成 都退出
