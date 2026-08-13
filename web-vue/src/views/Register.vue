@@ -24,6 +24,27 @@
         </template>
       </PanelHeader>
 
+      <!-- 渠道 tab：并行视图，切 tab 只换展示不打断后台任务；状态点显示各渠道运行情况 -->
+      <div class="register-channel-tabs">
+        <button
+          v-for="tab in channelTabs"
+          :key="tab.id"
+          type="button"
+          class="register-channel-tab"
+          :class="{ 'is-active': activeChannel === tab.id }"
+          @click="switchChannel(tab.id)"
+        >
+          <span>{{ tab.label }}</span>
+          <MetaChip
+            v-if="channelTabState(tab.id).label"
+            size="xs"
+            :tone="channelTabState(tab.id).tone"
+          >
+            {{ channelTabState(tab.id).label }}
+          </MetaChip>
+        </button>
+      </div>
+
       <PageLoadingState
         v-if="legacyLoading && !registerConfig"
         title="正在加载注册配置"
@@ -34,17 +55,6 @@
         <div class="register-config-column">
           <FormSection title="任务参数" density="roomy">
             <div class="register-form-grid">
-              <label class="register-field">
-                <span class="register-label">注册渠道</span>
-                <GroupedSelectMenu
-                  v-model="registerConfig.channel"
-                  :groups="registerChannelGroups"
-                  selected-indicator="none"
-                  :disabled="registerConfig.enabled"
-                  block
-                />
-              </label>
-
               <label class="register-field">
                 <span class="register-label">任务模式</span>
                 <GroupedSelectMenu
@@ -901,8 +911,8 @@ const confirmDialog = useConfirmDialog()
 
 const legacyLoading = ref(false)
 const legacySaving = ref(false)
-const pollTimer = ref<number | null>(null)
-const eventSource = ref<EventSource | null>(null)
+const pollTimers = new Map<string, number>()
+const eventSources = new Map<string, EventSource>()
 const proxyGroups = ref<ProxyGroup[]>([])
 const registerProxyMode = ref<RegisterProxyMode>('global')
 const selectedRegisterProxyGroupId = ref('')
@@ -957,7 +967,16 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   logs: [],
 }
 
-const registerConfig = ref<LegacyRegisterConfig | null>(null)
+// 多渠道并行：每渠道一份快照缓存；activeChannel 为当前 tab
+const channelSnapshots = ref<Record<string, LegacyRegisterConfig>>({})
+const activeChannel = ref<string>('chatgpt')
+// registerConfig 保留同名，代理到当前渠道快照——模板与表单 v-model 零改动，切 tab 自动跟随
+const registerConfig = computed<LegacyRegisterConfig | null>({
+  get: () => channelSnapshots.value[activeChannel.value] ?? null,
+  set: (v) => {
+    if (v) channelSnapshots.value[activeChannel.value] = normalizeRegisterConfig(v)
+  },
+})
 
 const registerModeOptions = [
   { value: 'total', label: '按数量注册' },
@@ -975,11 +994,25 @@ const registerChannelGroups = computed(() => {
   ] }]
 })
 
-/** 当前注册渠道（M1 选择器；M2 tab 落地前统一由此读取） */
-const currentRegisterChannel = computed(() => {
-  const raw = String(registerConfig.value?.channel || 'chatgpt').trim().toLowerCase()
-  return raw === 'vivify' ? 'vivify' : 'chatgpt'
+// 顶部渠道 tab：值/标签 + 每渠道状态点（不切 tab 也能看出各渠道是否在跑）
+const channelTabs = computed(() => {
+  const groups = registerChannelGroups.value
+  return (groups[0]?.options || []).map((opt) => ({ id: opt.value, label: opt.label }))
 })
+
+function channelTabState(id: string): { label: string; tone: 'success' | 'info' | 'muted' } {
+  const cfg = channelSnapshots.value[id]
+  if (!cfg) return { label: '', tone: 'muted' }
+  if (cfg.enabled) {
+    const kind = String(cfg.run_kind || cfg.stats?.run_kind || '').trim().toLowerCase()
+    return kind === 'schedule' ? { label: '定时中', tone: 'success' } : { label: '运行中', tone: 'success' }
+  }
+  if (cfg.schedule?.enabled) return { label: '定时已启用', tone: 'info' }
+  return { label: '', tone: 'muted' }
+}
+
+/** 当前注册渠道：并行视图后由顶部 tab（activeChannel）驱动 */
+const currentRegisterChannel = computed(() => activeChannel.value)
 
 const currentRegisterChannelLabel = computed(() => {
   const id = currentRegisterChannel.value
@@ -1275,7 +1308,7 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   // v2 快照适配：{version, shared, channels, phase} → 扁平 LegacyRegisterConfig
   const rawAny = raw as any
   if (rawAny.version === 2 && rawAny.shared && rawAny.channels) {
-    const channelId = String(rawAny.channel || registerConfig.value?.channel || 'chatgpt').trim().toLowerCase()
+    const channelId = String(rawAny.channel || activeChannel.value || 'chatgpt').trim().toLowerCase()
     const shared = rawAny.shared || {}
     const channelCfg = rawAny.channels[channelId] || rawAny.channels.chatgpt || {}
     // 合并：shared 的 mail/proxy/proxy_pool + 渠道段的任务字段
@@ -2063,10 +2096,15 @@ function stringValue(value: unknown) {
 }
 
 function applyRegisterConfig(config: LegacyRegisterConfig) {
-  registerConfig.value = normalizeRegisterConfig(config)
-  syncRegisterProxyControlsFromValue(registerConfig.value.proxy)
+  const normalized = normalizeRegisterConfig(config)
+  // 按响应自带 channel 落到对应渠道快照，不覆盖其它渠道的并行数据
+  const cid = String(normalized.channel || activeChannel.value || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  channelSnapshots.value[cid] = normalized
+  if (cid === activeChannel.value) {
+    syncRegisterProxyControlsFromValue(normalized.proxy)
+    pruneExpandedProviderKeys(normalized.mail.providers || [])
+  }
   pruneGptMailStates()
-  pruneExpandedProviderKeys(registerConfig.value.mail.providers || [])
 }
 
 function syncRegisterProxyControlsFromValue(value: unknown) {
@@ -2285,14 +2323,21 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
   }
 }
 
-async function loadRegisterConfig(silent = false) {
-  if (!silent) legacyLoading.value = true
+// 单渠道拉取并写入对应快照
+async function loadChannelConfig(channel: string, silent = false) {
   try {
-    const channel = registerConfig.value?.channel || 'chatgpt'
     const response = await registerApi.getConfig(channel)
     applyRegisterConfig(response.register)
   } catch (error: any) {
     if (!silent) toast.error(error?.message || '加载注册配置失败')
+  }
+}
+
+// 首次进入：并发加载所有可注册渠道快照
+async function loadRegisterConfig(silent = false) {
+  if (!silent) legacyLoading.value = true
+  try {
+    await Promise.all(registerableChannelIds().map((id) => loadChannelConfig(id, silent)))
   } finally {
     if (!silent) legacyLoading.value = false
   }
@@ -2434,16 +2479,16 @@ async function retryFailedOutlookPool() {
   }
 }
 
-function startLiveUpdates() {
-  stopLiveUpdates()
+// 单渠道 SSE 订阅：消息按自带 channel 落到对应快照，互不影响
+function startChannelLiveUpdate(channel: string) {
   const token = getAuthToken()
   if (!token) {
-    startPolling()
+    startChannelPolling(channel)
     return
   }
+  stopChannelLiveUpdate(channel)
   try {
     const baseUrl = String(import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
-    const channel = registerConfig.value?.channel || 'chatgpt'
     const source = new EventSource(`${baseUrl}/api/register/events?token=${encodeURIComponent(token)}&channel=${encodeURIComponent(channel)}&legacy=true`)
     source.onmessage = (event) => {
       try {
@@ -2453,36 +2498,58 @@ function startLiveUpdates() {
       }
     }
     source.onerror = () => {
-      stopLiveUpdates()
-      startPolling()
+      stopChannelLiveUpdate(channel)
+      startChannelPolling(channel)
     }
-    eventSource.value = source
+    eventSources.set(channel, source)
   } catch {
-    startPolling()
+    startChannelPolling(channel)
+  }
+}
+
+function stopChannelLiveUpdate(channel: string) {
+  const source = eventSources.get(channel)
+  if (source) {
+    source.close()
+    eventSources.delete(channel)
+  }
+}
+
+// 全渠道并行订阅：每渠道各开一条 EventSource（后端 events 已按 channel 过滤）
+function startLiveUpdates() {
+  for (const channel of registerableChannelIds()) {
+    startChannelLiveUpdate(channel)
   }
 }
 
 function stopLiveUpdates() {
-  if (eventSource.value) {
-    eventSource.value.close()
-    eventSource.value = null
+  for (const channel of Array.from(eventSources.keys())) {
+    stopChannelLiveUpdate(channel)
   }
 }
 
-function startPolling() {
-  stopPolling()
-  pollTimer.value = window.setInterval(async () => {
-    await loadRegisterConfig(true)
-    if (!registerConfig.value?.enabled) {
-      stopPolling()
+function startChannelPolling(channel: string) {
+  stopChannelPolling(channel)
+  const timer = window.setInterval(async () => {
+    await loadChannelConfig(channel, true)
+    if (!channelSnapshots.value[channel]?.enabled) {
+      stopChannelPolling(channel)
     }
   }, 2000)
+  pollTimers.set(channel, timer)
+}
+
+function stopChannelPolling(channel: string) {
+  const timer = pollTimers.get(channel)
+  if (timer) {
+    window.clearInterval(timer)
+    pollTimers.delete(channel)
+  }
 }
 
 function stopPolling() {
-  if (pollTimer.value) {
-    window.clearInterval(pollTimer.value)
-    pollTimer.value = null
+  for (const channel of Array.from(pollTimers.keys())) {
+    stopChannelPolling(channel)
   }
 }
 
@@ -2515,7 +2582,14 @@ function normalizeLogLevel(level?: string) {
   return 'info'
 }
 
+// 切 tab：只换 activeChannel（展示），不发请求、不影响其它渠道订阅与后台任务
+function switchChannel(id: string) {
+  activeChannel.value = String(id || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+}
+
 onMounted(async () => {
+  // 初始化当前 tab 为首个可注册渠道
+  activeChannel.value = registerableChannelIds()[0] || 'chatgpt'
   startGptMailClock()
   await Promise.all([loadRegisterConfig(), loadProxyGroups()])
   startLiveUpdates()
@@ -2530,6 +2604,39 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.register-channel-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-bottom: 4px;
+  border-bottom: 1px solid hsl(var(--border, 0 0% 88%));
+}
+
+.register-channel-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 14px;
+  font-size: 13px;
+  font-weight: 500;
+  border: 1px solid hsl(var(--border, 0 0% 88%));
+  border-radius: 4px;
+  background: transparent;
+  color: hsl(var(--muted-foreground, 0 0% 45%));
+  cursor: pointer;
+  transition: background 0.15s, color 0.15s, border-color 0.15s;
+}
+
+.register-channel-tab:hover {
+  background: hsl(var(--muted, 0 0% 94%) / 0.5);
+}
+
+.register-channel-tab.is-active {
+  background: hsl(var(--foreground, 0 0% 10%));
+  color: hsl(var(--background, 0 0% 100%));
+  border-color: hsl(var(--foreground, 0 0% 10%));
+}
+
 .register-layout {
   display: grid;
   gap: 18px;
