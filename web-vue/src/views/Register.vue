@@ -1332,7 +1332,8 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
     mail.providers = [defaultProvider()]
   }
   const channelRaw = String((raw as any).channel || 'chatgpt').trim().toLowerCase()
-  const channel = channelRaw === 'vivify' ? 'vivify' : 'chatgpt'
+  // 渠道钳制到可注册集合；未知/空回落 chatgpt（未来加渠道自动生效，不再硬编码 vivify）
+  const channel = registerableChannelIds().includes(channelRaw) ? channelRaw : 'chatgpt'
   return {
     ...defaultRegisterConfig,
     ...raw,
@@ -2299,8 +2300,9 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
   }
 
   return {
-    channel: (String(registerConfig.value.channel || 'chatgpt').toLowerCase() === 'vivify'
-      ? 'vivify' : 'chatgpt') as 'chatgpt' | 'vivify',
+    channel: (registerableChannelIds().includes(String(registerConfig.value.channel || '').toLowerCase())
+      ? String(registerConfig.value.channel).toLowerCase()
+      : activeChannel.value) as 'chatgpt' | 'vivify',
     mail: {
       ...registerConfig.value.mail,
       providers: registerProviders.value.map(sanitizeProvider),
