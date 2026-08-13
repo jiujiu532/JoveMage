@@ -2098,10 +2098,12 @@ function stringValue(value: unknown) {
   return String(value || '')
 }
 
-function applyRegisterConfig(config: LegacyRegisterConfig) {
+function applyRegisterConfig(config: LegacyRegisterConfig, forceChannel?: string) {
   const normalized = normalizeRegisterConfig(config)
-  // 按响应自带 channel 落到对应渠道快照，不覆盖其它渠道的并行数据
-  const cid = String(normalized.channel || activeChannel.value || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  // 落点渠道优先用显式 forceChannel（启停/重置等操作捕获的 opChannel），
+  // 其次响应自带 channel，最后才用当前 tab——避免响应返回前切 tab 写错快照
+  const cid = String(forceChannel || normalized.channel || activeChannel.value || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  normalized.channel = cid
   channelSnapshots.value[cid] = normalized
   if (cid === activeChannel.value) {
     syncRegisterProxyControlsFromValue(normalized.proxy)
@@ -2393,9 +2395,10 @@ async function toggleLegacyTask() {
       }
       await registerApi.updateConfig(payload)
     }
-    const channel = registerConfig.value.channel || 'chatgpt'
-    const response = starting ? await registerApi.startLegacy(channel) : await registerApi.stopLegacy(channel)
-    applyRegisterConfig(response.register)
+    const channel = registerConfig.value.channel || activeChannel.value || 'chatgpt'
+    const opChannel = String(channel).trim().toLowerCase() || 'chatgpt'
+    const response = starting ? await registerApi.startLegacy(opChannel) : await registerApi.stopLegacy(opChannel)
+    applyRegisterConfig(response.register, opChannel)
     toast.success(starting ? '注册任务已启动' : '已请求停止注册任务')
     if (starting) startLiveUpdates()
   } catch (error: any) {
@@ -2414,9 +2417,10 @@ async function resetLegacyStats() {
   if (!ok) return
   legacySaving.value = true
   try {
-    const channel = registerConfig.value.channel || 'chatgpt'
-    const response = await registerApi.resetLegacy(channel)
-    applyRegisterConfig(response.register)
+    const channel = registerConfig.value?.channel || activeChannel.value || 'chatgpt'
+    const opChannel = String(channel).trim().toLowerCase() || 'chatgpt'
+    const response = await registerApi.resetLegacy(opChannel)
+    applyRegisterConfig(response.register, opChannel)
     toast.success('注册统计已重置')
   } catch (error: any) {
     toast.error(error?.message || '重置注册统计失败')
@@ -2452,8 +2456,9 @@ async function resetOutlookPool(scope: OutlookResetScope) {
   if (!ok) return
   legacySaving.value = true
   try {
+    const opChannel = activeChannel.value
     const response = await registerApi.resetOutlookPool(scope)
-    applyRegisterConfig(response.register)
+    applyRegisterConfig(response.register, opChannel)
     toast.success('邮箱池状态已更新')
   } catch (error: any) {
     toast.error(error?.message || '更新邮箱池状态失败')
@@ -2471,10 +2476,12 @@ async function retryFailedOutlookPool() {
   if (!ok) return
   legacySaving.value = true
   try {
+    // 用当前 tab 渠道：避免 startLegacy() 缺省 chatgpt 误启其它渠道
+    const opChannel = activeChannel.value
     const resetResponse = await registerApi.resetOutlookPool('retryable')
-    applyRegisterConfig(resetResponse.register)
-    const startResponse = await registerApi.startLegacy()
-    applyRegisterConfig(startResponse.register)
+    applyRegisterConfig(resetResponse.register, opChannel)
+    const startResponse = await registerApi.startLegacy(opChannel)
+    applyRegisterConfig(startResponse.register, opChannel)
     toast.success('已释放临时失败邮箱并启动注册任务')
   } catch (error: any) {
     toast.error(error?.message || '重试临时失败邮箱失败')
@@ -2608,8 +2615,14 @@ function normalizeLogLevel(level?: string) {
 }
 
 // 切 tab：只换 activeChannel（展示），不发请求、不影响其它渠道订阅与后台任务
+// 但需把 proxy 控件/展开态同步到新渠道快照，避免沿用上渠道的 UI 状态误存（P1-C）
 function switchChannel(id: string) {
   activeChannel.value = String(id || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  const snap = channelSnapshots.value[activeChannel.value]
+  if (snap) {
+    syncRegisterProxyControlsFromValue(snap.proxy)
+    pruneExpandedProviderKeys(snap.mail.providers || [])
+  }
 }
 
 onMounted(async () => {
