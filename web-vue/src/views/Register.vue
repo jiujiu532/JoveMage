@@ -25,13 +25,15 @@
       </PanelHeader>
 
       <!-- 渠道 tab：并行视图，切 tab 只换展示不打断后台任务；状态点显示各渠道运行情况 -->
-      <div class="register-channel-tabs">
+      <div class="flex flex-wrap gap-1.5 border-b border-border pb-2">
         <button
           v-for="tab in channelTabs"
           :key="tab.id"
           type="button"
-          class="register-channel-tab"
-          :class="{ 'is-active': activeChannel === tab.id }"
+          class="inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors"
+          :class="activeChannel === tab.id
+            ? 'border-foreground bg-foreground text-background'
+            : 'border-border bg-card text-foreground hover:bg-muted/40'"
           @click="switchChannel(tab.id)"
         >
           <span>{{ tab.label }}</span>
@@ -2486,6 +2488,8 @@ function startChannelLiveUpdate(channel: string) {
     startChannelPolling(channel)
     return
   }
+  // P1 修复：开 SSE 前先停该渠道轮询，避免 SSE∥轮询双通道
+  stopChannelPolling(channel)
   stopChannelLiveUpdate(channel)
   try {
     const baseUrl = String(import.meta.env.VITE_API_URL || '').replace(/\/$/, '')
@@ -2528,12 +2532,30 @@ function stopLiveUpdates() {
   }
 }
 
+// 轮询停止条件：仅当明确拿到 enabled===false 才停；快照缺失/加载失败持续轮询（P1：避免失败后静默停更）
+const pollFailCount = new Map<string, number>()
 function startChannelPolling(channel: string) {
   stopChannelPolling(channel)
+  pollFailCount.set(channel, 0)
   const timer = window.setInterval(async () => {
+    const before = channelSnapshots.value[channel]
     await loadChannelConfig(channel, true)
-    if (!channelSnapshots.value[channel]?.enabled) {
-      stopChannelPolling(channel)
+    const after = channelSnapshots.value[channel]
+    if (after && after !== before) {
+      // 拿到新快照（对象引用必变）：明确停止的任务才停轮询
+      pollFailCount.set(channel, 0)
+      if (after.enabled === false) {
+        stopChannelPolling(channel)
+        return
+      }
+    } else {
+      // 加载失败/快照未变：连续失败 N 次后尝试切回 SSE（有 token 时自愈）
+      const fails = (pollFailCount.get(channel) || 0) + 1
+      pollFailCount.set(channel, fails)
+      if (fails >= 5 && getAuthToken() && !eventSources.has(channel)) {
+        stopChannelPolling(channel)
+        startChannelLiveUpdate(channel)
+      }
     }
   }, 2000)
   pollTimers.set(channel, timer)
@@ -2545,6 +2567,7 @@ function stopChannelPolling(channel: string) {
     window.clearInterval(timer)
     pollTimers.delete(channel)
   }
+  pollFailCount.delete(channel)
 }
 
 function stopPolling() {
@@ -2604,39 +2627,6 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
-.register-channel-tabs {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 6px;
-  padding-bottom: 4px;
-  border-bottom: 1px solid hsl(var(--border, 0 0% 88%));
-}
-
-.register-channel-tab {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  padding: 6px 14px;
-  font-size: 13px;
-  font-weight: 500;
-  border: 1px solid hsl(var(--border, 0 0% 88%));
-  border-radius: 4px;
-  background: transparent;
-  color: hsl(var(--muted-foreground, 0 0% 45%));
-  cursor: pointer;
-  transition: background 0.15s, color 0.15s, border-color 0.15s;
-}
-
-.register-channel-tab:hover {
-  background: hsl(var(--muted, 0 0% 94%) / 0.5);
-}
-
-.register-channel-tab.is-active {
-  background: hsl(var(--foreground, 0 0% 10%));
-  color: hsl(var(--background, 0 0% 100%));
-  border-color: hsl(var(--foreground, 0 0% 10%));
-}
-
 .register-layout {
   display: grid;
   gap: 18px;
