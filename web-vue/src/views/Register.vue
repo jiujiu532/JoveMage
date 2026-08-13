@@ -2329,12 +2329,13 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
   }
 }
 
-// 单渠道拉取并写入对应快照
-async function loadChannelConfig(channel: string, silent = false) {
+// 单渠道拉取并写入对应快照；throwOnError=true 时失败向上抛（供轮询成败判断）
+async function loadChannelConfig(channel: string, silent = false, throwOnError = false) {
   try {
     const response = await registerApi.getConfig(channel)
     applyRegisterConfig(response.register)
   } catch (error: any) {
+    if (throwOnError) throw error
     if (!silent) toast.error(error?.message || '加载注册配置失败')
   }
 }
@@ -2541,24 +2542,26 @@ function stopLiveUpdates() {
   }
 }
 
-// 轮询停止条件：仅当明确拿到 enabled===false 才停；快照缺失/加载失败持续轮询（P1：避免失败后静默停更）
+// 轮询：成功拿到新快照且 enabled===false 才停；加载失败累计计数，连续失败且有 token 时切回 SSE 自愈
 const pollFailCount = new Map<string, number>()
 function startChannelPolling(channel: string) {
   stopChannelPolling(channel)
   pollFailCount.set(channel, 0)
   const timer = window.setInterval(async () => {
-    const before = channelSnapshots.value[channel]
-    await loadChannelConfig(channel, true)
-    const after = channelSnapshots.value[channel]
-    if (after && after !== before) {
-      // 拿到新快照（对象引用必变）：明确停止的任务才停轮询
+    // 不能用「快照引用变化」判断成败——get_legacy 每次必返回新对象，引用恒不等（曾是死代码）
+    let failed = false
+    try {
+      await loadChannelConfig(channel, true, true)
+    } catch {
+      failed = true
+    }
+    if (!failed) {
       pollFailCount.set(channel, 0)
-      if (after.enabled === false) {
+      if (channelSnapshots.value[channel]?.enabled === false) {
         stopChannelPolling(channel)
         return
       }
     } else {
-      // 加载失败/快照未变：连续失败 N 次后尝试切回 SSE（有 token 时自愈）
       const fails = (pollFailCount.get(channel) || 0) + 1
       pollFailCount.set(channel, fails)
       if (fails >= 5 && getAuthToken() && !eventSources.has(channel)) {
