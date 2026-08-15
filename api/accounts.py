@@ -60,12 +60,14 @@ class AccountInspectRequest(BaseModel):
 
 class UserKeyCreateRequest(BaseModel):
     name: str = ""
+    allowed_channels: list[str] | None = None
 
 
 class UserKeyUpdateRequest(BaseModel):
     name: str | None = None
     enabled: bool | None = None
     key: str | None = None
+    allowed_channels: list[str] | None = None
 
 
 class AccountCreateRequest(BaseModel):
@@ -1334,7 +1336,11 @@ def create_router() -> APIRouter:
     async def create_user_key(body: UserKeyCreateRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         try:
-            item, raw_key = auth_service.create_key(role="user", name=body.name)
+            item, raw_key = auth_service.create_key(
+                role="user",
+                name=body.name,
+                allowed_channels=body.allowed_channels,
+            )
         except ValueError as exc:
             raise HTTPException(status_code=400, detail={"error": str(exc)}) from exc
         return {"item": item, "key": raw_key, "items": auth_service.list_keys(role="user")}
@@ -1355,6 +1361,9 @@ def create_router() -> APIRouter:
             }.items()
             if value is not None
         }
+        # 显式传 null/[] 也要纳入，才能把白名单重置为「全部」
+        if "allowed_channels" in body.model_fields_set:
+            updates["allowed_channels"] = body.allowed_channels
         if not updates:
             raise HTTPException(status_code=400, detail={"error": "还没有检测到改动，请修改后再保存"})
         try:

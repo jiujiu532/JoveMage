@@ -172,6 +172,8 @@ import {
 } from '@/api/imageTasks'
 import { useModelCatalog } from '@/composables/useModelCatalog'
 import { useSettingsStore } from '@/stores/settings'
+import { useAuthStore } from '@/stores/auth'
+import { channelOfModel } from '@/config/channels'
 import { useClipboard } from '@/composables/useClipboard'
 import { useToast } from '@/composables/useToast'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
@@ -221,6 +223,7 @@ const StudioMobileHistory = defineAsyncComponent(() => import('@/components/stud
 const StudioPromptPicker = defineAsyncComponent(() => import('@/components/studio/StudioPromptPicker.vue'))
 
 const settingsStore = useSettingsStore()
+const authStore = useAuthStore()
 const toast = useToast()
 const { copy } = useClipboard()
 const confirmDialog = useConfirmDialog()
@@ -341,13 +344,27 @@ const conversationBadges = computed<Record<string, StudioConversationBadge>>(() 
   })
   return badges
 })
-const chatModelOptions = computed(() => uniqueStrings(['auto', ...chatModels.value]))
-const imageModelOptions = computed(() => uniqueStrings([imageForm.model, DEFAULT_IMAGE_MODEL, ...imageModels.value]))
+/**
+ * 密钥渠道白名单过滤：超出白名单的渠道模型从下拉隐藏（不灰显）。
+ * admin / null（不限）直通；当前选中项豁免，避免选中值凭空消失。
+ */
+function filterByKeyChannelScope(models: string[], current?: string): string[] {
+  if (authStore.isAdmin) return models
+  const allowed = authStore.allowedChannels
+  if (!allowed || !allowed.length) return models
+  const allow = new Set(allowed)
+  return models.filter((model) => model === current || allow.has(channelOfModel(model)))
+}
+
+const chatModelOptions = computed(() =>
+  filterByKeyChannelScope(uniqueStrings(['auto', ...chatModels.value]), chatModel.value))
+const imageModelOptions = computed(() =>
+  filterByKeyChannelScope(uniqueStrings([imageForm.model, DEFAULT_IMAGE_MODEL, ...imageModels.value]), imageForm.model))
 const videoModelOptions = computed(() => {
   // 有运行时视频模型时带上当前选择；一个都没有则不硬塞默认（视频能力已关闭，避免提交后 503）
   const runtime = videoModels.value
   if (runtime.length > 0) {
-    return uniqueStrings([videoModel.value, ...runtime])
+    return filterByKeyChannelScope(uniqueStrings([videoModel.value, ...runtime]), videoModel.value)
   }
   return []
 })

@@ -514,6 +514,7 @@ def create_router(app_version: str) -> APIRouter:
             "role": identity.get("role"),
             "subject_id": identity.get("id"),
             "name": identity.get("name"),
+            "allowed_channels": identity.get("allowed_channels"),
         }
 
     @router.get("/auth/status")
@@ -533,6 +534,7 @@ def create_router(app_version: str) -> APIRouter:
             "role": identity.get("role"),
             "subject_id": identity.get("id"),
             "name": identity.get("name"),
+            "allowed_channels": identity.get("allowed_channels"),
         }
 
     @router.get("/version")

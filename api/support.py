@@ -11,6 +11,7 @@ from fastapi import HTTPException, Request
 from services.account_service import account_service
 from services.auth_service import auth_service
 from services.channels.probe_dispatch import channel_id_of_account
+from services.channels.registry import channel_for_model, get_channel
 from services.config import config
 
 BASE_DIR = Path(__file__).resolve().parents[1]
@@ -53,6 +54,24 @@ def require_admin(authorization: str | None) -> dict[str, object]:
     if identity.get("role") != "admin":
         raise HTTPException(status_code=403, detail={"error": "需要管理员权限才能执行这个操作"})
     return identity
+
+
+def require_channel_access(identity: dict, model: str) -> None:
+    """密钥渠道白名单校验。admin / 白名单缺省(=全部) 直通；否则模型渠道须在 allowed_channels 内。"""
+    if identity.get("role") == "admin":
+        return
+    allowed = identity.get("allowed_channels")
+    if not allowed:
+        return
+    cid = channel_for_model(model)
+    if cid in allowed:
+        return
+    entry = get_channel(cid)
+    channel_name = entry.name if entry is not None else cid
+    raise HTTPException(
+        status_code=403,
+        detail={"error": f"当前密钥无权使用「{channel_name}」渠道"},
+    )
 
 
 def resolve_image_base_url(request: Request) -> str:

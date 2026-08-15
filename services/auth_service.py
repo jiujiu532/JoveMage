@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from threading import Lock
 from typing import Literal
 
+from services.channels.registry import get_channel
 from services.config import config
 from services.storage.base import StorageBackend
 
@@ -37,6 +38,23 @@ class AuthService:
     def _default_name(role: object) -> str:
         return "管理员密钥" if str(role or "").strip().lower() == "admin" else "普通用户"
 
+    @staticmethod
+    def _normalize_allowed_channels(raw: object) -> list[str] | None:
+        """规范化渠道白名单：非 list / 缺省 / 空 → None（=全部）；仅保留注册表合法 id，去重。"""
+        if not isinstance(raw, list):
+            return None
+        seen: set[str] = set()
+        result: list[str] = []
+        for item in raw:
+            cid = str(item or "").strip().lower()
+            if not cid or cid in seen:
+                continue
+            if get_channel(cid) is None:
+                continue
+            seen.add(cid)
+            result.append(cid)
+        return result or None
+
     def _normalize_item(self, raw: object) -> dict[str, object] | None:
         if not isinstance(raw, dict):
             return None
@@ -58,6 +76,7 @@ class AuthService:
             "enabled": bool(raw.get("enabled", True)),
             "created_at": created_at,
             "last_used_at": last_used_at,
+            "allowed_channels": self._normalize_allowed_channels(raw.get("allowed_channels")),
         }
 
     def _load(self) -> list[dict[str, object]]:
@@ -84,6 +103,7 @@ class AuthService:
             "enabled": bool(item.get("enabled", True)),
             "created_at": item.get("created_at"),
             "last_used_at": item.get("last_used_at"),
+            "allowed_channels": item.get("allowed_channels"),
         }
 
     def list_keys(self, role: AuthRole | None = None) -> list[dict[str, object]]:
@@ -147,7 +167,13 @@ class AuthService:
             raise ValueError("这个名称已经在使用中了，换一个更容易区分的名称吧")
         return candidate
 
-    def create_key(self, *, role: AuthRole, name: str = "") -> tuple[dict[str, object], str]:
+    def create_key(
+        self,
+        *,
+        role: AuthRole,
+        name: str = "",
+        allowed_channels: object = None,
+    ) -> tuple[dict[str, object], str]:
         with self._lock:
             self._reload_locked()
             normalized_name = self._build_name_locked(name, role=role)
@@ -166,6 +192,7 @@ class AuthService:
                 "enabled": True,
                 "created_at": _now_iso(),
                 "last_used_at": None,
+                "allowed_channels": self._normalize_allowed_channels(allowed_channels),
             }
             self._items.append(item)
             self._save()
@@ -200,6 +227,8 @@ class AuthService:
                     next_item["enabled"] = bool(updates.get("enabled"))
                 if "key" in updates and updates.get("key") is not None:
                     next_item["key_hash"] = self._build_key_hash_locked(str(updates.get("key") or ""), exclude_id=normalized_id)
+                if "allowed_channels" in updates:
+                    next_item["allowed_channels"] = self._normalize_allowed_channels(updates.get("allowed_channels"))
                 self._items[index] = next_item
                 self._save()
                 return self._public_item(next_item)

@@ -446,6 +446,8 @@ export interface LoginResponse {
   role?: string
   subject_id?: string
   name?: string
+  /** 密钥渠道白名单；null/缺省 = 全部渠道 */
+  allowed_channels?: string[] | null
 }
 
 export interface AuthStatusResponse {
@@ -455,6 +457,8 @@ export interface AuthStatusResponse {
   role?: string
   subject_id?: string
   name?: string
+  /** 密钥渠道白名单；null/缺省 = 全部渠道 */
+  allowed_channels?: string[] | null
 }
 
 export interface VersionInfoResponse {

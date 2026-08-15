@@ -10,7 +10,7 @@ from typing import Any
 from fastapi import APIRouter, Header, Request
 from pydantic import BaseModel, ConfigDict, Field
 
-from api.support import require_identity, resolve_image_base_url
+from api.support import require_channel_access, require_identity, resolve_image_base_url
 from services.log_service import LoggedCall
 from services.protocol import openai_v1_video_generations
 
@@ -36,6 +36,7 @@ def create_router() -> APIRouter:
         authorization: str | None = Header(default=None),
     ):
         identity = require_identity(authorization)
+        require_channel_access(identity, body.model)
         payload = body.model_dump(mode="python")
         payload["base_url"] = resolve_image_base_url(request)
         call = LoggedCall(

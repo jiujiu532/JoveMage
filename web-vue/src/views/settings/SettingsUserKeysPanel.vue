@@ -60,6 +60,20 @@
             >
               {{ item.enabled ? '已启用' : '已禁用' }}
             </span>
+            <!-- 渠道范围：null/缺省 = 全部；否则逐个出徽标 -->
+            <span
+              v-if="!item.allowed_channels || !item.allowed_channels.length"
+              class="rounded-md px-2 py-0.5 text-xs settings-badge-muted"
+            >
+              全部渠道
+            </span>
+            <ChannelBadge
+              v-for="cid in item.allowed_channels || []"
+              :key="cid"
+              :channel="cid"
+              size="xs"
+              force
+            />
           </div>
           <p class="mt-1 text-xs text-muted-foreground">
             创建 {{ formatDateTime(item.created_at) }} · 最近使用 {{ formatDateTime(item.last_used_at) }}
@@ -114,6 +128,9 @@
       <FormField label="名称">
         <Input v-model.trim="userKeyForm.name" block placeholder="例如：运营画图账号" />
       </FormField>
+      <FormField label="可用渠道">
+        <ChannelMultiSelect v-model="userKeyForm.allowedChannels" />
+      </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
       <Button size="sm" variant="outline" :disabled="userKeyBusy === 'create'" @click="closeUserKeyModal">取消</Button>
@@ -144,6 +161,9 @@
       <FormField label="新的专用密钥（可选）">
         <Input v-model.trim="userKeyForm.key" block root-class="font-mono" placeholder="留空则不修改当前密钥" />
       </FormField>
+      <FormField label="可用渠道">
+        <ChannelMultiSelect v-model="userKeyForm.allowedChannels" />
+      </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
       <Button size="sm" variant="outline" :disabled="Boolean(editingUserKey && userKeyBusy === editingUserKey.id)" @click="closeUserKeyModal">取消</Button>
@@ -159,6 +179,8 @@ import { onMounted, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import { Button, FormField, Input } from 'nanocat-ui'
 import { userKeysApi, type UserKey } from '@/api/userKeys'
+import ChannelBadge from '@/components/ai/ChannelBadge.vue'
+import ChannelMultiSelect from '@/components/ai/ChannelMultiSelect.vue'
 import ModalBody from '@/components/ai/ModalBody.vue'
 import ModalFooter from '@/components/ai/ModalFooter.vue'
 import ModalHeader from '@/components/ai/ModalHeader.vue'
@@ -180,9 +202,14 @@ const userKeyBusy = ref('')
 const userKeyModal = ref<'create' | 'edit' | ''>('')
 const editingUserKey = ref<UserKey | null>(null)
 const newUserKey = ref('')
-const userKeyForm = ref({
+const userKeyForm = ref<{
+  name: string
+  key: string
+  allowedChannels: string[] | null
+}>({
   name: '',
   key: '',
+  allowedChannels: null,
 })
 
 function formatDateTime(value: unknown) {
@@ -208,7 +235,7 @@ async function copyUserKey(value: string) {
 }
 
 function resetUserKeyForm() {
-  userKeyForm.value = { name: '', key: '' }
+  userKeyForm.value = { name: '', key: '', allowedChannels: null }
   editingUserKey.value = null
 }
 
@@ -222,6 +249,7 @@ function openUserKeyEditModal(item: UserKey) {
   userKeyForm.value = {
     name: item.name || '',
     key: '',
+    allowedChannels: item.allowed_channels ?? null,
   }
   userKeyModal.value = 'edit'
 }
@@ -249,7 +277,10 @@ async function loadUserKeys() {
 async function createUserKey() {
   userKeyBusy.value = 'create'
   try {
-    const response = await userKeysApi.create(userKeyForm.value.name.trim())
+    const response = await userKeysApi.create({
+      name: userKeyForm.value.name.trim(),
+      allowed_channels: userKeyForm.value.allowedChannels,
+    })
     userKeys.value = response.items || []
     newUserKey.value = response.key || ''
     toast.success('用户密钥已创建')
@@ -262,14 +293,23 @@ async function createUserKey() {
   }
 }
 
+function sameChannels(a: string[] | null | undefined, b: string[] | null | undefined) {
+  const left = [...(a ?? [])].sort()
+  const right = [...(b ?? [])].sort()
+  if (left.length !== right.length) return false
+  return left.every((value, index) => value === right[index])
+}
+
 async function updateUserKey() {
   const item = editingUserKey.value
   if (!item) return
   const nextName = userKeyForm.value.name.trim()
   const nextKey = userKeyForm.value.key.trim()
-  const updates: { name?: string; key?: string } = {}
+  const nextChannels = userKeyForm.value.allowedChannels
+  const updates: { name?: string; key?: string; allowed_channels?: string[] | null } = {}
   if (nextName !== item.name) updates.name = nextName
   if (nextKey) updates.key = nextKey
+  if (!sameChannels(nextChannels, item.allowed_channels ?? null)) updates.allowed_channels = nextChannels
   if (!Object.keys(updates).length) {
     closeUserKeyModal()
     return

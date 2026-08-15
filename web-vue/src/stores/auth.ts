@@ -17,6 +17,8 @@ export const useAuthStore = defineStore('auth', () => {
   const role = ref<AuthRole>('')
   const subjectId = ref('')
   const name = ref('')
+  /** 密钥渠道白名单；null = 全部渠道（admin 亦为 null） */
+  const allowedChannels = ref<string[] | null>(null)
   const lastCheckedAt = ref(0)
   const AUTH_CACHE_MS = 60000
   let checkPromise: Promise<boolean> | null = null
@@ -24,11 +26,26 @@ export const useAuthStore = defineStore('auth', () => {
   const isAdmin = computed(() => role.value === 'admin')
   const isUser = computed(() => role.value === 'user')
 
+  /** 渠道是否在当前密钥白名单内；null（不限）/admin → 恒 true */
+  function isChannelAllowed(channelId: string): boolean {
+    if (isAdmin.value) return true
+    const allowed = allowedChannels.value
+    if (!allowed || !allowed.length) return true
+    return allowed.includes(channelId)
+  }
+
+  function normalizeAllowedChannels(value: unknown): string[] | null {
+    if (!Array.isArray(value)) return null
+    const list = value.map((item) => String(item || '').trim().toLowerCase()).filter(Boolean)
+    return list.length ? list : null
+  }
+
   function applyStatus(status: AuthStatusResponse | undefined | null) {
     isLoggedIn.value = Boolean(status?.authenticated)
     role.value = isLoggedIn.value ? normalizeRole(status?.role) : ''
     subjectId.value = isLoggedIn.value ? String(status?.subject_id || '') : ''
     name.value = isLoggedIn.value ? String(status?.name || '') : ''
+    allowedChannels.value = isLoggedIn.value ? normalizeAllowedChannels(status?.allowed_channels) : null
   }
 
   function clearIdentity() {
@@ -36,6 +53,7 @@ export const useAuthStore = defineStore('auth', () => {
     role.value = ''
     subjectId.value = ''
     name.value = ''
+    allowedChannels.value = null
   }
 
   // 登录
@@ -103,8 +121,10 @@ export const useAuthStore = defineStore('auth', () => {
     role,
     subjectId,
     name,
+    allowedChannels,
     isAdmin,
     isUser,
+    isChannelAllowed,
     login,
     logout,
     checkAuth,
