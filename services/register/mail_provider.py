@@ -2937,6 +2937,14 @@ def _schedule_enabled_for_channel(entry: dict, channel_id: str) -> bool:
     return bool(se)
 
 
+def _channel_enabled_for_enable(entry: dict, channel_id: str) -> bool:
+    """enable 支持 bool（全渠道）与 dict[channel]=bool（按渠道）。"""
+    enable = entry.get("enable")
+    if isinstance(enable, dict):
+        return bool(enable.get(_normalize_channel_id(channel_id), False))
+    return bool(enable)
+
+
 def _enabled_entries(mail_config: dict, purpose: str = "daily", channel_id: str = "chatgpt") -> list[dict]:
     purpose = "schedule" if str(purpose or "").strip().lower() == "schedule" else "daily"
     entries = _entries(mail_config)
@@ -2945,7 +2953,7 @@ def _enabled_entries(mail_config: dict, purpose: str = "daily", channel_id: str 
         if not items:
             raise RuntimeError("mail.providers 没有勾选「定时参与」的 provider")
         return items
-    items = [item for item in entries if item.get("enable")]
+    items = [item for item in entries if _channel_enabled_for_enable(item, channel_id)]
     if not items:
         raise RuntimeError("mail.providers 没有启用的 provider")
     return items

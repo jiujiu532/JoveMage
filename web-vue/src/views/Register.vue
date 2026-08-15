@@ -1,8 +1,19 @@
 <template>
   <div class="register-page">
     <PagePanel class="space-y-4">
-      <PanelHeader title="注册账号" align="start">
-        <template #actions>
+      <!-- 顶部工具条：左 = 渠道分段切换（与账号页同款），右 = 状态/保存；切渠道只换展示，不打断后台任务 -->
+      <div class="register-toolbar">
+        <div class="register-channel-tabs">
+          <ConsoleSegmentedTabs
+            :model-value="activeChannel"
+            :options="channelTabOptions"
+            aria-label="注册渠道"
+            fit="content"
+            @update:model-value="(value) => switchChannel(String(value))"
+          />
+        </div>
+
+        <div class="register-toolbar__actions">
           <StateBadge :tone="registerStatusBadge.tone" shape="rounded" size="sm">
             {{ registerStatusBadge.label }}
           </StateBadge>
@@ -21,30 +32,7 @@
           >
             保存配置
           </Button>
-        </template>
-      </PanelHeader>
-
-      <!-- 渠道 tab：并行视图，切 tab 只换展示不打断后台任务；状态点显示各渠道运行情况 -->
-      <div class="flex flex-wrap gap-1.5 border-b border-border pb-2">
-        <button
-          v-for="tab in channelTabs"
-          :key="tab.id"
-          type="button"
-          class="inline-flex items-center gap-1.5 rounded-sm border px-3 py-1.5 text-xs font-medium transition-colors"
-          :class="activeChannel === tab.id
-            ? 'border-foreground bg-foreground text-background'
-            : 'border-border bg-card text-foreground hover:bg-muted/40'"
-          @click="switchChannel(tab.id)"
-        >
-          <span>{{ tab.label }}</span>
-          <MetaChip
-            v-if="channelTabState(tab.id).label"
-            size="xs"
-            :tone="channelTabState(tab.id).tone"
-          >
-            {{ channelTabState(tab.id).label }}
-          </MetaChip>
-        </button>
+        </div>
       </div>
 
       <PageLoadingState
@@ -342,8 +330,13 @@
                     </div>
                   </button>
                   <div class="register-provider-actions" @click.stop>
-                    <Checkbox v-model="provider.enable" :disabled="registerConfig.enabled">
+                    <Checkbox
+                      :model-value="isProviderEnabled(provider)"
+                      :disabled="registerConfig.enabled"
+                      @update:model-value="(v) => setProviderEnabled(provider, Boolean(v))"
+                    >
                       启用
+                      <span class="register-schedule-channel-hint">（{{ currentRegisterChannelLabel }}）</span>
                     </Checkbox>
                     <Checkbox
                       :model-value="isProviderScheduleEnabled(provider)"
@@ -366,7 +359,7 @@
 
                 <div v-show="isProviderExpanded(provider, index)" class="register-provider-body">
                 <SurfaceBox
-                  v-if="provider.enable !== false && providerRequirementMessages(provider).length"
+                  v-if="isProviderEnabled(provider) && providerRequirementMessages(provider).length"
                   class="register-provider-message"
                   tone="danger"
                   density="compact"
@@ -877,13 +870,13 @@ import { proxyApi } from '@/api/proxy'
 import { getAuthToken } from '@/api/client'
 import { parseProxyReference, serializeProxyReference, type ProxyGroup } from '@/api/proxy'
 import { registerApi, type GptMailStatus, type LegacyRegisterConfig, type OutlookMailboxParseStats, type RegisterProvider, type RegisterScheduleConfig, type RegisterScheduleWindow } from '@/api/register'
+import ConsoleSegmentedTabs from '@/components/ai/ConsoleSegmentedTabs.vue'
 import FloatingActionMenu from '@/components/ai/FloatingActionMenu.vue'
 import FormSection from '@/components/ai/FormSection.vue'
 import MetaChip from '@/components/ai/MetaChip.vue'
 import MetricStrip from '@/components/ai/MetricStrip.vue'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import PagePanel from '@/components/ai/PagePanel.vue'
-import PanelHeader from '@/components/ai/PanelHeader.vue'
 import RuntimeLogPanel from '@/components/ai/RuntimeLogPanel.vue'
 import type { RuntimeLogPanelLine } from '@/components/ai/RuntimeLogPanel.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
@@ -996,22 +989,8 @@ const registerChannelGroups = computed(() => {
   ] }]
 })
 
-// 顶部渠道 tab：值/标签 + 每渠道状态点（不切 tab 也能看出各渠道是否在跑）
-const channelTabs = computed(() => {
-  const groups = registerChannelGroups.value
-  return (groups[0]?.options || []).map((opt) => ({ id: opt.value, label: opt.label }))
-})
-
-function channelTabState(id: string): { label: string; tone: 'success' | 'info' | 'muted' } {
-  const cfg = channelSnapshots.value[id]
-  if (!cfg) return { label: '', tone: 'muted' }
-  if (cfg.enabled) {
-    const kind = String(cfg.run_kind || cfg.stats?.run_kind || '').trim().toLowerCase()
-    return kind === 'schedule' ? { label: '定时中', tone: 'success' } : { label: '运行中', tone: 'success' }
-  }
-  if (cfg.schedule?.enabled) return { label: '定时已启用', tone: 'info' }
-  return { label: '', tone: 'muted' }
-}
+// 顶部渠道 tab：与账号页同款分段控件
+const channelTabOptions = computed(() => registerChannelGroups.value[0]?.options || [])
 
 /** 当前注册渠道：并行视图后由顶部 tab（activeChannel）驱动 */
 const currentRegisterChannel = computed(() => activeChannel.value)
@@ -1022,26 +1001,24 @@ const currentRegisterChannelLabel = computed(() => {
   return channelShortName(found) || (id === 'vivify' ? 'Vivify' : 'ChatGPT')
 })
 
-/** 可注册渠道 id 列表（用于 schedule_enable 展开/合并） */
+/** 可注册渠道 id 列表（用于 enable / schedule_enable 展开/合并） */
 function registerableChannelIds(): string[] {
   const ids = listChannels().filter(c => c.registerable).map(c => c.id)
   return ids.length ? ids : ['chatgpt', 'vivify']
 }
 
-/** 读某渠道是否定时参与：dict 按渠道；旧 bool 视为全渠道 */
-function isScheduleEnableForChannel(
-  scheduleEnable: RegisterProvider['schedule_enable'],
+function isChannelFlagEnabled(
+  flag: boolean | Record<string, boolean> | undefined,
   channelId: string,
 ): boolean {
-  if (scheduleEnable && typeof scheduleEnable === 'object' && !Array.isArray(scheduleEnable)) {
-    return scheduleEnable[channelId] === true
+  if (flag && typeof flag === 'object' && !Array.isArray(flag)) {
+    return flag[channelId] === true
   }
-  return scheduleEnable === true
+  return flag === true
 }
 
-/** 写某渠道定时参与；保留其它渠道已有开关 */
-function mergeScheduleEnableForChannel(
-  current: RegisterProvider['schedule_enable'],
+function mergeChannelFlag(
+  current: boolean | Record<string, boolean> | undefined,
   channelId: string,
   enabled: boolean,
 ): Record<string, boolean> {
@@ -1065,20 +1042,8 @@ function mergeScheduleEnableForChannel(
   return next
 }
 
-function isProviderScheduleEnabled(provider: RegisterProvider): boolean {
-  return isScheduleEnableForChannel(provider.schedule_enable, currentRegisterChannel.value)
-}
-
-function setProviderScheduleEnabled(provider: RegisterProvider, enabled: boolean) {
-  provider.schedule_enable = mergeScheduleEnableForChannel(
-    provider.schedule_enable,
-    currentRegisterChannel.value,
-    enabled,
-  )
-}
-
-/** 规范化 schedule_enable：bool 展开为全渠道 dict；dict 钳制为 boolean 值 */
-function normalizeScheduleEnable(value: unknown): Record<string, boolean> {
+/** 规范化渠道开关：bool 展开为全渠道 dict；dict 钳制为 boolean 值 */
+function normalizeChannelFlag(value: unknown): Record<string, boolean> {
   const channels = registerableChannelIds()
   if (value && typeof value === 'object' && !Array.isArray(value)) {
     const source = value as Record<string, unknown>
@@ -1095,12 +1060,78 @@ function normalizeScheduleEnable(value: unknown): Record<string, boolean> {
   return Object.fromEntries(channels.map(id => [id, legacy]))
 }
 
+function hasAnyChannelFlag(flag: boolean | Record<string, boolean> | undefined): boolean {
+  if (flag && typeof flag === 'object' && !Array.isArray(flag)) {
+    return Object.values(flag).some(Boolean)
+  }
+  return flag === true
+}
+
+/** 读某渠道是否定时参与：dict 按渠道；旧 bool 视为全渠道 */
+function isScheduleEnableForChannel(
+  scheduleEnable: RegisterProvider['schedule_enable'],
+  channelId: string,
+): boolean {
+  return isChannelFlagEnabled(scheduleEnable, channelId)
+}
+
+/** 写某渠道定时参与；保留其它渠道已有开关 */
+function mergeScheduleEnableForChannel(
+  current: RegisterProvider['schedule_enable'],
+  channelId: string,
+  enabled: boolean,
+): Record<string, boolean> {
+  return mergeChannelFlag(current, channelId, enabled)
+}
+
+function isProviderScheduleEnabled(provider: RegisterProvider): boolean {
+  return isScheduleEnableForChannel(provider.schedule_enable, currentRegisterChannel.value)
+}
+
+function setProviderScheduleEnabled(provider: RegisterProvider, enabled: boolean) {
+  provider.schedule_enable = mergeScheduleEnableForChannel(
+    provider.schedule_enable,
+    currentRegisterChannel.value,
+    enabled,
+  )
+}
+
+/** 规范化 schedule_enable：bool 展开为全渠道 dict；dict 钳制为 boolean 值 */
+function normalizeScheduleEnable(value: unknown): Record<string, boolean> {
+  return normalizeChannelFlag(value)
+}
+
 /** 任意渠道勾选了定时参与即计入「定时来源」 */
 function hasAnyScheduleEnable(scheduleEnable: RegisterProvider['schedule_enable']): boolean {
-  if (scheduleEnable && typeof scheduleEnable === 'object' && !Array.isArray(scheduleEnable)) {
-    return Object.values(scheduleEnable).some(Boolean)
-  }
-  return scheduleEnable === true
+  return hasAnyChannelFlag(scheduleEnable)
+}
+
+function isEnableForChannel(enable: RegisterProvider['enable'], channelId: string): boolean {
+  return isChannelFlagEnabled(enable, channelId)
+}
+
+function mergeEnableForChannel(
+  current: RegisterProvider['enable'],
+  channelId: string,
+  enabled: boolean,
+): Record<string, boolean> {
+  return mergeChannelFlag(current, channelId, enabled)
+}
+
+function isProviderEnabled(provider: RegisterProvider): boolean {
+  return isEnableForChannel(provider.enable, currentRegisterChannel.value)
+}
+
+function setProviderEnabled(provider: RegisterProvider, enabled: boolean) {
+  provider.enable = mergeEnableForChannel(provider.enable, currentRegisterChannel.value, enabled)
+}
+
+function normalizeEnable(value: unknown): Record<string, boolean> {
+  return normalizeChannelFlag(value)
+}
+
+function hasAnyEnable(enable: RegisterProvider['enable']): boolean {
+  return hasAnyChannelFlag(enable)
 }
 const registerProxyModeOptions = [
   { value: 'global', label: '使用默认代理' },
@@ -1201,13 +1232,13 @@ const registerProxyHint = computed(() => {
   if (registerProxyMode.value === 'custom') return '仅本注册任务使用该代理地址。'
   return '默认使用系统设置里的默认代理；默认代理设为直连时不使用代理。'
 })
-const enabledProviderCount = computed(() => registerProviders.value.filter(provider => provider.enable !== false).length)
+const enabledProviderCount = computed(() => registerProviders.value.filter(provider => isProviderEnabled(provider)).length)
 const scheduleProviderCount = computed(() =>
   registerProviders.value.filter(provider => isProviderScheduleEnabled(provider)).length,
 )
 const enabledProviderIssueCount = computed(() =>
   registerProviders.value
-    .filter(provider => provider.enable !== false)
+    .filter(provider => isProviderEnabled(provider))
     .reduce((total, provider) => total + providerRequirementMessages(provider).length, 0),
 )
 const registerActionDisabled = computed(() => {
@@ -1382,7 +1413,7 @@ function normalizeProvider(provider: RegisterProvider): RegisterProvider {
     ...provider,
     id: String(provider.id || provider.provider_id || '').trim() || createProviderId(type),
     type,
-    enable: provider.enable !== false,
+    enable: normalizeEnable(provider.enable),
     schedule_enable: normalizeScheduleEnable(provider.schedule_enable),
   }
   if (type === 'gptmail' && !provider.key_mode && isFilled(provider.api_key)) {
@@ -1394,7 +1425,7 @@ function normalizeProvider(provider: RegisterProvider): RegisterProvider {
 function defaultProvider(type = 'cloudmail_gen'): RegisterProvider {
   const base = {
     id: createProviderId(type),
-    enable: true,
+    enable: normalizeEnable(false),
     type,
     schedule_enable: normalizeScheduleEnable(false),
   }
@@ -1498,7 +1529,7 @@ function pruneExpandedProviderKeys(providers: RegisterProvider[] = registerProvi
   }
   // 缺配置的启用项默认展开，避免漏看必填
   providers.forEach((item, index) => {
-    if (item.enable === false) return
+    if (!isProviderEnabled(item)) return
     if (providerRequirementMessages(item).length) {
       next.add(providerKey(item, index))
     }
@@ -1512,10 +1543,11 @@ function providerTitle(provider: RegisterProvider, index: number) {
 
 function providerStatusChips(provider: RegisterProvider) {
   const chips: Array<{ label: string; tone: 'muted' | 'warning' | 'success' | 'info' | 'danger' }> = []
-  const dailyEnabled = provider.enable !== false
+  const dailyEnabled = isProviderEnabled(provider)
+  const anyDaily = hasAnyEnable(provider.enable)
   const scheduleEnabled = isProviderScheduleEnabled(provider)
   const anySchedule = hasAnyScheduleEnable(provider.schedule_enable)
-  if (!dailyEnabled && !anySchedule) {
+  if (!dailyEnabled && !anyDaily && !anySchedule) {
     chips.push({ label: '未启用', tone: 'warning' })
     return chips
   }
@@ -1524,8 +1556,10 @@ function providerStatusChips(provider: RegisterProvider) {
     if (missing) {
       chips.push({ label: `缺 ${missing} 项`, tone: 'danger' })
     } else {
-      chips.push({ label: '可日常', tone: 'success' })
+      chips.push({ label: `可日常·${currentRegisterChannelLabel.value}`, tone: 'success' })
     }
+  } else if (anyDaily) {
+    chips.push({ label: '日常·其它渠道', tone: 'muted' })
   }
   if (scheduleEnabled) {
     chips.push({ label: `可定时·${currentRegisterChannelLabel.value}`, tone: 'info' })
@@ -1575,7 +1609,7 @@ function providerWithTypeDraft(current: RegisterProvider, type: string): Registe
     ...defaults,
     id: String(current.id || current.provider_id || defaults.id || '').trim(),
     type,
-    enable: current.enable !== false,
+    enable: normalizeEnable(current.enable),
     schedule_enable: normalizeScheduleEnable(current.schedule_enable),
   }
 
@@ -1587,7 +1621,7 @@ function providerWithTypeDraft(current: RegisterProvider, type: string): Registe
   }
 
   next.type = type
-  next.enable = current.enable !== false
+  next.enable = normalizeEnable(current.enable)
   next.schedule_enable = normalizeScheduleEnable(current.schedule_enable)
 
   return next
@@ -2269,7 +2303,7 @@ function sanitizeProvider(provider: RegisterProvider): RegisterProvider {
     }
   }
 
-  output.enable = provider.enable !== false
+  output.enable = normalizeEnable(provider.enable)
   output.schedule_enable = normalizeScheduleEnable(provider.schedule_enable)
 
   delete output.mailboxes_count
@@ -2645,6 +2679,30 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.register-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px 14px;
+  margin-bottom: 16px;
+}
+
+.register-toolbar__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-left: auto;
+}
+
+/* 渠道分段切换：与账号页同款 ConsoleSegmentedTabs */
+.register-channel-tabs {
+  min-width: 0;
+  max-width: 100%;
+}
+
 .register-layout {
   display: grid;
   gap: 18px;

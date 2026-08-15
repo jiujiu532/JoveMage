@@ -20,7 +20,11 @@ export type OutlookMailboxParseStats = {
 export type RegisterProvider = {
   id?: string
   provider_id?: string
-  enable?: boolean
+  /**
+   * 是否参与日常注册。
+   * 新结构为按渠道 dict；兼容旧 bool（视为对所有渠道生效）。
+   */
+  enable?: boolean | Record<string, boolean>
   /**
    * 是否参与定时抢注（与 enable 正交）。
    * 新结构为按渠道 dict；兼容旧 bool（视为对所有渠道生效）。

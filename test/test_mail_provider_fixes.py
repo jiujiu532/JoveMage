@@ -437,5 +437,75 @@ class ScheduleEnableByChannelTests(unittest.TestCase):
         self.assertEqual(len(items), 1)
 
 
+class EnableByChannelTests(unittest.TestCase):
+    """enable 按渠道过滤日常注册；旧 bool 兼容全渠道。"""
+
+    def test_legacy_bool_true_applies_all_channels(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": True},
+            ]
+        }
+        for channel in ("chatgpt", "vivify"):
+            items = mail_provider._enabled_entries(cfg, purpose="daily", channel_id=channel)
+            self.assertEqual(len(items), 1)
+
+    def test_legacy_bool_false_excludes_all(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": False},
+            ]
+        }
+        with self.assertRaisesRegex(RuntimeError, "没有启用"):
+            mail_provider._enabled_entries(cfg, purpose="daily", channel_id="chatgpt")
+
+    def test_dict_filters_by_channel(self):
+        cfg = {
+            "providers": [
+                {
+                    "type": "ahem",
+                    "id": "p1",
+                    "enable": {"chatgpt": True, "vivify": False},
+                    "schedule_enable": {"chatgpt": False, "vivify": True},
+                },
+                {
+                    "type": "jovemail",
+                    "id": "p2",
+                    "enable": {"chatgpt": False, "vivify": True},
+                    "schedule_enable": {"chatgpt": True, "vivify": False},
+                },
+            ]
+        }
+        chatgpt_items = mail_provider._enabled_entries(cfg, purpose="daily", channel_id="chatgpt")
+        self.assertEqual([i["id"] for i in chatgpt_items], ["p1"])
+        vivify_items = mail_provider._enabled_entries(cfg, purpose="daily", channel_id="vivify")
+        self.assertEqual([i["id"] for i in vivify_items], ["p2"])
+
+    def test_missing_channel_defaults_disabled(self):
+        cfg = {
+            "providers": [
+                {"type": "ahem", "id": "p1", "enable": {"chatgpt": True}},
+            ]
+        }
+        items = mail_provider._enabled_entries(cfg, purpose="daily", channel_id="chatgpt")
+        self.assertEqual([i["id"] for i in items], ["p1"])
+        with self.assertRaisesRegex(RuntimeError, "没有启用"):
+            mail_provider._enabled_entries(cfg, purpose="daily", channel_id="vivify")
+
+    def test_schedule_purpose_ignores_enable_dict(self):
+        cfg = {
+            "providers": [
+                {
+                    "type": "ahem",
+                    "id": "p1",
+                    "enable": {"chatgpt": False, "vivify": False},
+                    "schedule_enable": {"chatgpt": True, "vivify": False},
+                },
+            ]
+        }
+        items = mail_provider._enabled_entries(cfg, purpose="schedule", channel_id="chatgpt")
+        self.assertEqual(len(items), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

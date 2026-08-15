@@ -86,7 +86,11 @@ def _provider_list_for_blacklist() -> list[dict[str, Any]]:
                 "id": item.get("id") or item.get("provider_id") or "",
                 "type": ptype,
                 "label": item.get("label") or "",
-                "enable": bool(item.get("enable")),
+                "enable": (
+                    any(bool(v) for v in item["enable"].values())
+                    if isinstance(item.get("enable"), dict)
+                    else bool(item.get("enable"))
+                ),
                 "excluded": False,
             }
         )
