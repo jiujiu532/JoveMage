@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="web-vue/public/logo.svg?v=0.8.3" width="96" alt="JoveMage logo">
+  <img src="web-vue/public/logo.svg?v=0.9.0" width="96" alt="JoveMage logo">
 </p>
 
 <h1 align="center">JoveMage</h1>
 
 <p align="center">
-  多渠道自托管控制台：把 ChatGPT 网页版与 Adobe Firefly 封装为 OpenAI / Anthropic 兼容 API
+  多渠道自托管控制台：把 ChatGPT 网页版、Adobe Firefly 与 vivify 封装为 OpenAI / Anthropic 兼容 API
 </p>
 
 <p align="center">
   <a href="https://github.com/jiujiu532/JoveMage/stargazers"><img src="https://img.shields.io/github/stars/jiujiu532/JoveMage?style=flat-square&logo=github" alt="GitHub stars"></a>
-  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.8.3-2563eb?style=flat-square" alt="Version"></a>
+  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.9.0-2563eb?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f97316?style=flat-square" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-≥3.13-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/FastAPI-0.136-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI"></a>
@@ -31,13 +31,15 @@ JoveMage 是面向自托管的 **多渠道 AI 网关 + 运维控制台**：
 
 - **ChatGPT 渠道**：逆向 chatgpt.com，提供对话、搜索、图片生成/编辑，兼容 OpenAI / Anthropic 协议
 - **Adobe Firefly 渠道**：Express Cookie 号池，图像 / 图生图 / 视频（Sora 等）经同一套 `/v1` 对外
+- **vivify 渠道**：硬积分计量渠道，图像生成与 OTP 注册机，余额不足自动受限
+- **用户密钥渠道白名单**：`allowed_channels` 按渠道授权，Studio 自动隐藏白名单外模型
 - **统一号池与治理**：按渠道隔离取号、额度/积分双计量、对账、行为档案与调用 trace
 - **Vue 管理台**：概览、账号、日志、图库、监控、注册机、设置、Studio 一站式运维
 
 同一 FastAPI 进程托管 API 与控制台，无需额外 Nginx。
 
 > **镜像**：`ghcr.io/jiujiu532/jovemage`  
-> **当前版本**：`v0.8.3`  
+> **当前版本**：`v0.9.0`  
 > **环境变量兼容**：`CHATGPT2API_*` 仍可继续使用
 
 ## 核心功能
@@ -172,7 +174,7 @@ docker compose up -d
 
 - 推送 `main` 或 `v*` tag 时，GitHub Actions 自动构建并推送  
   `ghcr.io/jiujiu532/jovemage`（`linux/amd64` + `linux/arm64`）
-- 标签：`latest`（main）、`v0.8.3`、`0.8`、`sha-...`
+- 标签：`latest`（main）、`v0.9.0`、`0.9`、`sha-...`
 - 工作流：`.github/workflows/docker-publish.yml`
 
 ## 免责声明

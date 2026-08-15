@@ -1,7 +1,7 @@
 [project]
 name = "jovemage"
-version = "0.8.3"
-description = "JoveMage — multi-channel self-hosted OpenAI/Anthropic compatible API (ChatGPT web + Adobe Firefly)"
+version = "0.9.0"
+description = "JoveMage — multi-channel self-hosted OpenAI/Anthropic compatible API (ChatGPT web + Adobe Firefly + vivify)"
 readme = "README.md"
 requires-python = ">=3.13"
 dependencies = [

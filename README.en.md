@@ -1,16 +1,16 @@
 <p align="center">
-  <img src="web-vue/public/logo.svg?v=0.8.3" width="96" alt="JoveMage logo">
+  <img src="web-vue/public/logo.svg?v=0.9.0" width="96" alt="JoveMage logo">
 </p>
 
 <h1 align="center">JoveMage</h1>
 
 <p align="center">
-  Multi-channel self-hosted console: ChatGPT web + Adobe Firefly as OpenAI / Anthropic compatible APIs
+  Multi-channel self-hosted console: ChatGPT web + Adobe Firefly + vivify as OpenAI / Anthropic compatible APIs
 </p>
 
 <p align="center">
   <a href="https://github.com/jiujiu532/JoveMage/stargazers"><img src="https://img.shields.io/github/stars/jiujiu532/JoveMage?style=flat-square&logo=github" alt="GitHub stars"></a>
-  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.8.3-2563eb?style=flat-square" alt="Version"></a>
+  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.9.0-2563eb?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f97316?style=flat-square" alt="License"></a>
   <a href="https://www.python.org/"><img src="https://img.shields.io/badge/Python-≥3.13-3776ab?style=flat-square&logo=python&logoColor=white" alt="Python"></a>
   <a href="https://fastapi.tiangolo.com/"><img src="https://img.shields.io/badge/FastAPI-0.136-009688?style=flat-square&logo=fastapi&logoColor=white" alt="FastAPI"></a>
@@ -31,13 +31,15 @@ JoveMage is a **multi-channel AI gateway + ops console** for self-hosters:
 
 - **ChatGPT channel**: reverse-engineers chatgpt.com for chat, search, image generate/edit — OpenAI / Anthropic compatible
 - **Adobe Firefly channel**: Express Cookie pools; image / image-to-image / video (e.g. Sora family) on the same `/v1` surface
+- **vivify channel**: hard-credits metered channel; image generation with OTP registration; auto-restricted on low balance
+- **User-key channel allowlist**: `allowed_channels` authorizes per channel; Studio hides models outside the allowlist
 - **Unified pool & governance**: per-channel routing, dual meters (quota + credits), reconcile, usage profiles, request traces
 - **Vue console**: dashboard, accounts, logs, gallery, monitor, register, settings, Studio
 
 One FastAPI process serves both API and console.
 
 > **Image**: `ghcr.io/jiujiu532/jovemage`  
-> **Version**: `v0.8.3`  
+> **Version**: `v0.9.0`  
 > **Env compatibility**: `CHATGPT2API_*` variables still work
 
 ## Features
@@ -166,7 +168,7 @@ cd /opt/jovemage && docker compose pull && docker compose up -d
 
 - On push to `main` or tags `v*`, GitHub Actions builds multi-arch images to GHCR
 - Image: `ghcr.io/jiujiu532/jovemage` (`linux/amd64` + `linux/arm64`)
-- Tags: `latest` (main), `v0.8.3`, `0.8`, `sha-...`
+- Tags: `latest` (main), `v0.9.0`, `0.9`, `sha-...`
 - Workflow: `.github/workflows/docker-publish.yml`
 
 ## Disclaimer
