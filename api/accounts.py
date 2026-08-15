@@ -124,6 +124,13 @@ class AccountBatchUpdateRequest(BaseModel):
     as_task: bool = False
 
 
+class AccountStatusBatchCompatRequest(BaseModel):
+    """旧任务化前端的 body：tokens，而非 batch-update 的 access_tokens。"""
+    tokens: list[str] = Field(default_factory=list)
+    action: Literal["enable", "disable", "reset"] | None = None
+    tier: Literal["light", "heavy"] | None = None
+
+
 class AccountGroupBindRequest(BaseModel):
     access_tokens: list[str] = Field(default_factory=list)
     group_id: str = ""
@@ -1576,6 +1583,15 @@ def create_router() -> APIRouter:
             "task_type": "account_delete",
         }
 
+    @router.post("/api/accounts/delete-batch")
+    async def delete_accounts_batch_compat(
+            body: AccountDeleteRequest,
+            authorization: str | None = Header(default=None),
+    ):
+        """兼容任务化前端：等价于 DELETE /api/accounts 且强制 as_task=true。"""
+        body.as_task = True
+        return await delete_accounts(body, authorization)
+
     @router.post("/api/accounts/import-cleanup")
     async def cleanup_imported_abnormal_accounts(
             body: AccountImportCleanupRequest,
@@ -1843,6 +1859,20 @@ def create_router() -> APIRouter:
             "action": action,
             "status": target_status,
         }
+
+    @router.post("/api/accounts/status-batch")
+    async def batch_update_accounts_compat(
+            body: AccountStatusBatchCompatRequest,
+            authorization: str | None = Header(default=None),
+    ):
+        """兼容任务化前端：将 tokens/action/tier 转给 batch-update 后台任务。"""
+        compatible = AccountBatchUpdateRequest(
+            access_tokens=body.tokens,
+            action=body.action,
+            tier=body.tier,
+            as_task=True,
+        )
+        return await batch_update_accounts(compatible, authorization)
 
     @router.post("/api/accounts/group")
     async def bind_accounts_group(body: AccountGroupBindRequest, authorization: str | None = Header(default=None)):
