@@ -150,7 +150,7 @@
   >
     <ModalHeader
       title="编辑用户密钥"
-      subtitle="可以修改备注名称；填写新的专用密钥会让旧密钥失效。"
+      subtitle="可修改备注名称与可用渠道；密钥值本身不可更改。"
       :close-disabled="Boolean(editingUserKey && userKeyBusy === editingUserKey.id)"
       :bordered="false"
       @close="closeUserKeyModal"
@@ -158,9 +158,6 @@
     <ModalBody class="space-y-3">
       <FormField label="名称">
         <Input v-model.trim="userKeyForm.name" block placeholder="例如：运营画图账号" />
-      </FormField>
-      <FormField label="新的专用密钥（可选）">
-        <Input v-model.trim="userKeyForm.key" block root-class="font-mono" placeholder="留空则不修改当前密钥" />
       </FormField>
       <FormField label="可用渠道">
         <ChannelMultiSelect v-model="userKeyForm.allowedChannels" />
@@ -206,11 +203,9 @@ const editingUserKey = ref<UserKey | null>(null)
 const newUserKey = ref('')
 const userKeyForm = ref<{
   name: string
-  key: string
   allowedChannels: string[] | null
 }>({
   name: '',
-  key: '',
   allowedChannels: null,
 })
 
@@ -243,7 +238,7 @@ async function copyUserKey(value: string) {
 }
 
 function resetUserKeyForm() {
-  userKeyForm.value = { name: '', key: '', allowedChannels: null }
+  userKeyForm.value = { name: '', allowedChannels: null }
   editingUserKey.value = null
 }
 
@@ -256,7 +251,6 @@ function openUserKeyEditModal(item: UserKey) {
   editingUserKey.value = item
   userKeyForm.value = {
     name: item.name || '',
-    key: '',
     allowedChannels: item.allowed_channels ?? null,
   }
   userKeyModal.value = 'edit'
@@ -312,11 +306,9 @@ async function updateUserKey() {
   const item = editingUserKey.value
   if (!item) return
   const nextName = userKeyForm.value.name.trim()
-  const nextKey = userKeyForm.value.key.trim()
   const nextChannels = userKeyForm.value.allowedChannels
-  const updates: { name?: string; key?: string; allowed_channels?: string[] | null } = {}
+  const updates: { name?: string; allowed_channels?: string[] | null } = {}
   if (nextName !== item.name) updates.name = nextName
-  if (nextKey) updates.key = nextKey
   if (!sameChannels(nextChannels, item.allowed_channels ?? null)) updates.allowed_channels = nextChannels
   if (!Object.keys(updates).length) {
     closeUserKeyModal()
@@ -327,7 +319,7 @@ async function updateUserKey() {
   try {
     const response = await userKeysApi.update(item.id, updates)
     userKeys.value = response.items || []
-    toast.success(nextKey ? '用户密钥已更新' : '用户名称已更新')
+    toast.success('用户密钥已更新')
     userKeyModal.value = ''
     resetUserKeyForm()
   } catch (error: any) {
