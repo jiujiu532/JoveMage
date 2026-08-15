@@ -231,14 +231,14 @@ const colorStyleVars = computed(() => {
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 0.85rem;
+  gap: 0.6rem;
   width: 100%;
-  min-height: 11.5rem;
+  min-height: 9rem;
   border: 2px solid var(--bauhaus-ink, #2d2d2d);
   border-radius: var(--radius);
   background: hsl(var(--card));
   box-shadow: var(--shadow-card, 3px 3px 0 0 var(--bauhaus-ink));
-  padding: 0.95rem 1rem 1rem;
+  padding: 0.7rem 0.75rem 0.75rem;
   overflow: hidden;
 }
 
@@ -334,13 +334,13 @@ html[data-theme='dark'] .channel-card__icon-box {
 .channel-card__metrics {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 0.5rem;
+  gap: 0.35rem;
   width: 100%;
 }
 
 .channel-card__metric {
   min-width: 0;
-  padding: 0.55rem 0.6rem 0.5rem;
+  padding: 0.4rem 0.45rem 0.35rem;
   border: 1px solid hsl(var(--border));
   border-radius: var(--radius);
   background: color-mix(in srgb, var(--bauhaus-paper-2, #f5f0e6) 72%, transparent);
@@ -353,7 +353,7 @@ html[data-theme='dark'] .channel-card__metric {
 .channel-card__metric-label {
   display: block;
   font-family: var(--font-display);
-  font-size: 10px;
+  font-size: 9px;
   font-weight: 600;
   letter-spacing: 0.1em;
   text-transform: uppercase;
@@ -363,9 +363,9 @@ html[data-theme='dark'] .channel-card__metric {
 
 .channel-card__metric-value {
   display: block;
-  margin-top: 0.35rem;
+  margin-top: 0.25rem;
   font-family: var(--font-display);
-  font-size: 1.2rem;
+  font-size: 1.05rem;
   font-weight: 700;
   letter-spacing: -0.03em;
   line-height: 1;
@@ -379,7 +379,7 @@ html[data-theme='dark'] .channel-card__metric {
 .channel-card__meters {
   display: grid;
   grid-template-columns: 1fr;
-  gap: 0.55rem;
+  gap: 0.4rem;
   width: 100%;
 }
 
@@ -501,27 +501,27 @@ html[data-theme='dark'] .channel-card__empty {
 @media (max-width: 639px) {
   .channel-card {
     min-height: 0;
-    padding: 0.85rem;
-    gap: 0.7rem;
+    padding: 0.7rem;
+    gap: 0.55rem;
   }
 
   .channel-card__header {
     flex-direction: column;
     align-items: flex-start;
-    gap: 0.55rem;
+    gap: 0.45rem;
   }
 
   .channel-card__metrics {
     grid-template-columns: repeat(3, minmax(0, 1fr));
-    gap: 0.4rem;
+    gap: 0.3rem;
   }
 
   .channel-card__metric {
-    padding: 0.45rem 0.45rem 0.4rem;
+    padding: 0.35rem 0.35rem 0.3rem;
   }
 
   .channel-card__metric-value {
-    font-size: 1.05rem;
+    font-size: 0.95rem;
   }
 }
 </style>
