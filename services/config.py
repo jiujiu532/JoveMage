@@ -474,6 +474,22 @@ _FIREFLY_NS_KEY_BY_FLAT: dict[str, str] = {
     flat: flat.removeprefix("firefly_") for flat in FIREFLY_FLAT_CONFIG_KEYS
 }
 
+# Vivify 平铺键 → channels.vivify.* 命名空间（与 firefly 同模式）
+VIVIFY_FLAT_CONFIG_KEYS: tuple[str, ...] = (
+    "vivify_enabled",
+    "vivify_poll_interval_sec",
+    "vivify_gen_timeout_sec",
+    "vivify_retry_max_attempts",
+    "vivify_default_model",
+    "vivify_base_url",
+    "vivify_credits_ttl_minutes",
+)
+
+# channels.vivify 内字段名（去掉 vivify_ 前缀）
+_VIVIFY_NS_KEY_BY_FLAT: dict[str, str] = {
+    flat: flat.removeprefix("vivify_") for flat in VIVIFY_FLAT_CONFIG_KEYS
+}
+
 
 def _channels_firefly_dict(data: dict[str, object] | None) -> dict[str, object]:
     root = data if isinstance(data, dict) else {}
@@ -565,6 +581,87 @@ def _sync_firefly_flat_into_namespace(next_data: dict[str, object], payload: dic
             continue
         ns_key = _FIREFLY_NS_KEY_BY_FLAT.get(flat_key, flat_key.removeprefix("firefly_"))
         firefly[ns_key] = value
+
+
+def _channels_vivify_dict(data: dict[str, object] | None) -> dict[str, object]:
+    root = data if isinstance(data, dict) else {}
+    channels = root.get("channels")
+    if not isinstance(channels, dict):
+        return {}
+    vivify = channels.get("vivify")
+    return dict(vivify) if isinstance(vivify, dict) else {}
+
+
+def _vivify_config_value(
+    data: dict[str, object] | None,
+    flat_key: str,
+    default: object = None,
+) -> object:
+    """新结构优先、旧平铺键兜底。channels.vivify.* > vivify_*。"""
+    root = data if isinstance(data, dict) else {}
+    ns_key = _VIVIFY_NS_KEY_BY_FLAT.get(flat_key, flat_key.removeprefix("vivify_"))
+    nested = _channels_vivify_dict(root)
+    if ns_key in nested:
+        return nested.get(ns_key)
+    if flat_key in root:
+        return root.get(flat_key)
+    return default
+
+
+def migrate_vivify_flat_keys_to_namespace(
+    data: dict[str, object] | None,
+    *,
+    drop_flat: bool = False,
+) -> tuple[dict[str, object], bool]:
+    """把 vivify_* 平铺键迁入 channels.vivify.*（幂等）。语义同 firefly 版。"""
+    next_data = dict(data or {})
+    flat_present = {key: next_data[key] for key in VIVIFY_FLAT_CONFIG_KEYS if key in next_data}
+    if not flat_present and not _channels_vivify_dict(next_data):
+        return next_data, False
+
+    channels = next_data.get("channels")
+    channels_dict: dict[str, object] = dict(channels) if isinstance(channels, dict) else {}
+    vivify = channels_dict.get("vivify")
+    vivify_dict: dict[str, object] = dict(vivify) if isinstance(vivify, dict) else {}
+
+    changed = False
+    for flat_key, value in flat_present.items():
+        ns_key = _VIVIFY_NS_KEY_BY_FLAT[flat_key]
+        if ns_key not in vivify_dict:
+            vivify_dict[ns_key] = value
+            changed = True
+
+    if vivify_dict != (vivify if isinstance(vivify, dict) else {}):
+        channels_dict["vivify"] = vivify_dict
+        if channels_dict != (channels if isinstance(channels, dict) else {}):
+            next_data["channels"] = channels_dict
+            changed = True
+        elif "channels" not in next_data:
+            next_data["channels"] = channels_dict
+            changed = True
+
+    if drop_flat:
+        for flat_key in VIVIFY_FLAT_CONFIG_KEYS:
+            if flat_key in next_data:
+                next_data.pop(flat_key, None)
+                changed = True
+
+    return next_data, changed
+
+
+def _sync_vivify_flat_into_namespace(next_data: dict[str, object], payload: dict[str, object]) -> None:
+    """本次 update 的 payload 里出现的 vivify_* 平铺键，强制回写进 channels.vivify.*（同 firefly D3）。"""
+    channels = next_data.setdefault("channels", {})
+    if not isinstance(channels, dict):
+        return
+    vivify = channels.setdefault("vivify", {})
+    if not isinstance(vivify, dict):
+        return
+    for flat_key, value in (payload or {}).items():
+        if flat_key not in VIVIFY_FLAT_CONFIG_KEYS:
+            continue
+        ns_key = _VIVIFY_NS_KEY_BY_FLAT.get(flat_key, flat_key.removeprefix("vivify_"))
+        vivify[ns_key] = value
 
 
 # 设置项「********」哨兵：与 backup_service.get_settings 脱敏值一致，防止脱敏值被当真值写回
@@ -716,6 +813,22 @@ class ConfigStore:
             self.reload_if_changed()
             return self._maybe_migrate_firefly_namespace(persist=True)
 
+    def _maybe_migrate_vivify_namespace(self, *, persist: bool = True) -> bool:
+        """幂等迁移；已迁则跳过。返回是否发生写入。"""
+        migrated, changed = migrate_vivify_flat_keys_to_namespace(self.data, drop_flat=False)
+        if not changed:
+            return False
+        self.data = migrated
+        if persist:
+            self._save()
+        return True
+
+    def ensure_vivify_namespace_migrated(self) -> bool:
+        """对外入口：起服务/测试可显式再跑一次（幂等）。"""
+        with self._lock:
+            self.reload_if_changed()
+            return self._maybe_migrate_vivify_namespace(persist=True)
+
     def reload_if_changed(self) -> None:
         with self._lock:
             current_mtime_ns = self._config_mtime_ns()
@@ -725,6 +838,9 @@ class ConfigStore:
                 migrated, changed = migrate_firefly_flat_keys_to_namespace(self.data, drop_flat=False)
                 if changed:
                     self.data = migrated
+                migrated_v, changed_v = migrate_vivify_flat_keys_to_namespace(self.data, drop_flat=False)
+                if changed_v:
+                    self.data = migrated_v
                 self._loaded_mtime_ns = current_mtime_ns
 
     def _save(self) -> None:
@@ -915,7 +1031,7 @@ class ConfigStore:
         return value or "firefly-sora2-4s-16x9"
 
     # ---- vivify 渠道（平铺键；env CHATGPT2API_VIVIFY_* 覆盖）----
-    # 读路径：env > data 平铺键 > 默认（本期不做完整 namespace 迁移）
+    # vivify 读路径：env > channels.vivify.* > data 平铺键 > 默认
 
     @property
     def vivify_enabled(self) -> bool:
@@ -923,7 +1039,7 @@ class ConfigStore:
         env = os.getenv("CHATGPT2API_VIVIFY_ENABLED")
         if env is not None and str(env).strip() != "":
             return _normalize_bool(env, False)
-        return _normalize_bool(self.data.get("vivify_enabled", False), False)
+        return _normalize_bool(_vivify_config_value(self.data, "vivify_enabled", False), False)
 
     @property
     def vivify_poll_interval_sec(self) -> int:
@@ -932,7 +1048,7 @@ class ConfigStore:
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("vivify_poll_interval_sec", 2)
+            else _vivify_config_value(self.data, "vivify_poll_interval_sec", 2)
         )
         return _normalize_positive_int(raw, 2, 1)
 
@@ -943,7 +1059,7 @@ class ConfigStore:
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("vivify_gen_timeout_sec", 180)
+            else _vivify_config_value(self.data, "vivify_gen_timeout_sec", 180)
         )
         return _normalize_positive_int(raw, 180, 1)
 
@@ -954,7 +1070,7 @@ class ConfigStore:
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("vivify_retry_max_attempts", 3)
+            else _vivify_config_value(self.data, "vivify_retry_max_attempts", 3)
         )
         return _normalize_positive_int(raw, 3, 1)
 
@@ -964,7 +1080,7 @@ class ConfigStore:
         env = os.getenv("CHATGPT2API_VIVIFY_DEFAULT_MODEL")
         if env is not None and str(env).strip():
             return str(env).strip()
-        value = str(self.data.get("vivify_default_model") or "vivify-gpt-image-2").strip()
+        value = str(_vivify_config_value(self.data, "vivify_default_model", None) or "vivify-gpt-image-2").strip()
         return value or "vivify-gpt-image-2"
 
     @property
@@ -973,7 +1089,7 @@ class ConfigStore:
         env = os.getenv("CHATGPT2API_VIVIFY_BASE_URL")
         if env is not None and str(env).strip():
             return str(env).strip().rstrip("/")
-        value = str(self.data.get("vivify_base_url") or "https://vivify.video").strip().rstrip("/")
+        value = str(_vivify_config_value(self.data, "vivify_base_url", None) or "https://vivify.video").strip().rstrip("/")
         return value or "https://vivify.video"
 
     @property
@@ -984,7 +1100,7 @@ class ConfigStore:
         raw = (
             env
             if env is not None and str(env).strip() != ""
-            else self.data.get("vivify_credits_ttl_minutes", 30)
+            else _vivify_config_value(self.data, "vivify_credits_ttl_minutes", 30)
         )
         return _normalize_positive_int(raw, 30, 1)
 
@@ -1363,10 +1479,12 @@ class ConfigStore:
                         incoming_runtime["_existing_cf_cookies"] = previous_clearance.get("cf_cookies")
                         incoming_runtime["_existing_cf_clearance"] = previous_clearance.get("cf_clearance")
                 next_data["proxy_runtime"] = _normalize_proxy_runtime_settings(incoming_runtime)
-            # 本次提交的 firefly_* 平铺键先强制同步进 nested（review D3：UI 写 flat 要生效）
+            # 本次提交的 firefly_* / vivify_* 平铺键先强制同步进 nested（review D3：UI 写 flat 要生效）
             _sync_firefly_flat_into_namespace(next_data, data if isinstance(data, dict) else {})
+            _sync_vivify_flat_into_namespace(next_data, data if isinstance(data, dict) else {})
             # 写入后同步命名空间：新结构为主，旧键继续保留可读
             next_data, _ = migrate_firefly_flat_keys_to_namespace(next_data, drop_flat=False)
+            next_data, _ = migrate_vivify_flat_keys_to_namespace(next_data, drop_flat=False)
             next_data["basic"] = _legacy_basic_from_settings(next_data.get("basic"), next_data)
             next_data.pop("backup_state", None)
             self.data = next_data

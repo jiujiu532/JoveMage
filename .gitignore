@@ -90,6 +90,8 @@ tests/
 !/test/test_firefly_orchestration_attempts.py
 !/test/_firefly_helpers.py
 !/test/test_channels_registry.py
+!/test/test_gallery_channel_provenance.py
+!/test/test_channels_api.py
 !/test/test_vivify_channel.py
 !/test/test_credits_meter.py
 !/test/test_channel_probe.py
