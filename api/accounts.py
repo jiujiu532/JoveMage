@@ -253,13 +253,14 @@ def _account_matches_source_type(account: dict[str, Any], source_type: str) -> b
         return True
     current = _clean_text(account.get("source_type")).lower()
     if needle == "chatgpt":
-        # 主体桶：排除全部旁路渠道（firefly / vivify / 未来 is_default=False）
+        # 主体桶：排除全部旁路渠道（is_default=False，含未来新增），走注册表而非写死分支
         try:
             from services.account_service import _bypass_source_types
 
             return current not in _bypass_source_types()
         except Exception:
-            return current not in ("firefly", "vivify")
+            # 注册表不可用时退化为等值匹配，不写死渠道名
+            return current == needle
     # 旁路渠道（含未来新增）：直接按 source_type 相等匹配，走注册表而非写死分支
     return current == needle
 
@@ -1511,11 +1512,17 @@ def create_router() -> APIRouter:
         else:
             result = account_service.add_accounts(tokens, return_items=body.return_items)
 
-        # 旁路渠道（firefly 走 IMS / vivify 用 session_token）不能用 ChatGPT OAuth 续期；创建后跳过 refresh
+        # 旁路渠道（is_default=False，如 firefly 走 IMS / vivify 用 session_token）不能用 ChatGPT OAuth 续期；创建后跳过 refresh
+        try:
+            from services.account_service import _bypass_source_types
+
+            bypass_source_types = _bypass_source_types()
+        except Exception:
+            bypass_source_types = frozenset()
         bypass_tokens = {
             token
             for item, token in zip(account_payloads, payload_tokens)
-            if token and _clean_text(item.get("source_type")).lower() in ("firefly", "vivify")
+            if token and _clean_text(item.get("source_type")).lower() in bypass_source_types
         }
         refresh_tokens = [token for token in tokens if token not in bypass_tokens]
         if not body.refresh or not refresh_tokens:

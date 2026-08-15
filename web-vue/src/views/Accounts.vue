@@ -171,7 +171,7 @@
                     :description="channelEmptyDescription"
                   />
                   <Button
-                    v-if="sourceFilter === 'firefly'"
+                    v-if="currentImportMode === 'firefly_cookie'"
                     size="sm"
                     variant="primary"
                     @click="openFireflyCookieImport"
@@ -299,7 +299,7 @@
               :description="channelEmptyDescription"
             />
             <Button
-              v-if="sourceFilter === 'firefly'"
+              v-if="currentImportMode === 'firefly_cookie'"
               size="sm"
               variant="primary"
               @click="openFireflyCookieImport"
@@ -425,7 +425,7 @@
               :description="channelEmptyDescription"
             />
             <Button
-              v-if="sourceFilter === 'firefly'"
+              v-if="currentImportMode === 'firefly_cookie'"
               size="sm"
               variant="primary"
               @click="openFireflyCookieImport"
@@ -1064,7 +1064,7 @@ import type { Account } from '@/api/accounts'
 import type { AccountGlobalScope } from '@/views/accounts/accountPageShared'
 import { isFireflySourceType } from '@/views/accounts/accountPageShared'
 import { parseProxyReference } from '@/api/proxy'
-import { channelShortName, getChannel, channelCredentialType, channelMeterKind } from '@/config/channels'
+import { channelShortName, getChannel, channelCredentialType, channelMeterKind, channelImportMode } from '@/config/channels'
 import { useAccountsPage, type AccountImportMode } from './accounts/useAccountsPage'
 import {
   accountCreatedText,
@@ -1241,9 +1241,8 @@ const accountStatusDetailCardClass = 'w-72 account-status-detail-card'
 const accountToolbarSecondaryClass = `${accountToolbarButtonClass} text-muted-foreground`
 const importModalBusy = computed(() => importBusy.value || remoteImportBusy.value)
 
-/** 渠道空态文案：Firefly 引导导入 Express Cookie；其它渠道通用 */
+/** 渠道空态文案：有专属导入模式的渠道走档案引导；其它渠道通用 */
 const channelEmptyTitle = computed(() => {
-  if (sourceFilter.value === 'firefly') return '还没有 Firefly 账号'
   if (sourceFilter.value && sourceFilter.value !== 'all') {
     const name = channelShortName(getChannel(sourceFilter.value) || sourceFilter.value)
     return `还没有 ${name} 账号`
@@ -1252,13 +1251,13 @@ const channelEmptyTitle = computed(() => {
 })
 
 const channelEmptyDescription = computed(() => {
-  if (sourceFilter.value === 'firefly') {
+  if (currentImportMode.value === 'firefly_cookie') {
     return '导入 Express Cookie 开始。到 new.express.adobe.com 登录后复制完整 Cookie，点下方按钮批量导入。'
   }
   if (sourceFilter.value && sourceFilter.value !== 'all') {
     return '当前渠道还没有账号，先导入或手动添加。'
   }
-  return '可以先导入 Access Token、Session JSON、CPA JSON 或 Firefly Express Cookie。'
+  return '可以先导入 Access Token、Session JSON、CPA JSON，或渠道专属 Cookie。'
 })
 
 function openCreateModalForFirefly() {
@@ -1446,6 +1445,8 @@ const channelCount = computed(() => accountAllTotal.value || accountListTotal.va
 /** 表头按当前渠道档案渲染：cookie→COOKIE / credits→Credits；token→TOKEN / quota→图片额度 */
 const credentialHeader = computed(() => channelCredentialType(sourceFilter.value) === 'cookie' ? 'COOKIE' : 'TOKEN')
 const meterHeader = computed(() => channelMeterKind(sourceFilter.value) === 'credits' ? 'Credits' : '图片额度')
+/** 当前筛选渠道的专属导入模式（档案驱动；无则 null） */
+const currentImportMode = computed(() => channelImportMode(sourceFilter.value))
 
 const inspectMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [

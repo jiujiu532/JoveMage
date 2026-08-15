@@ -38,6 +38,8 @@ export interface ChannelDescriptor {
   /** 模型族标记（不含 `{id}-` 前缀）：本渠道哪些 rest 算图像/视频，供 image/video 互斥分类。主体渠道可空 */
   image_families?: string[]
   video_families?: string[]
+  /** 账号导入模式（档案驱动导入入口）；如 firefly 的 Express Cookie。缺省=无专属导入入口 */
+  import_mode?: string
 }
 
 export type ChannelColorStyle = {
@@ -118,6 +120,7 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     meter_kind: 'credits',
     image_families: ['nano-banana', 'gpt-image'],
     video_families: ['sora2', 'veo31', 'kling'],
+    import_mode: 'firefly_cookie',
   },
   {
     id: 'vivify',
@@ -186,6 +189,7 @@ function normalizeDescriptor(raw: Partial<ChannelDescriptor> & { id: string }): 
     credits_total: raw.credits_total,
     image_families: normalizeFamilyList(raw.image_families, fromDefault?.image_families),
     video_families: normalizeFamilyList(raw.video_families, fromDefault?.video_families),
+    import_mode: String(raw.import_mode ?? fromDefault?.import_mode ?? '').trim() || undefined,
   }
 }
 
@@ -250,6 +254,12 @@ export function channelMeterKind(id: string | null | undefined): ChannelMeterKin
 
 export function channelCredentialType(id: string | null | undefined): ChannelCredentialType {
   return getChannel(id)?.credential_type || 'token'
+}
+
+/** 渠道账号导入模式（缺省 null=无专属导入入口） */
+export function channelImportMode(id: string | null | undefined): string | null {
+  const mode = getChannel(id)?.import_mode
+  return mode ? String(mode).trim() : null
 }
 
 export function isDefaultChannel(id: string | null | undefined): boolean {
