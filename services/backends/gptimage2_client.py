@@ -96,7 +96,21 @@ def get_credits_with_session(
 
 
 def _parse_credits(data: Any) -> int:
+    """解析 /api/me/credits。实测结构：{plan,paidCredits,freeImagesRemaining,totalImages}。
+
+    余额优先 paidCredits；无则 freeImagesRemaining*10；再无则常见字段兜底。
+    """
     if isinstance(data, dict):
+        if "paidCredits" in data:
+            try:
+                return max(0, int(data.get("paidCredits") or 0))
+            except (TypeError, ValueError):
+                pass
+        if "freeImagesRemaining" in data:
+            try:
+                return max(0, int(data.get("freeImagesRemaining") or 0)) * 10
+            except (TypeError, ValueError):
+                pass
         for key in ("remainingCredits", "remaining_credits", "credits", "available", "balance"):
             if key in data:
                 try:
@@ -307,10 +321,14 @@ def extract_image_urls(task: dict[str, Any] | None) -> list[str]:
 
 
 def extract_remaining_credits(task: dict[str, Any] | None) -> int | None:
-    """从生成/轮询响应抽 remainingCredits。"""
+    """从生成/轮询响应抽余额。实测余额在 balance.paidCredits。"""
     if not isinstance(task, dict):
         return None
-    for key in ("remainingCredits", "remaining_credits", "credits"):
+    # 嵌套 balance.paidCredits（实测结构）
+    balance = task.get("balance")
+    if isinstance(balance, dict):
+        return _parse_credits(balance)
+    for key in ("paidCredits", "remainingCredits", "remaining_credits", "credits"):
         if key in task:
             try:
                 return max(0, int(task.get(key) or 0))
