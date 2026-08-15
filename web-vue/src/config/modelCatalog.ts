@@ -34,6 +34,13 @@ export const FALLBACK_VIVIFY_IMAGE_MODELS = [
   'vivify-gpt-image-2',
 ]
 
+/** GPT Image 2 图像族级 id 兜底（对齐 services/backends/gptimage2_catalog） */
+export const FALLBACK_GPTIMAGE2_IMAGE_MODELS = [
+  'gptimage2-gpt-image-2',
+  'gptimage2-gpt-image-2-thinking',
+  'gptimage2-gpt-image-2-4k',
+]
+
 /** 无 catalog 时的视频模型兜底（Firefly 族级 id） */
 export const FALLBACK_VIDEO_MODELS = [
   'firefly-sora2',
@@ -194,19 +201,30 @@ export function ensureVivifyImageModels(
   return normalizeList([...base, ...extras])
 }
 
+export function isGptimage2ImageModel(model: string): boolean {
+  return isChannelImageModel(model, 'gptimage2')
+}
+
+/** 补齐 GPT Image 2 图像模型（catalog 未注入时画图下拉仍可按渠道分组） */
+export function ensureGptimage2ImageModels(models: string[]): string[] {
+  const base = normalizeList(models).filter((model) => !isChannelVideoModel(model))
+  if (base.some(isGptimage2ImageModel)) return base
+  return normalizeList([...base, ...FALLBACK_GPTIMAGE2_IMAGE_MODELS])
+}
+
 export function resolveImageModels(settings: Settings | null | undefined): string[] {
   const fromImageConfig = normalizeList(settings?.image_generation?.model_options)
   const fromImageConfigImages = fromImageConfig.filter((model) => !isChannelVideoModel(model))
   if (fromImageConfigImages.length > 0) {
-    return ensureVivifyImageModels(ensureFireflyImageModels(fromImageConfigImages, settings), settings)
+    return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels(fromImageConfigImages, settings), settings))
   }
   const fromCatalog = normalizeList(settings?.model_catalog?.image_api_models).filter(
     (model) => !isChannelVideoModel(model),
   )
   if (fromCatalog.length > 0) {
-    return ensureVivifyImageModels(ensureFireflyImageModels(fromCatalog, settings), settings)
+    return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels(fromCatalog, settings), settings))
   }
-  return ensureVivifyImageModels(ensureFireflyImageModels([...FALLBACK_IMAGE_MODELS], settings), settings)
+  return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels([...FALLBACK_IMAGE_MODELS], settings), settings))
 }
 
 /**

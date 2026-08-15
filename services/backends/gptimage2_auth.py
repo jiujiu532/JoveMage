@@ -261,16 +261,19 @@ def create_api_key(
             f"create api key: invalid json {redact_auth_diagnostic((resp.text or '')[:200])}",
             status_code=resp.status_code,
         ) from exc
-    # JS 中见 r.key；兼容嵌套
+    # 实测：{"key": {"secret": "gpi2_o_..."}}；明文只在创建时返回一次
     key = ""
     if isinstance(data, dict):
-        key = str(
-            data.get("key")
-            or data.get("api_key")
-            or data.get("apiKey")
-            or (data.get("data") or {}).get("key")
-            or ""
-        ).strip()
+        node = data.get("key")
+        if isinstance(node, dict):
+            key = str(node.get("secret") or node.get("key") or "").strip()
+        if not key:
+            key = str(
+                data.get("secret") or data.get("api_key") or data.get("apiKey")
+                or (data.get("data") or {}).get("secret") or ""
+            ).strip()
+        if not key and isinstance(node, str):
+            key = node.strip()
     if not key:
         raise Gptimage2AuthError(
             f"create api key: no key in response {redact_auth_diagnostic(str(data)[:200])}",

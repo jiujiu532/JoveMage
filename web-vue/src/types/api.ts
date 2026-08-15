@@ -245,6 +245,13 @@ export interface Settings {
   vivify_base_url?: string
   /** 余额有效期（分钟）：超过则选中该号时顺手刷新一次余额 */
   vivify_credits_ttl_minutes?: number
+  /** GPT Image 2 旁路图像渠道（gptimage2.ai，API key 凭证） */
+  gptimage2_enabled?: boolean
+  gptimage2_poll_interval_sec?: number
+  gptimage2_gen_timeout_sec?: number
+  gptimage2_retry_max_attempts?: number
+  gptimage2_base_url?: string
+  gptimage2_credits_ttl_minutes?: number
   /** 域名黑名单自定义匹配规则（按渠道分桶，global=公用）；名单条目本身不走设置保存 */
   domain_ban_rules?: DomainBanRulesByChannel
   proxy_profiles?: Array<{

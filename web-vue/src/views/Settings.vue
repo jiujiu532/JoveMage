@@ -551,6 +551,11 @@
         :settings="localSettings"
       />
 
+      <SettingsGptimage2Panel
+        v-else-if="isGptimage2SettingsTab && localSettings"
+        :settings="localSettings"
+      />
+
       <SettingsApiDocsPanel
         v-else-if="activeSettingsTab === 'api-docs'"
       />
@@ -619,6 +624,7 @@ const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
 const SettingsFireflyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsFireflyPanel.vue'))
 const SettingsVivifyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsVivifyPanel.vue'))
+const SettingsGptimage2Panel = defineAsyncComponent(() => import('@/views/settings/SettingsGptimage2Panel.vue'))
 const SettingsChatGptPanel = defineAsyncComponent(() => import('@/views/settings/SettingsChatGptPanel.vue'))
 
 type NumberFieldBinding = {
@@ -683,6 +689,8 @@ const isChatGptSettingsTab = computed(() => activeChannelSettingsId.value === 'c
 const isFireflySettingsTab = computed(() => activeChannelSettingsId.value === 'firefly')
 
 const isVivifySettingsTab = computed(() => activeChannelSettingsId.value === 'vivify')
+
+const isGptimage2SettingsTab = computed(() => activeChannelSettingsId.value === 'gptimage2')
 
 watch(settingsTabs, (tabs) => {
   // 当前 Tab 对应渠道关掉后，回落到基础配置

@@ -490,6 +490,20 @@ _VIVIFY_NS_KEY_BY_FLAT: dict[str, str] = {
     flat: flat.removeprefix("vivify_") for flat in VIVIFY_FLAT_CONFIG_KEYS
 }
 
+GPTIMAGE2_FLAT_CONFIG_KEYS: tuple[str, ...] = (
+    "gptimage2_enabled",
+    "gptimage2_poll_interval_sec",
+    "gptimage2_gen_timeout_sec",
+    "gptimage2_retry_max_attempts",
+    "gptimage2_base_url",
+    "gptimage2_credits_ttl_minutes",
+)
+
+# channels.gptimage2 内字段名（去掉 gptimage2_ 前缀）
+_GPTIMAGE2_NS_KEY_BY_FLAT: dict[str, str] = {
+    flat: flat.removeprefix("gptimage2_") for flat in GPTIMAGE2_FLAT_CONFIG_KEYS
+}
+
 
 def _channels_firefly_dict(data: dict[str, object] | None) -> dict[str, object]:
     root = data if isinstance(data, dict) else {}
@@ -607,15 +621,71 @@ def _gptimage2_config_value(
     key: str,
     default: object = None,
 ) -> object:
-    """读 channels.gptimage2.<key>，缺省回落平铺 gptimage2_<key>（向前兼容）。"""
-    nested = _channels_gptimage2_dict(data)
-    if key in nested:
-        return nested.get(key)
+    """读 gptimage2 配置：平铺 gptimage2_<key> 优先，回落 channels.gptimage2.<key>（同 vivify 语义）。"""
     root = data if isinstance(data, dict) else {}
     flat = f"gptimage2_{key}"
     if flat in root:
         return root.get(flat)
+    nested = _channels_gptimage2_dict(root)
+    if key in nested:
+        return nested.get(key)
     return default
+
+
+def migrate_gptimage2_flat_keys_to_namespace(
+    data: dict[str, object] | None,
+    *,
+    drop_flat: bool = False,
+) -> tuple[dict[str, object], bool]:
+    """把 gptimage2_* 平铺键迁入 channels.gptimage2.*（幂等）。语义同 vivify 版。"""
+    next_data = dict(data or {})
+    flat_present = {key: next_data[key] for key in GPTIMAGE2_FLAT_CONFIG_KEYS if key in next_data}
+    if not flat_present and not _channels_gptimage2_dict(next_data):
+        return next_data, False
+
+    channels = next_data.get("channels")
+    channels_dict: dict[str, object] = dict(channels) if isinstance(channels, dict) else {}
+    node = channels_dict.get("gptimage2")
+    node_dict: dict[str, object] = dict(node) if isinstance(node, dict) else {}
+
+    changed = False
+    for flat_key, value in flat_present.items():
+        ns_key = _GPTIMAGE2_NS_KEY_BY_FLAT[flat_key]
+        if ns_key not in node_dict:
+            node_dict[ns_key] = value
+            changed = True
+
+    if node_dict != (node if isinstance(node, dict) else {}):
+        channels_dict["gptimage2"] = node_dict
+        if channels_dict != (channels if isinstance(channels, dict) else {}):
+            next_data["channels"] = channels_dict
+            changed = True
+        elif "channels" not in next_data:
+            next_data["channels"] = channels_dict
+            changed = True
+
+    if drop_flat:
+        for flat_key in GPTIMAGE2_FLAT_CONFIG_KEYS:
+            if flat_key in next_data:
+                next_data.pop(flat_key, None)
+                changed = True
+
+    return next_data, changed
+
+
+def _sync_gptimage2_flat_into_namespace(next_data: dict[str, object], payload: dict[str, object]) -> None:
+    """本次 update 的 payload 里出现的 gptimage2_* 平铺键，强制回写进 channels.gptimage2.*。"""
+    channels = next_data.setdefault("channels", {})
+    if not isinstance(channels, dict):
+        return
+    node = channels.setdefault("gptimage2", {})
+    if not isinstance(node, dict):
+        return
+    for flat_key, value in (payload or {}).items():
+        if flat_key not in GPTIMAGE2_FLAT_CONFIG_KEYS:
+            continue
+        ns_key = _GPTIMAGE2_NS_KEY_BY_FLAT.get(flat_key, flat_key.removeprefix("gptimage2_"))
+        node[ns_key] = value
 
 
 def _vivify_config_value(
@@ -1444,6 +1514,12 @@ class ConfigStore:
             data["vivify_default_model"] = self.vivify_default_model
             data["vivify_base_url"] = self.vivify_base_url
             data["vivify_credits_ttl_minutes"] = self.vivify_credits_ttl_minutes
+            data["gptimage2_enabled"] = self.gptimage2_enabled
+            data["gptimage2_poll_interval_sec"] = self.gptimage2_poll_interval_sec
+            data["gptimage2_gen_timeout_sec"] = self.gptimage2_gen_timeout_sec
+            data["gptimage2_retry_max_attempts"] = self.gptimage2_retry_max_attempts
+            data["gptimage2_base_url"] = self.gptimage2_base_url
+            data["gptimage2_credits_ttl_minutes"] = self.gptimage2_credits_ttl_minutes
             data["image_remove_conversation_after_result"] = self.image_remove_conversation_after_result
             data["image_error_friendly_enabled"] = self.image_error_friendly_enabled
             data["image_error_messages"] = self.get_image_error_messages()
@@ -1549,12 +1625,14 @@ class ConfigStore:
                         incoming_runtime["_existing_cf_cookies"] = previous_clearance.get("cf_cookies")
                         incoming_runtime["_existing_cf_clearance"] = previous_clearance.get("cf_clearance")
                 next_data["proxy_runtime"] = _normalize_proxy_runtime_settings(incoming_runtime)
-            # 本次提交的 firefly_* / vivify_* 平铺键先强制同步进 nested（review D3：UI 写 flat 要生效）
+            # 本次提交的 firefly_* / vivify_* / gptimage2_* 平铺键先强制同步进 nested（review D3：UI 写 flat 要生效）
             _sync_firefly_flat_into_namespace(next_data, data if isinstance(data, dict) else {})
             _sync_vivify_flat_into_namespace(next_data, data if isinstance(data, dict) else {})
+            _sync_gptimage2_flat_into_namespace(next_data, data if isinstance(data, dict) else {})
             # 写入后同步命名空间：新结构为主，旧键继续保留可读
             next_data, _ = migrate_firefly_flat_keys_to_namespace(next_data, drop_flat=False)
             next_data, _ = migrate_vivify_flat_keys_to_namespace(next_data, drop_flat=False)
+            next_data, _ = migrate_gptimage2_flat_keys_to_namespace(next_data, drop_flat=False)
             next_data["basic"] = _legacy_basic_from_settings(next_data.get("basic"), next_data)
             next_data.pop("backup_state", None)
             self.data = next_data
