@@ -596,6 +596,7 @@ import {
 } from '@/api/settings'
 import { parseProxyReference, proxyApi, type ClearanceTestResult, type ProxyRuntimeStatus, type ProxyTestResult } from '@/api/proxy'
 import { useChannels } from '@/composables/useChannels'
+import { channelShortName } from '@/config/channels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
@@ -649,10 +650,7 @@ const settingsTabs = computed(() => {
   // 设置页展示全部已注册旁路渠道（含未启用），否则关了开关就回不去
   const channelTabs = bypassChannels.value.map((channel) => ({
     value: `channel:${channel.id}`,
-    label:
-      channel.id === 'firefly' ? 'Firefly'
-        : channel.id === 'vivify' ? 'Vivify'
-          : channel.name,
+    label: channelShortName(channel) || channel.name,
   }))
   return [
     { value: 'basic', label: '基础配置' },
@@ -672,20 +670,19 @@ const settingsTabs = computed(() => {
   ]
 })
 
-const isChatGptSettingsTab = computed(() => {
-  if (activeSettingsTab.value === 'chatgpt') return true
-  return activeSettingsTab.value === 'channel:chatgpt'
+/** 当前渠道设置 tab 的渠道 id：'channel:<id>' → id；旧式裸 'chatgpt'/'firefly'/'vivify' 也兼容；非渠道 tab → null */
+const activeChannelSettingsId = computed<string | null>(() => {
+  const tab = String(activeSettingsTab.value || '')
+  if (tab.startsWith('channel:')) return tab.slice('channel:'.length) || null
+  if (tab === 'chatgpt' || tab === 'firefly' || tab === 'vivify') return tab
+  return null
 })
 
-const isFireflySettingsTab = computed(() => {
-  if (activeSettingsTab.value === 'firefly') return true
-  return activeSettingsTab.value === 'channel:firefly'
-})
+const isChatGptSettingsTab = computed(() => activeChannelSettingsId.value === 'chatgpt')
 
-const isVivifySettingsTab = computed(() => {
-  if (activeSettingsTab.value === 'vivify') return true
-  return activeSettingsTab.value === 'channel:vivify'
-})
+const isFireflySettingsTab = computed(() => activeChannelSettingsId.value === 'firefly')
+
+const isVivifySettingsTab = computed(() => activeChannelSettingsId.value === 'vivify')
 
 watch(settingsTabs, (tabs) => {
   // 当前 Tab 对应渠道关掉后，回落到基础配置
