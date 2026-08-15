@@ -86,8 +86,7 @@
               <FloatingActionMenu
                 label="一键巡检"
                 :items="inspectMenuItems"
-                :disabled="batchBusy || isFireflyChannel"
-                :disabled-tip="isFireflyChannel ? '仅 ChatGPT 渠道可用' : ''"
+                :disabled="batchBusy"
                 align="left"
                 :trigger-class="accountToolbarMenuClass"
                 @select="handleInspectAction"
@@ -95,8 +94,7 @@
               <FloatingActionMenu
                 label="刷新额度"
                 :items="refreshMenuItems"
-                :disabled="batchBusy || isFireflyChannel"
-                :disabled-tip="isFireflyChannel ? '仅 ChatGPT 渠道可用' : ''"
+                :disabled="batchBusy"
                 align="left"
                 :trigger-class="accountToolbarMenuClass"
                 @select="handleRefreshGlobalAction"
@@ -151,13 +149,13 @@
                   @update:model-value="toggleSelectAllVisible"
                 />
               </th>
-              <th>{{ sourceFilter === 'firefly' ? 'COOKIE' : 'TOKEN' }}</th>
+              <th>{{ credentialHeader }}</th>
               <th>类型</th>
               <th>渠道</th>
               <th>状态</th>
               <th>账户信息</th>
               <th class="table-num">创建时间</th>
-              <th class="table-num">{{ sourceFilter === 'firefly' ? 'Credits' : '图片额度' }}</th>
+              <th class="table-num">{{ meterHeader }}</th>
               <th class="table-num">恢复时间</th>
               <th class="table-num">成功 / 失败</th>
               <th class="text-right">操作</th>
@@ -1066,7 +1064,7 @@ import type { Account } from '@/api/accounts'
 import type { AccountGlobalScope } from '@/views/accounts/accountPageShared'
 import { isFireflySourceType } from '@/views/accounts/accountPageShared'
 import { parseProxyReference } from '@/api/proxy'
-import { channelShortName, getChannel } from '@/config/channels'
+import { channelShortName, getChannel, channelCredentialType, channelMeterKind } from '@/config/channels'
 import { useAccountsPage, type AccountImportMode } from './accounts/useAccountsPage'
 import {
   accountCreatedText,
@@ -1445,7 +1443,9 @@ const exportMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
 // ── 顶栏全局批量菜单（一键巡检 / 刷新额度 / 清理）───────────────────
 const filterCount = computed(() => accountListTotal.value)
 const channelCount = computed(() => accountAllTotal.value || accountListTotal.value)
-const isFireflyChannel = computed(() => sourceFilter.value === 'firefly')
+/** 表头按当前渠道档案渲染：cookie→COOKIE / credits→Credits；token→TOKEN / quota→图片额度 */
+const credentialHeader = computed(() => channelCredentialType(sourceFilter.value) === 'cookie' ? 'COOKIE' : 'TOKEN')
+const meterHeader = computed(() => channelMeterKind(sourceFilter.value) === 'credits' ? 'Credits' : '图片额度')
 
 const inspectMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [

@@ -70,7 +70,6 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
   const toast = useToast()
   const confirm = useAccountGlobalConfirm()
 
-  const isFireflyChannel = computed(() => sourceFilter.value === 'firefly')
   // 渠道显示名走注册表（含 vivify 等旁路），不再只认 firefly/chatgpt
   const channelLabel = computed(() => {
     const current = sourceFilter.value
@@ -259,10 +258,7 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
 
   // ── 一键巡检 ─────────────────────────────────────────────────────
   async function runInspect(scope: 'filter' | 'channel' | 'all') {
-    if (isFireflyChannel.value) {
-      toast.warning('Firefly 渠道巡检二期开放')
-      return
-    }
+    // 后端 _run_account_inspect 已按渠道分流 dispatch_probe，firefly/vivify 均有真 probe，全渠道可用
     const count = scopeCount(scope)
     if (!count) {
       toast.warning('没有可巡检的账号')
@@ -439,7 +435,6 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
 
   return {
     confirm,
-    isFireflyChannel,
     channelLabel,
     scopeCount,
     inspectSummary,

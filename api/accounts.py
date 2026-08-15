@@ -250,10 +250,6 @@ def _account_matches_source_type(account: dict[str, Any], source_type: str) -> b
     if not needle or needle == "all":
         return True
     current = _clean_text(account.get("source_type")).lower()
-    if needle == "firefly":
-        return current == "firefly"
-    if needle == "vivify":
-        return current == "vivify"
     if needle == "chatgpt":
         # 主体桶：排除全部旁路渠道（firefly / vivify / 未来 is_default=False）
         try:
@@ -262,6 +258,7 @@ def _account_matches_source_type(account: dict[str, Any], source_type: str) -> b
             return current not in _bypass_source_types()
         except Exception:
             return current not in ("firefly", "vivify")
+    # 旁路渠道（含未来新增）：直接按 source_type 相等匹配，走注册表而非写死分支
     return current == needle
 
 

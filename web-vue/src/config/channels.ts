@@ -219,6 +219,28 @@ export function getDefaultChannel(): ChannelDescriptor {
 }
 
 /**
+ * 「翻档案」辅助：按渠道 id 读描述符的性质字段，而不是认名字（=== 'firefly'）。
+ * 加新渠道时只需在注册表登记对应字段，这些判断全部自动生效。
+ * 拿不到描述符时给保守兜底（quota/token/非默认），与 normalizeDescriptor 的缺省一致。
+ */
+export function channelMeterKind(id: string | null | undefined): ChannelMeterKind {
+  return getChannel(id)?.meter_kind || 'quota'
+}
+
+export function channelCredentialType(id: string | null | undefined): ChannelCredentialType {
+  return getChannel(id)?.credential_type || 'token'
+}
+
+export function isDefaultChannel(id: string | null | undefined): boolean {
+  const needle = cleanId(id)
+  if (!needle || needle === 'all') return true
+  const descriptor = getChannel(needle)
+  if (descriptor) return descriptor.is_default
+  // 未登记的渠道：与 resolveAccountChannelId 的兜底一致，归入主体
+  return true
+}
+
+/**
  * 用后端 /api/channels 响应替换本地表。
  * 失败/空数组时保持本地默认，避免整页空。
  */
@@ -258,13 +280,9 @@ export function resolveAccountChannelId(sourceType: unknown): string {
   const value = cleanId(sourceType)
   if (!value || value === 'all') return getDefaultChannel().id
   if (getChannel(value)) return value
-  // 兼容后端 chatgpt 筛选桶：非 firefly 一律归主体
+  // 兼容后端 chatgpt 筛选桶：非旁路一律归主体
   if (value === 'chatgpt') return 'chatgpt'
   return getDefaultChannel().id
-}
-
-export function isFireflyChannel(sourceType: unknown): boolean {
-  return resolveAccountChannelId(sourceType) === 'firefly'
 }
 
 /**
@@ -281,6 +299,23 @@ export function channelOfModel(model: string): string {
     }
   }
   return getDefaultChannel().id
+}
+
+/** 图库缺身份哨兵；不是注册表 id，筛选「某渠道」时不得命中 */
+export const UNKNOWN_CHANNEL_ID = 'unknown'
+
+/**
+ * 图库公共身份：合法注册表 channel，否则非空 model 走 channelOfModel。
+ * 空 model 不送进 channelOfModel，避免「无前缀即 chatgpt」。
+ */
+export function resolvePublicChannelId(channel?: unknown, model?: unknown): string {
+  const explicit = cleanId(channel)
+  if (explicit && getChannel(explicit)) return explicit
+  const modelText = String(model || '').trim()
+  if (!modelText) return UNKNOWN_CHANNEL_ID
+  const projected = channelOfModel(modelText)
+  if (getChannel(projected)) return projected
+  return UNKNOWN_CHANNEL_ID
 }
 
 /**
