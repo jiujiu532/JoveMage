@@ -2355,6 +2355,67 @@ class AccountService:
         for a in items:
             t = a.get("type", "unknown")
             by_type[t] = by_type.get(t, 0) + 1
+
+        # 按渠道拆分额度：quota 渠道给张数，credits 渠道给积分；新渠道注册即自动出现
+        channel_quotas: dict[str, dict] = {}
+
+        def _channel_quota_entry(channel_id: str, meter: str) -> dict:
+            if channel_id not in channel_quotas:
+                channel_quotas[channel_id] = {"value": 0, "meter": meter}
+                if meter == "quota":
+                    channel_quotas[channel_id]["unlimited"] = 0
+            return channel_quotas[channel_id]
+
+        # quota 渠道：正常账号的张数合计 + 无限额计数
+        for a in chatgpt_normal:
+            src = self._normalize_source_type(a.get("source_type"))
+            entry = _channel_quota_entry(src, "quota")
+            entry["value"] += max(0, int(a.get("quota") or 0))
+            if self._is_unlimited_image_quota_account(a):
+                entry["unlimited"] = int(entry.get("unlimited") or 0) + 1
+
+        # credits 渠道：非禁用账号的积分合计，按渠道分开
+        for account in items:
+            if not _is_bypass(account):
+                continue
+            if account.get("status") == "禁用":
+                continue
+            src = self._normalize_source_type(account.get("source_type"))
+            entry = _channel_quota_entry(src, "credits")
+            amount = None
+            remaining = account.get("remaining_credits")
+            if remaining is not None and remaining != "":
+                try:
+                    amount = max(0, int(float(remaining)))
+                except (OverflowError, TypeError, ValueError):
+                    amount = None
+            credits = account.get("credits")
+            if not isinstance(credits, dict):
+                credits = account.get("credits_balance")
+            if amount is None and isinstance(credits, dict):
+                for key in ("available", "remaining"):
+                    raw = credits.get(key)
+                    if raw is None or raw == "":
+                        continue
+                    try:
+                        amount = max(0, int(float(raw)))
+                        break
+                    except (OverflowError, TypeError, ValueError):
+                        amount = None
+                if amount is None:
+                    try:
+                        total_c = int(float(credits.get("total") or 0))
+                        used_c = int(float(credits.get("used") or 0))
+                        amount = max(0, total_c - used_c)
+                    except (OverflowError, TypeError, ValueError):
+                        amount = None
+            if amount is None:
+                try:
+                    amount = max(0, int(float(account.get("quota") or 0)))
+                except (OverflowError, TypeError, ValueError):
+                    amount = 0
+            entry["value"] += amount
+
         return {
             "total": total,
             "cumulative_total": self._cumulative_total,
@@ -2369,6 +2430,7 @@ class AccountService:
             "total_success": total_success,
             "total_fail": total_fail,
             "by_type": by_type,
+            "channel_quotas": channel_quotas,
         }
 
     def account_health(self) -> dict:
