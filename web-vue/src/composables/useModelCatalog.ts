@@ -8,6 +8,7 @@ import {
   isFireflyImageModel,
   isImageModelId,
   isVideoModelId,
+  isVivifyImageModel,
   resolveChatModels,
   resolveImageModels,
   resolveVideoModels,
@@ -105,9 +106,9 @@ export function useModelCatalog(resolveSettings: SettingsResolver) {
           ? normalizeList([...next, ...fromAll])
           : ensureFireflyImageModels(next, settings)
       }
-      if (!next.some((model) => String(model).toLowerCase().startsWith('vivify'))) {
+      if (!next.some(isVivifyImageModel)) {
         const fromAllVivify = normalizeList(sharedCatalog.value?.all_models).filter(
-          (model) => String(model).toLowerCase().startsWith('vivify') && !isVideoModelId(model),
+          (model) => isVivifyImageModel(model) && !isVideoModelId(model),
         )
         next = fromAllVivify.length > 0
           ? normalizeList([...next, ...fromAllVivify])

@@ -35,6 +35,9 @@ export interface ChannelDescriptor {
   /** status==正常（展示口径，不卡新鲜度） */
   normal_count?: number
   credits_total?: number
+  /** 模型族标记（不含 `{id}-` 前缀）：本渠道哪些 rest 算图像/视频，供 image/video 互斥分类。主体渠道可空 */
+  image_families?: string[]
+  video_families?: string[]
 }
 
 export type ChannelColorStyle = {
@@ -113,6 +116,8 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     capabilities: ['image', 'edit', 'video'],
     enabled: true,
     meter_kind: 'credits',
+    image_families: ['nano-banana', 'gpt-image'],
+    video_families: ['sora2', 'veo31', 'kling'],
   },
   {
     id: 'vivify',
@@ -125,6 +130,8 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     capabilities: ['image', 'edit'],
     enabled: false,
     meter_kind: 'credits',
+    image_families: ['gpt-image'],
+    video_families: [],
   },
 ] as const satisfies readonly ChannelDescriptor[])
 
@@ -140,6 +147,18 @@ function cleanId(value: unknown): string {
 /** 供 computed 依赖：注册表更新后自动重算 Tab / 分组等 */
 export function useChannelRegistry(): ComputedRef<ChannelDescriptor[]> {
   return computed(() => channelRegistry.value.map((item) => ({ ...item })))
+}
+
+function normalizeFamilyList(raw: unknown, fallback?: readonly string[]): string[] {
+  const source = Array.isArray(raw) ? raw : fallback
+  if (!source) return []
+  const result: string[] = []
+  for (const item of source) {
+    const value = String(item || '').trim().toLowerCase()
+    if (!value || result.includes(value)) continue
+    result.push(value)
+  }
+  return result
 }
 
 function normalizeDescriptor(raw: Partial<ChannelDescriptor> & { id: string }): ChannelDescriptor {
@@ -165,6 +184,8 @@ function normalizeDescriptor(raw: Partial<ChannelDescriptor> & { id: string }): 
     healthy_count: raw.healthy_count,
     normal_count: raw.normal_count,
     credits_total: raw.credits_total,
+    image_families: normalizeFamilyList(raw.image_families, fromDefault?.image_families),
+    video_families: normalizeFamilyList(raw.video_families, fromDefault?.video_families),
   }
 }
 

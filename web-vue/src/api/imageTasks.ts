@@ -186,8 +186,8 @@ export function supportsHighResolutionImageSizes(model: string, upscaleEnabled =
   const value = String(model || '').toLowerCase()
   // Firefly / Vivify 图像族支持 1K/2K/4K；视频模型不走图像高分辨率预设
   if (isFireflyVideoModel(value)) return false
-  if (isFireflyImageModel(value) || value.startsWith('firefly-') || value.startsWith('firefly_')) return true
-  if (isVivifyImageModel(value)) return true
+  if (isFireflyImageModel(value) || isVivifyImageModel(value)) return true
+  if (value.startsWith('firefly-') || value.startsWith('firefly_')) return true
   return value.includes('codex-gpt-image-2') || value.includes('gpt-image-2-codex')
 }
 
