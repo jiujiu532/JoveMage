@@ -26,24 +26,21 @@
         </div>
       </article>
 
-      <!-- 图片额度：ChatGPT 张数与 Firefly Credits 分两行，避免两种计量混读 -->
+      <!-- 图片额度：遍历渠道注册表，每渠道一行（新渠道自动出现，零前端改动） -->
       <article class="dashboard-metric-card dashboard-metric-card--blue dashboard-metric-card--quota">
         <div class="dashboard-metric-card__body">
           <div class="dashboard-metric-card__text">
             <p class="dashboard-metric-card__label">图片额度</p>
             <dl class="dashboard-quota-rows">
-              <div class="dashboard-quota-row">
-                <dt>ChatGPT</dt>
+              <div
+                v-for="row in imageQuota.rows"
+                :key="row.id"
+                class="dashboard-quota-row"
+              >
+                <dt>{{ row.label }}</dt>
                 <dd>
-                  <strong>{{ imageQuota.chatgptValue }}</strong>
-                  <span>张</span>
-                </dd>
-              </div>
-              <div class="dashboard-quota-row">
-                <dt>Firefly</dt>
-                <dd>
-                  <strong>{{ imageQuota.fireflyValue }}</strong>
-                  <span>Credits</span>
+                  <strong>{{ row.value }}</strong>
+                  <span>{{ row.unit }}</span>
                 </dd>
               </div>
             </dl>

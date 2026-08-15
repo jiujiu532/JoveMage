@@ -1,5 +1,6 @@
 import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, onMounted, ref, watch } from 'vue'
 import { statsApi } from '@/api/stats'
+import { channelShortName } from '@/config/channels'
 import { useChannels } from '@/composables/useChannels'
 import {
   getLineChartTheme,
@@ -117,18 +118,20 @@ export function useDashboardPage() {
     ]
   }
 
+  type ImageQuotaRow = {
+    id: string
+    label: string
+    value: string
+    unit: string
+  }
+
   type ImageQuotaView = {
-    chatgptValue: string
-    fireflyValue: string
+    rows: ImageQuotaRow[]
     note: string
   }
 
   function createDefaultImageQuota(): ImageQuotaView {
-    return {
-      chatgptValue: '0',
-      fireflyValue: '0',
-      note: '',
-    }
+    return { rows: [], note: '' }
   }
 
   const stats = ref(createDefaultStats())
@@ -581,15 +584,37 @@ export function useDashboardPage() {
     stats.value[3].value = formatStatNumber(overview.abnormal_accounts)
     stats.value[4].value = formatStatNumber(overview.disabled_accounts)
 
-    // 两种计量不可相加：ChatGPT=图片张数(quota)，Firefly=Credits；始终分行展示
-    const totalQuota = Number(overview.total_quota || 0)
-    const totalCredits = Number(overview.total_credits || 0)
+    // 按渠道拆额度：channel_quotas 驱动；缺字段时回落旧两字段
+    const channelQuotas = overview.channel_quotas as Record<string, { value: number; meter: string; unlimited?: number }> | undefined
     const unlimited = Number(overview.unlimited_quota_count || 0)
+    const rows: ImageQuotaRow[] = []
+
+    if (channelQuotas && Object.keys(channelQuotas).length) {
+      for (const ch of channels.value) {
+        const cq = channelQuotas[ch.id]
+        if (!cq) continue
+        const unit = cq.meter === 'credits' ? 'Credits' : '张'
+        let value = formatStatNumber(cq.value)
+        if (cq.meter === 'quota' && (cq.unlimited || 0) > 0) {
+          value = cq.value > 0 ? `${value}+∞` : '∞'
+        }
+        rows.push({ id: ch.id, label: channelShortName(ch), value, unit })
+      }
+    } else {
+      // 兼容旧后端：无 channel_quotas 时用 total_quota/total_credits 硬编码两行
+      const totalQuota = Number(overview.total_quota || 0)
+      const totalCredits = Number(overview.total_credits || 0)
+      rows.push({
+        id: 'chatgpt',
+        label: 'ChatGPT',
+        value: unlimited > 0 ? (totalQuota > 0 ? `${formatStatNumber(totalQuota)}+∞` : '∞') : formatStatNumber(totalQuota),
+        unit: '张',
+      })
+      rows.push({ id: 'firefly', label: 'Firefly', value: formatStatNumber(totalCredits), unit: 'Credits' })
+    }
+
     imageQuota.value = {
-      chatgptValue: unlimited > 0
-        ? (totalQuota > 0 ? `${formatStatNumber(totalQuota)}+∞` : '∞')
-        : formatStatNumber(totalQuota),
-      fireflyValue: formatStatNumber(totalCredits),
+      rows,
       note: unlimited > 0 ? `含 ${formatStatNumber(unlimited)} 个无限额账号` : '',
     }
   }
