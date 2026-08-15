@@ -7,7 +7,7 @@
 import { computed, shallowRef, type ComputedRef } from 'vue'
 
 export type ChannelCapability = 'chat' | 'image' | 'video' | 'edit'
-export type ChannelCredentialType = 'token' | 'cookie'
+export type ChannelCredentialType = 'token' | 'cookie' | 'api_key'
 export type ChannelMeterKind = 'quota' | 'credits'
 
 /** 预设色板槽位（后端只给槽位名，前端映射样式；禁止渠道自定义色） */
@@ -131,6 +131,20 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     credential_type: 'cookie',
     registerable: true,
     capabilities: ['image', 'edit'],
+    enabled: false,
+    meter_kind: 'credits',
+    image_families: ['gpt-image'],
+    video_families: [],
+  },
+  {
+    id: 'gptimage2',
+    name: 'GPT Image 2',
+    icon: 'mdi:image-multiple-outline',
+    color: 'rose',
+    is_default: false,
+    credential_type: 'api_key',
+    registerable: true,
+    capabilities: ['image'],
     enabled: false,
     meter_kind: 'credits',
     image_families: ['gpt-image'],

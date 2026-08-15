@@ -45,6 +45,7 @@ _REGISTRY: dict[str, RegisterChannelEntry] = {}
 _BOOTSTRAP: dict[str, str] = {
     "chatgpt": "services.register.openai_register",
     "vivify": "services.register.vivify_register",
+    "gptimage2": "services.register.gptimage2_register",
 }
 
 

@@ -610,8 +610,8 @@ def encode_images(images: Iterable[tuple[bytes, str, str]]) -> list[str]:
     return [base64.b64encode(data).decode("ascii") for data, _, _ in images if data]
 
 
-def save_image_bytes(image_data: bytes, base_url: str | None = None) -> str:
-    return image_storage_service.save(image_data, base_url).url
+def save_image_bytes(image_data: bytes, base_url: str | None = None, model: str | None = None) -> str:
+    return image_storage_service.save(image_data, base_url, model=model).url
 
 
 def message_text(content: Any) -> str:
@@ -774,6 +774,7 @@ def format_image_result(
     created: int | None = None,
     message: str = "",
     requested_size: str | None = None,
+    model: str | None = None,
 ) -> dict[str, Any]:
     data: list[dict[str, Any]] = []
     for item in items:
@@ -782,7 +783,7 @@ def format_image_result(
             continue
         revised_prompt = str(item.get("revised_prompt") or prompt).strip() or prompt
         image_bytes = upscale_image_if_needed(base64.b64decode(b64_json), requested_size)
-        stored_url = save_image_bytes(image_bytes, base_url)
+        stored_url = save_image_bytes(image_bytes, base_url, model=model)
         if response_format == "b64_json":
             data.append({
                 "b64_json": base64.b64encode(image_bytes).decode("ascii"),
@@ -1598,6 +1599,7 @@ def _image_result_output_from_urls(
         request.base_url,
         int(time.time()),
         requested_size=request.size,
+        model=request.model,
     )["data"]
     if not data:
         return None
@@ -1876,6 +1878,7 @@ def stream_codex_image_outputs(
         request.base_url,
         int(time.time()),
         requested_size=request.size,
+        model=request.model,
     )["data"]
     if data:
         yield ImageOutput(kind="result", model=request.model, index=index, total=total, data=data)
@@ -2533,6 +2536,12 @@ def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[Ima
         from services.protocol.vivify_orchestration import stream_vivify_image_outputs
 
         yield from stream_vivify_image_outputs(request)
+        return
+
+    if channel_for_model(request.model) == "gptimage2":
+        from services.protocol.gptimage2_orchestration import stream_gptimage2_image_outputs
+
+        yield from stream_gptimage2_image_outputs(request)
         return
 
     if not is_supported_image_model(request.model):

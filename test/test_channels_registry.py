@@ -21,22 +21,24 @@ class ChannelsRegistryTests(unittest.TestCase):
     def test_two_entries_registered(self) -> None:
         entries = list_channel_entries()
         ids = [c.id for c in entries]
-        self.assertEqual(ids, ["chatgpt", "firefly", "vivify"])
+        self.assertEqual(ids, ["chatgpt", "firefly", "vivify", "gptimage2"])
         for c in entries:
             self.assertIsInstance(c, ChannelEntry)
 
         # list_channels 返回公共 dict（无 callable 占位）
         public = list_channels()
-        self.assertEqual([item["id"] for item in public], ["chatgpt", "firefly", "vivify"])
+        self.assertEqual([item["id"] for item in public], ["chatgpt", "firefly", "vivify", "gptimage2"])
         self.assertIsInstance(public[0], dict)
 
         chatgpt = get_channel("chatgpt")
         firefly = get_channel("firefly")
         vivify = get_channel("vivify")
+        gptimage2 = get_channel("gptimage2")
         self.assertIsNotNone(chatgpt)
         self.assertIsNotNone(firefly)
         self.assertIsNotNone(vivify)
-        assert chatgpt is not None and firefly is not None and vivify is not None
+        self.assertIsNotNone(gptimage2)
+        assert chatgpt is not None and firefly is not None and vivify is not None and gptimage2 is not None
 
         self.assertTrue(chatgpt.is_default)
         self.assertEqual(chatgpt.credential_type, "token")

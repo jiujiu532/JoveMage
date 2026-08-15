@@ -115,7 +115,22 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         image_families=("gpt-image",),
         video_families=(),
     )
-    return {chatgpt.id: chatgpt, firefly.id: firefly, vivify.id: vivify}
+    gptimage2 = ChannelEntry(
+        id="gptimage2",
+        name="GPT Image 2",
+        icon="mdi:image-multiple-outline",
+        color="rose",
+        is_default=False,
+        credential_type="api_key",
+        registerable=True,
+        capabilities=["image"],
+        enabled=False,  # 实际值由 config.gptimage2_enabled 覆盖
+        config_ns="channels.gptimage2",
+        meter_kind="credits",
+        image_families=("gpt-image",),
+        video_families=(),
+    )
+    return {c.id: c for c in (chatgpt, firefly, vivify, gptimage2)}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -135,6 +150,13 @@ def _read_enabled(channel_id: str, fallback: bool) -> bool:
             from services.config import config
 
             return bool(config.vivify_enabled)
+        except Exception:
+            return fallback
+    if channel_id == "gptimage2":
+        try:
+            from services.config import config
+
+            return bool(config.gptimage2_enabled)
         except Exception:
             return fallback
     # ChatGPT 主体航道始终可用
@@ -197,6 +219,7 @@ _METER_REGISTRY: dict[str, Any] = {}
 _METER_BOOTSTRAP: dict[str, str] = {
     "vivify": "services.backends.vivify_meter",
     "firefly": "services.backends.firefly_meter",
+    "gptimage2": "services.backends.gptimage2_meter",
 }
 
 
@@ -229,6 +252,7 @@ _PROBE_BOOTSTRAP: dict[str, str] = {
     "chatgpt": "services.backends.chatgpt_probe",
     "vivify": "services.backends.vivify_probe",
     "firefly": "services.backends.firefly_probe",
+    "gptimage2": "services.backends.gptimage2_probe",
 }
 
 

@@ -152,6 +152,32 @@ def _dynamic_vivify_image_models() -> list[str]:
     return models
 
 
+def _dynamic_gptimage2_image_models() -> list[str]:
+    """gptimage2 族级 id；开关开且有可用 gptimage2 号时返回。"""
+    if not config.gptimage2_enabled:
+        return []
+    try:
+        from services.backends.gptimage2_catalog import list_gptimage2_models
+    except ImportError:
+        return []
+    accounts = account_service.list_accounts()
+    has_g2 = any(
+        isinstance(account, dict)
+        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
+        and account_service._is_image_account_available(account)
+        for account in accounts
+    )
+    if not has_g2:
+        return []
+    try:
+        models = list_gptimage2_models()
+    except Exception:
+        return []
+    if not isinstance(models, list):
+        return []
+    return [str(m or "").strip() for m in models if str(m or "").strip()]
+
+
 def _dynamic_firefly_video_models() -> list[str]:
     """Firefly 视频族级 id（firefly-<family>）；需 video 开关 + 可用 firefly 账号。"""
     if not config.firefly_video_enabled:
@@ -199,5 +225,6 @@ def list_models() -> dict[str, Any]:
     _append_models(data, seen, _dynamic_firefly_image_models(), owned_by="adobe-firefly")
     _append_models(data, seen, _dynamic_firefly_video_models(), owned_by="adobe-firefly")
     _append_models(data, seen, _dynamic_vivify_image_models(), owned_by="vivify")
+    _append_models(data, seen, _dynamic_gptimage2_image_models(), owned_by="gptimage2")
 
     return {"object": "list", "data": data}

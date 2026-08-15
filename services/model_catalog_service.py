@@ -222,6 +222,32 @@ def _vivify_image_models_from_runtime() -> list[str]:
     return models
 
 
+def _gptimage2_image_models_from_runtime() -> list[str]:
+    """gptimage2 图像族级 id；渠道开启且有可用 gptimage2 账号时返回。"""
+    if not config.gptimage2_enabled:
+        return []
+    try:
+        from services.backends.gptimage2_catalog import list_gptimage2_models
+    except ImportError:
+        return []
+    accounts = account_service.list_accounts()
+    has_g2 = any(
+        isinstance(account, dict)
+        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
+        and account_service._is_image_account_available(account)
+        for account in accounts
+    )
+    if not has_g2:
+        return []
+    try:
+        models = list_gptimage2_models()
+    except Exception:
+        return []
+    if not isinstance(models, list):
+        return []
+    return [str(m or "").strip() for m in models if str(m or "").strip()]
+
+
 def _unique(values: list[str]) -> list[str]:
     result: list[str] = []
     seen: set[str] = set()
@@ -257,6 +283,9 @@ def get_model_catalog() -> dict[str, Any]:
     vivify_image_models = _vivify_image_models_from_runtime()
     if vivify_image_models:
         image_models = _unique([*image_models, *vivify_image_models])
+    gptimage2_image_models = _gptimage2_image_models_from_runtime()
+    if gptimage2_image_models:
+        image_models = _unique([*image_models, *gptimage2_image_models])
 
     runtime_video = _video_models_from_runtime()
     if configured_video_models:

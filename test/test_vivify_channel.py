@@ -108,7 +108,8 @@ class VivifyChannelRoutingTests(unittest.TestCase):
     def test_registry_has_vivify(self) -> None:
         ids = [c.id for c in list_channel_entries()]
         self.assertIn("vivify", ids)
-        self.assertNotIn("gptimage2", ids)
+        # gptimage2.ai 现为独立 api_key 渠道（与已废弃的 gptimage2.im 无关）
+        self.assertIn("gptimage2", ids)
         entry = get_channel("vivify")
         self.assertIsNotNone(entry)
         assert entry is not None

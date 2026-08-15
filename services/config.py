@@ -592,6 +592,32 @@ def _channels_vivify_dict(data: dict[str, object] | None) -> dict[str, object]:
     return dict(vivify) if isinstance(vivify, dict) else {}
 
 
+def _channels_gptimage2_dict(data: dict[str, object] | None) -> dict[str, object]:
+    """channels.gptimage2.* 命名空间（新渠道，无平铺键迁移包袱）。"""
+    root = data if isinstance(data, dict) else {}
+    channels = root.get("channels")
+    if not isinstance(channels, dict):
+        return {}
+    node = channels.get("gptimage2")
+    return dict(node) if isinstance(node, dict) else {}
+
+
+def _gptimage2_config_value(
+    data: dict[str, object] | None,
+    key: str,
+    default: object = None,
+) -> object:
+    """读 channels.gptimage2.<key>，缺省回落平铺 gptimage2_<key>（向前兼容）。"""
+    nested = _channels_gptimage2_dict(data)
+    if key in nested:
+        return nested.get(key)
+    root = data if isinstance(data, dict) else {}
+    flat = f"gptimage2_{key}"
+    if flat in root:
+        return root.get(flat)
+    return default
+
+
 def _vivify_config_value(
     data: dict[str, object] | None,
     flat_key: str,
@@ -1102,6 +1128,51 @@ class ConfigStore:
             if env is not None and str(env).strip() != ""
             else _vivify_config_value(self.data, "vivify_credits_ttl_minutes", 30)
         )
+        return _normalize_positive_int(raw, 30, 1)
+
+    @property
+    def gptimage2_enabled(self) -> bool:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_ENABLED")
+        if env is not None and str(env).strip() != "":
+            return _normalize_bool(env, False)
+        return _normalize_bool(_gptimage2_config_value(self.data, "enabled", False), False)
+
+    @property
+    def gptimage2_base_url(self) -> str:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_BASE_URL")
+        if env is not None and str(env).strip():
+            return str(env).strip().rstrip("/")
+        value = str(_gptimage2_config_value(self.data, "base_url", None) or "https://gptimage2.ai").strip().rstrip("/")
+        return value or "https://gptimage2.ai"
+
+    @property
+    def gptimage2_poll_interval_sec(self) -> int:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_POLL_INTERVAL_SEC")
+        raw = env if env is not None and str(env).strip() != "" else _gptimage2_config_value(self.data, "poll_interval_sec", 2)
+        return _normalize_positive_int(raw, 2, 1)
+
+    @property
+    def gptimage2_gen_timeout_sec(self) -> int:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_GEN_TIMEOUT_SEC")
+        raw = env if env is not None and str(env).strip() != "" else _gptimage2_config_value(self.data, "gen_timeout_sec", 180)
+        return _normalize_positive_int(raw, 180, 1)
+
+    @property
+    def gptimage2_retry_max_attempts(self) -> int:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_RETRY_MAX_ATTEMPTS")
+        raw = env if env is not None and str(env).strip() != "" else _gptimage2_config_value(self.data, "retry_max_attempts", 3)
+        return _normalize_positive_int(raw, 3, 1)
+
+    @property
+    def gptimage2_credits_ttl_minutes(self) -> int:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_GPTIMAGE2_CREDITS_TTL_MINUTES")
+        raw = env if env is not None and str(env).strip() != "" else _gptimage2_config_value(self.data, "credits_ttl_minutes", 30)
         return _normalize_positive_int(raw, 30, 1)
 
     @property
