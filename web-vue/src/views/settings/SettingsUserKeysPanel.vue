@@ -130,11 +130,12 @@
       </FormField>
       <FormField label="可用渠道">
         <ChannelMultiSelect v-model="userKeyForm.allowedChannels" />
+        <p v-if="channelScopeEmpty" class="mt-1 text-xs text-rose-600">白名单至少勾选一个渠道，或改回「全部渠道」。</p>
       </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
       <Button size="sm" variant="outline" :disabled="userKeyBusy === 'create'" @click="closeUserKeyModal">取消</Button>
-      <Button size="sm" variant="primary" :disabled="userKeyBusy === 'create'" @click="createUserKey">
+      <Button size="sm" variant="primary" :disabled="userKeyBusy === 'create' || channelScopeEmpty" @click="createUserKey">
         {{ userKeyBusy === 'create' ? '创建中...' : '创建' }}
       </Button>
     </ModalFooter>
@@ -163,11 +164,12 @@
       </FormField>
       <FormField label="可用渠道">
         <ChannelMultiSelect v-model="userKeyForm.allowedChannels" />
+        <p v-if="channelScopeEmpty" class="mt-1 text-xs text-rose-600">白名单至少勾选一个渠道，或改回「全部渠道」。</p>
       </FormField>
     </ModalBody>
     <ModalFooter :bordered="false">
       <Button size="sm" variant="outline" :disabled="Boolean(editingUserKey && userKeyBusy === editingUserKey.id)" @click="closeUserKeyModal">取消</Button>
-      <Button size="sm" variant="primary" :disabled="Boolean(editingUserKey && userKeyBusy === editingUserKey.id)" @click="updateUserKey">
+      <Button size="sm" variant="primary" :disabled="Boolean(editingUserKey && userKeyBusy === editingUserKey.id) || channelScopeEmpty" @click="updateUserKey">
         {{ editingUserKey && userKeyBusy === editingUserKey.id ? '保存中...' : '保存' }}
       </Button>
     </ModalFooter>
@@ -175,7 +177,7 @@
 </template>
 
 <script setup lang="ts">
-import { onMounted, ref } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { Icon } from '@iconify/vue'
 import { Button, FormField, Input } from 'nanocat-ui'
 import { userKeysApi, type UserKey } from '@/api/userKeys'
@@ -210,6 +212,12 @@ const userKeyForm = ref<{
   name: '',
   key: '',
   allowedChannels: null,
+})
+
+// 白名单为空（非全部态但一个都没勾）→ 禁止提交，避免后端把 [] 归一为全部而误判
+const channelScopeEmpty = computed(() => {
+  const value = userKeyForm.value.allowedChannels
+  return value !== null && value.length === 0
 })
 
 function formatDateTime(value: unknown) {
