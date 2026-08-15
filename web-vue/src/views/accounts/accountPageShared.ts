@@ -1,4 +1,5 @@
 import type { AccountBackendStatus } from '@/api/accounts'
+import { channelCredentialType, resolveAccountChannelId } from '@/config/channels'
 
 export type BulkAction = 'refresh' | 'reset' | 'enable' | 'disable' | 'delete'
 export type BulkProgressKind = 'refresh' | 'mutation' | 'inspect'
@@ -60,8 +61,12 @@ export function createDefaultForm(): AccountForm {
   }
 }
 
+/**
+ * cookie 凭证渠道（原名保留：外部 14 处调用不动）。
+ * 语义已从「source_type === firefly」改为档案 credential_type === 'cookie'。
+ */
 export function isFireflySourceType(value: unknown): boolean {
-  return String(value || '').trim().toLowerCase() === 'firefly'
+  return channelCredentialType(resolveAccountChannelId(value)) === 'cookie'
 }
 
 export function createDefaultAccountGroupForm(): AccountGroupForm {

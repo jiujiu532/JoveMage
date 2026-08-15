@@ -1,8 +1,7 @@
 import type { Account, AccountLane } from '@/api/accounts'
 import { proxyReferenceLabel } from '@/api/proxy'
-import { getChannel, resolveAccountChannelId } from '@/config/channels'
+import { channelCredentialType, channelMeterKind, channelShortName, getChannel, resolveAccountChannelId } from '@/config/channels'
 import { maskToken } from '@/lib/mask'
-import { isFireflySourceType } from './accountPageShared'
 
 export type QuotaKey = 'fast' | 'thinking' | 'pro' | 'image' | 'music' | 'video'
 export type AccountStatusFilter = 'all' | 'normal' | 'limited' | 'abnormal' | 'disabled'
@@ -553,7 +552,11 @@ export function accountSecondaryText(item: Account): string {
 export function accountSourceText(item: Account): string {
   const type = cleanString(item.type) || 'free'
   const sourceType = cleanString(item.source_type) || 'web'
-  if (isFireflySourceType(sourceType)) return `Firefly / ${type || 'adobe'}`
+  const channelId = resolveAccountChannelId(sourceType)
+  if (channelCredentialType(channelId) === 'cookie') {
+    const shortName = channelShortName(channelId) || channelId
+    return `${shortName} / ${type || 'adobe'}`
+  }
   return `${type} / ${sourceType}`
 }
 
@@ -578,8 +581,8 @@ export function accountProxyText(item: Account): string {
 }
 
 export function accountTokenPreview(item: Account): string {
-  const isFirefly = isFireflySourceType(item.source_type)
-  if (isFirefly) {
+  const isCookieChannel = channelCredentialType(resolveAccountChannelId(item.source_type)) === 'cookie'
+  if (isCookieChannel) {
     const cookie = cleanString(item.cookie)
     if (cookie) return maskToken(cookie)
     const token = cleanString(item.access_token)
@@ -593,11 +596,10 @@ export function accountTokenPreview(item: Account): string {
   return '凭证缺失'
 }
 
-/** 积分制渠道（Firefly / Vivify）；ChatGPT 为次数 quota */
+/** 积分制渠道（档案 meter_kind=credits）；ChatGPT 为次数 quota */
 export function accountUsesCreditsMeter(item: Account): boolean {
   const channelId = resolveAccountChannelId(item.source_type)
-  if (channelId === 'vivify' || channelId === 'firefly') return true
-  return false
+  return channelMeterKind(channelId) === 'credits'
 }
 
 export function accountQuotaText(item: Account): string {

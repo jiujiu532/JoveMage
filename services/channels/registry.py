@@ -13,6 +13,8 @@ from typing import Any
 
 # 默认主体航道 id；无前缀模型一律归它
 DEFAULT_CHANNEL_ID = "chatgpt"
+# 图库公共身份：缺 channel 且缺 model（或投影不在注册表）时的可见哨兵，不是注册表 id
+UNKNOWN_CHANNEL_ID = "unknown"
 
 
 @dataclass(frozen=True, slots=True)
@@ -30,6 +32,10 @@ class ChannelEntry:
     enabled: bool
     config_ns: str
     meter_kind: str  # "quota" | "credits"
+    # 模型族标记（不含 "{id}-" 前缀）：声明本渠道哪些 rest 算图像/视频，供 image/video 互斥分类。
+    # 主体渠道（chatgpt）留空——其模型无前缀、靠 is_default 兜底；旁路渠道按实际声明。
+    image_families: tuple[str, ...] = ()
+    video_families: tuple[str, ...] = ()
     # —— 埋缝期占位，本期不实现 ——
     rate_budget: dict[str, Any] | None = None
     model_resolver: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
@@ -57,6 +63,8 @@ class ChannelEntry:
             "config_ns": self.config_ns,
             "meter_kind": self.meter_kind,
             "min_cost": min_cost,
+            "image_families": list(self.image_families),
+            "video_families": list(self.video_families),
         }
 
 
@@ -89,6 +97,8 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         enabled=False,  # 实际值由 config.firefly_enabled 覆盖
         config_ns="channels.firefly",
         meter_kind="credits",
+        image_families=("nano-banana", "gpt-image"),
+        video_families=("sora2", "veo31", "kling"),
     )
     vivify = ChannelEntry(
         id="vivify",
@@ -102,6 +112,8 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         enabled=False,  # 实际值由 config.vivify_enabled 覆盖
         config_ns="channels.vivify",
         meter_kind="credits",
+        image_families=("gpt-image",),
+        video_families=(),
     )
     return {chatgpt.id: chatgpt, firefly.id: firefly, vivify.id: vivify}
 
@@ -292,3 +304,21 @@ def channel_for_model(model_id: object) -> str:
         if text.startswith(f"{channel_id}-"):
             return channel_id
     return DEFAULT_CHANNEL_ID
+
+
+def resolve_public_channel_id(channel: object = None, model: object = None) -> str:
+    """图库公共身份：合法注册表 channel，否则非空 model 走 channel_for_model。
+
+    空 model 不送进 channel_for_model，避免「无前缀即 chatgpt」把缺身份装成主体。
+    投影结果不在注册表、或两边都缺 → unknown。
+    """
+    explicit = str(channel or "").strip().lower()
+    if explicit and get_channel(explicit) is not None:
+        return explicit
+    model_text = str(model or "").strip()
+    if not model_text:
+        return UNKNOWN_CHANNEL_ID
+    projected = channel_for_model(model_text)
+    if get_channel(projected) is not None:
+        return projected
+    return UNKNOWN_CHANNEL_ID
