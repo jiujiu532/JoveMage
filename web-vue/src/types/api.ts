@@ -383,6 +383,8 @@ export interface AdminStats {
   total_credits?: number
   unlimited_quota_count?: number
   unknown_quota_count?: number
+  /** 按渠道拆分的额度（可插拔；新渠道自动出现），缺省时前端回落 total_quota/total_credits */
+  channel_quotas?: Record<string, ChannelQuota>
   success_count?: number
   failed_count?: number
   recent_failures?: Array<{
@@ -499,6 +501,7 @@ export interface DashboardAccountStats {
   total_success?: number
   total_fail?: number
   by_type?: Record<string, number>
+  channel_quotas?: Record<string, ChannelQuota>
   healthy: boolean
 }
 
@@ -534,4 +537,11 @@ export interface DashboardResponse {
     images: Record<string, unknown>
   }
   logs: DashboardLogSummary
+}
+
+/** 单渠道额度：value=剩余量，meter=计量方式（quota=张 / credits=积分），unlimited=无限额账号数（仅 quota） */
+export type ChannelQuota = {
+  value: number
+  meter: 'quota' | 'credits'
+  unlimited?: number
 }

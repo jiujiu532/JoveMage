@@ -1,5 +1,24 @@
 import apiClient from './client'
-import type { AdminStats, DashboardResponse } from '@/types/api'
+import type { AdminStats, ChannelQuota, DashboardResponse } from '@/types/api'
+
+/** 规整后端 channel_quotas：value 取非负整数，meter 非法回落 quota */
+function normalizeChannelQuotas(raw: unknown): Record<string, ChannelQuota> | undefined {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return undefined
+  const out: Record<string, ChannelQuota> = {}
+  for (const [key, item] of Object.entries(raw as Record<string, unknown>)) {
+    if (!item || typeof item !== 'object') continue
+    const src = item as Record<string, unknown>
+    const value = Number(src.value || 0)
+    const meter = src.meter === 'credits' ? 'credits' : 'quota'
+    const unlimited = Number(src.unlimited || 0)
+    out[String(key)] = {
+      value: Number.isFinite(value) ? Math.max(0, Math.trunc(value)) : 0,
+      meter,
+      ...(unlimited > 0 ? { unlimited: Math.trunc(unlimited) } : {}),
+    }
+  }
+  return Object.keys(out).length ? out : undefined
+}
 
 function seriesFromRecord(record: Record<string, number> | undefined) {
   return Object.fromEntries(
@@ -65,6 +84,7 @@ function adaptDashboardToStats(dashboard: DashboardResponse): AdminStats {
     failed_count: failedCount,
     recent_failures: Array.isArray(logs.recent_failures) ? logs.recent_failures : [],
     trend,
+    channel_quotas: normalizeChannelQuotas(accounts.channel_quotas),
   }
 }
 
