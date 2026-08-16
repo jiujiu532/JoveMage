@@ -230,9 +230,11 @@ export function ensureGptimage2ImageModels(models: string[]): string[] {
 export function resolveImageModels(settings: Settings | null | undefined): string[] {
   const fromImageConfig = normalizeList(settings?.image_generation?.model_options)
   const fromCatalog = normalizeList(settings?.model_catalog?.image_api_models)
+  // 先过滤视频模型再判长度：纯视频配置不应把图像列表顶成空。
+  const imageOnlyConfig = fromImageConfig.filter((model) => !isChannelVideoModel(model))
   let base: string[]
-  if (fromImageConfig.length > 0) {
-    base = fromImageConfig
+  if (imageOnlyConfig.length > 0) {
+    base = imageOnlyConfig
   } else if (fromCatalog.length > 0) {
     base = fromCatalog
   } else {

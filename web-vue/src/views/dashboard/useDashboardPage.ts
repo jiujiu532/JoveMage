@@ -763,8 +763,8 @@ export function useDashboardPage() {
     const entrySeq = ++dashboardEntrySeq
     resetDashboardViewState()
     await nextTick()
-    // 渠道卡号池统计：进概览时强制刷新描述符
-    void loadChannels(true)
+    // 渠道卡号池统计：进概览时强制刷新描述符；先 await 让回退分支读到 live 注册表
+    await loadChannels(true)
     const refreshed = await refreshDashboardData(true)
     if (entrySeq !== dashboardEntrySeq) return
     dashboardDataReady.value = true

@@ -16,7 +16,8 @@ def _provider_callable(entry, kind: str) -> Callable[[], list[str]] | None:
     module_name, callable_name = target.rsplit(":", 1)
     try:
         candidate = getattr(import_module(module_name), callable_name)
-    except (AttributeError, ImportError):
+    except Exception:
+        # 单渠道 provider 引导失败不应拖垮整链模型枚举
         return None
     return candidate if callable(candidate) else None
 
