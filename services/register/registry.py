@@ -58,8 +58,20 @@ def register_register_channel(entry: RegisterChannelEntry) -> None:
 
 
 def _bootstrap(channel_id: str) -> None:
-    """按注册路径惰性导入渠道注册机模块（其模块级代码会 register_register_channel）。"""
-    path = _BOOTSTRAP.get(channel_id)
+    """按渠道声明惰性导入注册机模块。
+
+    优先读 ChannelEntry.register_module（注册表声明），_BOOTSTRAP 仅作历史兜底。
+    新渠道在注册表写 register_module 即自动接入，无需改此表。
+    """
+    path = _BOOTSTRAP.get(channel_id, "")
+    try:
+        from services.channels.registry import get_channel
+
+        entry = get_channel(channel_id)
+        declared = str(getattr(entry, "register_module", "") or "").strip() if entry else ""
+        path = declared or path
+    except Exception:
+        pass
     if not path:
         return
     try:

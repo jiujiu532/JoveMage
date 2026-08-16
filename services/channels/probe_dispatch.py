@@ -122,14 +122,24 @@ def channel_id_of_account(account: dict[str, Any] | None) -> str:
     entry = get_channel(source)
     if entry is not None:
         return entry.id
-    # source_type 本身就是渠道 id 但 get_channel 失败时的兜底
-    if source in {"firefly", "vivify", "chatgpt"}:
-        return source
+    # 兜底：source_type 命中注册表里的非默认渠道（get_channel 因异常失败时）
+    try:
+        from services.channels.registry import list_channel_entries
+
+        for e in list_channel_entries():
+            if not e.is_default and e.id == source:
+                return source
+    except Exception:
+        pass
     return DEFAULT_CHANNEL_ID
 
 
 def is_chatgpt_channel(channel_id: str) -> bool:
-    """主体航道（ChatGPT）仍走 fetch_remote_info 老路径。"""
+    """主体航道（ChatGPT）仍走 fetch_remote_info 老路径。
+
+    末尾集合是 ChatGPT 账号的历史 source_type 别名（web/oauth/codex 等），
+    不是渠道名，与渠道注册表无关，保持原样。
+    """
     key = str(channel_id or "").strip().lower()
     if not key or key == DEFAULT_CHANNEL_ID:
         return True

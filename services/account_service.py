@@ -942,9 +942,14 @@ class AccountService:
         source_type = AccountService._normalize_source_type(account.get("source_type"))
         ttl_minutes = 30
         try:
-            getter = getattr(config, f"{source_type}_credits_ttl_minutes", None)
-            if callable(getter):
-                ttl_minutes = max(1, int(getter))
+            # 优先 channels.<id>.credits_ttl_minutes（命名空间），再回落历史 {id}_credits_ttl_minutes property
+            namespaced = config.channel_config_value(source_type, "credits_ttl_minutes", None)
+            if namespaced is not None:
+                ttl_minutes = max(1, int(namespaced))
+            else:
+                getter = getattr(config, f"{source_type}_credits_ttl_minutes", None)
+                if callable(getter):
+                    ttl_minutes = max(1, int(getter))
         except Exception:
             ttl_minutes = 30
         age = (datetime.now(timezone.utc) - checked_at).total_seconds()

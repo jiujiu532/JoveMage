@@ -547,8 +547,14 @@ def _default_cost(
 ) -> dict[str, Any]:
     channel_key = str(channel or "").strip().lower()
     action_key = str(action or "image").strip().lower()
-    if channel_key == "firefly":
-        # Firefly 按 credits 原生口径；失败是否返还由后续 refunded 冲正行表达
+    # credits 渠道按原生 credits 记账；由注册表 meter_kind 推导，不再写死渠道名
+    try:
+        from services.channels.registry import is_credits_channel
+
+        is_credits = is_credits_channel(channel_key) is True
+    except Exception:
+        is_credits = channel_key == "firefly"
+    if is_credits:
         kind = "video" if action_key == "video" else "image"
         if success:
             return {"credits": 1, "kind": kind}

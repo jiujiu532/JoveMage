@@ -186,7 +186,10 @@ _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
 
 
 def _read_enabled(channel_id: str, fallback: bool) -> bool:
-    """从统一的 ``channels.<id>.enabled`` 读取开关，并兼容历史属性。"""
+    """读渠道开关：优先 channels.<id>.enabled，再回落历史 {id}_enabled property。
+
+    新渠道只需在 config.json 写 channels.<id>.enabled，无需在 config.py 加 property。
+    """
     entry = _REGISTRY.get(str(channel_id or "").strip().lower())
     if entry is None:
         return fallback
@@ -195,6 +198,14 @@ def _read_enabled(channel_id: str, fallback: bool) -> bool:
     try:
         from services.config import config
 
+        namespaced = config.channel_config_value(entry.id, "enabled", None)
+        # 仅当命名空间明确给出布尔/0/1 时采用；否则回落历史 property（也兼容测试 mock）
+        if isinstance(namespaced, bool):
+            return namespaced
+        if isinstance(namespaced, (int, float)) and namespaced in (0, 1):
+            return bool(namespaced)
+        if isinstance(namespaced, str) and namespaced.strip().lower() in {"0", "1", "true", "false", "yes", "no", "on", "off"}:
+            return namespaced.strip().lower() in {"1", "true", "yes", "on"}
         legacy = getattr(config, f"{entry.id}_enabled", None)
         return fallback if legacy is None else bool(legacy)
     except Exception:

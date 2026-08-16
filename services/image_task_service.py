@@ -20,7 +20,6 @@ from services.protocol import (
 )
 from services.realtime_monitor_service import realtime_monitor_service
 from utils.diagnostics import exception_diagnostic_fields
-from utils.helper import is_firefly_video_model
 from utils.timezone import beijing_from_timestamp, beijing_now_str
 
 TASK_STATUS_QUEUED = "queued"
@@ -121,11 +120,25 @@ def _image_count(value: object) -> int:
     return min(4, max(1, count))
 
 
+def _is_video_task_model(model: str) -> bool:
+    """模型是否视频任务：按渠道注册表的 video_families 判断，任意视频渠道通用。"""
+    try:
+        from services.channels.registry import channel_for_model, get_channel
+
+        entry = get_channel(channel_for_model(model))
+        if entry is None or not entry.video_families:
+            return False
+        text = str(model or "").strip().lower()
+        return any(text.startswith(f"{entry.id}-{family}") for family in entry.video_families)
+    except Exception:
+        return False
+
+
 def resolve_task_endpoint(mode: str, model: str) -> str:
     """异步任务实际打的协议端点：edit / 视频 / 文生图。"""
     if mode == "edit":
         return "/v1/images/edits"
-    if is_firefly_video_model(model):
+    if _is_video_task_model(model):
         return "/v1/videos/generations"
     return "/v1/images/generations"
 
@@ -134,7 +147,7 @@ def resolve_task_summary_prefix(mode: str, model: str) -> str:
     """任务摘要前缀，供监控与日志展示。"""
     if mode == "edit":
         return "图生图"
-    if is_firefly_video_model(model):
+    if _is_video_task_model(model):
         return "文生视频"
     return "文生图"
 
@@ -393,7 +406,7 @@ class ImageTaskService:
         try:
             if mode == "edit":
                 handler = self.edit_handler
-            elif is_firefly_video_model(model):
+            elif _is_video_task_model(model):
                 handler = self.video_handler
             else:
                 handler = self.generation_handler
@@ -710,6 +723,7 @@ class ImageTaskService:
                 "b64_json",
                 "",
                 int(time.time()),
+                model=model,
             )["data"]
             self._update_task(
                 key,
