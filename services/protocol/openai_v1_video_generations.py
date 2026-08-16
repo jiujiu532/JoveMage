@@ -33,7 +33,7 @@ def handle(body: dict[str, Any]) -> dict[str, Any]:
     channel_id = channel_for_model(model)
     channel = get_channel(channel_id)
     orchestrator = get_video_orchestrator(channel_id)
-    if channel is None or "video" not in channel.capabilities or orchestrator is None:
+    if channel is None or orchestrator is None:
         raise ImageGenerationError(
             f"unsupported video model: {model}",
             status_code=400,

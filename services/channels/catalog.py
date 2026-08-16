@@ -26,7 +26,10 @@ def runtime_models(kind: str) -> list[tuple[str, str]]:
     models: list[tuple[str, str]] = []
     accounts = account_service.list_accounts()
     for entry in list_channel_entries():
-        if entry.is_default or not entry.enabled or kind not in entry.capabilities:
+        if entry.is_default or kind not in entry.capabilities:
+            continue
+        # 视频是独立能力：允许只开视频而不开 Firefly 图片总开关。
+        if kind != "video" and not entry.enabled:
             continue
         has_account = any(
             isinstance(account, dict)

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import Any
 
 from services.account_service import account_service
-from services.config import config
+from services.channels.catalog import runtime_models
 from services.model_catalog_service import get_model_catalog
 from services.openai_backend_api import OpenAIBackendAPI
 from utils.helper import CODEX_IMAGE_MODEL
@@ -91,140 +91,17 @@ def _dynamic_image_models() -> list[str]:
     return models
 
 
-def _dynamic_firefly_image_models() -> list[str]:
-    """Firefly 族级 id；模块未就绪或渠道关闭时返回空。"""
-    if not config.firefly_enabled:
-        return []
-    try:
-        from services.backends.firefly_catalog import list_firefly_image_families
-    except ImportError:
-        return []
-    accounts = account_service.list_accounts()
-    has_firefly = any(
-        isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "firefly"
-        and account_service._is_image_account_available(account)
-        for account in accounts
-    )
-    if not has_firefly:
-        return []
-    try:
-        families = list_firefly_image_families()
-    except Exception:
-        return []
-    if not isinstance(families, list):
-        return []
-    return [str(item).strip() for item in families if str(item or "").strip()]
-
-
-def _dynamic_vivify_image_models() -> list[str]:
-    """vivify 族级 id；开关开且有可用 vivify 号时返回。"""
-    if not config.vivify_enabled:
-        return []
-    try:
-        from services.backends.vivify_catalog import list_vivify_image_families
-    except ImportError:
-        return []
-    accounts = account_service.list_accounts()
-    has_vivify = any(
-        isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "vivify"
-        and account_service._is_image_account_available(account)
-        for account in accounts
-    )
-    if not has_vivify:
-        return []
-    try:
-        families = list_vivify_image_families()
-    except Exception:
-        return []
-    if not isinstance(families, list):
-        return []
-    models: list[str] = []
-    for item in families:
-        family = str(item or "").strip()
-        if not family:
-            continue
-        if family.startswith("vivify-"):
-            models.append(family)
-        else:
-            models.append(f"vivify-{family}")
-    return models
-
-
-def _dynamic_gptimage2_image_models() -> list[str]:
-    """gptimage2 族级 id；开关开且有可用 gptimage2 号时返回。"""
-    if not config.gptimage2_enabled:
-        return []
-    try:
-        from services.backends.gptimage2_catalog import list_gptimage2_models
-    except ImportError:
-        return []
-    accounts = account_service.list_accounts()
-    has_g2 = any(
-        isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "gptimage2"
-        and account_service._is_image_account_available(account)
-        for account in accounts
-    )
-    if not has_g2:
-        return []
-    try:
-        models = list_gptimage2_models()
-    except Exception:
-        return []
-    if not isinstance(models, list):
-        return []
-    return [str(m or "").strip() for m in models if str(m or "").strip()]
-
-
-def _dynamic_firefly_video_models() -> list[str]:
-    """Firefly 视频族级 id（firefly-<family>）；需 video 开关 + 可用 firefly 账号。"""
-    if not config.firefly_video_enabled:
-        return []
-    try:
-        from services.backends.firefly_video_catalog import list_firefly_video_families
-    except ImportError:
-        return []
-    accounts = account_service.list_accounts()
-    has_firefly = any(
-        isinstance(account, dict)
-        and account_service._normalize_source_type(account.get("source_type")) == "firefly"
-        and account_service._is_image_account_available(account)
-        for account in accounts
-    )
-    if not has_firefly:
-        return []
-    try:
-        families = list_firefly_video_families()
-    except Exception:
-        return []
-    if not isinstance(families, list):
-        return []
-    models: list[str] = []
-    for item in families:
-        family = str(item or "").strip().lower()
-        if not family:
-            continue
-        if family.startswith("firefly-"):
-            models.append(family)
-        else:
-            models.append(f"firefly-{family}")
-    return models
-
-
 def list_models() -> dict[str, Any]:
     catalog = get_model_catalog()
     data: list[Any] = []
     seen: set[str] = set()
 
+    runtime = [*runtime_models("image"), *runtime_models("video")]
     _append_models(data, seen, catalog.get("chat_models"))
     _append_upstream_models(data, seen)
+    for model, owner in runtime:
+        _append_model(data, seen, model, owned_by=owner)
     _append_models(data, seen, catalog.get("image_models"))
     _append_models(data, seen, _dynamic_image_models())
-    from services.channels.catalog import runtime_models
-
-    for model, channel_id in [*runtime_models("image"), *runtime_models("video")]:
-        _append_model(data, seen, model, owned_by=channel_id)
 
     return {"object": "list", "data": data}
