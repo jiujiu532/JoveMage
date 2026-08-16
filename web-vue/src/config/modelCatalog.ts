@@ -1,5 +1,5 @@
 import type { Settings } from '@/types/api'
-import { channelOfModel, getChannel, isDefaultChannel } from '@/config/channels'
+import { channelOfModel, getChannel, isDefaultChannel, listChannels } from '@/config/channels'
 
 export const FALLBACK_CHAT_MODELS = [
   'auto',
@@ -40,6 +40,19 @@ export const FALLBACK_GPTIMAGE2_IMAGE_MODELS = [
   'gptimage2-gpt-image-2-thinking',
   'gptimage2-gpt-image-2-4k',
 ]
+
+/** 按渠道的图像族级兜底表：新增渠道在 DEFAULT_CHANNELS 注册 + 在此登记兜底模型即可自动补齐 */
+export const FALLBACK_IMAGE_MODELS_BY_CHANNEL: Readonly<Record<string, readonly string[]>> = {
+  firefly: FALLBACK_FIREFLY_IMAGE_MODELS,
+  vivify: FALLBACK_VIVIFY_IMAGE_MODELS,
+  gptimage2: FALLBACK_GPTIMAGE2_IMAGE_MODELS,
+}
+
+/** settings 中渠道专属「默认模型」字段名（无则渠道没有默认模型概念） */
+const DEFAULT_MODEL_KEY_BY_CHANNEL: Readonly<Record<string, string>> = {
+  firefly: 'firefly_default_model',
+  vivify: 'vivify_default_model',
+}
 
 /** 无 catalog 时的视频模型兜底（Firefly 族级 id） */
 export const FALLBACK_VIDEO_MODELS = [
@@ -161,23 +174,36 @@ export function resolveChatModels(settings: Settings | null | undefined): string
 }
 
 /**
- * 在已有图像列表上补齐 Firefly 图像族（不重复、不引入视频）。
- * 用于 catalog/配置只有 ChatGPT 图像时，画图下拉仍能按渠道分组展示 Firefly。
+ * 在已有图像列表上补齐某渠道图像族（不重复、不引入视频）。
+ * 渠道默认模型（若有）+ 兜底表；注册表驱动，新增渠道自动生效。
  */
+export function ensureChannelImageModels(
+  models: string[],
+  channelId: string,
+  settings?: Settings | null,
+): string[] {
+  const base = normalizeList(models).filter((model) => !isChannelVideoModel(model))
+  if (base.some((model) => isChannelImageModel(model, channelId))) return base
+
+  const extras: string[] = []
+  const defaultKey = DEFAULT_MODEL_KEY_BY_CHANNEL[channelId]
+  if (defaultKey) {
+    const settingsRecord = (settings ?? {}) as Record<string, unknown>
+    const defaultModel = String(settingsRecord[defaultKey] || '').trim()
+    if (defaultModel && isChannelImageModel(defaultModel, channelId)) {
+      extras.push(defaultModel)
+    }
+  }
+  extras.push(...(FALLBACK_IMAGE_MODELS_BY_CHANNEL[channelId] || []))
+  return normalizeList([...base, ...extras])
+}
+
+/** 补齐 Firefly 图像模型（catalog 未注入时画图下拉仍可按渠道分组） */
 export function ensureFireflyImageModels(
   models: string[],
   settings?: Settings | null,
 ): string[] {
-  const base = normalizeList(models).filter((model) => !isChannelVideoModel(model))
-  if (base.some(isFireflyImageModel)) return base
-
-  const extras: string[] = []
-  const fireflyDefault = String(settings?.firefly_default_model || '').trim()
-  if (fireflyDefault && isFireflyImageModel(fireflyDefault)) {
-    extras.push(fireflyDefault)
-  }
-  extras.push(...FALLBACK_FIREFLY_IMAGE_MODELS)
-  return normalizeList([...base, ...extras])
+  return ensureChannelImageModels(models, 'firefly', settings)
 }
 
 export function isVivifyImageModel(model: string): boolean {
@@ -189,16 +215,7 @@ export function ensureVivifyImageModels(
   models: string[],
   settings?: Settings | null,
 ): string[] {
-  const base = normalizeList(models).filter((model) => !isChannelVideoModel(model))
-  if (base.some(isVivifyImageModel)) return base
-
-  const extras: string[] = []
-  const vivifyDefault = String(settings?.vivify_default_model || '').trim()
-  if (vivifyDefault && isVivifyImageModel(vivifyDefault)) {
-    extras.push(vivifyDefault)
-  }
-  extras.push(...FALLBACK_VIVIFY_IMAGE_MODELS)
-  return normalizeList([...base, ...extras])
+  return ensureChannelImageModels(models, 'vivify', settings)
 }
 
 export function isGptimage2ImageModel(model: string): boolean {
@@ -207,24 +224,32 @@ export function isGptimage2ImageModel(model: string): boolean {
 
 /** 补齐 GPT Image 2 图像模型（catalog 未注入时画图下拉仍可按渠道分组） */
 export function ensureGptimage2ImageModels(models: string[]): string[] {
-  const base = normalizeList(models).filter((model) => !isChannelVideoModel(model))
-  if (base.some(isGptimage2ImageModel)) return base
-  return normalizeList([...base, ...FALLBACK_GPTIMAGE2_IMAGE_MODELS])
+  return ensureChannelImageModels(models, 'gptimage2')
 }
 
 export function resolveImageModels(settings: Settings | null | undefined): string[] {
   const fromImageConfig = normalizeList(settings?.image_generation?.model_options)
-  const fromImageConfigImages = fromImageConfig.filter((model) => !isChannelVideoModel(model))
-  if (fromImageConfigImages.length > 0) {
-    return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels(fromImageConfigImages, settings), settings))
+  const fromCatalog = normalizeList(settings?.model_catalog?.image_api_models)
+  let base: string[]
+  if (fromImageConfig.length > 0) {
+    base = fromImageConfig
+  } else if (fromCatalog.length > 0) {
+    base = fromCatalog
+  } else {
+    base = [...FALLBACK_IMAGE_MODELS]
   }
-  const fromCatalog = normalizeList(settings?.model_catalog?.image_api_models).filter(
-    (model) => !isChannelVideoModel(model),
-  )
-  if (fromCatalog.length > 0) {
-    return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels(fromCatalog, settings), settings))
+  return ensureBypassImageModels(base, settings)
+}
+
+/** 对旁路渠道逐一补齐族级兜底模型（注册表驱动；未启用渠道列表冗余但分组会隐藏） */
+function ensureBypassImageModels(models: string[], settings?: Settings | null): string[] {
+  let result = normalizeList(models).filter((model) => !isChannelVideoModel(model))
+  for (const channel of listChannels()) {
+    if (channel.is_default || !channel.enabled) continue
+    if (!channel.capabilities.includes('image')) continue
+    result = ensureChannelImageModels(result, channel.id, settings)
   }
-  return ensureGptimage2ImageModels(ensureVivifyImageModels(ensureFireflyImageModels([...FALLBACK_IMAGE_MODELS], settings), settings))
+  return result
 }
 
 /**

@@ -10,6 +10,7 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Account } from '@/api/accounts'
+import { channelMeterKind } from '@/config/channels'
 
 const props = defineProps<{
   account: Account
@@ -21,9 +22,9 @@ const quotaValue = computed(() => {
   return Number(props.account.quota || 0)
 })
 
+/** 是否积分计量：读渠道描述符 meter_kind（注册表驱动，不再认 firefly/vivify 名字） */
 const usesCreditsMeter = computed(() => {
-  const source = String(props.account.source_type || '').trim().toLowerCase()
-  return source === 'vivify' || source === 'firefly'
+  return channelMeterKind(props.account.source_type) === 'credits'
 })
 
 const quotaText = computed(() => {

@@ -2515,34 +2515,33 @@ def _generate_single_image(
 
 def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[ImageOutput]:
     """并行生成多张图片，每张图片使用独立线程和账号，互不阻塞。"""
-    # 视频模型请走 /v1/videos/generations，避免污染 images 语义
-    if is_firefly_video_model(request.model):
+    # 图片/视频渠道均从注册表取得私有编排入口；主体 ChatGPT 保留既有链路。
+    from services.channels.dispatch import get_image_orchestrator
+    from services.channels.registry import channel_for_model, get_channel
+
+    channel_id = channel_for_model(request.model)
+    channel = get_channel(channel_id)
+    if channel is not None and any(
+        str(request.model or "").lower().startswith(f"{channel_id}-{family}")
+        for family in channel.video_families
+    ):
         raise ImageGenerationError(
-            "firefly video models require POST /v1/videos/generations",
+            "video models require POST /v1/videos/generations",
             status_code=400,
             error_type="invalid_request_error",
             code="unsupported_model",
         )
-    # 渠道分发：firefly-* / vivify-* 不进 ChatGPT 上游
-    if is_firefly_model(request.model):
-        from services.protocol.firefly_orchestration import _stream_firefly_image_outputs
-
-        yield from _stream_firefly_image_outputs(request)
+    orchestrator = get_image_orchestrator(channel_id)
+    if orchestrator is not None:
+        yield from orchestrator(request)
         return
-
-    from services.channels.registry import channel_for_model
-
-    if channel_for_model(request.model) == "vivify":
-        from services.protocol.vivify_orchestration import stream_vivify_image_outputs
-
-        yield from stream_vivify_image_outputs(request)
-        return
-
-    if channel_for_model(request.model) == "gptimage2":
-        from services.protocol.gptimage2_orchestration import stream_gptimage2_image_outputs
-
-        yield from stream_gptimage2_image_outputs(request)
-        return
+    if channel is not None and not channel.is_default:
+        raise ImageGenerationError(
+            f"channel has no image orchestrator: {channel_id}",
+            status_code=400,
+            error_type="invalid_request_error",
+            code="unsupported_model",
+        )
 
     if not is_supported_image_model(request.model):
         _monitor_image_stage(

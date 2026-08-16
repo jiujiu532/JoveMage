@@ -276,18 +276,15 @@ def get_model_catalog() -> dict[str, Any]:
         image_source = "accounts" if account_models else "fallback"
         image_models = account_models or list(FALLBACK_IMAGE_MODELS)
 
-    # 旁路图像族注入：渠道开启 + 有可用号时合并进 image_models
-    firefly_image_models = _image_models_from_runtime()
-    if firefly_image_models:
-        image_models = _unique([*image_models, *firefly_image_models])
-    vivify_image_models = _vivify_image_models_from_runtime()
-    if vivify_image_models:
-        image_models = _unique([*image_models, *vivify_image_models])
-    gptimage2_image_models = _gptimage2_image_models_from_runtime()
-    if gptimage2_image_models:
-        image_models = _unique([*image_models, *gptimage2_image_models])
+    # 旁路模型完全由渠道声明提供：开启、可用账号和模型 provider 均在公共汇总器处理。
+    from services.channels.catalog import runtime_models
 
-    runtime_video = _video_models_from_runtime()
+    runtime_image = [model for model, _owner in runtime_models("image")]
+    if runtime_image:
+        image_models = _unique([*image_models, *runtime_image])
+
+    runtime_video_pairs = runtime_models("video")
+    runtime_video = [model for model, _owner in runtime_video_pairs]
     if configured_video_models:
         video_source = "config"
         video_models = configured_video_models

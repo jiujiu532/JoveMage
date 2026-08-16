@@ -3,16 +3,15 @@ import { modelsApi } from '@/api/models'
 import type { ModelCatalogResponse, ModelListResponse } from '@/api/models'
 import type { Settings } from '@/types/api'
 import {
-  ensureFireflyImageModels,
-  ensureVivifyImageModels,
-  isFireflyImageModel,
+  ensureChannelImageModels,
+  isChannelImageModel,
   isImageModelId,
   isVideoModelId,
-  isVivifyImageModel,
   resolveChatModels,
   resolveImageModels,
   resolveVideoModels,
 } from '@/config/modelCatalog'
+import { listChannels } from '@/config/channels'
 
 type SettingsResolver = () => Settings | null | undefined
 
@@ -95,24 +94,20 @@ export function useModelCatalog(resolveSettings: SettingsResolver) {
       (model) => !isVideoModelId(model),
     )
     // catalog 非空也不能短路：后端 /api/model-catalog 会返回 ChatGPT 图像，
-    // 但不一定注入旁路图像（Firefly / Vivify）。列表缺则补齐。
+    // 但不一定注入旁路图像。注册表驱动：列表缺哪个渠道就从 all_models 补，再不够走兜底。
     if (fromCatalog.length > 0) {
       let next = fromCatalog
-      if (!next.some(isFireflyImageModel)) {
-        const fromAll = normalizeList(sharedCatalog.value?.all_models).filter(
-          (model) => isFireflyImageModel(model) && !isVideoModelId(model),
-        )
-        next = fromAll.length > 0
-          ? normalizeList([...next, ...fromAll])
-          : ensureFireflyImageModels(next, settings)
-      }
-      if (!next.some(isVivifyImageModel)) {
-        const fromAllVivify = normalizeList(sharedCatalog.value?.all_models).filter(
-          (model) => isVivifyImageModel(model) && !isVideoModelId(model),
-        )
-        next = fromAllVivify.length > 0
-          ? normalizeList([...next, ...fromAllVivify])
-          : ensureVivifyImageModels(next, settings)
+      for (const channel of listChannels()) {
+        if (channel.is_default || !channel.enabled) continue
+        if (!channel.capabilities.includes('image')) continue
+        if (!next.some((model) => isChannelImageModel(model, channel.id))) {
+          const fromAll = normalizeList(sharedCatalog.value?.all_models).filter(
+            (model) => isChannelImageModel(model, channel.id) && !isVideoModelId(model),
+          )
+          next = fromAll.length > 0
+            ? normalizeList([...next, ...fromAll])
+            : ensureChannelImageModels(next, channel.id, settings)
+        }
       }
       return next
     }

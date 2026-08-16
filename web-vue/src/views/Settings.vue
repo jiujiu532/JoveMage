@@ -507,10 +507,21 @@
         :settings="localSettings"
       />
 
-      <SettingsChatGptPanel
-        v-else-if="isChatGptSettingsTab && localSettings"
-        :settings="localSettings"
-      />
+      <!-- 独立渠道设置面板：注册表渠道 id → Settings{Pascal渠道id}Panel.vue，glob 自动挂载；无面板走通用 fallback -->
+      <template v-else-if="activeChannelSettingsId && localSettings">
+        <component
+          :is="activeChannelSettingsPanel"
+          v-if="activeChannelSettingsPanel"
+          :settings="localSettings"
+        />
+        <div v-else class="space-y-4">
+          <SurfaceBox density="compact">
+            <p class="text-xs leading-5 text-muted-foreground">
+              渠道「{{ activeChannelSettingsName }}」暂无独立设置面板，可在后端配置或等待前端适配。
+            </p>
+          </SurfaceBox>
+        </div>
+      </template>
 
       <SettingsPromptSourcesPanel
         v-else-if="activeSettingsTab === 'prompts'"
@@ -539,21 +550,6 @@
       <SettingsCanvasPanel
         v-else-if="activeSettingsTab === 'canvas'"
         :canvas="localSettings.third_party_apps.infinite_canvas"
-      />
-
-      <SettingsFireflyPanel
-        v-else-if="isFireflySettingsTab && localSettings"
-        :settings="localSettings"
-      />
-
-      <SettingsVivifyPanel
-        v-else-if="isVivifySettingsTab && localSettings"
-        :settings="localSettings"
-      />
-
-      <SettingsGptimage2Panel
-        v-else-if="isGptimage2SettingsTab && localSettings"
-        :settings="localSettings"
       />
 
       <SettingsApiDocsPanel
@@ -586,7 +582,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch } from 'vue'
+import { computed, defineAsyncComponent, onActivated, onMounted, ref, watch, type Component } from 'vue'
 import { onBeforeRouteLeave } from 'vue-router'
 import { storeToRefs } from 'pinia'
 import { Button, Checkbox, FormField, HelpTip, Input } from 'nanocat-ui'
@@ -601,7 +597,7 @@ import {
 } from '@/api/settings'
 import { parseProxyReference, proxyApi, type ClearanceTestResult, type ProxyRuntimeStatus, type ProxyTestResult } from '@/api/proxy'
 import { useChannels } from '@/composables/useChannels'
-import { channelShortName } from '@/config/channels'
+import { channelShortName, getChannel, listChannels } from '@/config/channels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useSettingsStore } from '@/stores/settings'
 import { useToast } from '@/composables/useToast'
@@ -622,10 +618,24 @@ const SettingsImageErrorsPanel = defineAsyncComponent(() => import('@/views/sett
 const SettingsStoragePanel = defineAsyncComponent(() => import('@/views/settings/SettingsStoragePanel.vue'))
 const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/SettingsCanvasPanel.vue'))
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
-const SettingsFireflyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsFireflyPanel.vue'))
-const SettingsVivifyPanel = defineAsyncComponent(() => import('@/views/settings/SettingsVivifyPanel.vue'))
-const SettingsGptimage2Panel = defineAsyncComponent(() => import('@/views/settings/SettingsGptimage2Panel.vue'))
-const SettingsChatGptPanel = defineAsyncComponent(() => import('@/views/settings/SettingsChatGptPanel.vue'))
+
+/**
+ * 独立渠道设置面板自动注册：`Settings{Pascal渠道id}Panel.vue` → 渠道 id（小写）。
+ * 新增渠道只需在 views/settings/ 放同名面板，此页零改动自动挂载；
+ * 未提供面板的渠道走下方通用 fallback。
+ */
+const channelSettingsPanelLoaders = import.meta.glob('@/views/settings/Settings*Panel.vue')
+const channelSettingsPanels = new Map<string, Component>()
+for (const [path, loader] of Object.entries(channelSettingsPanelLoaders)) {
+  const basename = path.slice(path.lastIndexOf('/') + 1)
+  const channelId = basename
+    .replace(/^Settings/, '')
+    .replace(/Panel\.vue$/, '')
+    .toLowerCase()
+  if (channelId) {
+    channelSettingsPanels.set(channelId, defineAsyncComponent(loader as () => Promise<Component>))
+  }
+}
 
 type NumberFieldBinding = {
   input: ReturnType<typeof ref<string>>
@@ -636,7 +646,7 @@ const settingsStore = useSettingsStore()
 const { settings } = storeToRefs(settingsStore)
 const toast = useToast()
 const confirmDialog = useConfirmDialog()
-const { bypassChannels, loadChannels } = useChannels()
+const { loadChannels } = useChannels()
 
 const localSettings = ref<Settings | null>(null)
 const savedSettingsBaseline = ref<Settings | null>(null)
@@ -653,15 +663,15 @@ const clearanceTestResult = ref<ClearanceTestResult | null>(null)
 let hasActivatedOnce = false
 
 const settingsTabs = computed(() => {
-  // 设置页展示全部已注册旁路渠道（含未启用），否则关了开关就回不去
-  const channelTabs = bypassChannels.value.map((channel) => ({
+  // 设置页展示全部已注册渠道（含未启用），否则关了开关就回不去；默认渠道排前
+  const channels = listChannels().sort((a, b) => Number(b.is_default) - Number(a.is_default))
+  const channelTabs = channels.map((channel) => ({
     value: `channel:${channel.id}`,
     label: channelShortName(channel) || channel.name,
   }))
   return [
     { value: 'basic', label: '基础配置' },
-    // 渠道连续排在一起：chatgpt 特办 + 旁路渠道
-    { value: 'channel:chatgpt', label: 'ChatGPT' },
+    // 渠道连续排在一起：默认渠道 + 全部旁路渠道
     ...channelTabs,
     { value: 'image-errors', label: '图片错误' },
     { value: 'storage', label: '图片存储与审核' },
@@ -676,21 +686,27 @@ const settingsTabs = computed(() => {
   ]
 })
 
-/** 当前渠道设置 tab 的渠道 id：'channel:<id>' → id；旧式裸 'chatgpt'/'firefly'/'vivify' 也兼容；非渠道 tab → null */
+/** 当前渠道设置 tab 的渠道 id：'channel:<id>' → id；旧式裸渠道 tab（确实是注册渠道 id）也兼容；非渠道 tab → null */
 const activeChannelSettingsId = computed<string | null>(() => {
   const tab = String(activeSettingsTab.value || '')
   if (tab.startsWith('channel:')) return tab.slice('channel:'.length) || null
-  if (tab === 'chatgpt' || tab === 'firefly' || tab === 'vivify') return tab
+  if (getChannel(tab)) return tab
   return null
 })
 
-const isChatGptSettingsTab = computed(() => activeChannelSettingsId.value === 'chatgpt')
+/** 当前渠道设置面板：注册表渠道 id → glob 面板；无面板 → null（走通用 fallback） */
+const activeChannelSettingsPanel = computed<Component | null>(() => {
+  const id = activeChannelSettingsId.value
+  if (!id) return null
+  return channelSettingsPanels.get(id) || null
+})
 
-const isFireflySettingsTab = computed(() => activeChannelSettingsId.value === 'firefly')
-
-const isVivifySettingsTab = computed(() => activeChannelSettingsId.value === 'vivify')
-
-const isGptimage2SettingsTab = computed(() => activeChannelSettingsId.value === 'gptimage2')
+const activeChannelSettingsName = computed(() => {
+  const id = activeChannelSettingsId.value
+  if (!id) return ''
+  const descriptor = getChannel(id)
+  return channelShortName(descriptor) || id
+})
 
 watch(settingsTabs, (tabs) => {
   // 当前 Tab 对应渠道关掉后，回落到基础配置

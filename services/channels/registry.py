@@ -36,6 +36,20 @@ class ChannelEntry:
     # 主体渠道（chatgpt）留空——其模型无前缀、靠 is_default 兜底；旁路渠道按实际声明。
     image_families: tuple[str, ...] = ()
     video_families: tuple[str, ...] = ()
+    # 渠道私有能力的惰性导入路径；格式为 ``module`` 或 ``module:callable``。
+    # 这些路径只是接线信息，凭证、请求体和上游规则仍留在渠道实现内。
+    short_name: str = ""
+    owner: str = ""
+    import_mode: str = ""
+    settings_panel: str = ""
+    credential_field: str = ""
+    meter_module: str = ""
+    probe_module: str = ""
+    register_module: str = ""
+    image_orchestrator: str = ""
+    video_orchestrator: str = ""
+    image_model_provider: str = ""
+    video_model_provider: str = ""
     # —— 埋缝期占位，本期不实现 ——
     rate_budget: dict[str, Any] | None = None
     model_resolver: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
@@ -65,11 +79,16 @@ class ChannelEntry:
             "min_cost": min_cost,
             "image_families": list(self.image_families),
             "video_families": list(self.video_families),
+            "short_name": self.short_name or self.name,
+            "owner": self.owner or self.id,
+            "import_mode": self.import_mode or None,
+            "settings_panel": self.settings_panel or self.id,
+            "credential_field": self.credential_field or None,
         }
 
 
 def _build_static_registry() -> dict[str, ChannelEntry]:
-    """代码内静态注册表（加渠道时改这一处）。插入顺序即 list 顺序：主体在前。"""
+    """代码内静态注册表；每个渠道在此声明展示信息及其私有能力入口。"""
     chatgpt = ChannelEntry(
         id="chatgpt",
         name="ChatGPT",
@@ -78,12 +97,15 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         is_default=True,
         credential_type="token",
         registerable=True,
-        # edit：真实支持 /v1/images/edits（图生图/参考图）；与前端能力驱动 UI 对齐
         capabilities=["chat", "image", "edit"],
         enabled=True,
-        # ChatGPT 配置留在 config 顶层，不是 channels.chatgpt.*
         config_ns="",
         meter_kind="quota",
+        short_name="ChatGPT",
+        owner="chatgpt2api",
+        settings_panel="chatgpt",
+        credential_field="access_token",
+        probe_module="services.backends.chatgpt_probe",
     )
     firefly = ChannelEntry(
         id="firefly",
@@ -92,13 +114,24 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         color="ember",
         is_default=False,
         credential_type="cookie",
-        registerable=False,  # 只能手动导 Express Cookie，无自动注册机
+        registerable=False,
         capabilities=["image", "edit", "video"],
-        enabled=False,  # 实际值由 config.firefly_enabled 覆盖
+        enabled=False,
         config_ns="channels.firefly",
         meter_kind="credits",
         image_families=("nano-banana", "gpt-image"),
         video_families=("sora2", "veo31", "kling"),
+        short_name="Firefly",
+        owner="adobe-firefly",
+        import_mode="firefly_cookie",
+        settings_panel="firefly",
+        credential_field="cookie",
+        meter_module="services.backends.firefly_meter",
+        probe_module="services.backends.firefly_probe",
+        image_orchestrator="services.protocol.firefly_orchestration:_stream_firefly_image_outputs",
+        video_orchestrator="services.protocol.firefly_orchestration:stream_video_outputs_with_pool",
+        image_model_provider="services.backends.firefly_catalog:list_firefly_image_families",
+        video_model_provider="services.backends.firefly_video_catalog:list_firefly_video_families",
     )
     vivify = ChannelEntry(
         id="vivify",
@@ -109,11 +142,19 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         credential_type="cookie",
         registerable=True,
         capabilities=["image", "edit"],
-        enabled=False,  # 实际值由 config.vivify_enabled 覆盖
+        enabled=False,
         config_ns="channels.vivify",
         meter_kind="credits",
         image_families=("gpt-image",),
         video_families=(),
+        short_name="Vivify",
+        settings_panel="vivify",
+        credential_field="session_token",
+        meter_module="services.backends.vivify_meter",
+        probe_module="services.backends.vivify_probe",
+        register_module="services.register.vivify_register",
+        image_orchestrator="services.protocol.vivify_orchestration:stream_vivify_image_outputs",
+        image_model_provider="services.backends.vivify_catalog:list_vivify_image_families",
     )
     gptimage2 = ChannelEntry(
         id="gptimage2",
@@ -124,43 +165,40 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         credential_type="api_key",
         registerable=True,
         capabilities=["image"],
-        enabled=False,  # 实际值由 config.gptimage2_enabled 覆盖
+        enabled=False,
         config_ns="channels.gptimage2",
         meter_kind="credits",
         image_families=("gpt-image",),
         video_families=(),
+        short_name="GPT Image 2",
+        settings_panel="gptimage2",
+        credential_field="api_key",
+        meter_module="services.backends.gptimage2_meter",
+        probe_module="services.backends.gptimage2_probe",
+        register_module="services.register.gptimage2_register",
+        image_orchestrator="services.protocol.gptimage2_orchestration:stream_gptimage2_image_outputs",
+        image_model_provider="services.backends.gptimage2_catalog:list_gptimage2_models",
     )
-    return {c.id: c for c in (chatgpt, firefly, vivify, gptimage2)}
+    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2)}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
 
 
 def _read_enabled(channel_id: str, fallback: bool) -> bool:
-    """从现有 config 键读渠道开关，不发明新配置。"""
-    if channel_id == "firefly":
-        try:
-            from services.config import config
+    """从统一的 ``channels.<id>.enabled`` 读取开关，并兼容历史属性。"""
+    entry = _REGISTRY.get(str(channel_id or "").strip().lower())
+    if entry is None:
+        return fallback
+    if entry.is_default:
+        return True
+    try:
+        from services.config import config
 
-            return bool(config.firefly_enabled)
-        except Exception:
-            return fallback
-    if channel_id == "vivify":
-        try:
-            from services.config import config
-
-            return bool(config.vivify_enabled)
-        except Exception:
-            return fallback
-    if channel_id == "gptimage2":
-        try:
-            from services.config import config
-
-            return bool(config.gptimage2_enabled)
-        except Exception:
-            return fallback
-    # ChatGPT 主体航道始终可用
-    return True
+        legacy = getattr(config, f"{entry.id}_enabled", None)
+        return fallback if legacy is None else bool(legacy)
+    except Exception:
+        return fallback
 
 
 def _with_live_enabled(entry: ChannelEntry) -> ChannelEntry:
@@ -230,9 +268,11 @@ def register_meter(channel_id: str, meter: Any) -> None:
         _METER_REGISTRY[key] = meter
 
 
-def _bootstrap_meter(channel_id: str) -> None:
-    """按注册路径惰性导入渠道 meter 模块（其模块级代码会 register_meter）。"""
-    path = _METER_BOOTSTRAP.get(channel_id)
+def _bootstrap_module(channel_id: str, field: str, legacy_paths: dict[str, str]) -> None:
+    """按渠道声明惰性导入能力模块，历史映射仅作为旧声明兼容。"""
+    entry = _REGISTRY.get(channel_id)
+    path = str(getattr(entry, field, "") or "").strip() if entry else ""
+    path = path or legacy_paths.get(channel_id, "")
     if not path:
         return
     try:
@@ -240,8 +280,12 @@ def _bootstrap_meter(channel_id: str) -> None:
 
         importlib.import_module(path)
     except Exception:
-        # 引导失败不阻塞选号；视为无 meter（不预筛）
         pass
+
+
+def _bootstrap_meter(channel_id: str) -> None:
+    """按渠道声明惰性导入 meter 模块。"""
+    _bootstrap_module(channel_id, "meter_module", _METER_BOOTSTRAP)
 
 
 # 渠道 id → probe 实例；由渠道模块 register_probe 填入
@@ -276,17 +320,8 @@ def get_probe(channel_id: str):
 
 
 def _bootstrap_probe(channel_id: str) -> None:
-    """按注册路径惰性导入渠道 probe 模块（其模块级代码会 register_probe）。"""
-    path = _PROBE_BOOTSTRAP.get(channel_id)
-    if not path:
-        return
-    try:
-        import importlib
-
-        importlib.import_module(path)
-    except Exception:
-        # 引导失败不阻塞巡检；视为无 probe → 调用方安全兜底 UNREACHABLE
-        pass
+    """按渠道声明惰性导入 probe 模块。"""
+    _bootstrap_module(channel_id, "probe_module", _PROBE_BOOTSTRAP)
 
 
 def is_credits_channel(channel_id: str) -> bool | None:

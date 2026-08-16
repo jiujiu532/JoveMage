@@ -601,16 +601,23 @@ export function useDashboardPage() {
         rows.push({ id: ch.id, label: channelShortName(ch), value, unit })
       }
     } else {
-      // 兼容旧后端：无 channel_quotas 时用 total_quota/total_credits 硬编码两行
+      // 兼容旧后端：无 channel_quotas 时遍历注册表（启用渠道），按 meter_kind 分配 total_quota/total_credits 聚合值
       const totalQuota = Number(overview.total_quota || 0)
       const totalCredits = Number(overview.total_credits || 0)
-      rows.push({
-        id: 'chatgpt',
-        label: 'ChatGPT',
-        value: unlimited > 0 ? (totalQuota > 0 ? `${formatStatNumber(totalQuota)}+∞` : '∞') : formatStatNumber(totalQuota),
-        unit: '张',
-      })
-      rows.push({ id: 'firefly', label: 'Firefly', value: formatStatNumber(totalCredits), unit: 'Credits' })
+      for (const ch of channels.value) {
+        if (!ch.enabled) continue
+        const isCredits = ch.meter_kind === 'credits'
+        const raw = isCredits ? totalCredits : totalQuota
+        const value = isCredits
+          ? formatStatNumber(raw)
+          : (unlimited > 0 ? (raw > 0 ? `${formatStatNumber(raw)}+∞` : '∞') : formatStatNumber(raw))
+        rows.push({
+          id: ch.id,
+          label: channelShortName(ch),
+          value,
+          unit: isCredits ? 'Credits' : '张',
+        })
+      }
     }
 
     imageQuota.value = {

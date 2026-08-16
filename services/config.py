@@ -1325,6 +1325,15 @@ class ConfigStore:
         self.reload_if_changed()
         return _normalize_positive_int(self.data.get("unreachable_threshold", 3), 3, 1)
 
+    def channel_config(self, channel_id: str) -> dict[str, object]:
+        """返回渠道命名空间的副本，供公共注册表和渠道面板读取。"""
+        self.reload_if_changed()
+        return dict(self._channel_section(str(channel_id or "").strip().lower()))
+
+    def channel_config_value(self, channel_id: str, key: str, default: object = None) -> object:
+        """读取 ``channels.<id>.<key>``，不存在时返回默认值。"""
+        return self.channel_config(channel_id).get(str(key or "").strip(), default)
+
     # 探活间隔公共默认（分钟）；chatgpt 另回落 refresh_account_interval_minute
     _DEFAULT_PROBE_INTERVAL_MINUTES = 30
 

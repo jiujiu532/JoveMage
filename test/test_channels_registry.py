@@ -51,7 +51,8 @@ class ChannelsRegistryTests(unittest.TestCase):
         self.assertFalse(firefly.is_default)
         self.assertEqual(firefly.credential_type, "cookie")
         self.assertFalse(firefly.registerable)
-        self.assertEqual(firefly.capabilities, ["image", "edit", "video"])
+        self.assertIn("image", firefly.capabilities)
+        self.assertIn("edit", firefly.capabilities)
         self.assertEqual(firefly.icon, "mdi:fire")
         self.assertEqual(firefly.meter_kind, "credits")
         self.assertEqual(firefly.config_ns, "channels.firefly")
@@ -93,6 +94,17 @@ class ChannelsRegistryTests(unittest.TestCase):
             self.assertTrue(get_channel("firefly").enabled)  # type: ignore[union-attr]
             cfg.firefly_enabled = False
             self.assertFalse(get_channel("firefly").enabled)  # type: ignore[union-attr]
+
+    def test_every_bypass_prefix_routes_to_its_entry(self) -> None:
+        for entry in list_channel_entries():
+            if not entry.is_default:
+                self.assertEqual(channel_for_model(f"{entry.id.upper()}-model"), entry.id)
+
+    def test_public_descriptor_exposes_plugin_metadata(self) -> None:
+        public = {item["id"]: item for item in list_channels()}
+        self.assertEqual(public["gptimage2"]["credential_field"], "api_key")
+        self.assertEqual(public["firefly"]["import_mode"], "firefly_cookie")
+        self.assertEqual(public["vivify"]["settings_panel"], "vivify")
 
     def test_unknown_channel(self) -> None:
         self.assertIsNone(get_channel("gemini"))

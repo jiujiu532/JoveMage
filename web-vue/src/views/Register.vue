@@ -885,7 +885,7 @@ import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
-import { listChannels, channelShortName } from '@/config/channels'
+import { listChannels, channelShortName, getDefaultChannel } from '@/config/channels'
 
 type RegisterMode = 'total' | 'quota' | 'available'
 type OutlookResetScope = 'all' | 'retryable' | 'invalid' | 'unused'
@@ -945,7 +945,7 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
   target_available: 10,
   check_interval: 5,
   enabled: false,
-  channel: 'chatgpt',
+  channel: getDefaultChannel().id,
   schedule: { ...defaultScheduleConfig },
   stats: {
     success: 0,
@@ -964,7 +964,7 @@ const defaultRegisterConfig: LegacyRegisterConfig = {
 
 // 多渠道并行：每渠道一份快照缓存；activeChannel 为当前 tab
 const channelSnapshots = ref<Record<string, LegacyRegisterConfig>>({})
-const activeChannel = ref<string>('chatgpt')
+const activeChannel = ref<string>(getDefaultChannel().id)
 // registerConfig 保留同名，代理到当前渠道快照——模板与表单 v-model 零改动，切 tab 自动跟随
 const registerConfig = computed<LegacyRegisterConfig | null>({
   get: () => channelSnapshots.value[activeChannel.value] ?? null,
@@ -983,10 +983,7 @@ const registerChannelGroups = computed(() => {
   const opts = listChannels()
     .filter(c => c.registerable)
     .map(c => ({ value: c.id, label: channelShortName(c) || c.name }))
-  return [{ options: opts.length ? opts : [
-    { value: 'chatgpt', label: 'ChatGPT' },
-    { value: 'vivify', label: 'Vivify' },
-  ] }]
+  return [{ options: opts }]
 })
 
 // 顶部渠道 tab：与账号页同款分段控件
@@ -998,13 +995,12 @@ const currentRegisterChannel = computed(() => activeChannel.value)
 const currentRegisterChannelLabel = computed(() => {
   const id = currentRegisterChannel.value
   const found = listChannels().find(c => c.id === id)
-  return channelShortName(found) || (id === 'vivify' ? 'Vivify' : 'ChatGPT')
+  return channelShortName(found) || id
 })
 
 /** 可注册渠道 id 列表（用于 enable / schedule_enable 展开/合并） */
 function registerableChannelIds(): string[] {
-  const ids = listChannels().filter(c => c.registerable).map(c => c.id)
-  return ids.length ? ids : ['chatgpt', 'vivify']
+  return listChannels().filter(c => c.registerable).map(c => c.id)
 }
 
 function isChannelFlagEnabled(
@@ -1341,9 +1337,9 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   // v2 快照适配：{version, shared, channels, phase} → 扁平 LegacyRegisterConfig
   const rawAny = raw as any
   if (rawAny.version === 2 && rawAny.shared && rawAny.channels) {
-    const channelId = String(rawAny.channel || activeChannel.value || 'chatgpt').trim().toLowerCase()
+    const channelId = String(rawAny.channel || activeChannel.value || getDefaultChannel().id).trim().toLowerCase()
     const shared = rawAny.shared || {}
-    const channelCfg = rawAny.channels[channelId] || rawAny.channels.chatgpt || {}
+    const channelCfg = rawAny.channels[channelId] || rawAny.channels[getDefaultChannel().id] || {}
     // 合并：shared 的 mail/proxy/proxy_pool + 渠道段的任务字段
     raw = {
       ...shared,
@@ -1362,9 +1358,10 @@ function normalizeRegisterConfig(raw: LegacyRegisterConfig): LegacyRegisterConfi
   if (!mail.providers.length) {
     mail.providers = [defaultProvider()]
   }
-  const channelRaw = String((raw as any).channel || 'chatgpt').trim().toLowerCase()
-  // 渠道钳制到可注册集合；未知/空回落 chatgpt（未来加渠道自动生效，不再硬编码 vivify）
-  const channel = registerableChannelIds().includes(channelRaw) ? channelRaw : 'chatgpt'
+  const defaultChannelId = getDefaultChannel().id
+  const channelRaw = String((raw as any).channel || defaultChannelId).trim().toLowerCase()
+  // 渠道钳制到可注册集合；未知/空回落默认渠道（注册表驱动，未来加渠道自动生效）
+  const channel = registerableChannelIds().includes(channelRaw) ? channelRaw : defaultChannelId
   return {
     ...defaultRegisterConfig,
     ...raw,
@@ -2136,7 +2133,8 @@ function applyRegisterConfig(config: LegacyRegisterConfig, forceChannel?: string
   const normalized = normalizeRegisterConfig(config)
   // 落点渠道优先用显式 forceChannel（启停/重置等操作捕获的 opChannel），
   // 其次响应自带 channel，最后才用当前 tab——避免响应返回前切 tab 写错快照
-  const cid = String(forceChannel || normalized.channel || activeChannel.value || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  const defaultChannelId = getDefaultChannel().id
+  const cid = String(forceChannel || normalized.channel || activeChannel.value || defaultChannelId).trim().toLowerCase() || defaultChannelId
   normalized.channel = cid
   channelSnapshots.value[cid] = normalized
   if (cid === activeChannel.value) {
@@ -2338,7 +2336,7 @@ function legacyPayload(): Partial<LegacyRegisterConfig> | null {
   return {
     channel: (registerableChannelIds().includes(String(registerConfig.value.channel || '').toLowerCase())
       ? String(registerConfig.value.channel).toLowerCase()
-      : activeChannel.value) as 'chatgpt' | 'vivify',
+      : activeChannel.value) as string,
     mail: {
       ...registerConfig.value.mail,
       providers: registerProviders.value.map(sanitizeProvider),
@@ -2430,8 +2428,9 @@ async function toggleLegacyTask() {
       }
       await registerApi.updateConfig(payload)
     }
-    const channel = registerConfig.value.channel || activeChannel.value || 'chatgpt'
-    const opChannel = String(channel).trim().toLowerCase() || 'chatgpt'
+    const defaultChannelId = getDefaultChannel().id
+    const channel = registerConfig.value.channel || activeChannel.value || defaultChannelId
+    const opChannel = String(channel).trim().toLowerCase() || defaultChannelId
     const response = starting ? await registerApi.startLegacy(opChannel) : await registerApi.stopLegacy(opChannel)
     applyRegisterConfig(response.register, opChannel)
     toast.success(starting ? '注册任务已启动' : '已请求停止注册任务')
@@ -2452,8 +2451,9 @@ async function resetLegacyStats() {
   if (!ok) return
   legacySaving.value = true
   try {
-    const channel = registerConfig.value?.channel || activeChannel.value || 'chatgpt'
-    const opChannel = String(channel).trim().toLowerCase() || 'chatgpt'
+    const defaultChannelId = getDefaultChannel().id
+    const channel = registerConfig.value?.channel || activeChannel.value || defaultChannelId
+    const opChannel = String(channel).trim().toLowerCase() || defaultChannelId
     const response = await registerApi.resetLegacy(opChannel)
     applyRegisterConfig(response.register, opChannel)
     toast.success('注册统计已重置')
@@ -2654,7 +2654,7 @@ function normalizeLogLevel(level?: string) {
 // 切 tab：只换 activeChannel（展示），不发请求、不影响其它渠道订阅与后台任务
 // 但需把 proxy 控件/展开态同步到新渠道快照，避免沿用上渠道的 UI 状态误存（P1-C）
 function switchChannel(id: string) {
-  activeChannel.value = String(id || 'chatgpt').trim().toLowerCase() || 'chatgpt'
+  activeChannel.value = String(id || getDefaultChannel().id).trim().toLowerCase() || getDefaultChannel().id
   const snap = channelSnapshots.value[activeChannel.value]
   if (snap) {
     syncRegisterProxyControlsFromValue(snap.proxy)
@@ -2664,7 +2664,7 @@ function switchChannel(id: string) {
 
 onMounted(async () => {
   // 初始化当前 tab 为首个可注册渠道
-  activeChannel.value = registerableChannelIds()[0] || 'chatgpt'
+  activeChannel.value = registerableChannelIds()[0] || getDefaultChannel().id
   startGptMailClock()
   await Promise.all([loadRegisterConfig(), loadProxyGroups()])
   startLiveUpdates()

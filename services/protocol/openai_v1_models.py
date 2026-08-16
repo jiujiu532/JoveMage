@@ -222,9 +222,9 @@ def list_models() -> dict[str, Any]:
     _append_upstream_models(data, seen)
     _append_models(data, seen, catalog.get("image_models"))
     _append_models(data, seen, _dynamic_image_models())
-    _append_models(data, seen, _dynamic_firefly_image_models(), owned_by="adobe-firefly")
-    _append_models(data, seen, _dynamic_firefly_video_models(), owned_by="adobe-firefly")
-    _append_models(data, seen, _dynamic_vivify_image_models(), owned_by="vivify")
-    _append_models(data, seen, _dynamic_gptimage2_image_models(), owned_by="gptimage2")
+    from services.channels.catalog import runtime_models
+
+    for model, channel_id in [*runtime_models("image"), *runtime_models("video")]:
+        _append_model(data, seen, model, owned_by=channel_id)
 
     return {"object": "list", "data": data}

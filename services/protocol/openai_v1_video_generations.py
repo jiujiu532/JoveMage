@@ -10,13 +10,13 @@ from __future__ import annotations
 from typing import Any
 
 from services.config import config
+from services.channels.dispatch import get_video_orchestrator
+from services.channels.registry import channel_for_model, get_channel
 from services.protocol.conversation import (
     ConversationRequest,
     ImageGenerationError,
     collect_image_outputs,
-    stream_video_outputs_with_pool,
 )
-from utils.helper import is_firefly_video_model
 
 
 def handle(body: dict[str, Any]) -> dict[str, Any]:
@@ -30,20 +30,15 @@ def handle(body: dict[str, Any]) -> dict[str, Any]:
         )
 
     model = str(body.get("model") or config.firefly_video_default_model or "firefly-sora2-4s-16x9").strip()
-    if not is_firefly_video_model(model):
+    channel_id = channel_for_model(model)
+    channel = get_channel(channel_id)
+    orchestrator = get_video_orchestrator(channel_id)
+    if channel is None or "video" not in channel.capabilities or orchestrator is None:
         raise ImageGenerationError(
             f"unsupported video model: {model}",
             status_code=400,
             error_type="invalid_request_error",
             code="unsupported_model",
-        )
-
-    if not config.firefly_video_enabled:
-        raise ImageGenerationError(
-            "firefly video channel is disabled",
-            status_code=503,
-            error_type="server_error",
-            code="no_available_account",
         )
 
     try:
@@ -59,7 +54,7 @@ def handle(body: dict[str, Any]) -> dict[str, Any]:
     if images is not None and not isinstance(images, list):
         images = [images]
 
-    outputs = stream_video_outputs_with_pool(
+    outputs = orchestrator(
         ConversationRequest(
             prompt=prompt,
             model=model,
