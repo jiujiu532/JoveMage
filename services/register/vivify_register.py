@@ -22,9 +22,11 @@ from services.backends.vivify_auth import (
 )
 from services.backends.vivify_client import get_credits
 from services.backends.vivify_constants import DEFAULT_BASE_URL, IMPERSONATE, INITIAL_CREDITS
+from services.channels.registry import get_turnstile_requirement
 from services.config import config as app_config
 from services.register import mail_provider
 from services.register.runtime import SharedRegisterRuntime, bind_runtime, get_runtime
+from services.solver import solve_turnstile
 from utils.diagnostics import redact_auth_diagnostic
 from utils.log import logger
 
@@ -154,6 +156,19 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
 
             session = curl_requests.Session(impersonate=IMPERSONATE)
             try:
+                # vivify 注册被 Cloudflare Turnstile 服务端强校验，先解 token 再调 API
+                req = get_turnstile_requirement("vivify") or {}
+                sitekey = str(req.get("sitekey") or "").strip()
+                page_url = "https://vivify.video/sign-in?mode=sign-up"
+                step(index, "solve turnstile (signup)")
+                ts_signup = solve_turnstile(
+                    page_url=page_url,
+                    site_key=sitekey,
+                    proxy=register_proxy or None,
+                )
+                if not ts_signup:
+                    raise RuntimeError("turnstile signup token empty")
+
                 step(index, "sign-up-with-email-otp")
                 sign_up_with_email_otp(
                     email,
@@ -162,6 +177,7 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
                     base_url=base,
                     proxy=register_proxy or None,
                     session=session,
+                    turnstile_token=ts_signup,
                 )
                 step(index, "等待邮箱 OTP")
                 otp = mail_provider.wait_for_code(mail_cfg, mailbox)

@@ -216,8 +216,13 @@ def sign_up_with_email_otp(
     proxy: str | None = None,
     timeout: float = 40.0,
     session: Any | None = None,
+    turnstile_token: str | None = None,
 ) -> Any:
-    """POST /api/auth/sign-up-with-email-otp；失败回退 sign-up + send-verification-otp。"""
+    """POST /api/auth/sign-up-with-email-otp；失败回退 sign-up + send-verification-otp。
+
+    vivify 服务端用 Cloudflare Turnstile 校验，``turnstile_token`` 通过
+    ``cf-turnstile-response`` body 字段传给 API。
+    """
     email_text = str(email or "").strip()
     password_text = str(password or "")
     if not email_text or not password_text:
@@ -226,12 +231,15 @@ def sign_up_with_email_otp(
     headers = browser_headers(base_url)
     headers["content-type"] = "application/json"
     headers["referer"] = f"{_base(base_url)}/en/sign-up"
+    body: dict[str, Any] = {"email": email_text, "password": password_text, "name": display}
+    if turnstile_token:
+        body["cf-turnstile-response"] = turnstile_token
     client = session or curl_requests
     try:
         resp = client.post(
             f"{_base(base_url)}/api/auth/sign-up-with-email-otp",
             headers=headers,
-            json={"email": email_text, "password": password_text, "name": display},
+            json=body,
             timeout=timeout,
             impersonate=IMPERSONATE,
             **proxy_kwargs(proxy),
@@ -248,7 +256,7 @@ def sign_up_with_email_otp(
         client.post(
             f"{_base(base_url)}/api/auth/sign-up/email",
             headers=headers,
-            json={"email": email_text, "password": password_text, "name": display},
+            json=body,
             timeout=timeout,
             impersonate=IMPERSONATE,
             **proxy_kwargs(proxy),
