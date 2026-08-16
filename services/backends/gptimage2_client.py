@@ -162,6 +162,45 @@ def _parse_credits(data: Any) -> int:
 # API key 阶段（生成）
 # ---------------------------------------------------------------------------
 
+def probe_api_key(
+    api_key: str,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    proxy: str | None = None,
+    timeout: float = 20.0,
+) -> str:
+    """用空 body POST /api/generate 轻量探活，不消耗积分。
+
+    返回：\"ok\" | \"invalid\" | \"unreachable\"。
+    实测：有效 key → 400 {\"error\":\"prompt_required\"}；无效 key → 401 {\"error\":\"invalid_api_key\"}。
+    """
+    key = str(api_key or "").strip()
+    if not key:
+        return "invalid"
+    url = f"{_base(base_url)}/api/generate"
+    try:
+        resp = curl_requests.post(
+            url,
+            headers=api_key_headers(key, base_url=base_url),
+            json={},
+            timeout=timeout,
+            impersonate=IMPERSONATE,
+            **proxy_kwargs(proxy),
+        )
+    except Exception:
+        return "unreachable"
+    if resp.status_code == 401:
+        return "invalid"
+    # 参数级 4xx（prompt_required / unsupported_model 等）说明 key 本身有效
+    if resp.status_code in {400, 404, 409, 422}:
+        return "ok"
+    if is_retryable_status(resp.status_code):
+        return "unreachable"
+    if resp.status_code < 400:
+        return "ok"
+    return "unreachable"
+
+
 def get_credits_with_key(
     api_key: str,
     *,

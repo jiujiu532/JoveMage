@@ -4,15 +4,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.backends.gptimage2_client import get_credits_with_key, resolve_account_api_key
+from services.backends.gptimage2_client import probe_api_key, resolve_account_api_key
 from services.backends.gptimage2_constants import DEFAULT_BASE_URL
-from services.backends.gptimage2_errors import (
-    Gptimage2AuthError,
-    Gptimage2CreditsExhausted,
-    Gptimage2RequestError,
-    Gptimage2UpstreamTemporary,
-)
-from services.backends.gptimage2_meter import gptimage2_meter
+from services.backends.gptimage2_errors import Gptimage2AuthError
 from services.channels.probe_dispatch import ProbeOutcome, register_probe
 
 
@@ -33,7 +27,11 @@ def _proxy_of(account: dict[str, Any]) -> str | None:
 def probe_gptimage2_details(
     account: dict[str, Any] | None,
 ) -> tuple[ProbeOutcome, int | None, str]:
-    """探活并返回 (outcome, remaining_credits|None, error)。"""
+    """探活并返回 (outcome, remaining_credits|None, error)。
+
+    用空 body POST /api/generate 判活（不消耗积分）；Bearer key 无法查余额，
+    remaining 恒为 None（巡检不改余额，余额由注册时写入/后续真实生成回写）。
+    """
     if not isinstance(account, dict):
         return ProbeOutcome.INVALID, None, "account required"
     try:
@@ -41,29 +39,12 @@ def probe_gptimage2_details(
     except Gptimage2AuthError as exc:
         return ProbeOutcome.INVALID, None, str(exc)
 
-    try:
-        remaining = int(
-            get_credits_with_key(api_key, base_url=_base_url(), proxy=_proxy_of(account))
-        )
-    except Gptimage2AuthError as exc:
-        return ProbeOutcome.INVALID, None, str(exc)
-    except Gptimage2CreditsExhausted as exc:
-        return ProbeOutcome.EXHAUSTED, 0, str(exc)
-    except Gptimage2UpstreamTemporary as exc:
-        return ProbeOutcome.UNREACHABLE, None, str(exc)
-    except Gptimage2RequestError as exc:
-        return ProbeOutcome.UNREACHABLE, None, str(exc)
-    except Exception as exc:
-        return ProbeOutcome.UNREACHABLE, None, str(exc)
-
-    remaining = max(0, int(remaining))
-    try:
-        min_cost = int(gptimage2_meter.min_cost())
-    except Exception:
-        min_cost = 10
-    if remaining >= min_cost:
-        return ProbeOutcome.OK, remaining, ""
-    return ProbeOutcome.EXHAUSTED, remaining, "insufficient credits"
+    verdict = probe_api_key(api_key, base_url=_base_url(), proxy=_proxy_of(account))
+    if verdict == "ok":
+        return ProbeOutcome.OK, None, ""
+    if verdict == "invalid":
+        return ProbeOutcome.INVALID, None, "invalid_api_key"
+    return ProbeOutcome.UNREACHABLE, None, "upstream unreachable"
 
 
 class Gptimage2Probe:
