@@ -31,6 +31,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libxkbcommon0 \
     libcups2 \
     libxshmfence1 \
+    libnss3 \
+    libnspr4 \
     fonts-liberation \
     xvfb \
     && rm -rf /var/lib/apt/lists/*
@@ -67,7 +69,7 @@ ENV PYTHONUNBUFFERED=1
 ENV SOLVER_THREADS=3
 
 # 默认 camoufox（本镜像已 fetch 浏览器，与本地可运行环境一致）。
-# chromium/patchright 仅作备选：当前镜像未安装完整 Chromium 系统库（会缺 libnspr4.so），
-# 不要默认启用；若日后补齐依赖，可设 SOLVER_BROWSER=chromium。
+# chromium/patchright 仅作备选：系统库已补 libnss3/libnspr4，但未安装完整 Chromium 依赖，
+# 不建议默认启用；若需使用可继续补齐其余系统库，并设 SOLVER_BROWSER=chromium。
 ENV SOLVER_BROWSER=camoufox
 CMD ["sh", "-c", "exec python3 /app/solver/api_solver.py --browser_type ${SOLVER_BROWSER:-camoufox} --thread ${SOLVER_THREADS} --port 5072 --host 0.0.0.0"]

@@ -664,6 +664,28 @@ def _gptimage2_config_value(
     return default
 
 
+def _channels_igly_dict(data: dict[str, object] | None) -> dict[str, object]:
+    """channels.igly.* 命名空间（新渠道，无平铺键迁移包袱）。"""
+    root = data if isinstance(data, dict) else {}
+    channels = root.get("channels")
+    if not isinstance(channels, dict):
+        return {}
+    node = channels.get("igly")
+    return dict(node) if isinstance(node, dict) else {}
+
+
+def _igly_config_value(
+    data: dict[str, object] | None,
+    key: str,
+    default: object = None,
+) -> object:
+    """读 igly 渠道配置：channels.igly.<key>（同 gptimage2 语义）。"""
+    nested = _channels_igly_dict(data)
+    if key in nested:
+        return nested.get(key)
+    return default
+
+
 def migrate_gptimage2_flat_keys_to_namespace(
     data: dict[str, object] | None,
     *,
@@ -1299,6 +1321,15 @@ class ConfigStore:
         env = os.getenv("CHATGPT2API_GPTIMAGE2_CREDITS_TTL_MINUTES")
         raw = env if env is not None and str(env).strip() != "" else _gptimage2_config_value(self.data, "credits_ttl_minutes", 30)
         return _normalize_positive_int(raw, 30, 1)
+
+    @property
+    def igly_base_url(self) -> str:
+        self.reload_if_changed()
+        env = os.getenv("CHATGPT2API_IGLY_BASE_URL")
+        if env is not None and str(env).strip():
+            return str(env).strip().rstrip("/")
+        value = str(_igly_config_value(self.data, "base_url", None) or "https://igly.ai").strip().rstrip("/")
+        return value or "https://igly.ai"
 
     @property
     def image_remove_conversation_after_result(self) -> bool:

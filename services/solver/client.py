@@ -130,18 +130,25 @@ def solve_one(
     max_polls: int = 30,
     poll_interval: float = 2.0,
     stop_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> str:
     """单节点求解：提交 + 轮询循环，返回 token。
 
     - 首等 ``poll_interval``（浏览器启动 + 页面加载通常 2-3s）
     - 最多 ``max_polls`` 次轮询，间隔 ``poll_interval``
     - ``stop_event``：多 URL 竞速时其它节点胜出后取消本节点
+    - ``deadline``：墙钟绝对截止（``time.monotonic()`` 刻度）；到点即抛
+      ``TurnstileTimeoutError``，避免在途轮询超出整体预算
     """
     task_or_token = submit_solver(base_url, page_url, site_key, action=action, proxy=proxy)
     if isinstance(task_or_token, _DirectToken):
         return str(task_or_token)
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TurnstileTimeoutError(f"solver {base_url} 求解超过墙钟预算")
     time.sleep(poll_interval)
     for _ in range(max_polls):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TurnstileTimeoutError(f"solver {base_url} 求解超过墙钟预算")
         if stop_event is not None and stop_event.is_set():
             raise _RaceCancelled("竞速已被其它节点胜出，取消本节点")
         token = poll_result(base_url, task_or_token)

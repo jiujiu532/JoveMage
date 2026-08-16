@@ -79,6 +79,7 @@ jobs:
 
       # 可选组件：Turnstile Solver 独立镜像（igly/vivify 等注册链路浏览器打码）。
       # 构建较慢（camoufox fetch 下载浏览器），失败不阻塞主镜像发布（continue-on-error）。
+      # 注意：solver 镜像仅构建 linux/amd64（Camoufox fetch 在 arm64 上未必可行，不做多架构）。
       - name: Extract Docker metadata for solver
         id: meta-solver
         uses: docker/metadata-action@v5
@@ -107,8 +108,8 @@ jobs:
           sbom: false
           tags: ${{ steps.meta-solver.outputs.tags }}
           labels: ${{ steps.meta-solver.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          cache-from: type=gha,scope=solver
+          cache-to: type=gha,mode=max,scope=solver
 
       - name: Summary
         if: success()

@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import os
 import threading
+import time
 import unittest
 from types import SimpleNamespace
 from unittest import mock
@@ -34,6 +35,17 @@ import services.solver.registry as solver_registry  # noqa: E402
 def _json_resp(payload: object):
     """构造 curl_cffi 响应的 mock 替身（只需 ``.json()``）。"""
     return SimpleNamespace(json=lambda: payload)
+
+
+def _advancing_clock(step: float):
+    """返回每次调用 +step 的假 ``time.monotonic``（用于快速耗尽墙钟预算）。"""
+    value = [0.0]
+
+    def clock() -> float:
+        value[0] += step
+        return value[0]
+
+    return clock
 
 
 class ErrorsTest(unittest.TestCase):
@@ -220,6 +232,16 @@ class SolveOneTest(unittest.TestCase):
         with self.assertRaises(_RaceCancelled):
             solve_one("http://x", "https://e.com", "0xKEY", stop_event=event)
 
+    def test_solve_one_respects_deadline(self) -> None:
+        """deadline 已到时，solve_one 不进轮询直接抛超时，不跑满 max_polls。"""
+        self.mock_get.return_value = _json_resp({"errorId": 0, "taskId": "t1"})
+        fake_clock = _advancing_clock(1.0)  # submit 后首次读取即超 budget
+        with mock.patch("services.solver.client.time.monotonic", side_effect=fake_clock):
+            with self.assertRaises(TurnstileTimeoutError):
+                solve_one("http://x", "https://e.com", "0xKEY", max_polls=30, deadline=0.5)
+        # 只提交（1 次 get），未进入轮询
+        self.assertEqual(self.mock_get.call_count, 1)
+
 
 class SolveTurnstileTest(unittest.TestCase):
     """solve_turnstile：空 sitekey、order 归一化、fail fast、action 两级回退、云串行、代理三态。"""
@@ -382,6 +404,62 @@ class SolveTurnstileTest(unittest.TestCase):
             calls.index("https://api.yescaptcha.com/createTask"),
         )
 
+    def test_cloud_poll_stops_on_budget(self) -> None:
+        """云 CapSolver 挂死（每次 poll 返回 processing）→ 预算耗尽即抛超时，不跑满轮次。"""
+        self._set_config(
+            solver_urls=[],
+            solve_order="cloud_only",
+            capsolver_key="cap-key",
+            yescaptcha_key="",
+        )
+        poll_calls: list[str] = []
+
+        def fake_post(url, **kwargs):
+            if "createTask" in url:
+                return _json_resp({"errorId": 0, "taskId": "cap-1"})
+            if "getTaskResult" in url:
+                poll_calls.append(url)
+                return _json_resp({"errorId": 0, "status": "processing"})
+            raise AssertionError(f"unexpected url: {url}")
+
+        # 假时钟：每次读取 +0.1s 让 budget=1 快速耗尽；time.sleep 已被 setUp 打桩
+        fake_clock = _advancing_clock(0.1)
+        with (
+            mock.patch.object(solver_registry.curl_requests, "post", side_effect=fake_post),
+            mock.patch.object(solver_registry.time, "monotonic", side_effect=fake_clock),
+        ):
+            with self.assertRaises(TurnstileTimeoutError):
+                solve_turnstile("https://example.com", "0xKEY", budget_seconds=1)
+        # 远小于默认 40 轮 → 预算生效而非跑满
+        self.assertLess(len(poll_calls), solver_registry._CAPSOLVER_MAX_POLLS)
+
+    def test_yescaptcha_poll_stops_on_budget(self) -> None:
+        """云 YesCaptcha 挂死 → 预算耗尽即抛超时。"""
+        self._set_config(
+            solver_urls=[],
+            solve_order="cloud_only",
+            capsolver_key="",
+            yescaptcha_key="yc-key",
+        )
+        poll_calls: list[str] = []
+
+        def fake_post(url, **kwargs):
+            if "createTask" in url:
+                return _json_resp({"errorId": 0, "taskId": "yc-1"})
+            if "getTaskResult" in url:
+                poll_calls.append(url)
+                return _json_resp({"errorId": 0, "status": "processing"})
+            raise AssertionError(f"unexpected url: {url}")
+
+        fake_clock = _advancing_clock(0.1)
+        with (
+            mock.patch.object(solver_registry.curl_requests, "post", side_effect=fake_post),
+            mock.patch.object(solver_registry.time, "monotonic", side_effect=fake_clock),
+        ):
+            with self.assertRaises(TurnstileTimeoutError):
+                solve_turnstile("https://example.com", "0xKEY", budget_seconds=1)
+        self.assertLess(len(poll_calls), solver_registry._YESCAPTCHA_MAX_POLLS)
+
     def test_proxy_explicit_beats_config(self) -> None:
         self._set_config(solver_urls=["http://127.0.0.1:5072"], solve_order="local_only", solver_proxy="socks5h://cfg:1080")
         seen: list[str | None] = []
@@ -435,6 +513,30 @@ class SolveTurnstileTest(unittest.TestCase):
         self.assertEqual(result, "tok")
         # 多 URL → 竞速线程并行；两个节点都会启动
         self.assertEqual(sorted(seen), ["http://a:5072", "http://b:5072"])
+
+
+class RaceAggregationTest(unittest.TestCase):
+    """多 URL 竞速全败时，UnsolvableError 优先于其它错误上抛（不被超时掩盖）。"""
+
+    def setUp(self) -> None:
+        # 清空本地 solver 健康记录，避免冷却拖慢
+        solver_registry._solver_health.clear()
+
+    def test_unsolvable_priority_over_timeout(self) -> None:
+        """A 节点秒回不可解、B 节点晚超时 → 聚合仍抛 UnsolvableError。"""
+
+        def fake_solve_one(base_url, page_url, site_key, action=None, proxy=None, **kwargs):
+            if base_url.endswith(":5073"):  # B 节点：先睡再超时，保证后完成
+                time.sleep(0.2)
+                raise TurnstileTimeoutError("timeout")
+            raise UnsolvableError("CAPTCHA_FAIL")  # A 节点：秒回不可解
+
+        with mock.patch.object(solver_registry, "solve_one", side_effect=fake_solve_one):
+            with self.assertRaises(UnsolvableError):
+                solver_registry._race_local_solvers(
+                    "https://example.com", "0xKEY", None, None,
+                    ["http://a:5072", "http://b:5073"],
+                )
 
 
 class ConfigMethodTest(unittest.TestCase):

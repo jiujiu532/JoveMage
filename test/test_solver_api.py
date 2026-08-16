@@ -28,9 +28,9 @@ from services.solver import TurnstileError
 import services.solver.health as solver_health  # noqa: E402
 
 
-def _json_resp(payload: object):
-    """构造 curl_cffi 响应的 mock 替身（只需 ``.json()``）。"""
-    return SimpleNamespace(json=lambda: payload)
+def _json_resp(payload: object, status_code: int = 200):
+    """构造 curl_cffi 响应的 mock 替身（只需 ``.json()`` 与 ``.status_code``）。"""
+    return SimpleNamespace(json=lambda: payload, status_code=status_code)
 
 
 class TurnstileSettingsWhitelistTests(unittest.TestCase):
@@ -241,6 +241,15 @@ class SolverHealthUnitTests(unittest.TestCase):
         self._mock_urls([])
         self.assertEqual(solver_health.check_solver_health(), [])
 
+    def test_health_non_2xx_not_ok(self) -> None:
+        """/health 返回非 2xx 不算 ok（P2-6）。"""
+        self._mock_urls(["http://a:5072"])
+        self.mock_get.side_effect = lambda url, **kw: _json_resp({"status": "ok"}, status_code=503)
+        results = solver_health.check_solver_health()
+        self.assertEqual(len(results), 1)
+        self.assertFalse(results[0]["ok"])
+        self.assertEqual(results[0]["status"], "http_503")
+
     def test_test_solve_success(self) -> None:
         with mock.patch("services.solver.health.solve_turnstile", return_value="tok-12345"):
             result = solver_health.test_solve()
@@ -248,6 +257,17 @@ class SolverHealthUnitTests(unittest.TestCase):
         self.assertEqual(result["token_len"], 9)
         self.assertIn("elapsed_ms", result)
         self.assertNotIn("error", result)
+
+    def test_test_solve_passes_budget(self) -> None:
+        """test_solve 显式传 budget_seconds=45（前端 axios 60s 超时前能返回）。"""
+        with mock.patch("services.solver.health.solve_turnstile", return_value="tok") as m_solve:
+            result = solver_health.test_solve()
+        self.assertTrue(result["ok"])
+        m_solve.assert_called_once_with(
+            solver_health._DEMO_PAGE_URL,
+            solver_health._DEMO_SITE_KEY,
+            budget_seconds=45,
+        )
 
     def test_test_solve_failure(self) -> None:
         with mock.patch(

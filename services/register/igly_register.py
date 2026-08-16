@@ -184,6 +184,8 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
             req = get_turnstile_requirement("igly") or {}
             sitekey = str(req.get("sitekey") or "").strip() or TURNSTILE_SITEKEY
             signup_action = str(req.get("action") or "").strip() or TURNSTILE_ACTION_SIGNUP
+            # signin 的 action(auth-signin) 与注册不同；registry 的 turnstile_action 单字段
+            # 语义是注册用(auth-signup)，不覆盖 signin，故这里保持常量（见 research/auth.md 实测）。
             signin_action = TURNSTILE_ACTION_SIGNIN
             page_url = TURNSTILE_PAGE_URL
 
@@ -328,7 +330,9 @@ def _register_channel_entry() -> None:
             worker=worker,
             source_types=("igly",),
             pool_metric="credits",
-            domain_ban_on_error=False,
+            # worker 的 except 分支无条件调用 _maybe_ban_domain_from_error（内部还有
+            # should_ban_from_error 按 igly 规则过滤），故声明与行为一致为 True。
+            domain_ban_on_error=True,
         )
     )
 

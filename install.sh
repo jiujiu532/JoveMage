@@ -32,6 +32,7 @@ SOLVER_CONTAINER="jovemage-solver"
 SOLVER_ENABLED=false
 SOLVER_COUNT=1
 SOLVER_THREADS=3
+SOLVER_COMPOSE_FILE="$SOLVER_DIR/docker-compose.yml"
 
 CONFIG_FILE="$INSTALL_DIR/config.json"
 COMPOSE_FILE="$INSTALL_DIR/docker-compose.yml"
@@ -859,7 +860,7 @@ sync_solver_urls_config() {
             urls="${urls}http://${SOLVER_NAME_PREFIX}-${i}:5072"
         done
     fi
-    if [ -f "$CONFIG_FILE" ] && validate_json "$CONFIG_FILE" ]; then
+    if [ -f "$CONFIG_FILE" ] && validate_json "$CONFIG_FILE"; then
         jq_set_array "$CONFIG_FILE" '.turnstile.solver_urls' "$urls" \
             && ok "config.json → turnstile.solver_urls（${count} 个 solver）" \
             || warn "写入 turnstile.solver_urls 失败"
@@ -1097,7 +1098,6 @@ cmd_install() {
     log ""
     if confirm "是否启用 Turnstile Solver（浏览器打码服务，igly/vivify 等注册用；需额外镜像 ${SOLVER_NAME_PREFIX}）" "N"; then
         SOLVER_ENABLED=true
-        USE_NETWORK="$APP_NETWORK"
         while true; do
             SOLVER_COUNT=$(ask "Solver 进程/容器数量 (1-8，默认 1)" "1")
             if [[ "$SOLVER_COUNT" =~ ^[1-8]$ ]]; then break; fi

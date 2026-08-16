@@ -253,7 +253,8 @@ def verify_email_link(
     token_text = str(token or "").strip()
     if not token_text:
         raise IglyAuthError("verify token required", status_code=401)
-    url = f"{_base(base_url)}/api/email-auth/verify?token={unquote(token_text)}"
+    # token 来自邮件里的激活链接，本身已是 URL 编码态；unquote 后再裸拼会把 %2B→+（query 里 + = 空格）弄坏
+    url = f"{_base(base_url)}/api/email-auth/verify?token={token_text}"
     headers = browser_headers(base_url)
     headers["referer"] = f"{_base(base_url)}/zh-CN"
     client = session or curl_requests
@@ -274,9 +275,13 @@ def verify_email_link(
         _raise_biz_error(resp.status_code, resp.text or "", "verify-email")
     location = str(resp.headers.get("location") or resp.headers.get("Location") or "").strip()
     if not location and resp.status_code in {301, 302, 303, 307, 308}:
-        # 个别反代可能丢 location 头，按状态码当作「服务端已处理」兜底
-        return f"{_base(base_url)}/home?emailVerified=true"
-    return location or ""
+        # 成功/失败都是 307，区别在 location 的 emailVerified 取值；
+        # 3xx 却丢 location 头时无法判定激活结果，一律按失败处理，绝不当作成功。
+        raise IglyAuthError(
+            f"verify-email: redirect {resp.status_code} without location header",
+            status_code=resp.status_code,
+        )
+    return location
 
 
 def email_verified_from_location(location: str) -> bool:

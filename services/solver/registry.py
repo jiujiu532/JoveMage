@@ -112,8 +112,11 @@ def _solve_local_one(
     action: str | None,
     proxy: str | None,
     stop_event: threading.Event | None = None,
+    deadline: float | None = None,
 ) -> str:
     """单本地节点求解 + 健康追踪。冷却中的节点延迟启动但仍参与竞速。"""
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TurnstileTimeoutError(f"solver {url} 求解超过墙钟预算")
     with _health_lock:
         rec = _solver_health.get(url)
         cooldown_until = rec[1] if rec else 0.0
@@ -121,7 +124,15 @@ def _solve_local_one(
         wait = min(_COOLDOWN_START_DELAY, max(0.0, cooldown_until - time.time()))
         time.sleep(wait)
     try:
-        token = solve_one(url, page_url, site_key, action=action, proxy=proxy, stop_event=stop_event)
+        token = solve_one(
+            url,
+            page_url,
+            site_key,
+            action=action,
+            proxy=proxy,
+            stop_event=stop_event,
+            deadline=deadline,
+        )
     except _RaceCancelled:
         raise  # 竞速被胜出，不算 solver 失败，不记健康
     except Exception:
@@ -137,6 +148,7 @@ def _race_local_solvers(
     action: str | None,
     proxy: str | None,
     solver_urls: list[str],
+    deadline: float | None = None,
 ) -> str:
     """多 URL 线程并行竞速，首个成功 token 胜出。
 
@@ -146,7 +158,7 @@ def _race_local_solvers(
     if not solver_urls:
         raise TurnstileError("no local solver configured")
     if len(solver_urls) == 1:
-        return _solve_local_one(solver_urls[0], page_url, site_key, action, proxy)
+        return _solve_local_one(solver_urls[0], page_url, site_key, action, proxy, deadline=deadline)
     stop_event = threading.Event()
     winner: dict[str, str] = {}
     errors: dict[str, BaseException] = {}
@@ -154,7 +166,9 @@ def _race_local_solvers(
 
     def _worker(url: str) -> None:
         try:
-            token = _solve_local_one(url, page_url, site_key, action, proxy, stop_event=stop_event)
+            token = _solve_local_one(
+                url, page_url, site_key, action, proxy, stop_event=stop_event, deadline=deadline
+            )
         except _RaceCancelled:
             return  # 已被胜出取消，忽略
         except Exception as exc:
@@ -175,6 +189,10 @@ def _race_local_solvers(
     if "token" in winner:
         return winner["token"]
     if errors:
+        # UnsolvableError 是「降级信号」，竞速里可能被更晚完成的超时掩盖 → 优先上抛
+        for exc in errors.values():
+            if isinstance(exc, UnsolvableError):
+                raise exc
         raise next(reversed(list(errors.values())))
     raise TurnstileError("所有本地 solver 均无结果")
 
@@ -196,7 +214,14 @@ def _cloud_task_id(data: object, provider: str) -> str:
     return str(task_id)
 
 
-def _solve_capsolver(client_key: str, page_url: str, site_key: str, action: str | None, proxy: str | None) -> str:
+def _solve_capsolver(
+    client_key: str,
+    page_url: str,
+    site_key: str,
+    action: str | None,
+    proxy: str | None,
+    deadline: float | None = None,
+) -> str:
     """CapSolver AntiTurnstileTaskProxyLess；action 放 ``task.metadata.action``。"""
     task: dict[str, object] = {
         "type": "AntiTurnstileTaskProxyLess",
@@ -215,8 +240,12 @@ def _solve_capsolver(client_key: str, page_url: str, site_key: str, action: str 
     except Exception as exc:
         raise TurnstileError(f"CapSolver createTask 网络异常: {exc}") from exc
     task_id = _cloud_task_id(data, "CapSolver")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TurnstileTimeoutError("CapSolver 求解超过墙钟预算")
     time.sleep(_CAPSOLVER_FIRST_WAIT)
     for _ in range(_CAPSOLVER_MAX_POLLS):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TurnstileTimeoutError("CapSolver 求解超过墙钟预算")
         try:
             resp = curl_requests.post(
                 _CAPSOLVER_RESULT_URL,
@@ -238,7 +267,14 @@ def _solve_capsolver(client_key: str, page_url: str, site_key: str, action: str 
     raise TurnstileTimeoutError("CapSolver 求解超时")
 
 
-def _solve_yescaptcha(client_key: str, page_url: str, site_key: str, action: str | None, proxy: str | None) -> str:
+def _solve_yescaptcha(
+    client_key: str,
+    page_url: str,
+    site_key: str,
+    action: str | None,
+    proxy: str | None,
+    deadline: float | None = None,
+) -> str:
     """YesCaptcha TurnstileTaskProxyless；action 放 ``task.action``。"""
     task: dict[str, object] = {
         "type": "TurnstileTaskProxyless",
@@ -257,8 +293,12 @@ def _solve_yescaptcha(client_key: str, page_url: str, site_key: str, action: str
     except Exception as exc:
         raise TurnstileError(f"YesCaptcha createTask 网络异常: {exc}") from exc
     task_id = _cloud_task_id(data, "YesCaptcha")
+    if deadline is not None and time.monotonic() >= deadline:
+        raise TurnstileTimeoutError("YesCaptcha 求解超过墙钟预算")
     time.sleep(_YESCAPTCHA_FIRST_WAIT)
     for _ in range(_YESCAPTCHA_MAX_POLLS):
+        if deadline is not None and time.monotonic() >= deadline:
+            raise TurnstileTimeoutError("YesCaptcha 求解超过墙钟预算")
         try:
             resp = curl_requests.post(
                 _YESCAPTCHA_RESULT_URL,
@@ -287,6 +327,7 @@ def _solve_cloud(
     proxy: str | None,
     capsolver_key: str,
     yescaptcha_key: str,
+    deadline: float | None = None,
 ) -> str:
     """云兜底串行链：CapSolver 先、YesCaptcha 后。
 
@@ -296,12 +337,12 @@ def _solve_cloud(
     errors: list[BaseException] = []
     if capsolver_key:
         try:
-            return _solve_capsolver(capsolver_key, page_url, site_key, action, proxy)
+            return _solve_capsolver(capsolver_key, page_url, site_key, action, proxy, deadline)
         except Exception as exc:
             errors.append(exc)
     if yescaptcha_key:
         try:
-            return _solve_yescaptcha(yescaptcha_key, page_url, site_key, action, proxy)
+            return _solve_yescaptcha(yescaptcha_key, page_url, site_key, action, proxy, deadline)
         except Exception as exc:
             errors.append(exc)
     if errors:
@@ -321,6 +362,7 @@ def _solve_stages(
     solver_urls: list[str],
     capsolver_key: str,
     yescaptcha_key: str,
+    deadline: float | None = None,
 ) -> str:
     """按 order 级联 local / cloud 两个 stage。
 
@@ -334,17 +376,17 @@ def _solve_stages(
     if order == LOCAL_ONLY:
         if not has_local:
             raise TurnstileError("no local solver configured")
-        return _race_local_solvers(page_url, site_key, action, proxy, solver_urls)
+        return _race_local_solvers(page_url, site_key, action, proxy, solver_urls, deadline)
 
     if order == CLOUD_ONLY:
         if not has_cloud:
             raise TurnstileError("no cloud solver configured")
-        return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key)
+        return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key, deadline)
 
     if order == CLOUD_THEN_LOCAL:
         if has_cloud:
             try:
-                return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key)
+                return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key, deadline)
             except UnsolvableError:
                 raise
             except TurnstileError:
@@ -352,12 +394,12 @@ def _solve_stages(
                     raise
         if not has_local:
             raise TurnstileError("no local solver configured")
-        return _race_local_solvers(page_url, site_key, action, proxy, solver_urls)
+        return _race_local_solvers(page_url, site_key, action, proxy, solver_urls, deadline)
 
     # local_then_cloud（默认）
     if has_local:
         try:
-            return _race_local_solvers(page_url, site_key, action, proxy, solver_urls)
+            return _race_local_solvers(page_url, site_key, action, proxy, solver_urls, deadline)
         except UnsolvableError:
             raise
         except TurnstileError:
@@ -365,7 +407,7 @@ def _solve_stages(
                 raise
     if not has_cloud:
         raise TurnstileError("no cloud solver configured")
-    return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key)
+    return _solve_cloud(page_url, site_key, action, proxy, capsolver_key, yescaptcha_key, deadline)
 
 
 def _run_attempts(
@@ -409,8 +451,10 @@ def solve_turnstile(
 
     - 空 sitekey → 直接返回空串，不上 solver；
     - 按 ``solve_order`` 级联 local / cloud；
-    - action 两级回退：带 action 先试（2 次），仅 ``UnsolvableError`` 才降级不带 action 再试（3 次）；
-    - 多次 attempt 共享同一墙钟 ``budget_seconds`` 预算；
+    - action 两级回退：带 action 时最多试 2 次，任一 attempt 抛 ``UnsolvableError``
+      即降级为不带 action 再试（最多 3 次）；其余错误（超时等）跑满 2 次后直接失败不降级；
+    - 多次 attempt 与各轮询循环共享同一墙钟 ``budget_seconds`` 预算，到点即抛
+      ``TurnstileTimeoutError``，不会在途轮询拖过预算；
     - 代理三态：显式 ``proxy`` > ``turnstile.solver_proxy`` 配置 > 直连（None）。
     """
     if not site_key:
@@ -450,6 +494,7 @@ def solve_turnstile(
             solver_urls,
             capsolver_key,
             yescaptcha_key,
+            deadline,
         )
 
     # 第一级：带 action（如有）；仅 UnsolvableError 才降级不带 action 再试

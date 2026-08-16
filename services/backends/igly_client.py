@@ -8,6 +8,7 @@ tRPC 约定（research/credits.md 实测）：
 
 from __future__ import annotations
 
+import json
 from typing import Any
 from urllib.parse import urlencode
 
@@ -32,9 +33,15 @@ def _base(url: str | None) -> str:
 
 
 def _trpc_url(procedure: str, payload: dict[str, Any] | None = None) -> str:
-    """拼 tRPC 查询 URL：batch=1 + urlencoded input。"""
+    """拼 tRPC 查询 URL：batch=1 + urlencoded input。
+
+    input 必须是双引号 JSON 字符串（tRPC batch 协议，对齐 research/credits.md 实测形状）；
+    直接传 dict 给 urlencode 会退化成 Python repr（单引号），服务端 JSON.parse 失败。
+    """
     data = {"0": {"json": payload or {}}}
-    encoded = urlencode({"batch": "1", "input": data})
+    encoded = urlencode(
+        {"batch": "1", "input": json.dumps(data, separators=(",", ":"))}
+    )
     return f"/api/trpc/{procedure}?{encoded}"
 
 

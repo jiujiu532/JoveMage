@@ -176,8 +176,8 @@
                 <span :class="item.ok ? 'settings-tone-ok' : 'settings-tone-bad'">
                   {{ item.ok ? '可用' : '不可用' }}
                 </span>
-                <template v-if="item.status != null && item.status !== ''">
-                  · HTTP {{ item.status }}
+                <template v-if="!item.ok && item.status">
+                  · {{ item.status === 'unreachable' ? '连接失败' : item.status }}
                 </template>
                 <template v-if="healthRateText(item)">
                   · {{ healthRateText(item) }}

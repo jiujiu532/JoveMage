@@ -181,6 +181,35 @@ class Gptimage2ConfigMigrationTests(unittest.TestCase):
         self.assertEqual(second, first)
 
 
+class IglyConfigTests(unittest.TestCase):
+    """P2-4：igly_base_url 读 channels.igly.base_url，env 覆盖，默认 https://igly.ai。"""
+
+    def test_default_base_url(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"auth-key":"test-auth"}', encoding="utf-8")
+            store = ConfigStore(path)
+            self.assertEqual(store.igly_base_url, "https://igly.ai")
+
+    def test_nested_value_taken(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text(
+                '{"auth-key":"test-auth","channels":{"igly":{"base_url":"https://igly.example"}}}',
+                encoding="utf-8",
+            )
+            store = ConfigStore(path)
+            self.assertEqual(store.igly_base_url, "https://igly.example")
+
+    def test_env_override(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"auth-key":"test-auth"}', encoding="utf-8")
+            store = ConfigStore(path)
+            with mock.patch.dict(os.environ, {"CHATGPT2API_IGLY_BASE_URL": "https://igly-env.example"}):
+                self.assertEqual(store.igly_base_url, "https://igly-env.example")
+
+
 class SystemSettingsApiTests(unittest.TestCase):
     def test_settings_route_forwards_gptimage2_fields(self) -> None:
         app = FastAPI()

@@ -188,6 +188,8 @@ class RegisterRegistryTests(unittest.TestCase):
         self.assertEqual(entry.family, "email_link_credits")
         self.assertEqual(entry.source_types, ("igly",))
         self.assertEqual(entry.pool_metric, "credits")
+        # worker 无条件调用 _maybe_ban_domain_from_error，声明与行为一致
+        self.assertTrue(entry.domain_ban_on_error)
 
     def test_register_module_declared(self) -> None:
         from services.channels.registry import get_channel
@@ -241,6 +243,88 @@ class WaitForMessageTests(unittest.TestCase):
         with mock.patch.object(mp, "_create_provider", return_value=_FakeProvider()):
             result = mp.wait_for_message({}, _fake_mailbox(), _link_from_message)
         self.assertIsNone(result)
+
+
+class _FakeResp:
+    def __init__(self, status_code: int, headers: dict | None = None, text: str = ""):
+        self.status_code = status_code
+        self.headers = headers or {}
+        self.text = text
+
+
+class _FakeClient:
+    """记录最后一次 GET 的 URL，并按固定响应返回。"""
+
+    def __init__(self, resp: _FakeResp):
+        self._resp = resp
+        self.last_url = ""
+
+    def get(self, url: str, **kwargs):
+        self.last_url = url
+        return self._resp
+
+
+class TrpcUrlTests(unittest.TestCase):
+    """P1：_trpc_url 的 input 必须是双引号合法 JSON，服务端 JSON.parse 才不挂。"""
+
+    def test_input_is_valid_json(self) -> None:
+        import json as _json
+
+        from urllib.parse import parse_qs, urlparse
+
+        from services.backends.igly_client import _trpc_url
+
+        url = _trpc_url("credits.getBalance")
+        parsed = parse_qs(urlparse(url).query)
+        self.assertIn("input", parsed)
+        raw = parsed["input"][0]
+        # 形状对齐 research/credits.md §0 实测：双引号、无多余空格
+        self.assertNotIn("'", raw)
+        data = _json.loads(raw)
+        self.assertEqual(data, {"0": {"json": {}}})
+
+    def test_payload_roundtrip(self) -> None:
+        import json as _json
+
+        from urllib.parse import parse_qs, urlparse
+
+        from services.backends.igly_client import _trpc_url
+
+        url = _trpc_url("credits.getTransactions", {"limit": 8, "page": 1})
+        raw = parse_qs(urlparse(url).query)["input"][0]
+        data = _json.loads(raw)
+        self.assertEqual(
+            data, {"0": {"json": {"limit": 8, "page": 1}}}
+        )
+        self.assertIn("batch=1", url)
+
+
+class VerifyEmailLinkTests(unittest.TestCase):
+    """P2-1/P2-2：token 不做 unquote；3xx 丢 location 按失败处理。"""
+
+    def test_token_not_unquoted(self) -> None:
+        from services.backends.igly_auth import verify_email_link
+
+        client = _FakeClient(_FakeResp(307, {"location": "https://igly.ai/home?emailVerified=true"}))
+        verify_email_link("abc%2Bdef%2Fxyz", session=client)
+        # token 保持 URL 编码态直接拼 query，%2B 不能被解成 +（query 里 + = 空格）
+        self.assertIn("token=abc%2Bdef%2Fxyz", client.last_url)
+        self.assertNotIn("token=abc+def", client.last_url)
+
+    def test_redirect_without_location_raises(self) -> None:
+        from services.backends.igly_auth import verify_email_link
+        from services.backends.igly_errors import IglyAuthError
+
+        client = _FakeClient(_FakeResp(307, headers={}))
+        with self.assertRaises(IglyAuthError):
+            verify_email_link("tok123", session=client)
+
+    def test_redirect_with_location_returns_it(self) -> None:
+        from services.backends.igly_auth import verify_email_link
+
+        client = _FakeClient(_FakeResp(307, {"location": "https://igly.ai/home?emailVerified=true"}))
+        location = verify_email_link("tok123", session=client)
+        self.assertEqual(location, "https://igly.ai/home?emailVerified=true")
 
 
 if __name__ == "__main__":

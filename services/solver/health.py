@@ -46,12 +46,14 @@ def _normalize_urls(value: object) -> list[str]:
 def _probe_solver(url: str) -> dict[str, object]:
     """探测单个 solver：/health 判定 ok/status，/health/stats 取统计。
 
-    任一请求失败仅降级为不可达，不抛异常。
+    任一请求失败仅降级为不可达，不抛异常；/health 非 2xx 不算 ok。
     """
     base = str(url or "").strip().rstrip("/")
     status = "unknown"
     try:
         resp = curl_requests.get(f"{base}/health", timeout=_HEALTH_HTTP_TIMEOUT)
+        if resp.status_code < 200 or resp.status_code >= 300:
+            return {"url": url, "ok": False, "status": f"http_{resp.status_code}", "stats": {}}
         data = resp.json()
         status = str(data.get("status") or "") if isinstance(data, dict) else ""
     except Exception:
@@ -87,7 +89,8 @@ def test_solve() -> dict[str, object]:
     """
     started = time.monotonic()
     try:
-        token = solve_turnstile(_DEMO_PAGE_URL, _DEMO_SITE_KEY)
+        # budget=45：前端 axios 默认 60s 超时前能返回；云兜底也够 CapSolver 一轮
+        token = solve_turnstile(_DEMO_PAGE_URL, _DEMO_SITE_KEY, budget_seconds=45)
     except Exception as exc:
         return {
             "ok": False,
