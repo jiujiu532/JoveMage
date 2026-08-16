@@ -262,17 +262,9 @@ export interface Settings {
     enabled: boolean
     notes?: string
   }>
-  /** 公共 Turnstile 求解配置（跨 needs_turnstile 渠道共享）。云密钥读取时后端只回 *_set 布尔，不返回明文。 */
+  /** 公共本地 Turnstile solver 配置（跨 needs_turnstile 渠道共享）。 */
   turnstile: {
     solver_urls: string[]
-    solve_order: string
-    solver_proxy: string
-    capsolver_key: string
-    capsolver_key_set?: boolean
-    capsolver_key_clear?: boolean
-    yescaptcha_key: string
-    yescaptcha_key_set?: boolean
-    yescaptcha_key_clear?: boolean
   }
 }
 

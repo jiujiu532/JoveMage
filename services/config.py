@@ -220,19 +220,12 @@ def _normalize_solver_urls(value: object) -> list[str]:
 
 
 def _public_turnstile_settings(settings: dict[str, object]) -> dict[str, object]:
-    """turnstile 对外脱敏：云密钥不回明文，只回 *_set 标志（对齐参考项目 settings_turnstile.go）。
+    """对外公开本地 Turnstile solver 设置。
 
-    ``capsolver_key`` / ``yescaptcha_key`` 只返回「是否已设置」布尔，避免设置页回显明文。
+    旧版云端打码与全局代理键仅保留在已有 config.json 中以兼容读取，
+    不再向管理端公开或重新保存。
     """
-    public = dict(settings)
-    capsolver_key = str(public.get("capsolver_key") or "").strip()
-    yescaptcha_key = str(public.get("yescaptcha_key") or "").strip()
-    public["solver_urls"] = _normalize_solver_urls(public.get("solver_urls"))
-    public["capsolver_key"] = ""
-    public["yescaptcha_key"] = ""
-    public["capsolver_key_set"] = bool(capsolver_key)
-    public["yescaptcha_key_set"] = bool(yescaptcha_key)
-    return public
+    return {"solver_urls": _normalize_solver_urls(settings.get("solver_urls"))}
 
 
 def _normalize_chat_completion_cache_settings(value: object) -> dict[str, object]:
@@ -872,29 +865,7 @@ def _preserve_masked_secrets(previous_data: dict[str, object], next_data: dict[s
             )
             next_review.pop("has_api_key", None)
             next_data["ai_review"] = next_review
-    # turnstile 云密钥：空串 / *** 掩码 / has_*=true 保留原值；*_clear=true 优先清空（不入库）
-    if "turnstile" in next_data:
-        prev_turnstile = previous_data.get("turnstile") if isinstance(previous_data.get("turnstile"), dict) else {}
-        next_turnstile = next_data.get("turnstile")
-        if isinstance(next_turnstile, dict) and isinstance(prev_turnstile, dict):
-            next_turnstile = dict(next_turnstile)
-            next_turnstile.pop("capsolver_key_set", None)
-            next_turnstile.pop("yescaptcha_key_set", None)
-            for field, clear_flag in (
-                ("capsolver_key", "capsolver_key_clear"),
-                ("yescaptcha_key", "yescaptcha_key_clear"),
-            ):
-                cleared = _normalize_bool(next_turnstile.pop(clear_flag, None), False)
-                has_flag = next_turnstile.pop(f"has_{field}", None)
-                previous_value = str(prev_turnstile.get(field) or "").strip()
-                incoming_value = str(next_turnstile.get(field) or "").strip()
-                if cleared:
-                    next_turnstile[field] = ""
-                elif incoming_value in {"", "***", _SECRET_SENTINEL} or _normalize_bool(has_flag, False):
-                    next_turnstile[field] = previous_value
-                else:
-                    next_turnstile[field] = incoming_value
-            next_data["turnstile"] = next_turnstile
+    # turnstile 的历史云端密钥/全局代理不再由管理端读写；保留原始 config.json 键以兼容旧配置。
 
 
 def _validate_image_storage_settings(settings: dict[str, object]) -> None:
@@ -1423,7 +1394,8 @@ class ConfigStore:
     def turnstile_config(self) -> dict[str, object]:
         """返回 ``turnstile`` 命名空间的副本（公共 Turnstile 求解配置）。
 
-        键：``solver_urls`` / ``solve_order`` / ``capsolver_key`` / ``yescaptcha_key`` / ``solver_proxy``。
+        键：``solver_urls``。旧版云端打码与全局代理键可保留在 config.json 中，
+        但不会被公共 solver 消费。
         """
         self.reload_if_changed()
         section = self.data.get("turnstile")
@@ -1712,11 +1684,11 @@ class ConfigStore:
                     base.update(section)
                     merged[key] = base
                 next_data["channels"] = merged
-            # turnstile 深合并：solver_urls 归一化为 list（兼容逗号分隔字符串），其余键并入
+            # turnstile 深合并：只允许本地 solver 地址；旧云端/代理键只保留已有值，不再接受写入。
             if isinstance(incoming_turnstile, dict):
                 merged_turnstile = dict(next_data.get("turnstile") if isinstance(next_data.get("turnstile"), dict) else {})
-                for key, value in incoming_turnstile.items():
-                    merged_turnstile[key] = _normalize_solver_urls(value) if key == "solver_urls" else value
+                if "solver_urls" in incoming_turnstile:
+                    merged_turnstile["solver_urls"] = _normalize_solver_urls(incoming_turnstile["solver_urls"])
                 next_data["turnstile"] = merged_turnstile
             next_data = _promote_legacy_settings(next_data)
             _preserve_masked_secrets(self.data, next_data)

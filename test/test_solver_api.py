@@ -22,7 +22,6 @@ from api.system import SETTINGS_UPDATE_KEYS
 from services.config import (
     ConfigStore,
     _public_turnstile_settings,
-    _preserve_masked_secrets,
 )
 from services.solver import TurnstileError
 import services.solver.health as solver_health  # noqa: E402
@@ -33,32 +32,27 @@ def _json_resp(payload: object, status_code: int = 200):
     return SimpleNamespace(json=lambda: payload, status_code=status_code)
 
 
-class TurnstileSettingsWhitelistTests(unittest.TestCase):
-    """SETTINGS_UPDATE_KEYS 放行 turnstile 键，POST /api/settings 转发给 config.update。"""
+class TurnstileSettingsTests(unittest.TestCase):
+    """本地 solver 设置只允许地址列表，历史云端字段不再公开。"""
 
     def test_turnstile_in_update_keys(self) -> None:
         self.assertIn("turnstile", SETTINGS_UPDATE_KEYS)
 
-    def test_settings_route_forwards_turnstile(self) -> None:
+    def test_settings_route_forwards_only_solver_urls(self) -> None:
         app = FastAPI()
         app.include_router(system_api.create_router("test"))
         client = TestClient(app)
-        payload = {"turnstile": {"solver_urls": ["http://127.0.0.1:5072"], "solve_order": "local_only"}}
+        payload = {"turnstile": {"solver_urls": ["http://127.0.0.1:5072"]}}
         with (
             mock.patch("api.system.require_admin", return_value={"role": "admin"}),
             mock.patch("api.system.config.update", return_value={"turnstile": payload["turnstile"]}) as update,
         ):
-            response = client.post(
-                "/api/settings",
-                json=payload,
-                headers={"Authorization": "Bearer test-auth"},
-            )
+            response = client.post("/api/settings", json=payload, headers={"Authorization": "Bearer test-auth"})
         self.assertEqual(response.status_code, 200)
         update.assert_called_once_with(payload)
-        self.assertEqual(response.json()["config"]["turnstile"]["solve_order"], "local_only")
+        self.assertEqual(response.json()["config"]["turnstile"]["solver_urls"], ["http://127.0.0.1:5072"])
 
     def test_irrelevant_keys_not_forwarded(self) -> None:
-        """白名单外键（如 auth-key）不得进入 config.update。"""
         app = FastAPI()
         app.include_router(system_api.create_router("test"))
         client = TestClient(app)
@@ -68,43 +62,26 @@ class TurnstileSettingsWhitelistTests(unittest.TestCase):
         ):
             response = client.post(
                 "/api/settings",
-                json={"turnstile": {"solve_order": "cloud_only"}, "auth-key": "should-not-pass"},
+                json={"turnstile": {"solver_urls": ["http://a:5072"]}, "auth-key": "should-not-pass"},
                 headers={"Authorization": "Bearer test-auth"},
             )
         self.assertEqual(response.status_code, 200)
-        update.assert_called_once_with({"turnstile": {"solve_order": "cloud_only"}})
+        update.assert_called_once_with({"turnstile": {"solver_urls": ["http://a:5072"]}})
 
+    def test_public_turnstile_exposes_only_local_solver_urls(self) -> None:
+        public = _public_turnstile_settings(
+            {
+                "solver_urls": "http://a:5072,http://b:5072 ",
+                "solve_order": "cloud_only",
+                "solver_proxy": "http://proxy:8118",
+                "capsolver_key": "cap-secret",
+                "yescaptcha_key": "yc-secret",
+            }
+        )
+        self.assertEqual(public, {"solver_urls": ["http://a:5072", "http://b:5072"]})
+        self.assertNotIn("secret", str(public))
 
-class TurnstilePublicMaskingTests(unittest.TestCase):
-    """云密钥只回 *_set 布尔、不回明文；solver_urls 归一化为 list。"""
-
-    def test_public_turnstile_masks_cloud_keys(self) -> None:
-        settings = {
-            "solver_urls": ["http://a:5072", "http://b:5072"],
-            "solve_order": "cloud_only",
-            "capsolver_key": "cap-secret",
-            "yescaptcha_key": "yc-secret",
-        }
-        public = _public_turnstile_settings(settings)
-        self.assertEqual(public["capsolver_key"], "")
-        self.assertEqual(public["yescaptcha_key"], "")
-        self.assertTrue(public["capsolver_key_set"])
-        self.assertTrue(public["yescaptcha_key_set"])
-        self.assertNotIn("cap-secret", str(public))
-        self.assertNotIn("yc-secret", str(public))
-
-    def test_public_turnstile_unset_flags_false(self) -> None:
-        public = _public_turnstile_settings({})
-        self.assertFalse(public["capsolver_key_set"])
-        self.assertFalse(public["yescaptcha_key_set"])
-        self.assertEqual(public["solver_urls"], [])
-
-    def test_public_turnstile_normalizes_csv_urls(self) -> None:
-        public = _public_turnstile_settings({"solver_urls": "http://a:5072,http://b:5072 "})
-        self.assertEqual(public["solver_urls"], ["http://a:5072", "http://b:5072"])
-
-    def test_config_get_returns_masked_turnstile(self) -> None:
-        """GET /api/settings 走 config.get()：turnstile 命名空间云密钥脱敏。"""
+    def test_legacy_cloud_values_load_but_are_not_public(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             path = Path(tmp) / "config.json"
             path.write_text(
@@ -113,78 +90,39 @@ class TurnstilePublicMaskingTests(unittest.TestCase):
                 encoding="utf-8",
             )
             store = ConfigStore(path)
-            turnstile = store.get()["turnstile"]
-            self.assertEqual(turnstile["capsolver_key"], "")
-            self.assertTrue(turnstile["capsolver_key_set"])
-            self.assertFalse(turnstile["yescaptcha_key_set"])
+            self.assertEqual(store.get()["turnstile"], {"solver_urls": ["http://127.0.0.1:5072"]})
 
 
 class TurnstileConfigUpdateTests(unittest.TestCase):
-    """config.update 对 turnstile 深合并：云密钥空/掩码保留、*_clear 清空、solver_urls 归一化。"""
+    """turnstile 更新只归一化本地 solver 地址，并保留历史配置键。"""
 
     def setUp(self) -> None:
-        # 临时目录在用例生命周期内保持存活（store._save 需要可写路径）
         self._tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self._tmp.cleanup)
         self.path = Path(self._tmp.name) / "config.json"
         self.path.write_text('{"auth-key":"test-auth"}', encoding="utf-8")
 
-    def _store(self, turnstile: dict[str, object]) -> ConfigStore:
-        store = ConfigStore(self.path)
-        store.update({"turnstile": turnstile})
-        return store
-
-    def test_partial_update_preserves_other_keys(self) -> None:
-        store = self._store(
-            {"solver_urls": ["http://a:5072"], "solve_order": "local_only", "capsolver_key": "old-cap"}
-        )
-        # 只改 solve_order，云密钥不得被抹掉
-        store.update({"turnstile": {"solve_order": "cloud_only"}})
-        turnstile = store.data["turnstile"]
-        self.assertEqual(turnstile["solve_order"], "cloud_only")
-        self.assertEqual(turnstile["capsolver_key"], "old-cap")
-
-    def test_empty_keeps_previous(self) -> None:
-        store = self._store({"capsolver_key": "old-cap", "yescaptcha_key": "old-yc"})
-        store.update({"turnstile": {"capsolver_key": "", "yescaptcha_key": ""}})
-        self.assertEqual(store.data["turnstile"]["capsolver_key"], "old-cap")
-        self.assertEqual(store.data["turnstile"]["yescaptcha_key"], "old-yc")
-
-    def test_mask_keeps_previous(self) -> None:
-        store = self._store({"capsolver_key": "old-cap"})
-        for mask in ("***", "********"):
-            store.update({"turnstile": {"capsolver_key": mask}})
-            self.assertEqual(store.data["turnstile"]["capsolver_key"], "old-cap", f"mask={mask}")
-
-    def test_new_value_overrides(self) -> None:
-        store = self._store({"capsolver_key": "old-cap"})
-        store.update({"turnstile": {"capsolver_key": "brand-new"}})
-        self.assertEqual(store.data["turnstile"]["capsolver_key"], "brand-new")
-
-    def test_clear_flag_empties(self) -> None:
-        store = self._store({"capsolver_key": "old-cap", "yescaptcha_key": "old-yc"})
-        store.update({"turnstile": {"capsolver_key_clear": True}})
-        self.assertEqual(store.data["turnstile"]["capsolver_key"], "")
-        self.assertEqual(store.data["turnstile"]["yescaptcha_key"], "old-yc")
-        self.assertNotIn("capsolver_key_clear", store.data["turnstile"])
-
-    def test_set_flag_not_persisted(self) -> None:
-        store = self._store({"capsolver_key": "old-cap"})
-        store.update({"turnstile": {"capsolver_key": "", "capsolver_key_set": True}})
-        self.assertNotIn("capsolver_key_set", store.data["turnstile"])
-
     def test_solver_urls_normalized_to_list(self) -> None:
-        store = self._store({})
+        store = ConfigStore(self.path)
         store.update({"turnstile": {"solver_urls": "http://a:5072, http://b:5072/ "}})
         self.assertEqual(store.data["turnstile"]["solver_urls"], ["http://a:5072", "http://b:5072"])
 
-    def test_preserve_masked_secrets_handles_turnstile(self) -> None:
-        prev = {"turnstile": {"capsolver_key": "old-cap", "yescaptcha_key": "old-yc"}}
-        nxt = {"turnstile": {"capsolver_key": "", "yescaptcha_key_clear": True}}
-        _preserve_masked_secrets(prev, nxt)
-        self.assertEqual(nxt["turnstile"]["capsolver_key"], "old-cap")
-        self.assertEqual(nxt["turnstile"]["yescaptcha_key"], "")
-        self.assertNotIn("yescaptcha_key_clear", nxt["turnstile"])
+    def test_legacy_cloud_fields_in_update_are_ignored(self) -> None:
+        store = ConfigStore(self.path)
+        store.update({"turnstile": {"capsolver_key": "new-cap", "solve_order": "cloud_only"}})
+        self.assertEqual(store.data["turnstile"], {})
+
+    def test_saving_solver_urls_preserves_legacy_cloud_values(self) -> None:
+        self.path.write_text(
+            '{"auth-key":"test-auth","turnstile":{"capsolver_key":"old-cap","solver_proxy":"http://old:8118"}}',
+            encoding="utf-8",
+        )
+        store = ConfigStore(self.path)
+        store.update({"turnstile": {"solver_urls": ["http://a:5072"]}})
+        saved = store.data["turnstile"]
+        self.assertEqual(saved["solver_urls"], ["http://a:5072"])
+        self.assertEqual(saved["capsolver_key"], "old-cap")
+        self.assertEqual(saved["solver_proxy"], "http://old:8118")
 
 
 class SolverHealthUnitTests(unittest.TestCase):

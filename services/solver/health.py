@@ -2,8 +2,7 @@
 
 - ``check_solver_health()``：遍历 ``turnstile.solver_urls``，对每个 solver 调
   ``GET /health`` + ``GET /health/stats``，聚合健康状态；单个不可达不拖垮整体。
-- ``test_solve()``：对 Cloudflare 官方 demo 页真实试解一次，给用户上云换 IP 后
-  一键验证「能不能过 CF」（消耗一次求解配额属预期）。
+- ``test_solve()``：对 Cloudflare 官方 demo 页真实试解一次，验证本地 solver 当前出口能否通过。
 
 所有 HTTP 用 curl_cffi 同步请求，由路由层 ``run_in_threadpool`` 丢进线程池。
 """
@@ -22,7 +21,7 @@ from utils.diagnostics import redact_auth_diagnostic
 # 单节点探测超时（秒）：快速判死不可达节点，不拖垮整体
 _HEALTH_HTTP_TIMEOUT = 5.0
 
-# Cloudflare 官方 demo 页（无 action，仅验证本地/云能否解出 token）
+# Cloudflare 官方 demo 页（无 action，仅验证本地 solver 当前出口）
 _DEMO_PAGE_URL = "https://turnstile.zeroclover.io/"
 _DEMO_SITE_KEY = "0x4AAAAAAAyPVWFXuP-NPeMP"
 
@@ -89,7 +88,7 @@ def test_solve() -> dict[str, object]:
     """
     started = time.monotonic()
     try:
-        # budget=45：前端 axios 默认 60s 超时前能返回；云兜底也够 CapSolver 一轮
+        # budget=45：前端 axios 默认 60s 超时前能返回，足够本地 solver 完成一轮。
         token = solve_turnstile(_DEMO_PAGE_URL, _DEMO_SITE_KEY, budget_seconds=45)
     except Exception as exc:
         return {

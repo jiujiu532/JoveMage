@@ -107,12 +107,38 @@ class WorkerSuccessTests(unittest.TestCase):
         # signup 用 auth-signup action
         self.assertEqual(m_ts.call_args_list[0].kwargs.get("action"), "auth-signup")
         self.assertEqual(m_ts.call_args_list[1].kwargs.get("action"), "auth-signin")
+        # 两次打码和所有上游操作复用本次任务唯一选中的代理。
+        self.assertEqual(m_ts.call_args_list[0].kwargs.get("proxy"), None)
+        self.assertEqual(m_ts.call_args_list[1].kwargs.get("proxy"), None)
         m_reg.assert_called_once()
         m_wait.assert_called_once()
         m_verify.assert_called_once()
         m_csrf.assert_called_once()
         m_login.assert_called_once()
         m_balance.assert_called_once()
+
+    def test_selected_register_proxy_is_reused_by_solver_and_upstream(self) -> None:
+        rt = SharedRegisterRuntime(channel_id="igly")
+        rt.proxy_pool = ["http://proxy-1:8118"]
+        with mock.patch.object(igly_register.mail_provider, "create_mailbox", return_value=_fake_mailbox()), \
+             mock.patch.object(igly_register, "solve_turnstile", side_effect=["signup-token", "signin-token"]) as m_ts, \
+             mock.patch.object(igly_register, "register_email", return_value={}) as m_reg, \
+             mock.patch.object(igly_register.mail_provider, "wait_for_message", return_value="verify-token"), \
+             mock.patch.object(igly_register, "verify_email_link", return_value="https://igly.ai/home?emailVerified=true") as m_verify, \
+             mock.patch.object(igly_register, "get_csrf", return_value="csrf") as m_csrf, \
+             mock.patch.object(igly_register, "login_credentials", return_value="session-token") as m_login, \
+             mock.patch.object(igly_register, "get_balance", return_value=20), \
+             mock.patch.object(igly_register.account_service, "add_account_items", return_value={}):
+            result = igly_register.worker(1, rt)
+
+        self.assertTrue(result.get("ok"), msg=result.get("error"))
+        selected = "http://proxy-1:8118"
+        self.assertEqual([call.kwargs.get("proxy") for call in m_ts.call_args_list], [selected, selected])
+        self.assertEqual(m_reg.call_args.kwargs.get("proxy"), selected)
+        self.assertEqual(m_verify.call_args.kwargs.get("proxy"), selected)
+        self.assertEqual(m_csrf.call_args.kwargs.get("proxy"), selected)
+        self.assertEqual(m_login.call_args.kwargs.get("proxy"), selected)
+        self.assertEqual(result["result"]["proxy"], selected)
 
     def test_register_failure_marks_fail(self) -> None:
         rt = SharedRegisterRuntime(channel_id="igly")
