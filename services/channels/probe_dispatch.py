@@ -384,24 +384,27 @@ def refresh_bypass_account(
 
 
 def _load_credits_details_probes() -> dict[str, Any]:
-    """惰性收集 credits 渠道的 details 探活函数（一次拿 outcome+余额）。
+    """按注册表惰性收集 credits 渠道的 details 探活函数（一次拿 outcome+余额）。
 
-    新 credits 渠道只要实现 probe_<id>_details 并在此登记 import 路径即可，
-    refresh_bypass_account 无需再改。
+    约定：meter_kind=credits 的渠道，其 probe_module 导出 ``probe_<id>_details``。
+    新 credits 渠道实现该函数即自动接入，无需在此登记。
     """
     table: dict[str, Any] = {}
     import importlib
 
-    path_map = {
-        "vivify": ("services.backends.vivify_probe", "probe_vivify_details"),
-        "firefly": ("services.backends.firefly_probe", "probe_firefly_details"),
-    }
-    for cid, (module_path, func_name) in path_map.items():
+    from services.channels.registry import list_channel_entries
+
+    for entry in list_channel_entries():
+        if str(entry.meter_kind or "").strip().lower() != "credits":
+            continue
+        module_path = str(entry.probe_module or "").strip()
+        if not module_path:
+            continue
         try:
             module = importlib.import_module(module_path)
-            fn = getattr(module, func_name, None)
+            fn = getattr(module, f"probe_{entry.id}_details", None)
             if callable(fn):
-                table[cid] = fn
+                table[entry.id] = fn
         except Exception:
             continue
     return table

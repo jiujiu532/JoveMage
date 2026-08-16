@@ -25,6 +25,8 @@ export type UseAccountGlobalActionsOptions = {
   statusFilter: Ref<string>
   groupFilter: Ref<string>
   sourceFilter: Ref<string>
+  /** 各渠道账号计数（/api/channels.account_count 注入）；channel 范围数量以此为准 */
+  channelCounts: Ref<Record<string, number>>
   accountListTotal: Ref<number>
   accountAllTotal: Ref<number>
   selectedIds: Ref<string[]>
@@ -59,6 +61,7 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
     statusFilter,
     groupFilter,
     sourceFilter,
+    channelCounts,
     accountListTotal,
     accountAllTotal,
     selectedIds,
@@ -123,7 +126,12 @@ export function useAccountGlobalActions(options: UseAccountGlobalActionsOptions)
 
   function scopeCount(scope: AccountGlobalScope): number {
     if (scope === 'selected') return selectedIds.value.length
-    if (scope === 'channel' || scope === 'all') return accountAllTotal.value || accountListTotal.value
+    if (scope === 'channel') {
+      // 当前渠道数量：优先注册表计数；当前 tab 已按 source_type 过滤时 accountListTotal 即该渠道数
+      const fromRegistry = sourceFilter.value ? channelCounts.value[sourceFilter.value] : undefined
+      return fromRegistry ?? accountListTotal.value
+    }
+    if (scope === 'all') return accountAllTotal.value || accountListTotal.value
     return accountListTotal.value
   }
 
