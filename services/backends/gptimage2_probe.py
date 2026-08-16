@@ -4,7 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.backends.gptimage2_client import probe_api_key, resolve_account_api_key
+from services.backends.gptimage2_client import (
+    get_credits_with_cookie,
+    probe_api_key,
+    resolve_account_api_key,
+    resolve_account_cookie,
+)
 from services.backends.gptimage2_constants import DEFAULT_BASE_URL
 from services.backends.gptimage2_errors import Gptimage2AuthError
 from services.channels.probe_dispatch import ProbeOutcome, register_probe
@@ -29,8 +34,8 @@ def probe_gptimage2_details(
 ) -> tuple[ProbeOutcome, int | None, str]:
     """探活并返回 (outcome, remaining_credits|None, error)。
 
-    用空 body POST /api/generate 判活（不消耗积分）；Bearer key 无法查余额，
-    remaining 恒为 None（巡检不改余额，余额由注册时写入/后续真实生成回写）。
+    判活用 key（空 body POST /api/generate，不耗积分）；
+    余额用完整 cookie 查 /api/me/credits（注册落库的 lumen session jar）。
     """
     if not isinstance(account, dict):
         return ProbeOutcome.INVALID, None, "account required"
@@ -40,11 +45,23 @@ def probe_gptimage2_details(
         return ProbeOutcome.INVALID, None, str(exc)
 
     verdict = probe_api_key(api_key, base_url=_base_url(), proxy=_proxy_of(account))
-    if verdict == "ok":
-        return ProbeOutcome.OK, None, ""
     if verdict == "invalid":
         return ProbeOutcome.INVALID, None, "invalid_api_key"
-    return ProbeOutcome.UNREACHABLE, None, "upstream unreachable"
+    if verdict == "unreachable":
+        return ProbeOutcome.UNREACHABLE, None, "upstream unreachable"
+
+    # key 有效；有完整 cookie 时顺带查余额回写，缺 cookie 就只判活
+    cookie = resolve_account_cookie(account)
+    if cookie:
+        try:
+            remaining = int(get_credits_with_cookie(cookie, base_url=_base_url(), proxy=_proxy_of(account)))
+            return ProbeOutcome.OK, max(0, remaining), ""
+        except Gptimage2AuthError:
+            # cookie 失效不回写余额，但 key 仍有效 → 账号判活，余额保持现状
+            return ProbeOutcome.OK, None, "cookie expired"
+        except Exception:
+            return ProbeOutcome.OK, None, ""
+    return ProbeOutcome.OK, None, ""
 
 
 class Gptimage2Probe:

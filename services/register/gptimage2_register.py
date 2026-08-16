@@ -17,6 +17,7 @@ from services.account_service import account_service
 from services.backends.gptimage2_auth import (
     create_api_key,
     extract_session_token_from_cookie_jar,
+    serialize_cookie_jar,
     sign_up_email,
     verify_email_otp,
 )
@@ -204,6 +205,8 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
                     "email": email,
                     "password": password,
                     "session_token": token,
+                    # 完整 cookie jar（正确名），巡检/刷新余额用它查 /api/me/credits
+                    "cookie": serialize_cookie_jar(getattr(session, "cookies", None)),
                     "api_key": api_key,
                     # access_token 复用选号骨架：RR 池以 access_token 为 key
                     "access_token": api_key,

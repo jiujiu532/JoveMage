@@ -162,7 +162,7 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         icon="mdi:image-multiple-outline",
         color="rose",
         is_default=False,
-        credential_type="api_key",
+        credential_type="cookie",  # 显示列展示 cookie；生图主凭证仍是 api_key（credential_field）
         registerable=True,
         capabilities=["image"],
         enabled=False,

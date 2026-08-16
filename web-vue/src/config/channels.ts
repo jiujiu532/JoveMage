@@ -142,7 +142,7 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     icon: 'mdi:image-multiple-outline',
     color: 'rose',
     is_default: false,
-    credential_type: 'api_key',
+    credential_type: 'cookie',  // 显示列展示 cookie；生图主凭证 api_key（credential_field）
     registerable: true,
     capabilities: ['image'],
     enabled: false,

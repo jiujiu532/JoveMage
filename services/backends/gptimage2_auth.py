@@ -66,6 +66,12 @@ def extract_session_token_from_headers(headers: Any) -> str:
         match = pattern.search(item)
         if match:
             return unquote(match.group(1).strip())
+    # 兜底：cookie 名以 .session_token 结尾即认（better-auth 实例前缀可能变化）
+    fallback = re.compile(r"(?:^|,\s*)[^\s,;]+\.session_token=([^;,\s]+)", re.IGNORECASE)
+    for item in candidates:
+        match = fallback.search(item)
+        if match:
+            return unquote(match.group(1).strip())
     return ""
 
 
@@ -76,7 +82,7 @@ def extract_session_token_from_cookie_jar(jar: Any, base_url: str = DEFAULT_BASE
     try:
         for cookie in jar:
             name = str(getattr(cookie, "name", "") or "")
-            if name == SESSION_COOKIE_NAME or name.endswith("better-auth.session_token"):
+            if name == SESSION_COOKIE_NAME or name.endswith(".session_token"):
                 value = str(getattr(cookie, "value", "") or "").strip()
                 if value:
                     return unquote(value)
@@ -85,16 +91,59 @@ def extract_session_token_from_cookie_jar(jar: Any, base_url: str = DEFAULT_BASE
     try:
         if isinstance(jar, dict):
             for key, value in jar.items():
-                if str(key) == SESSION_COOKIE_NAME or "session_token" in str(key):
+                if str(key) == SESSION_COOKIE_NAME or str(key).endswith(".session_token"):
                     return unquote(str(value or "").strip())
         get_dict = getattr(jar, "get_dict", None)
         if callable(get_dict):
             for key, value in get_dict().items():
-                if str(key) == SESSION_COOKIE_NAME or "session_token" in str(key):
+                if str(key) == SESSION_COOKIE_NAME or str(key).endswith(".session_token"):
                     return unquote(str(value or "").strip())
     except Exception:
         pass
     return ""
+
+
+def serialize_cookie_jar(jar: Any) -> dict[str, str]:
+    """把 cookie jar 序列化为 {name: value}，供落库。"""
+    result: dict[str, str] = {}
+    if jar is None:
+        return result
+    # curl_cffi Cookies：get_dict() 是最稳的取法
+    try:
+        get_dict = getattr(jar, "get_dict", None)
+        if callable(get_dict):
+            for key, value in get_dict().items():
+                if str(key or "").strip():
+                    result[str(key)] = unquote(str(value or "").strip())
+            if result:
+                return result
+    except Exception:
+        pass
+    try:
+        if isinstance(jar, dict):
+            for key, value in jar.items():
+                if str(key or "").strip():
+                    result[str(key)] = unquote(str(value or "").strip())
+            return result
+    except Exception:
+        pass
+    try:
+        for cookie in jar:
+            name = str(getattr(cookie, "name", "") or "")
+            value = str(getattr(cookie, "value", "") or "").strip()
+            if name:
+                result[name] = unquote(value)
+    except Exception:
+        pass
+    return result
+
+
+def build_cookie_header(cookies: dict[str, str] | None) -> str:
+    """由落库的 {name: value} 重建 Cookie 请求头。"""
+    if not isinstance(cookies, dict):
+        return ""
+    parts = [f"{k}={v}" for k, v in cookies.items() if str(k or "").strip() and str(v or "").strip()]
+    return "; ".join(parts)
 
 
 def sign_up_email(

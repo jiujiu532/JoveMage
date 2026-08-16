@@ -127,6 +127,39 @@ def get_credits_with_browser_session(
     return _parse_credits(data)
 
 
+def get_credits_with_cookie(
+    cookie_header: str,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    proxy: str | None = None,
+    timeout: float = 30.0,
+) -> int:
+    """GET /api/me/credits（完整 Cookie 头）→ remaining。巡检/刷新余额用。"""
+    cookie = str(cookie_header or "").strip()
+    if not cookie:
+        raise Gptimage2AuthError("cookie required", status_code=401)
+    url = f"{_base(base_url)}/api/me/credits"
+    headers = browser_headers(base_url)
+    headers["cookie"] = cookie
+    try:
+        resp = curl_requests.get(
+            url, headers=headers, timeout=timeout, impersonate=IMPERSONATE, **proxy_kwargs(proxy)
+        )
+    except Exception as exc:
+        raise Gptimage2UpstreamTemporary(
+            f"get credits network error: {exc}", error_type="network"
+        ) from exc
+    if resp.status_code >= 400:
+        _raise_http(resp.status_code, resp.text or "", "get-credits")
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise Gptimage2RequestError(
+            f"get-credits decode: {_truncate(resp.text or '', 200)}"
+        ) from exc
+    return _parse_credits(data)
+
+
 def _parse_credits(data: Any) -> int:
     """解析 /api/me/credits。实测结构：{plan,paidCredits,freeImagesRemaining,totalImages}。
 
@@ -435,6 +468,20 @@ def fetch_bytes(
     if not content:
         raise Gptimage2RequestError("fetch image empty body")
     return bytes(content)
+
+
+def resolve_account_cookie(account: dict[str, Any]) -> str:
+    """从账号记录重建完整 Cookie 头（落库的 cookie dict）。"""
+    if not isinstance(account, dict):
+        return ""
+    raw = account.get("cookie")
+    if isinstance(raw, dict):
+        from services.backends.gptimage2_auth import build_cookie_header
+
+        return build_cookie_header(raw)
+    if isinstance(raw, str) and raw.strip():
+        return raw.strip()
+    return ""
 
 
 def resolve_account_api_key(account: dict[str, Any]) -> str:

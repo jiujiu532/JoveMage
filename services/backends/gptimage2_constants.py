@@ -8,7 +8,9 @@ from __future__ import annotations
 from typing import Any
 
 DEFAULT_BASE_URL = "https://gptimage2.ai"
-SESSION_COOKIE_NAME = "__Secure-better-auth.session_token"
+# 实测：GPT Image 2 的 better-auth 实例 cookie 前缀是 lumen，不是 better-auth。
+SESSION_COOKIE_NAME = "__Secure-lumen.session_token"
+SESSION_DATA_COOKIE_NAME = "__Secure-lumen.session_data"
 
 DEFAULT_USER_AGENT = (
     "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
