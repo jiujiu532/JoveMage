@@ -29,7 +29,7 @@ EXCEPTION_DIAGNOSTIC_ATTRS: tuple[tuple[str, str], ...] = (
 )
 
 _AUTH_SECRET_PATTERN = re.compile(
-    r"(?i)(?P<prefix>(?:[\"']?(?:access_token|refresh_token|id_token|cookie|otp|code|token|oai-sc|password|api_key|apikey|client_secret|secret)[\"']?\s*[:=]\s*))"
+    r"(?i)(?P<prefix>(?:[\"']?(?:access_token|refresh_token|id_token|cookie|otp|code|token|oai-sc|password|api_key|apikey|client_secret|secret|proxy)[\"']?\s*[:=]\s*))"
     r"(?P<quote>[\"']?)(?P<value>[^\s,;&}\]\"']+)(?P=quote)"
 )
 _AUTHORIZATION_PATTERN = re.compile(
@@ -42,8 +42,11 @@ _JWT_PATTERN = re.compile(r"\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\
 # OpenAI 风格 API key（sk- 前缀，带长度下限避免误伤普通缩写）
 _OPENAI_KEY_PATTERN = re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")
 _SENSITIVE_QUERY_PATTERN = re.compile(
-    r"(?i)(?P<prefix>[?&](?:access_token|refresh_token|id_token|authorization|cookie|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password)=)"
+    r"(?i)(?P<prefix>[?&](?:access_token|refresh_token|id_token|authorization|cookie|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password|proxy)=)"
     r"[^&#\s]*"
+)
+_PROXY_CREDENTIALS_PATTERN = re.compile(
+    r"(?i)(?P<prefix>[a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@"
 )
 _REDACTED = "[REDACTED]"
 
@@ -68,6 +71,10 @@ def redact_auth_diagnostic(value: object, limit: int = 1000) -> str:
     text = _OPENAI_KEY_PATTERN.sub(_REDACTED, text)
     text = _SENSITIVE_QUERY_PATTERN.sub(
         lambda match: f"{match.group('prefix')}{_REDACTED}",
+        text,
+    )
+    text = _PROXY_CREDENTIALS_PATTERN.sub(
+        lambda match: f"{match.group('prefix')}***@",
         text,
     )
     text = _AUTH_SECRET_PATTERN.sub(

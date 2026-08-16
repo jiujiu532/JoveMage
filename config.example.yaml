@@ -63,6 +63,12 @@ proxy_runtime:
     refresh_interval: 3600
     warm_up_on_start: false
 
+# 公共本地 Cloudflare Turnstile solver。每次注册会使用注册页面代理池选中的同一出口。
+# 默认本机地址；Docker 部署时填写 http://jovemage-solver:5072。
+turnstile:
+  solver_urls:
+    - http://127.0.0.1:5072
+
 image_storage:
   enabled: false
   mode: local

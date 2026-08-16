@@ -76,7 +76,9 @@ def _probe_solver(url: str) -> dict[str, object]:
 
 def check_solver_health() -> list[dict[str, object]]:
     """遍历配置的 solver_urls，逐节点聚合健康状态。单个不可达不拖垮整体。"""
-    urls = _normalize_urls(config.turnstile_config_value("solver_urls", DEFAULT_SOLVER_URLS))
+    urls = _normalize_urls(
+        config.turnstile_config_value("solver_urls", DEFAULT_SOLVER_URLS)
+    ) or list(DEFAULT_SOLVER_URLS)
     return [_probe_solver(url) for url in urls]
 
 

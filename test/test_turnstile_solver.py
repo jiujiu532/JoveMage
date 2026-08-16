@@ -155,10 +155,17 @@ class SolveTurnstileTest(unittest.TestCase):
         self.assertEqual(solve_turnstile("https://example.com", ""), "")
         self.mock_cfg.assert_not_called()
 
-    def test_missing_local_solver_fails_fast(self) -> None:
+    def test_empty_solver_urls_falls_back_to_default(self) -> None:
         self._set_config(solver_urls=[])
-        with self.assertRaisesRegex(TurnstileError, "本地 Turnstile solver"):
-            solve_turnstile("https://example.com", "0xKEY")
+        seen: list[str] = []
+
+        def fake_solve_one(base_url, page_url, site_key, action=None, proxy=None, **kwargs):
+            seen.append(base_url)
+            return "tok"
+
+        with mock.patch.object(solver_registry, "solve_one", side_effect=fake_solve_one):
+            self.assertEqual(solve_turnstile("https://example.com", "0xKEY"), "tok")
+        self.assertEqual(seen, solver_registry.DEFAULT_SOLVER_URLS)
 
     def test_register_proxy_is_passed_to_only_local_solver(self) -> None:
         seen: list[tuple[str, str | None]] = []

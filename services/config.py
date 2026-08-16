@@ -9,6 +9,7 @@ import time
 
 from services.json_file import read_json_object, write_json_file
 from services.storage.base import StorageBackend
+from utils.log import logger
 
 BASE_DIR = Path(__file__).resolve().parents[1]
 DATA_DIR = BASE_DIR / "data"
@@ -38,6 +39,29 @@ DEFAULT_IMAGE_STORAGE = {
     "webdav_root_path": "chatgpt2api/images",
     "public_base_url": "",
 }
+
+DEFAULT_TURNSTILE_LEGACY_KEYS = (
+    "solve_order",
+    "capsolver_key",
+    "yescaptcha_key",
+    "solver_proxy",
+)
+
+
+def _warn_deprecated_turnstile_keys(data: dict[str, object]) -> bool:
+    """发现保留但已失效的 Turnstile 云端配置时记录一次迁移提示。"""
+    section = data.get("turnstile")
+    if not isinstance(section, dict):
+        return False
+    keys = [key for key in DEFAULT_TURNSTILE_LEGACY_KEYS if str(section.get(key) or "").strip()]
+    if not keys:
+        return False
+    logger.warning(
+        "config.json 的 turnstile 配置含已弃用键（%s），这些值已不生效；"
+        "请配置 solver_urls，并在注册页面的代理池设置注册出口。" % ", ".join(keys)
+    )
+    return True
+
 
 DEFAULT_CHAT_COMPLETION_CACHE = {
     "enabled": True,
@@ -918,6 +942,7 @@ class ConfigStore:
         self._lock = threading.RLock()
         DATA_DIR.mkdir(parents=True, exist_ok=True)
         self.data = _promote_legacy_settings(self._load())
+        self._warned_deprecated_turnstile_keys = _warn_deprecated_turnstile_keys(self.data)
         # 启动时幂等迁移 firefly_* → channels.firefly.*（保留旧键）
         self._maybe_migrate_firefly_namespace(persist=True)
         self._loaded_mtime_ns = self._config_mtime_ns()
@@ -985,6 +1010,8 @@ class ConfigStore:
                 migrated_v, changed_v = migrate_vivify_flat_keys_to_namespace(self.data, drop_flat=False)
                 if changed_v:
                     self.data = migrated_v
+                if not self._warned_deprecated_turnstile_keys:
+                    self._warned_deprecated_turnstile_keys = _warn_deprecated_turnstile_keys(self.data)
                 self._loaded_mtime_ns = current_mtime_ns
 
     def _save(self) -> None:

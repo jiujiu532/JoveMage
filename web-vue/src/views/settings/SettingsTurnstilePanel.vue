@@ -1,10 +1,7 @@
 <template>
   <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
-    <FormSection icon="mdi:shield-check-outline" title="本地 Turnstile Solver" subtitle="注册任务自动继承注册代理池中选定的代理。">
+    <FormSection icon="mdi:shield-check-outline" title="本地 Turnstile Solver" subtitle="注册地址由“注册”页面的代理池选择，solver 会自动继承同一出口。">
       <div class="space-y-5">
-        <StateBlock compact dashed>
-          注册任务只使用本地 solver：解题、注册、验证和登录会走同一条注册代理，确保出口 IP 一致。
-        </StateBlock>
 
         <FormField label="本地 Solver 地址">
           <textarea
@@ -97,12 +94,15 @@ const solverUrlsText = computed({
 })
 
 function healthLabel(item: SolverHealthItem): string {
-  if (!item.ok) return item.status === 'unreachable' ? '连接失败' : item.status || '不可用'
-  const stats = item.stats
-  const total = Number(stats?.total || 0)
-  if (total <= 0) return '可用'
-  const successes = Number(stats?.successes || 0)
-  return `可用 ${successes}/${total}`
+  if (item.ok) {
+    const total = Number(item.stats?.total || 0)
+    if (total <= 0) return '可用'
+    return `可用 ${Number(item.stats?.successes || 0)}/${total}`
+  }
+  if (item.status === 'unreachable') return '连接失败'
+  const httpStatus = /^http_(\d+)$/.exec(String(item.status || ''))
+  if (httpStatus) return `HTTP ${httpStatus[1]}`
+  return item.status ? `状态 ${item.status}` : '不可用'
 }
 
 const testResultText = computed(() => {
@@ -117,6 +117,7 @@ const testResultText = computed(() => {
 
 async function checkHealth() {
   if (!props.requireSavedSettings('探活')) return
+  testResult.value = null
   healthLoading.value = true
   healthChecked.value = false
   healthError.value = ''
@@ -144,6 +145,9 @@ async function testSolve() {
   if (!confirmed) return
 
   testLoading.value = true
+  healthChecked.value = false
+  healthError.value = ''
+  healthResults.value = []
   testResult.value = null
   try {
     const response = await solverApi.testSolve()

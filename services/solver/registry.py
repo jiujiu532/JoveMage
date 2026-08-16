@@ -191,9 +191,9 @@ def solve_turnstile(
     """
     if not site_key:
         return ""
-    solver_urls = _normalize_urls(config.turnstile_config_value("solver_urls", DEFAULT_SOLVER_URLS))
-    if not solver_urls:
-        raise TurnstileError("未配置本地 Turnstile solver 地址")
+    solver_urls = _normalize_urls(
+        config.turnstile_config_value("solver_urls", DEFAULT_SOLVER_URLS)
+    ) or list(DEFAULT_SOLVER_URLS)
 
     try:
         attempts = max(1, int(max_attempts))

@@ -4,6 +4,7 @@ import time
 import uuid
 import random
 import logging
+import re
 import asyncio
 from typing import Optional, Union
 import argparse
@@ -57,6 +58,24 @@ logger: CustomLogger = logging.getLogger("TurnstileAPIServer")  # type: ignore
 logger.setLevel(logging.DEBUG)
 handler = logging.StreamHandler(sys.stdout)
 logger.addHandler(handler)
+
+
+def _mask_proxy(proxy: object) -> str:
+    """Mask proxy passwords before they enter standalone solver logs or errors."""
+    text = str(proxy or "").strip()
+    if not text:
+        return ""
+    masked_url = re.sub(
+        r"(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@",
+        lambda m: m.group(1) + "***@",
+        text,
+    )
+    if masked_url != text:
+        return masked_url
+    parts = text.split(":")
+    if len(parts) == 5:
+        return ":".join([*parts[:4], "***"])
+    return text
 
 
 class TurnstileAPIServer:
@@ -719,7 +738,7 @@ class TurnstileAPIServer:
             # per-request proxy 优先于全局 proxy_support
             if req_proxy and req_proxy.strip():
                 proxy = req_proxy.strip()
-                logger.info(f"Browser {index}: Using per-request proxy: {proxy}")
+                logger.info(f"Browser {index}: Using per-request proxy: {_mask_proxy(proxy)}")
             elif self.proxy_support:
                 proxy_file_path = os.path.join(os.getcwd(), "proxies.txt")
 
@@ -730,7 +749,7 @@ class TurnstileAPIServer:
                     proxy = random.choice(proxies) if proxies else None
 
                     if proxy:
-                        logger.info(f"Browser {index}: Selected proxy from file: {proxy}")
+                        logger.info(f"Browser {index}: Selected proxy from file: {_mask_proxy(proxy)}")
                     else:
                         logger.info(f"Browser {index}: No proxies available in file")
 
@@ -747,7 +766,7 @@ class TurnstileAPIServer:
             if proxy:
                 if '@' in proxy:
                     if '://' not in proxy:
-                        raise ValueError(f"Invalid proxy format: {proxy}")
+                        raise ValueError(f"Invalid proxy format: {_mask_proxy(proxy)}")
                     scheme_part, auth_part = proxy.split('://', 1)
                     auth, address = auth_part.split('@', 1)
                     username, password = auth.split(':', 1)
@@ -774,9 +793,9 @@ class TurnstileAPIServer:
                         )
                     elif len(parts) == 3 and '://' in proxy:
                         context_options["proxy"] = {"server": proxy}
-                        logger.info(f"Browser {index}: Creating context with proxy {proxy}")
+                        logger.info(f"Browser {index}: Creating context with proxy {_mask_proxy(proxy)}")
                     else:
-                        raise ValueError(f"Invalid proxy format: {proxy}")
+                        raise ValueError(f"Invalid proxy format: {_mask_proxy(proxy)}")
 
             context = await self._create_browser_context(browser, context_options, index)
             page = await context.new_page()
@@ -803,7 +822,7 @@ class TurnstileAPIServer:
                     logger.debug(f"Browser {index}: Set viewport size to 500x100")
 
             if self.debug:
-                logger.debug(f"Browser {index}: Starting Turnstile solve for URL: {url} with Sitekey: {sitekey} | Action: {action} | Cdata: {cdata} | Proxy: {proxy}")
+                logger.debug(f"Browser {index}: Starting Turnstile solve for URL: {url} with Sitekey: {sitekey} | Action: {action} | Cdata: {cdata} | Proxy: {_mask_proxy(proxy)}")
                 logger.debug(f"Browser {index}: Setting up optimized page loading with resource blocking")
 
             if self.debug:

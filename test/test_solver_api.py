@@ -89,8 +89,11 @@ class TurnstileSettingsTests(unittest.TestCase):
                 '"solve_order":"local_then_cloud","capsolver_key":"cap-secret"}}',
                 encoding="utf-8",
             )
-            store = ConfigStore(path)
+            with mock.patch("services.config.logger.warning") as warning:
+                store = ConfigStore(path)
             self.assertEqual(store.get()["turnstile"], {"solver_urls": ["http://127.0.0.1:5072"]})
+            warning.assert_called_once()
+            self.assertIn("capsolver_key", warning.call_args.args[0])
 
 
 class TurnstileConfigUpdateTests(unittest.TestCase):
@@ -175,9 +178,12 @@ class SolverHealthUnitTests(unittest.TestCase):
         self.assertTrue(results[0]["ok"])
         self.assertTrue(results[2]["ok"])
 
-    def test_health_empty_urls_returns_empty(self) -> None:
+    def test_health_empty_urls_falls_back_to_default(self) -> None:
         self._mock_urls([])
-        self.assertEqual(solver_health.check_solver_health(), [])
+        with mock.patch.object(solver_health, "_probe_solver", return_value={"url": "http://127.0.0.1:5072"}) as probe:
+            results = solver_health.check_solver_health()
+        probe.assert_called_once_with("http://127.0.0.1:5072")
+        self.assertEqual(results, [{"url": "http://127.0.0.1:5072"}])
 
     def test_health_non_2xx_not_ok(self) -> None:
         """/health 返回非 2xx 不算 ok（P2-6）。"""
