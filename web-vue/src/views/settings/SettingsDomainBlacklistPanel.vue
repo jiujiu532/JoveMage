@@ -297,6 +297,8 @@ import MetaChip from '@/components/ai/MetaChip.vue'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
+import { useChannels } from '@/composables/useChannels'
+import { channelShortName, getChannel } from '@/config/channels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import { saveBlob } from '@/lib/downloads'
@@ -331,14 +333,18 @@ let pendingReload = false
 
 const LEGACY_GROUP_KEY = '__legacy__'
 
-// 渠道 tab：公用(global) + ChatGPT + Vivify
-type BanChannel = 'global' | 'chatgpt' | 'vivify'
-const CHANNEL_TABS: Array<{ value: BanChannel; label: string }> = [
+// 渠道 tab：公用(global) + 全部可注册渠道（registerable=true）。
+// 黑名单只在注册业务上有意义，故只列可注册渠道；新增注册渠道自动出现。
+const { loadChannels, registerableChannels } = useChannels()
+
+const CHANNEL_TABS = computed(() => [
   { value: 'global', label: '公用' },
-  { value: 'chatgpt', label: 'ChatGPT' },
-  { value: 'vivify', label: 'Vivify' },
-]
-const activeChannel = ref<BanChannel>('global')
+  ...registerableChannels.value.map((channel) => ({
+    value: channel.id,
+    label: channelShortName(channel) || channel.name,
+  })),
+])
+const activeChannel = ref<string>('global')
 
 function globalRuleIdSet(): Set<string> {
   const buckets = props.rules && typeof props.rules === 'object' ? props.rules : {}
@@ -462,8 +468,8 @@ function entryRowKey(entry: DomainBlacklistEntry): string {
 function channelLabel(channelId: string): string {
   const cid = String(channelId || '').trim().toLowerCase()
   if (cid === 'global') return '公用'
-  if (cid === 'chatgpt') return 'ChatGPT'
-  if (cid === 'vivify') return 'Vivify'
+  const descriptor = getChannel(cid)
+  if (descriptor) return channelShortName(descriptor) || descriptor.name
   return cid || '—'
 }
 
@@ -779,10 +785,11 @@ async function onImportFileChange(event: Event) {
 }
 
 onMounted(() => {
+  void loadChannels()
   void loadList()
 })
 
-function switchChannel(channel: BanChannel) {
+function switchChannel(channel: string) {
   if (activeChannel.value === channel) return
   activeChannel.value = channel
 }

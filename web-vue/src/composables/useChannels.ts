@@ -31,6 +31,11 @@ export function useChannels() {
   const enabledChannels = computed(() => listEnabledChannels())
   const bypassChannels = computed(() => listBypassChannels())
   const enabledBypassChannels = computed(() => listEnabledBypassChannels())
+  /** 可注册渠道（registerable=true）：注册页、域名黑名单渠道 tab 用 */
+  const registerableChannels = computed(() => {
+    void registry.value
+    return listChannels().filter((channel) => channel.registerable)
+  })
 
   /** Studio 能力面 = 启用渠道 capabilities 并集；依赖 registry 响应式 */
   const studioCapabilities = computed<ChannelCapability[]>(() => {
@@ -90,6 +95,7 @@ export function useChannels() {
     enabledChannels,
     bypassChannels,
     enabledBypassChannels,
+    registerableChannels,
     studioCapabilities,
     canChat,
     canImage,
