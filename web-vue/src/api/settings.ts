@@ -118,6 +118,12 @@ const SETTINGS_SAVE_KEYS = [
   'vivify_default_model',
   'vivify_base_url',
   'vivify_credits_ttl_minutes',
+  'gptimage2_enabled',
+  'gptimage2_poll_interval_sec',
+  'gptimage2_gen_timeout_sec',
+  'gptimage2_retry_max_attempts',
+  'gptimage2_base_url',
+  'gptimage2_credits_ttl_minutes',
   'domain_ban_rules',
 ] as const
 
@@ -527,6 +533,12 @@ function toBackendSettings(settings: Settings): RawSettings {
     vivify_default_model: cleanString(normalized.vivify_default_model) || 'vivify-gpt-image-2',
     vivify_base_url: cleanString(normalized.vivify_base_url).replace(/\/+$/, '') || 'https://vivify.video',
     vivify_credits_ttl_minutes: numberValue(normalized.vivify_credits_ttl_minutes, 30, 1),
+    gptimage2_enabled: boolValue(normalized.gptimage2_enabled, false),
+    gptimage2_poll_interval_sec: Math.trunc(numberValue(normalized.gptimage2_poll_interval_sec, 2, 1)),
+    gptimage2_gen_timeout_sec: numberValue(normalized.gptimage2_gen_timeout_sec, 180, 1),
+    gptimage2_retry_max_attempts: numberValue(normalized.gptimage2_retry_max_attempts, 3, 1),
+    gptimage2_base_url: cleanString(normalized.gptimage2_base_url).replace(/\/+$/, '') || 'https://gptimage2.ai',
+    gptimage2_credits_ttl_minutes: numberValue(normalized.gptimage2_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(normalized.domain_ban_rules),
   }
   payload.image_retention_days = numberValue(

@@ -13,9 +13,11 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from api.channels import create_router
+from api import system as system_api
 from services.config import (
     ConfigStore,
     migrate_firefly_flat_keys_to_namespace,
+    migrate_gptimage2_flat_keys_to_namespace,
     migrate_vivify_flat_keys_to_namespace,
 )
 
@@ -143,6 +145,60 @@ class VivifyConfigMigrationTests(unittest.TestCase):
             )
             store = ConfigStore(path)
             self.assertEqual(store.vivify_base_url, "https://nested.example")
+
+
+class Gptimage2ConfigMigrationTests(unittest.TestCase):
+    def test_update_persists_enabled_and_namespace_mirror(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "config.json"
+            path.write_text('{"auth-key":"test-auth"}', encoding="utf-8")
+            store = ConfigStore(path)
+
+            store.update({
+                "gptimage2_enabled": True,
+                "gptimage2_base_url": "https://gptimage2.example",
+            })
+
+            self.assertTrue(store.gptimage2_enabled)
+            self.assertEqual(store.gptimage2_base_url, "https://gptimage2.example")
+            self.assertEqual(store.get()["gptimage2_enabled"], True)
+            channels = store.data.get("channels")
+            self.assertIsInstance(channels, dict)
+            gptimage2 = channels.get("gptimage2")  # type: ignore[union-attr]
+            self.assertIsInstance(gptimage2, dict)
+            self.assertEqual(gptimage2.get("enabled"), True)
+            self.assertEqual(gptimage2.get("base_url"), "https://gptimage2.example")
+
+    def test_migrate_flat_keys_to_namespace_idempotent(self) -> None:
+        first, changed = migrate_gptimage2_flat_keys_to_namespace({
+            "auth-key": "test-auth",
+            "gptimage2_enabled": True,
+        })
+        self.assertTrue(changed)
+        self.assertTrue(first["channels"]["gptimage2"]["enabled"])  # type: ignore[index]
+        second, changed_again = migrate_gptimage2_flat_keys_to_namespace(first)
+        self.assertFalse(changed_again)
+        self.assertEqual(second, first)
+
+
+class SystemSettingsApiTests(unittest.TestCase):
+    def test_settings_route_forwards_gptimage2_fields(self) -> None:
+        app = FastAPI()
+        app.include_router(system_api.create_router("test"))
+        client = TestClient(app)
+        updated = {"gptimage2_enabled": True, "channels": {"gptimage2": {"enabled": True}}}
+        with (
+            mock.patch("api.system.require_admin", return_value={"role": "admin"}),
+            mock.patch("api.system.config.update", return_value=updated) as update,
+        ):
+            response = client.post(
+                "/api/settings",
+                json={"gptimage2_enabled": True},
+                headers={"Authorization": "Bearer test-auth"},
+            )
+        self.assertEqual(response.status_code, 200)
+        update.assert_called_once_with({"gptimage2_enabled": True})
+        self.assertTrue(response.json()["config"]["gptimage2_enabled"])
 
 
 class ChannelsApiTests(unittest.TestCase):

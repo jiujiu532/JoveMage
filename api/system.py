@@ -97,6 +97,12 @@ SETTINGS_UPDATE_KEYS = {
     "vivify_default_model",
     "vivify_base_url",
     "vivify_credits_ttl_minutes",
+    "gptimage2_enabled",
+    "gptimage2_poll_interval_sec",
+    "gptimage2_gen_timeout_sec",
+    "gptimage2_retry_max_attempts",
+    "gptimage2_base_url",
+    "gptimage2_credits_ttl_minutes",
 }
 
 
