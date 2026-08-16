@@ -78,6 +78,63 @@ def _mask_proxy(proxy: object) -> str:
     return text
 
 
+# /execute 在解题页面上下文里用浏览器真实网络栈调上游 API 的脚本。
+# token 按调用方指定位置（body/header/query）自动注入；body/headers/set-cookie 不落 solver 日志。
+_EXECUTE_FETCH_JS = """
+async (spec) => {
+  const method = (spec.method || 'POST').toUpperCase();
+  const headers = {...(spec.headers || {})};
+  let url = spec.url;
+  let payload = spec.body;
+
+  // token 自动注入（token_field 完全由调用方指定，solver 不做渠道特判）
+  if (spec.token_in === 'header') {
+    headers[spec.token_field] = spec.token;
+  } else if (spec.token_in === 'query') {
+    url += (url.includes('?') ? '&' : '?') + spec.token_field + '=' + encodeURIComponent(spec.token);
+  } else if (spec.token_in === 'body') {
+    if (payload && typeof payload === 'object' && !Array.isArray(payload)) {
+      payload = {...payload, [spec.token_field]: spec.token};
+    }
+  }
+
+  let body = undefined;
+  if (method === 'GET' || method === 'HEAD') {
+    body = undefined;
+  } else if (spec.body_type === 'form') {
+    body = new URLSearchParams(payload || {}).toString();
+    if (!headers['content-type']) headers['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+  } else if (spec.body_type === 'json') {
+    body = JSON.stringify(payload ?? {});
+    if (!headers['content-type']) headers['content-type'] = 'application/json';
+  } else {
+    // text
+    body = (payload === undefined || payload === null) ? undefined : String(payload);
+  }
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), spec.timeout_ms);
+  try {
+    const resp = await fetch(url, {method, headers, body, signal: controller.signal});
+    const text = await resp.text();
+    let body_out = text;
+    const ct = (resp.headers.get('content-type') || '').toLowerCase();
+    if (ct.includes('json')) {
+      try { body_out = JSON.parse(text); } catch (_) { body_out = text; }
+    }
+    const hdrs = {};
+    resp.headers.forEach((v, k) => { hdrs[k] = v; });
+    if (typeof resp.headers.getSetCookie === 'function') {
+      try { hdrs['set-cookie'] = resp.headers.getSetCookie(); } catch (_) {}
+    }
+    return {status: resp.status, headers: hdrs, body: body_out, body_type: ct.includes('json') ? 'json' : 'text'};
+  } finally {
+    clearTimeout(timer);
+  }
+}
+"""
+
+
 class TurnstileAPIServer:
 
     def __init__(self, headless: bool, useragent: Optional[str], debug: bool, browser_type: str, thread: int, proxy_support: bool, use_random_config: bool = False, browser_name: Optional[str] = None, browser_version: Optional[str] = None):
@@ -159,6 +216,7 @@ class TurnstileAPIServer:
         self.app.before_serving(self._startup)
         self.app.route('/turnstile', methods=['GET'])(self.process_turnstile)
         self.app.route('/result', methods=['GET'])(self.get_result)
+        self.app.route('/execute', methods=['POST'])(self.process_execute)
         self.app.route('/health', methods=['GET'])(self.health_check)
         self.app.route('/health/stats', methods=['GET'])(self.health_stats)
         self.app.route('/')(self.index)
@@ -706,6 +764,79 @@ class TurnstileAPIServer:
             f"Camoufox new_context failed (Playwright/Camoufox protocol mismatch): {last_err}"
         )
 
+    async def _solve_captcha_in_page(self, page, index: int):
+        """
+        在已注入 widget 的页面里轮询 Turnstile token（与 _solve_turnstile 原有逻辑等价）。
+        返回 token 字符串；解不出返回 None。驱动断开等致命错误直接上抛，由调用方处理 force_relaunch。
+        """
+        locator = page.locator('input[name="cf-turnstile-response"]')
+        max_attempts = 30
+        click_count = 0
+        max_clicks = 10
+
+        for attempt in range(max_attempts):
+            try:
+                try:
+                    count = await locator.count()
+                except Exception as e:
+                    if self._is_driver_dead_error(e):
+                        raise
+                    if self.debug:
+                        logger.debug(f"Browser {index}: Locator count failed on attempt {attempt + 1}: {str(e)}")
+                    count = 0
+
+                if count == 0:
+                    if self.debug and attempt % 5 == 0:
+                        logger.debug(f"Browser {index}: No token elements found on attempt {attempt + 1}")
+                elif count == 1:
+                    try:
+                        token = await locator.input_value(timeout=500)
+                        if token:
+                            return token
+                    except Exception as e:
+                        if self._is_driver_dead_error(e):
+                            raise
+                        if self.debug:
+                            logger.debug(f"Browser {index}: Single token element check failed: {str(e)}")
+                else:
+                    if self.debug:
+                        logger.debug(f"Browser {index}: Found {count} token elements, checking all")
+
+                    for i in range(count):
+                        try:
+                            element_token = await locator.nth(i).input_value(timeout=500)
+                            if element_token:
+                                return element_token
+                        except Exception as e:
+                            if self._is_driver_dead_error(e):
+                                raise
+                            if self.debug:
+                                logger.debug(f"Browser {index}: Token element {i} check failed: {str(e)}")
+                            continue
+
+                if attempt > 2 and attempt % 3 == 0 and click_count < max_clicks:
+                    click_success = await self._try_click_strategies(page, index)
+                    click_count += 1
+                    if click_success and self.debug:
+                        logger.debug(f"Browser {index}: Click successful (click #{click_count}/{max_clicks})")
+                    elif not click_success and self.debug:
+                        logger.debug(f"Browser {index}: All click strategies failed on attempt {attempt + 1} (click #{click_count}/{max_clicks})")
+
+                wait_time = min(0.5 + (attempt * 0.05), 2.0)
+                await asyncio.sleep(wait_time)
+
+                if self.debug and attempt % 5 == 0:
+                    logger.debug(f"Browser {index}: Attempt {attempt + 1}/{max_attempts} - Waiting for token (clicks: {click_count}/{max_clicks})")
+
+            except Exception as e:
+                if self._is_driver_dead_error(e):
+                    raise
+                if self.debug:
+                    logger.debug(f"Browser {index}: Attempt {attempt + 1} error: {str(e)}")
+                continue
+
+        return None
+
     async def _solve_turnstile(self, task_id: str, url: str, sitekey: str, action: Optional[str] = None, cdata: Optional[str] = None, req_proxy: Optional[str] = None):
         """Solve the Turnstile challenge."""
         proxy = None
@@ -840,83 +971,14 @@ class TurnstileAPIServer:
 
             await asyncio.sleep(3)
 
-            locator = page.locator('input[name="cf-turnstile-response"]')
-            max_attempts = 30
-            click_count = 0
-            max_clicks = 10
+            token = await self._solve_captcha_in_page(page, index)
 
-            for attempt in range(max_attempts):
-                try:
-                    try:
-                        count = await locator.count()
-                    except Exception as e:
-                        if self._is_driver_dead_error(e):
-                            force_relaunch = True
-                            raise
-                        if self.debug:
-                            logger.debug(f"Browser {index}: Locator count failed on attempt {attempt + 1}: {str(e)}")
-                        count = 0
-
-                    if count == 0:
-                        if self.debug and attempt % 5 == 0:
-                            logger.debug(f"Browser {index}: No token elements found on attempt {attempt + 1}")
-                    elif count == 1:
-                        try:
-                            token = await locator.input_value(timeout=500)
-                            if token:
-                                elapsed_time = round(time.time() - start_time, 3)
-                                logger.success(f"Browser {index}: Successfully solved captcha - {COLORS.get('MAGENTA')}{token[:10]}{COLORS.get('RESET')} in {COLORS.get('GREEN')}{elapsed_time}{COLORS.get('RESET')} Seconds")
-                                await save_result(task_id, "turnstile", {"value": token, "elapsed_time": elapsed_time})
-                                result_saved = True
-                                return
-                        except Exception as e:
-                            if self._is_driver_dead_error(e):
-                                force_relaunch = True
-                                raise
-                            if self.debug:
-                                logger.debug(f"Browser {index}: Single token element check failed: {str(e)}")
-                    else:
-                        if self.debug:
-                            logger.debug(f"Browser {index}: Found {count} token elements, checking all")
-
-                        for i in range(count):
-                            try:
-                                element_token = await locator.nth(i).input_value(timeout=500)
-                                if element_token:
-                                    elapsed_time = round(time.time() - start_time, 3)
-                                    logger.success(f"Browser {index}: Successfully solved captcha - {COLORS.get('MAGENTA')}{element_token[:10]}{COLORS.get('RESET')} in {COLORS.get('GREEN')}{elapsed_time}{COLORS.get('RESET')} Seconds")
-                                    await save_result(task_id, "turnstile", {"value": element_token, "elapsed_time": elapsed_time})
-                                    result_saved = True
-                                    return
-                            except Exception as e:
-                                if self._is_driver_dead_error(e):
-                                    force_relaunch = True
-                                    raise
-                                if self.debug:
-                                    logger.debug(f"Browser {index}: Token element {i} check failed: {str(e)}")
-                                continue
-
-                    if attempt > 2 and attempt % 3 == 0 and click_count < max_clicks:
-                        click_success = await self._try_click_strategies(page, index)
-                        click_count += 1
-                        if click_success and self.debug:
-                            logger.debug(f"Browser {index}: Click successful (click #{click_count}/{max_clicks})")
-                        elif not click_success and self.debug:
-                            logger.debug(f"Browser {index}: All click strategies failed on attempt {attempt + 1} (click #{click_count}/{max_clicks})")
-
-                    wait_time = min(0.5 + (attempt * 0.05), 2.0)
-                    await asyncio.sleep(wait_time)
-
-                    if self.debug and attempt % 5 == 0:
-                        logger.debug(f"Browser {index}: Attempt {attempt + 1}/{max_attempts} - Waiting for token (clicks: {click_count}/{max_clicks})")
-
-                except Exception as e:
-                    if self._is_driver_dead_error(e):
-                        force_relaunch = True
-                        raise
-                    if self.debug:
-                        logger.debug(f"Browser {index}: Attempt {attempt + 1} error: {str(e)}")
-                    continue
+            if token:
+                elapsed_time = round(time.time() - start_time, 3)
+                logger.success(f"Browser {index}: Successfully solved captcha - {COLORS.get('MAGENTA')}{token[:10]}{COLORS.get('RESET')} in {COLORS.get('GREEN')}{elapsed_time}{COLORS.get('RESET')} Seconds")
+                await save_result(task_id, "turnstile", {"value": token, "elapsed_time": elapsed_time})
+                result_saved = True
+                return
 
             elapsed_time = round(time.time() - start_time, 3)
             await save_result(task_id, "turnstile", {"value": "CAPTCHA_FAIL", "elapsed_time": elapsed_time})
@@ -934,6 +996,268 @@ class TurnstileAPIServer:
                 except Exception as save_e:
                     logger.error(f"Failed to save failed task result for {task_id}: {save_e}")
             logger.error(f"Browser {index}: Error solving Turnstile: {str(e)}")
+        finally:
+            if self.debug:
+                logger.debug(f"Browser {index}: Closing browser context and cleaning up")
+
+            try:
+                if context is not None:
+                    await context.close()
+                    if self.debug:
+                        logger.debug(f"Browser {index}: Context closed successfully")
+            except Exception as e:
+                # context.close often fails AFTER the driver already died; treat as poison.
+                if self._is_driver_dead_error(e):
+                    force_relaunch = True
+                if self.debug:
+                    logger.warning(f"Browser {index}: Error closing context: {str(e)}")
+
+            # Always put something back so the pool size never shrinks.
+            try:
+                still_ok = (not force_relaunch) and self._is_browser_reusable(browser, index)
+                if still_ok:
+                    await self.browser_pool.put((index, browser, browser_config))
+                    if self.debug:
+                        logger.debug(f"Browser {index}: Browser returned to pool")
+                else:
+                    try:
+                        browser, browser_config = await self._relaunch_browser(
+                            index, browser_config, old_browser=browser
+                        )
+                    except Exception as relaunch_err:
+                        logger.error(
+                            f"Browser {index}: relaunch failed, pool slot empty until restart: {relaunch_err}"
+                        )
+                        return
+                    await self.browser_pool.put((index, browser, browser_config))
+                    logger.warning(f"Browser {index}: replaced dead browser and returned to pool")
+            except Exception as e:
+                logger.warning(f"Browser {index}: Error returning browser to pool: {str(e)}")
+
+    async def _execute_fetch_in_page(self, page, request_spec: dict, token: str, timeout_seconds: float):
+        """
+        在解题页面上下文里用 page.evaluate(fetch) 调上游 API（浏览器真实网络栈）。
+        返回 {status, headers, body, body_type}。fetch 失败/超时/被 CORS 拦截时抛异常。
+        """
+        method = str(request_spec.get("method") or "POST").upper()
+        headers = {str(k).lower(): v for k, v in (request_spec.get("headers") or {}).items()}
+        body_type = str(request_spec.get("body_type") or "json").lower()
+        token_field = str(request_spec.get("token_field") or "cf-turnstile-response")
+        token_in = str(request_spec.get("token_in") or "body").lower()
+        timeout_ms = max(1, min(int(timeout_seconds * 1000), 300000))
+
+        return await page.evaluate(
+            _EXECUTE_FETCH_JS,
+            {
+                "url": request_spec.get("url"),
+                "method": method,
+                "headers": headers,
+                "body": request_spec.get("body"),
+                "body_type": body_type,
+                "token_field": token_field,
+                "token_in": token_in,
+                "token": token,
+                "timeout_ms": timeout_ms,
+            },
+        )
+
+    async def _solve_and_execute(self, task_id: str, url: str, sitekey: str, action: Optional[str] = None, cdata: Optional[str] = None, req_proxy: Optional[str] = None, request_spec: Optional[dict] = None, timeout_seconds: float = 30.0):
+        """
+        解 Turnstile 后不关 context，在同一个页面里用浏览器网络栈调上游 API，完成后释放浏览器。
+        结果 dict 直接落库：成功带 token + api；解题失败 value=CAPTCHA_FAIL；fetch 失败 error_code=ERROR_EXECUTE_FAILED。
+        """
+        method = str((request_spec or {}).get("method") or "POST").upper()
+        start_time = time.time()
+        result_saved = False
+        context = None
+        force_relaunch = False
+        final_result = None
+
+        index, browser, browser_config = await self.browser_pool.get()
+
+        try:
+            # Dead browsers must not stay out of the pool (thread=1 would soft-deadlock).
+            if not self._is_browser_reusable(browser, index):
+                logger.warning(f"Browser {index}: disconnected before solve, relaunching")
+                browser, browser_config = await self._relaunch_browser(index, browser_config, old_browser=browser)
+
+            # Never pass user_agent=None — it confuses some browser backends.
+            context_options = {}
+            if browser_config.get('useragent'):
+                context_options["user_agent"] = browser_config['useragent']
+            if (
+                self.browser_type in ['chromium', 'chrome', 'msedge']
+                and browser_config.get('sec_ch_ua')
+                and str(browser_config['sec_ch_ua']).strip()
+            ):
+                context_options['extra_http_headers'] = {
+                    'sec-ch-ua': browser_config['sec_ch_ua']
+                }
+
+            # per-request proxy 优先于全局 proxy_support（与 _solve_turnstile 完全一致）
+            proxy = None
+            if req_proxy and req_proxy.strip():
+                proxy = req_proxy.strip()
+                logger.info(f"Browser {index}: Using per-request proxy: {_mask_proxy(proxy)}")
+            elif self.proxy_support:
+                proxy_file_path = os.path.join(os.getcwd(), "proxies.txt")
+                try:
+                    with open(proxy_file_path) as proxy_file:
+                        proxies = [line.strip() for line in proxy_file if line.strip()]
+                    proxy = random.choice(proxies) if proxies else None
+                    if proxy:
+                        logger.info(f"Browser {index}: Selected proxy from file: {_mask_proxy(proxy)}")
+                    else:
+                        logger.info(f"Browser {index}: No proxies available in file")
+                except FileNotFoundError:
+                    logger.warning(f"Proxy file not found: {proxy_file_path}")
+                    proxy = None
+                except Exception as e:
+                    logger.error(f"Error reading proxy file: {str(e)}")
+                    proxy = None
+            else:
+                logger.info(f"Browser {index}: Solving without proxy (direct egress)")
+
+            # 解析 proxy 格式并设置到 browser context
+            if proxy:
+                if '@' in proxy:
+                    if '://' not in proxy:
+                        raise ValueError(f"Invalid proxy format: {_mask_proxy(proxy)}")
+                    scheme_part, auth_part = proxy.split('://', 1)
+                    auth, address = auth_part.split('@', 1)
+                    username, password = auth.split(':', 1)
+                    ip, port = address.rsplit(':', 1)
+                    context_options["proxy"] = {
+                        "server": f"{scheme_part}://{ip}:{port}",
+                        "username": username,
+                        "password": password,
+                    }
+                    logger.info(
+                        f"Browser {index}: Creating context with proxy {scheme_part}://{ip}:{port} (auth: {username}:***)"
+                    )
+                else:
+                    parts = proxy.split(':')
+                    if len(parts) == 5:
+                        proxy_scheme, proxy_ip, proxy_port, proxy_user, proxy_pass = parts
+                        context_options["proxy"] = {
+                            "server": f"{proxy_scheme}://{proxy_ip}:{proxy_port}",
+                            "username": proxy_user,
+                            "password": proxy_pass,
+                        }
+                        logger.info(
+                            f"Browser {index}: Creating context with proxy {proxy_scheme}://{proxy_ip}:{proxy_port} (auth: {proxy_user}:***)"
+                        )
+                    elif len(parts) == 3 and '://' in proxy:
+                        context_options["proxy"] = {"server": proxy}
+                        logger.info(f"Browser {index}: Creating context with proxy {_mask_proxy(proxy)}")
+                    else:
+                        raise ValueError(f"Invalid proxy format: {_mask_proxy(proxy)}")
+
+            context = await self._create_browser_context(browser, context_options, index)
+            page = await context.new_page()
+
+            await self._antishadow_inject(page)
+            await self._block_rendering(page)
+            await page.add_init_script("""
+        Object.defineProperty(navigator, 'webdriver', {
+            get: () => undefined,
+        });
+
+        window.chrome = {
+            runtime: {},
+            loadTimes: function() {},
+            csi: function() {},
+        };
+        """)
+
+            if self.browser_type in ['chromium', 'chrome', 'msedge']:
+                await page.set_viewport_size({"width": 500, "height": 100})
+
+            if self.debug:
+                logger.debug(f"Browser {index}: Starting Turnstile solve for URL: {url} with Sitekey: {sitekey} | Action: {action} | Cdata: {cdata} | Proxy: {_mask_proxy(proxy)}")
+
+            await page.goto(url, wait_until='domcontentloaded', timeout=30000)
+            await self._unblock_rendering(page)
+
+            await self._inject_captcha_directly(page, sitekey, action or '', cdata or '', index)
+            await asyncio.sleep(3)
+
+            token = await self._solve_captcha_in_page(page, index)
+
+            if not token:
+                elapsed_time = round(time.time() - start_time, 3)
+                final_result = {
+                    "status": "READY",
+                    "value": "CAPTCHA_FAIL",
+                    "createTime": int(time.time()),
+                    "elapsed_time": elapsed_time,
+                    "type": "execute",
+                }
+                await save_result(task_id, "execute", final_result)
+                result_saved = True
+                if self.debug:
+                    logger.error(f"Browser {index}: execute task failed to solve Turnstile in {elapsed_time} Seconds")
+                return final_result
+
+            # token 已解出，不关 context，同一页面里调上游 API
+            try:
+                api_result = await self._execute_fetch_in_page(page, request_spec or {}, token, timeout_seconds)
+            except Exception as e:
+                elapsed_time = round(time.time() - start_time, 3)
+                err_msg = str(e)[:300]
+                target_url = (request_spec or {}).get("url", "")
+                safe_url = target_url.split('?')[0]
+                logger.error(f"Browser {index}: execute fetch failed {method} {safe_url}: {err_msg}")
+                final_result = {
+                    "status": "READY",
+                    "value": token,
+                    "createTime": int(time.time()),
+                    "elapsed_time": elapsed_time,
+                    "type": "execute",
+                    "error_code": "ERROR_EXECUTE_FAILED",
+                    "error_description": f"fetch failed: {err_msg}",
+                }
+                await save_result(task_id, "execute", final_result)
+                result_saved = True
+                return final_result
+
+            elapsed_time = round(time.time() - start_time, 3)
+            final_result = {
+                "status": "READY",
+                "value": token,
+                "createTime": int(time.time()),
+                "elapsed_time": elapsed_time,
+                "type": "execute",
+                "api": api_result,
+            }
+            await save_result(task_id, "execute", final_result)
+            result_saved = True
+
+            target_url = (request_spec or {}).get("url", "")
+            safe_url = target_url.split('?')[0]
+            logger.info(f"Browser {index}: execute {method} {safe_url} -> status={api_result.get('status')} elapsed={elapsed_time}s")
+
+            return final_result
+
+        except Exception as e:
+            if self._is_driver_dead_error(e):
+                force_relaunch = True
+            if not result_saved:
+                elapsed_time = round(time.time() - start_time, 3)
+                final_result = {
+                    "status": "READY",
+                    "value": "CAPTCHA_FAIL",
+                    "createTime": int(time.time()),
+                    "elapsed_time": elapsed_time,
+                    "type": "execute",
+                }
+                try:
+                    await save_result(task_id, "execute", final_result)
+                    result_saved = True
+                except Exception as save_e:
+                    logger.error(f"Failed to save failed task result for {task_id}: {save_e}")
+            logger.error(f"Browser {index}: Error in execute task: {str(e)}")
+            return final_result
         finally:
             if self.debug:
                 logger.debug(f"Browser {index}: Closing browser context and cleaning up")
@@ -1019,6 +1343,192 @@ class TurnstileAPIServer:
                 "errorDescription": str(e)
             }), 200
 
+    async def process_execute(self):
+        """Handle the POST /execute endpoint requests."""
+        data = await request.get_json(silent=True)
+        if not isinstance(data, dict):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "Invalid JSON body"
+            }), 200
+
+        url = data.get('url')
+        sitekey = data.get('sitekey')
+        action = data.get('action')
+        cdata = data.get('cdata')
+        req_proxy = data.get('proxy')
+
+        if not url or not sitekey:
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_PAGEURL",
+                "errorDescription": "Both 'url' and 'sitekey' are required"
+            }), 200
+
+        request_spec = data.get('request')
+        if not isinstance(request_spec, dict):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "request is required"
+            }), 200
+
+        # --- 校验 request spec（api-contract §4.2） ---
+        target_url = request_spec.get('url')
+        if not target_url or not isinstance(target_url, str) or not target_url.strip():
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "request.url is required"
+            }), 200
+        if not re.match(r'^https?://', target_url, re.I):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "request.url must be an http(s) URL"
+            }), 200
+
+        method = str(request_spec.get('method') or 'POST').upper()
+        if method not in ('GET', 'POST', 'PUT', 'PATCH', 'DELETE'):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": f"Unsupported method: {method}"
+            }), 200
+
+        body_type = str(request_spec.get('body_type') or 'json').lower()
+        if body_type not in ('json', 'form', 'text'):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": f"Unsupported body_type: {body_type}"
+            }), 200
+
+        token_in = str(request_spec.get('token_in') or 'body').lower()
+        if token_in not in ('body', 'header', 'query'):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": f"Unsupported token_in: {token_in}"
+            }), 200
+        if token_in == 'body' and body_type == 'text':
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "token_in=body requires body_type=json or form"
+            }), 200
+        if token_in == 'body' and method == 'GET':
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "token_in=body is not valid for GET requests"
+            }), 200
+
+        headers = request_spec.get('headers')
+        if headers is not None and not isinstance(headers, dict):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_WRONG_REQUEST",
+                "errorDescription": "request.headers must be an object"
+            }), 200
+
+        if not request_spec.get('token_field'):
+            request_spec['token_field'] = 'cf-turnstile-response'
+
+        try:
+            timeout_seconds = float(data.get('timeout_seconds') or 30)
+            if timeout_seconds <= 0:
+                timeout_seconds = 30.0
+        except (TypeError, ValueError):
+            timeout_seconds = 30.0
+
+        sync = bool(data.get('sync', False))
+
+        task_id = str(uuid.uuid4())
+        await save_result(task_id, "execute", {
+            "status": "CAPTCHA_NOT_READY",
+            "createTime": int(time.time()),
+            "url": url,
+            "sitekey": sitekey,
+            "action": action,
+            "cdata": cdata
+        })
+
+        try:
+            task = asyncio.create_task(self._solve_and_execute(
+                task_id=task_id, url=url, sitekey=sitekey, action=action, cdata=cdata,
+                req_proxy=req_proxy, request_spec=request_spec, timeout_seconds=timeout_seconds,
+            ))
+        except Exception as e:
+            logger.error(f"Unexpected error processing execute request: {str(e)}")
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_UNKNOWN",
+                "errorDescription": str(e)
+            }), 200
+
+        if not sync:
+            if self.debug:
+                logger.debug(f"Execute request submitted with taskid {task_id}.")
+            return jsonify({
+                "errorId": 0,
+                "taskId": task_id
+            }), 200
+
+        # 同步模式：阻塞到完成，直接返回 /result 的最终形态（附带 taskId 便于追踪）
+        final_result = await task
+        if not isinstance(final_result, dict):
+            final_result = await load_result(task_id) or {}
+        self._record_solve(task_id, self._result_is_success(final_result))
+        resp, code = self._build_result_response(task_id, final_result)
+        body = await resp.get_json()
+        body["taskId"] = task_id
+        return jsonify(body), code
+
+    @staticmethod
+    def _result_is_success(result) -> bool:
+        """判断一个落库结果是否代表成功（供健康统计去重计数）。"""
+        if not isinstance(result, dict):
+            return False
+        if result.get("error_code"):
+            return False
+        if result.get("value") == "CAPTCHA_FAIL":
+            return False
+        return bool(result.get("value"))
+
+    @staticmethod
+    def _build_result_response(task_id: str, result):
+        """把落库的 turnstile/execute 结果 dict 转成 /result 响应（处理 error_code / api 字段）。"""
+        if result == "CAPTCHA_NOT_READY" or (isinstance(result, dict) and result.get("status") == "CAPTCHA_NOT_READY"):
+            return jsonify({"status": "processing"}), 200
+        if isinstance(result, dict) and result.get("error_code"):
+            return jsonify({
+                "errorId": 1,
+                "errorCode": result["error_code"],
+                "errorDescription": result.get("error_description", "Execute failed")
+            }), 200
+        if isinstance(result, dict) and result.get("value") == "CAPTCHA_FAIL":
+            return jsonify({
+                "errorId": 1,
+                "errorCode": "ERROR_CAPTCHA_UNSOLVABLE",
+                "errorDescription": "Workers could not solve the Captcha"
+            }), 200
+        if isinstance(result, dict) and result.get("value"):
+            solution = {"token": result["value"]}
+            if isinstance(result.get("api"), dict):
+                solution["api"] = result["api"]
+            return jsonify({
+                "errorId": 0,
+                "status": "ready",
+                "solution": solution
+            }), 200
+        return jsonify({
+            "errorId": 1,
+            "errorCode": "ERROR_CAPTCHA_UNSOLVABLE",
+            "errorDescription": "Workers could not solve the Captcha"
+        }), 200
+
     async def get_result(self):
         """Return solved data"""
         task_id = request.args.get('id')
@@ -1041,30 +1551,8 @@ class TurnstileAPIServer:
         if result == "CAPTCHA_NOT_READY" or (isinstance(result, dict) and result.get("status") == "CAPTCHA_NOT_READY"):
             return jsonify({"status": "processing"}), 200
 
-        if isinstance(result, dict) and result.get("value") == "CAPTCHA_FAIL":
-            self._record_solve(task_id, False)
-            return jsonify({
-                "errorId": 1,
-                "errorCode": "ERROR_CAPTCHA_UNSOLVABLE",
-                "errorDescription": "Workers could not solve the Captcha"
-            }), 200
-
-        if isinstance(result, dict) and result.get("value") and result.get("value") != "CAPTCHA_FAIL":
-            self._record_solve(task_id, True)
-            return jsonify({
-                "errorId": 0,
-                "status": "ready",
-                "solution": {
-                    "token": result["value"]
-                }
-            }), 200
-        else:
-            self._record_solve(task_id, False)
-            return jsonify({
-                "errorId": 1,
-                "errorCode": "ERROR_CAPTCHA_UNSOLVABLE",
-                "errorDescription": "Workers could not solve the Captcha"
-            }), 200
+        self._record_solve(task_id, self._result_is_success(result))
+        return self._build_result_response(task_id, result)
 
     
 
@@ -1127,6 +1615,7 @@ class TurnstileAPIServer:
                         <li><code>action</code> / <code>cdata</code> / <code>proxy</code>: 可选</li>
                     </ul>
                     <p>轮询结果：<code>GET /result?id=&lt;taskId&gt;</code></p>
+                    <p>浏览器会话内执行：<code>POST /execute</code>（解 Turnstile 后在同一页面调上游 API，token 自动注入）</p>
                     <p>健康检查：<code>GET /health</code> / <code>GET /health/stats</code></p>
                 </div>
             </body>

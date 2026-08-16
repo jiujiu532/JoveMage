@@ -11,22 +11,24 @@ import time
 from datetime import datetime, timezone
 from typing import Any
 
+from urllib.parse import urlparse
+
 from curl_cffi import requests as curl_requests
 
 from services.account_service import account_service
 from services.backends.vivify_auth import (
     extract_session_token_from_cookie_jar,
     sign_in,
-    sign_up_with_email_otp,
     verify_email_otp,
 )
 from services.backends.vivify_client import get_credits
 from services.backends.vivify_constants import DEFAULT_BASE_URL, IMPERSONATE, INITIAL_CREDITS
+from services.backends.vivify_errors import VivifyAuthError
 from services.channels.registry import get_turnstile_requirement
 from services.config import config as app_config
 from services.register import mail_provider
 from services.register.runtime import SharedRegisterRuntime, bind_runtime, get_runtime
-from services.solver import solve_turnstile
+from services.solver.client import execute_one
 from utils.diagnostics import redact_auth_diagnostic
 from utils.log import logger
 
@@ -124,6 +126,72 @@ def _load_domain_ban_rules(channel_id: str) -> list | None:
         return None
 
 
+def _pick_solver_url() -> str:
+    """选一个本地 solver 节点 URL。
+
+    execute 不参与多节点竞速（竞速会让多个浏览器都发出注册请求，导致同一邮箱
+    重复注册），只取配置里第一个健康候选，原样沿用注册代理。
+    """
+    from services.solver.registry import DEFAULT_SOLVER_URLS
+
+    raw = app_config.turnstile_config_value("solver_urls", DEFAULT_SOLVER_URLS)
+    urls: list[str] = []
+    if isinstance(raw, str):
+        urls = [u.strip().rstrip("/") for u in raw.split(",") if u.strip()]
+    elif isinstance(raw, (list, tuple)):
+        urls = [str(u).strip().rstrip("/") for u in raw if str(u).strip()]
+    if not urls:
+        urls = [u.strip().rstrip("/") for u in DEFAULT_SOLVER_URLS if u.strip()]
+    if not urls:
+        raise RuntimeError("未配置本地 Turnstile solver 地址")
+    return urls[0]
+
+
+def _inject_set_cookie(session: Any, headers: Any, base_url: str) -> None:
+    """把 execute 响应头里的 set-cookie 注入主应用 curl_cffi session（若有）。
+
+    solver 浏览器执行 sign-up 时若由响应种下会话 cookie，后续验邮/登录请求由主
+    应用 curl_cffi 发出，需要把 cookie 灌进 session 才能带上；sign-up 步骤通常
+    不种 cookie（OTP 在 verify 步骤），这里只做兜底。
+    """
+    if session is None or not headers:
+        return
+    raw = headers.get("set-cookie") or headers.get("Set-Cookie")
+    if not raw:
+        return
+    items = raw if isinstance(raw, (list, tuple)) else [raw]
+    host = ""
+    try:
+        netloc = urlparse(str(base_url or "")).netloc
+        if ":" in netloc and not netloc.startswith("["):
+            netloc = netloc.rsplit(":", 1)[0]
+        host = netloc
+    except Exception:
+        host = ""
+    from http.cookies import SimpleCookie
+
+    for item in items:
+        text = str(item or "").strip()
+        if not text:
+            continue
+        try:
+            jar = SimpleCookie()
+            jar.load(text)
+        except Exception:
+            continue
+        for name, morsel in jar.items():
+            domain = str(morsel.get("domain") or "").strip() or host
+            path = str(morsel.get("path") or "").strip() or "/"
+            secure = bool(morsel.get("secure"))
+            try:
+                session.cookies.set(name, morsel.value, domain=domain, path=path, secure=secure)
+            except Exception:
+                try:
+                    session.cookies.set(name, morsel.value)
+                except Exception:
+                    pass
+
+
 def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str, Any]:
     """单任务：建箱 → OTP 注册 → 验邮 → 积分 → 落库。"""
     # 无 runtime 时用当前默认（编排器应总是传入）
@@ -156,29 +224,60 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
 
             session = curl_requests.Session(impersonate=IMPERSONATE)
             try:
-                # vivify 注册被 Cloudflare Turnstile 服务端强校验，先解 token 再调 API
+                # vivify 注册被 Cloudflare Turnstile 服务端强校验；execute 在 solver 浏览器
+                # 会话内解 token 并直接调 sign-up-with-email-otp，保证 token+指纹/IP 一致。
                 req = get_turnstile_requirement("vivify") or {}
                 sitekey = str(req.get("sitekey") or "").strip()
+                if not sitekey:
+                    raise RuntimeError("turnstile sitekey missing")
                 page_url = "https://vivify.video/sign-in?mode=sign-up"
-                step(index, "solve turnstile (signup)")
-                ts_signup = solve_turnstile(
+                action = str(req.get("action") or "").strip() or None
+                token_field = str(req.get("token_field") or "").strip() or "cf-turnstile-response"
+
+                step(index, "execute sign-up-with-email-otp")
+                exec_result = execute_one(
+                    _pick_solver_url(),
                     page_url=page_url,
                     site_key=sitekey,
+                    action=action,
                     proxy=register_proxy or None,
+                    request_spec={
+                        "url": f"{base}/api/auth/sign-up-with-email-otp",
+                        "method": "POST",
+                        "headers": {"content-type": "application/json"},
+                        "body": {
+                            "email": email,
+                            "password": password,
+                            "name": name,
+                        },
+                        "body_type": "json",
+                        "token_field": token_field,
+                        "token_in": "body",
+                    },
+                    max_polls=100,
+                    poll_interval=2.0,
                 )
-                if not ts_signup:
-                    raise RuntimeError("turnstile signup token empty")
-
-                step(index, "sign-up-with-email-otp")
-                sign_up_with_email_otp(
-                    email,
-                    password,
-                    name=name,
-                    base_url=base,
-                    proxy=register_proxy or None,
-                    session=session,
-                    turnstile_token=ts_signup,
-                )
+                api = exec_result.get("api") if isinstance(exec_result, dict) else None
+                if not isinstance(api, dict):
+                    raise RuntimeError("execute 响应缺少 api 结果")
+                api_status = int(api.get("status") or 0)
+                api_headers = api.get("headers") or {}
+                api_body = api.get("body")
+                # 响应头若种下会话 cookie，注入主应用 session，后续验邮可复用
+                _inject_set_cookie(session, api_headers, base)
+                if api_status >= 400:
+                    raise VivifyAuthError(
+                        f"sign-up-with-email-otp failed: {api_status} "
+                        f"{redact_auth_diagnostic(api_body)}",
+                        status_code=api_status,
+                    )
+                # 从 api.body 判断是否进入 OTP 等待：better-auth OTP 成功通常返回
+                # {"status": true}；显式 status=false 视为业务失败
+                if isinstance(api_body, dict) and api_body.get("status") is False:
+                    raise VivifyAuthError(
+                        f"sign-up-with-email-otp rejected: {redact_auth_diagnostic(api_body)}",
+                        status_code=api_status or 400,
+                    )
                 step(index, "等待邮箱 OTP")
                 otp = mail_provider.wait_for_code(mail_cfg, mailbox)
                 if not otp:

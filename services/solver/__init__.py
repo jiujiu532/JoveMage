@@ -15,14 +15,14 @@
 
 from __future__ import annotations
 
-from services.solver.client import poll_result, solve_one, submit_solver
+from services.solver.client import execute_one, execute_poll, execute_submit, poll_result, solve_one, submit_solver
 from services.solver.errors import (
     TurnstileError,
     TurnstileTimeoutError,
     UnsolvableError,
     is_unsolvable,
 )
-from services.solver.registry import solve_turnstile
+from services.solver.registry import execute_on_solver, solve_turnstile
 
 __all__ = [
     "TurnstileError",
@@ -33,4 +33,8 @@ __all__ = [
     "poll_result",
     "solve_one",
     "solve_turnstile",
+    "execute_submit",
+    "execute_poll",
+    "execute_one",
+    "execute_on_solver",
 ]
