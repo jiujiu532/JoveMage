@@ -1440,8 +1440,10 @@ const exportMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
 ))
 
 // ── 顶栏全局批量菜单（一键巡检 / 刷新额度 / 清理）───────────────────
-const filterCount = computed(() => accountListTotal.value)
-const channelCount = computed(() => accountAllTotal.value || accountListTotal.value)
+// 预览数字与确认弹窗同源，统一走 globalActions.scopeCount（当前渠道按注册表计数）
+const filterCount = computed(() => globalActions.scopeCount('filter'))
+const channelCount = computed(() => globalActions.scopeCount('channel'))
+const allCount = computed(() => globalActions.scopeCount('all'))
 /** 表头按当前渠道档案渲染：cookie→COOKIE / credits→Credits；token→TOKEN / quota→图片额度 */
 const credentialHeader = computed(() => channelCredentialType(sourceFilter.value) === 'cookie' ? 'COOKIE' : 'TOKEN')
 const meterHeader = computed(() => channelMeterKind(sourceFilter.value) === 'credits' ? 'Credits' : '图片额度')
@@ -1452,7 +1454,7 @@ const inspectMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [
     { key: 'filter', label: `巡检当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0 },
     { key: 'channel', label: `巡检当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
-    { key: 'all', label: `巡检全部渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
+    { key: 'all', label: `巡检全部渠道 (${allCount.value})`, disabled: allCount.value === 0 },
   ],
 ))
 
@@ -1460,7 +1462,7 @@ const refreshMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [
     { key: 'filter', label: `刷新当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0 },
     { key: 'channel', label: `刷新当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
-    { key: 'all', label: `刷新全部渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
+    { key: 'all', label: `刷新全部渠道 (${allCount.value})`, disabled: allCount.value === 0 },
   ],
   [
     { key: 'selected', label: `刷新已勾选 (${selectedCount.value})`, disabled: selectedCount.value === 0 },
@@ -1471,7 +1473,7 @@ const cleanupMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [
     { key: 'filter', label: `删除当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0, danger: true },
     { key: 'channel', label: `删除当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0, danger: true },
-    { key: 'all', label: `删除全部渠道 (${channelCount.value})`, disabled: channelCount.value === 0, danger: true },
+    { key: 'all', label: `删除全部渠道 (${allCount.value})`, disabled: allCount.value === 0, danger: true },
   ],
   [
     { key: 'selected', label: `删除已勾选 (${selectedCount.value})`, disabled: selectedCount.value === 0, danger: true },
