@@ -540,6 +540,12 @@
         :require-saved-settings="requireSavedSettings"
       />
 
+      <SettingsTurnstilePanel
+        v-else-if="activeSettingsTab === 'turnstile'"
+        :turnstile="localSettings.turnstile"
+        :require-saved-settings="requireSavedSettings"
+      />
+
       <div v-else-if="activeSettingsTab === 'backup' && localSettings.backup" class="space-y-4">
         <SettingsBackupPanel
           :backup="localSettings.backup"
@@ -618,6 +624,7 @@ const SettingsImageErrorsPanel = defineAsyncComponent(() => import('@/views/sett
 const SettingsStoragePanel = defineAsyncComponent(() => import('@/views/settings/SettingsStoragePanel.vue'))
 const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/SettingsCanvasPanel.vue'))
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
+const SettingsTurnstilePanel = defineAsyncComponent(() => import('@/views/settings/SettingsTurnstilePanel.vue'))
 
 /**
  * 独立渠道设置面板自动注册：`Settings{Pascal渠道id}Panel.vue` → 渠道 id（小写）。
@@ -677,6 +684,7 @@ const settingsTabs = computed(() => {
     { value: 'storage', label: '图片存储与审核' },
     { value: 'prompts', label: '提示词源' },
     { value: 'domain-blacklist', label: '域名黑名单' },
+    { value: 'turnstile', label: 'Turnstile 打码' },
     { value: 'backup', label: 'R2 备份' },
     { value: 'keys', label: '用户密钥' },
     { value: 'api-docs', label: '接口接入' },

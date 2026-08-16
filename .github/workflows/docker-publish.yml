@@ -77,6 +77,39 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
+      # 可选组件：Turnstile Solver 独立镜像（igly/vivify 等注册链路浏览器打码）。
+      # 构建较慢（camoufox fetch 下载浏览器），失败不阻塞主镜像发布（continue-on-error）。
+      - name: Extract Docker metadata for solver
+        id: meta-solver
+        uses: docker/metadata-action@v5
+        with:
+          images: ghcr.io/jiujiu532/jovemage-solver
+          tags: |
+            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
+            type=ref,event=tag
+            type=sha,prefix=sha-
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+          labels: |
+            org.opencontainers.image.title=JoveMage Solver
+            org.opencontainers.image.description=JoveMage turnstile solver (camoufox browser pool)
+            org.opencontainers.image.source=https://github.com/jiujiu532/JoveMage
+
+      - name: Build and push solver image
+        uses: docker/build-push-action@v6
+        continue-on-error: true
+        with:
+          context: .
+          file: ./Dockerfile.solver
+          platforms: linux/amd64
+          push: true
+          provenance: false
+          sbom: false
+          tags: ${{ steps.meta-solver.outputs.tags }}
+          labels: ${{ steps.meta-solver.outputs.labels }}
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
+
       - name: Summary
         if: success()
         run: |
@@ -89,4 +122,6 @@ jobs:
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo '```'
+            echo ""
+            echo "- Solver image: \`ghcr.io/jiujiu532/jovemage-solver\` (optional, built on linux/amd64)"
           } >> "$GITHUB_STEP_SUMMARY"

@@ -203,6 +203,38 @@ def _public_image_storage_settings(settings: dict[str, object]) -> dict[str, obj
     return public
 
 
+def _normalize_solver_urls(value: object) -> list[str]:
+    """solver_urls 归一化：list 或逗号分隔字符串 → 去空白去尾斜杠的 list。"""
+    if isinstance(value, str):
+        raw: object = value.split(",")
+    elif isinstance(value, (list, tuple)):
+        raw = value
+    else:
+        return []
+    urls: list[str] = []
+    for item in raw:
+        url = str(item or "").strip().rstrip("/")
+        if url:
+            urls.append(url)
+    return urls
+
+
+def _public_turnstile_settings(settings: dict[str, object]) -> dict[str, object]:
+    """turnstile 对外脱敏：云密钥不回明文，只回 *_set 标志（对齐参考项目 settings_turnstile.go）。
+
+    ``capsolver_key`` / ``yescaptcha_key`` 只返回「是否已设置」布尔，避免设置页回显明文。
+    """
+    public = dict(settings)
+    capsolver_key = str(public.get("capsolver_key") or "").strip()
+    yescaptcha_key = str(public.get("yescaptcha_key") or "").strip()
+    public["solver_urls"] = _normalize_solver_urls(public.get("solver_urls"))
+    public["capsolver_key"] = ""
+    public["yescaptcha_key"] = ""
+    public["capsolver_key_set"] = bool(capsolver_key)
+    public["yescaptcha_key_set"] = bool(yescaptcha_key)
+    return public
+
+
 def _normalize_chat_completion_cache_settings(value: object) -> dict[str, object]:
     source = value if isinstance(value, dict) else {}
     return {
@@ -818,6 +850,29 @@ def _preserve_masked_secrets(previous_data: dict[str, object], next_data: dict[s
             )
             next_review.pop("has_api_key", None)
             next_data["ai_review"] = next_review
+    # turnstile 云密钥：空串 / *** 掩码 / has_*=true 保留原值；*_clear=true 优先清空（不入库）
+    if "turnstile" in next_data:
+        prev_turnstile = previous_data.get("turnstile") if isinstance(previous_data.get("turnstile"), dict) else {}
+        next_turnstile = next_data.get("turnstile")
+        if isinstance(next_turnstile, dict) and isinstance(prev_turnstile, dict):
+            next_turnstile = dict(next_turnstile)
+            next_turnstile.pop("capsolver_key_set", None)
+            next_turnstile.pop("yescaptcha_key_set", None)
+            for field, clear_flag in (
+                ("capsolver_key", "capsolver_key_clear"),
+                ("yescaptcha_key", "yescaptcha_key_clear"),
+            ):
+                cleared = _normalize_bool(next_turnstile.pop(clear_flag, None), False)
+                has_flag = next_turnstile.pop(f"has_{field}", None)
+                previous_value = str(prev_turnstile.get(field) or "").strip()
+                incoming_value = str(next_turnstile.get(field) or "").strip()
+                if cleared:
+                    next_turnstile[field] = ""
+                elif incoming_value in {"", "***", _SECRET_SENTINEL} or _normalize_bool(has_flag, False):
+                    next_turnstile[field] = previous_value
+                else:
+                    next_turnstile[field] = incoming_value
+            next_data["turnstile"] = next_turnstile
 
 
 def _validate_image_storage_settings(settings: dict[str, object]) -> None:
@@ -1334,6 +1389,19 @@ class ConfigStore:
         """读取 ``channels.<id>.<key>``，不存在时返回默认值。"""
         return self.channel_config(channel_id).get(str(key or "").strip(), default)
 
+    def turnstile_config(self) -> dict[str, object]:
+        """返回 ``turnstile`` 命名空间的副本（公共 Turnstile 求解配置）。
+
+        键：``solver_urls`` / ``solve_order`` / ``capsolver_key`` / ``yescaptcha_key`` / ``solver_proxy``。
+        """
+        self.reload_if_changed()
+        section = self.data.get("turnstile")
+        return dict(section) if isinstance(section, dict) else {}
+
+    def turnstile_config_value(self, key: str, default: object = None) -> object:
+        """读取 ``turnstile.<key>``，不存在时返回默认值。"""
+        return self.turnstile_config().get(str(key or "").strip(), default)
+
     # 探活间隔公共默认（分钟）；chatgpt 另回落 refresh_account_interval_minute
     _DEFAULT_PROBE_INTERVAL_MINUTES = 30
 
@@ -1548,6 +1616,7 @@ class ConfigStore:
             data["fallback_proxy"] = self.get_proxy_fallback_settings()
             data["third_party_apps"] = self.get_third_party_apps_settings()
             data["domain_ban_rules"] = self.get_domain_ban_rules()
+            data["turnstile"] = _public_turnstile_settings(self.turnstile_config())
             data["basic"] = _legacy_basic_from_settings(data.get("basic"), data)
             data.pop("auth-key", None)
             return data
@@ -1598,6 +1667,8 @@ class ConfigStore:
             incoming = _promote_legacy_settings(dict(data or {}))
             # channels 需按渠道深合并：整键浅替换会让「只改单渠道」的 patch 抹掉其它渠道/该渠道其它键
             incoming_channels = incoming.pop("channels", None)
+            # turnstile 同理：整键浅替换会抹掉其它未提交的求解配置键（云密钥等）
+            incoming_turnstile = incoming.pop("turnstile", None)
             next_data.update(incoming)
             if isinstance(incoming_channels, dict):
                 merged = dict(next_data.get("channels") if isinstance(next_data.get("channels"), dict) else {})
@@ -1610,6 +1681,12 @@ class ConfigStore:
                     base.update(section)
                     merged[key] = base
                 next_data["channels"] = merged
+            # turnstile 深合并：solver_urls 归一化为 list（兼容逗号分隔字符串），其余键并入
+            if isinstance(incoming_turnstile, dict):
+                merged_turnstile = dict(next_data.get("turnstile") if isinstance(next_data.get("turnstile"), dict) else {})
+                for key, value in incoming_turnstile.items():
+                    merged_turnstile[key] = _normalize_solver_urls(value) if key == "solver_urls" else value
+                next_data["turnstile"] = merged_turnstile
             next_data = _promote_legacy_settings(next_data)
             _preserve_masked_secrets(self.data, next_data)
             if "backup" in next_data:

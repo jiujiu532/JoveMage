@@ -63,6 +63,12 @@ const DEFAULT_IMAGE_ERROR_MESSAGES: ImageErrorMessages = {
   text_reply: '上游返回了文本说明，未生成图片。请调整提示词或重试。',
 }
 
+/** 公共 Turnstile 求解配置常量（对齐 services.solver.registry） */
+const TURNSTILE_SOLVE_ORDERS = ['local_then_cloud', 'cloud_then_local', 'local_only', 'cloud_only'] as const
+const TURNSTILE_DEFAULT_SOLVE_ORDER = 'local_then_cloud'
+const TURNSTILE_DEFAULT_SOLVER_URLS = ['http://127.0.0.1:5072']
+const TURNSTILE_SECRET_MASK = '***'
+
 const SETTINGS_SAVE_KEYS = [
   'proxy',
   'fallback_proxy',
@@ -125,6 +131,7 @@ const SETTINGS_SAVE_KEYS = [
   'gptimage2_base_url',
   'gptimage2_credits_ttl_minutes',
   'domain_ban_rules',
+  'turnstile',
 ] as const
 
 function cleanString(value: unknown): string {
@@ -252,6 +259,74 @@ function normalizeDomainBanRules(raw: unknown): Settings['domain_ban_rules'] {
     return result
   }
   return { global: [], chatgpt: [] }
+}
+
+function isTurnstileOrder(value: unknown): value is typeof TURNSTILE_SOLVE_ORDERS[number] {
+  return TURNSTILE_SOLVE_ORDERS.includes(String(value || '').trim().toLowerCase() as typeof TURNSTILE_SOLVE_ORDERS[number])
+}
+
+function normalizeSolverUrls(raw: unknown): string[] {
+  let items: string[] = []
+  if (Array.isArray(raw)) {
+    items = raw.map((item) => String(item || '').trim())
+  } else if (typeof raw === 'string') {
+    items = raw.split(/[\n,]+/).map((item) => item.trim())
+  }
+  const urls = items
+    .map((item) => item.replace(/\/+$/, ''))
+    .filter(Boolean)
+  return urls.length ? Array.from(new Set(urls)) : [...TURNSTILE_DEFAULT_SOLVER_URLS]
+}
+
+/** 公共 Turnstile 配置归一化：solver_urls 兼容 list/CSV；云密钥只保留 *_set 标志，明文置空。 */
+function normalizeTurnstile(raw: unknown): Settings['turnstile'] {
+  const source = raw && typeof raw === 'object' ? raw as RawSettings : {}
+  return {
+    solver_urls: normalizeSolverUrls(source.solver_urls),
+    solve_order: isTurnstileOrder(source.solve_order)
+      ? String(source.solve_order).trim().toLowerCase()
+      : TURNSTILE_DEFAULT_SOLVE_ORDER,
+    solver_proxy: cleanString(source.solver_proxy),
+    capsolver_key: cleanString(source.capsolver_key),
+    capsolver_key_set: boolValue(source.capsolver_key_set, false),
+    capsolver_key_clear: false,
+    yescaptcha_key: cleanString(source.yescaptcha_key),
+    yescaptcha_key_set: boolValue(source.yescaptcha_key_set, false),
+    yescaptcha_key_clear: false,
+  }
+}
+
+/** 公共 Turnstile 配置序列化：掩码 `***`/空串不回写密钥；`*_clear` 显式清除云端密钥。 */
+function serializeTurnstile(settings: Settings['turnstile'] | undefined): RawSettings {
+  const source = settings || {} as Settings['turnstile']
+  const urls = Array.isArray(source.solver_urls)
+    ? source.solver_urls
+      .map((item) => String(item || '').trim().replace(/\/+$/, ''))
+      .filter(Boolean)
+    : []
+  const payload: RawSettings = {
+    solver_urls: urls,
+    solve_order: isTurnstileOrder(source.solve_order)
+      ? String(source.solve_order).trim().toLowerCase()
+      : TURNSTILE_DEFAULT_SOLVE_ORDER,
+  }
+  const proxy = cleanString(source.solver_proxy)
+  if (proxy) payload.solver_proxy = proxy
+
+  const capsolverKey = cleanString(source.capsolver_key)
+  if (source.capsolver_key_clear) {
+    payload.capsolver_key_clear = true
+  } else if (capsolverKey && capsolverKey !== TURNSTILE_SECRET_MASK) {
+    payload.capsolver_key = capsolverKey
+  }
+
+  const yescaptchaKey = cleanString(source.yescaptcha_key)
+  if (source.yescaptcha_key_clear) {
+    payload.yescaptcha_key_clear = true
+  } else if (yescaptchaKey && yescaptchaKey !== TURNSTILE_SECRET_MASK) {
+    payload.yescaptcha_key = yescaptchaKey
+  }
+  return payload
 }
 
 /** 三态布尔：null/缺省=跟随全局；true/false=渠道覆盖 */
@@ -465,6 +540,7 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
     vivify_credits_ttl_minutes: numberValue(source.vivify_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(source.domain_ban_rules),
     proxy_profiles: Array.isArray(source.proxy_profiles) ? source.proxy_profiles : [],
+    turnstile: normalizeTurnstile(source.turnstile),
   } as Settings
 
   return normalized
@@ -540,6 +616,7 @@ function toBackendSettings(settings: Settings): RawSettings {
     gptimage2_base_url: cleanString(normalized.gptimage2_base_url).replace(/\/+$/, '') || 'https://gptimage2.ai',
     gptimage2_credits_ttl_minutes: numberValue(normalized.gptimage2_credits_ttl_minutes, 30, 1),
     domain_ban_rules: normalizeDomainBanRules(normalized.domain_ban_rules),
+    turnstile: serializeTurnstile(normalized.turnstile),
   }
   payload.image_retention_days = numberValue(
     normalized.image_retention_days,

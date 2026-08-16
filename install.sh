@@ -23,6 +23,15 @@ INSTALL_DIR="/opt/jovemage"
 # 代理套件始终放在安装目录内，不碰系统其他路径
 PROXY_DIR="$INSTALL_DIR/proxy"
 IMAGE="ghcr.io/jiujiu532/jovemage:latest"
+# Turnstile Solver（可选组件，默认不启用）：solver 独立 compose 放 $INSTALL_DIR/solver，
+# 容器名 jovemage-solver（多实例 jovemage-solver-N），与主应用同处 $APP_NETWORK
+SOLVER_DIR="$INSTALL_DIR/solver"
+SOLVER_IMAGE="ghcr.io/jiujiu532/jovemage-solver:latest"
+SOLVER_NAME_PREFIX="jovemage-solver"
+SOLVER_CONTAINER="jovemage-solver"
+SOLVER_ENABLED=false
+SOLVER_COUNT=1
+SOLVER_THREADS=3
 
 CONFIG_FILE="$INSTALL_DIR/config.json"
 COMPOSE_FILE="$INSTALL_DIR/docker-compose.yml"
@@ -304,6 +313,36 @@ has_own_proxy_suite() {
     [ -f "$PROXY_COMPOSE_FILE" ] && [ "$(count_own_warp_declared)" -gt 0 ]
 }
 
+# ---- Turnstile Solver（可选组件）状态工具 ----
+own_solver_name() { echo "${SOLVER_NAME_PREFIX}-$1"; }
+
+# 正在运行的 solver 容器数量（含单实例 jovemage-solver 与多实例 jovemage-solver-N）
+count_own_solver_running() {
+    local n=0 i
+    if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$SOLVER_CONTAINER"; then
+        n=$((n + 1))
+    fi
+    for (( i=1; i<=8; i++ )); do
+        if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "$(own_solver_name "$i")"; then
+            n=$((n + 1))
+        fi
+    done
+    echo "$n"
+}
+
+# solver compose 声明的进程数（jovemage-solver / jovemage-solver-N）
+count_own_solver_declared() {
+    [ -f "$SOLVER_COMPOSE_FILE" ] || { echo 0; return; }
+    local n
+    n=$(grep -cE "container_name:[[:space:]]*${SOLVER_NAME_PREFIX}(-[0-9]+)?$" "$SOLVER_COMPOSE_FILE" 2>/dev/null || true)
+    [[ "$n" =~ ^[0-9]+$ ]] || n=0
+    echo "$n"
+}
+
+has_own_solver_suite() {
+    [ -f "$SOLVER_COMPOSE_FILE" ] && [ "$(count_own_solver_declared)" -gt 0 ]
+}
+
 # 专属网络是否存在
 has_app_network() {
     docker network ls --format '{{.Name}}' 2>/dev/null | grep -qx "$APP_NETWORK"
@@ -320,6 +359,10 @@ list_own_containers() {
     local names=("$APP_CONTAINER" "$FLARE_CONTAINER") i
     for (( i=1; i<=6; i++ )); do
         names+=("$(own_warp_name "$i")")
+    done
+    names+=("$SOLVER_CONTAINER")
+    for (( i=1; i<=8; i++ )); do
+        names+=("$(own_solver_name "$i")")
     done
     local name
     for name in "${names[@]}"; do
@@ -637,6 +680,8 @@ compose_in() {
     local project="$APP_COMPOSE_PROJECT"
     if [ "$dir" = "$PROXY_DIR" ]; then
         project="$PROXY_COMPOSE_PROJECT"
+    elif [ "$dir" = "$SOLVER_DIR" ]; then
+        project="jovemage-solver"
     fi
     (cd "$dir" && $COMPOSE_CMD -p "$project" "$@")
 }
@@ -738,6 +783,131 @@ setup_proxy_suite() {
     ok "代理池: $warp_n 个 SOCKS5 出口"
     [ -n "$FLARE_URL" ] && ok "FlareSolverr: $FLARE_URL"
     return 0
+}
+
+# ============================================================
+#  Turnstile Solver（可选组件，默认不启用）
+#  solver 独立 compose 放 $SOLVER_DIR，容器与主应用同处 $APP_NETWORK
+# ============================================================
+# 生成 solver compose：count<=1 时单服务 jovemage-solver，
+# count>1 时 N 个服务 jovemage-solver-1..N，每个 = 1 进程 × threads 个浏览器窗口
+generate_solver_compose() {
+    local out="$1" threads="${2:-3}" count="${3:-1}" i
+    {
+        echo "services:"
+        if [ "$count" -le 1 ]; then
+            cat <<EOF
+  ${SOLVER_CONTAINER}:
+    image: $SOLVER_IMAGE
+    container_name: $SOLVER_CONTAINER
+    restart: unless-stopped
+    environment:
+      - SOLVER_THREADS=${threads}
+      - SOLVER_BROWSER=camoufox
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5072/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - app_net
+
+EOF
+        else
+            for (( i=1; i<=count; i++ )); do
+                cat <<EOF
+  ${SOLVER_NAME_PREFIX}-${i}:
+    image: $SOLVER_IMAGE
+    container_name: ${SOLVER_NAME_PREFIX}-${i}
+    restart: unless-stopped
+    environment:
+      - SOLVER_THREADS=${threads}
+      - SOLVER_BROWSER=camoufox
+      - TZ=Asia/Shanghai
+    healthcheck:
+      test: ["CMD", "curl", "-fsS", "http://localhost:5072/health"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 60s
+    networks:
+      - app_net
+
+EOF
+            done
+        fi
+        cat <<EOF
+networks:
+  app_net:
+    external: true
+    name: $APP_NETWORK
+EOF
+    } > "$out"
+}
+
+# 把 config.json 的 turnstile.solver_urls 同步为 solver 容器内网地址
+# （count=1 → http://jovemage-solver:5072；count>1 → http://jovemage-solver-N:5072）
+sync_solver_urls_config() {
+    local count="${1:-1}" urls="" i
+    if [ "$count" -le 1 ]; then
+        urls="http://${SOLVER_CONTAINER}:5072"
+    else
+        for (( i=1; i<=count; i++ )); do
+            [ -n "$urls" ] && urls="$urls"$'\n'
+            urls="${urls}http://${SOLVER_NAME_PREFIX}-${i}:5072"
+        done
+    fi
+    if [ -f "$CONFIG_FILE" ] && validate_json "$CONFIG_FILE" ]; then
+        jq_set_array "$CONFIG_FILE" '.turnstile.solver_urls' "$urls" \
+            && ok "config.json → turnstile.solver_urls（${count} 个 solver）" \
+            || warn "写入 turnstile.solver_urls 失败"
+    fi
+}
+
+# 安装时部署 solver（仅 SOLVER_ENABLED=true 时调用）
+setup_solver_suite() {
+    [ "$SOLVER_ENABLED" = "true" ] || return 0
+    [[ "$SOLVER_COUNT" =~ ^[1-9][0-9]?$ ]] || SOLVER_COUNT=1
+    [ "$SOLVER_COUNT" -gt 8 ] && SOLVER_COUNT=8
+    [[ "$SOLVER_THREADS" =~ ^[1-9][0-9]?$ ]] || SOLVER_THREADS=3
+    [ "$SOLVER_THREADS" -gt 8 ] && SOLVER_THREADS=8
+
+    log ""
+    log "[solver] 部署 Turnstile Solver（camoufox 浏览器池）..."
+    mkdir -p "$SOLVER_DIR"
+    ensure_app_network
+    generate_solver_compose "$SOLVER_COMPOSE_FILE" "$SOLVER_THREADS" "$SOLVER_COUNT"
+
+    if ! compose_in "$SOLVER_DIR" pull; then
+        err "solver 镜像拉取失败（$SOLVER_IMAGE）"
+        return 1
+    fi
+    if ! compose_in "$SOLVER_DIR" up -d; then
+        err "solver 启动失败"
+        return 1
+    fi
+    ok "solver 容器已启动（$SOLVER_COUNT 进程 × $SOLVER_THREADS 浏览器）"
+    # 主应用需与 solver 同处 $APP_NETWORK 才能用容器名访问
+    connect_to_app_network "$APP_CONTAINER"
+    sync_solver_urls_config "$SOLVER_COUNT"
+    return 0
+}
+
+# 卸载时清理 solver（只碰 $SOLVER_DIR 与本命名容器）
+uninstall_solver_suite() {
+    [ -d "$SOLVER_DIR" ] || [ -f "$SOLVER_COMPOSE_FILE" ] || return 0
+    info "停止并删除本部署 Turnstile Solver ($SOLVER_DIR)..."
+    if [ -f "$SOLVER_COMPOSE_FILE" ]; then
+        compose_in "$SOLVER_DIR" down 2>/dev/null || true
+    fi
+    docker rm -f "$SOLVER_CONTAINER" 2>/dev/null || true
+    local i
+    for (( i=1; i<=8; i++ )); do
+        docker rm -f "$(own_solver_name "$i")" 2>/dev/null || true
+    done
+    ok "本部署 Turnstile Solver 已停止"
 }
 
 # ============================================================
@@ -923,12 +1093,33 @@ cmd_install() {
         warn "请输入 0-10 的数字"
     done
 
+    # 可选组件：Turnstile Solver（默认不启用，igly/vivify 等注册链路打码用）
+    log ""
+    if confirm "是否启用 Turnstile Solver（浏览器打码服务，igly/vivify 等注册用；需额外镜像 ${SOLVER_NAME_PREFIX}）" "N"; then
+        SOLVER_ENABLED=true
+        USE_NETWORK="$APP_NETWORK"
+        while true; do
+            SOLVER_COUNT=$(ask "Solver 进程/容器数量 (1-8，默认 1)" "1")
+            if [[ "$SOLVER_COUNT" =~ ^[1-8]$ ]]; then break; fi
+            warn "请输入 1-8"
+        done
+        while true; do
+            SOLVER_THREADS=$(ask "每个 solver 进程的浏览器窗口数 (1-8，默认 3)" "3")
+            if [[ "$SOLVER_THREADS" =~ ^[1-8]$ ]]; then break; fi
+            warn "请输入 1-8"
+        done
+    fi
+
     log ""
     log "[4/5] 生成配置文件..."
     log ""
     mkdir -p "$INSTALL_DIR/data"
     generate_config_files
     generate_app_compose
+    if [ "$SOLVER_ENABLED" = "true" ]; then
+        generate_solver_compose "$SOLVER_COMPOSE_FILE" "$SOLVER_THREADS" "$SOLVER_COUNT"
+        ok "Solver Compose 已生成: $SOLVER_COMPOSE_FILE"
+    fi
     {
         get_script_version
     } > "$INSTALL_DIR/.install-version"
@@ -961,6 +1152,11 @@ cmd_install() {
     done
     echo ""
 
+    # 可选：Turnstile Solver（在确认主服务后再拉浏览器镜像，避免拖慢安装确认）
+    if [ "$SOLVER_ENABLED" = "true" ]; then
+        setup_solver_suite || return 1
+    fi
+
     log ""
     log "========================================="
     if [ $healthy -eq 1 ]; then
@@ -980,6 +1176,9 @@ cmd_install() {
         log "  代理池:       $pool_count 个 SOCKS5 出口"
     fi
     [ -n "$FLARE_URL" ] && log "  FlareSolverr: $FLARE_URL"
+    if [ "$SOLVER_ENABLED" = "true" ]; then
+        log "  Turnstile:    $SOLVER_COUNT 个 solver（$SOLVER_THREADS 浏览器/个）@ ${SOLVER_NAME_PREFIX}:5072"
+    fi
     log ""
     log "  外网访问请用 nginx 反代到 127.0.0.1:${SERVICE_PORT}"
     log ""
@@ -1108,7 +1307,18 @@ cmd_restart() {
         warn "未找到本部署代理 compose（$PROXY_COMPOSE_FILE），跳过代理重启"
     fi
 
-    # 2. 重启主服务
+    # 2. 重启本部署 Turnstile Solver（若已启用）
+    if [ -f "$SOLVER_COMPOSE_FILE" ]; then
+        info "重启本部署 Turnstile Solver..."
+        if ! compose_in "$SOLVER_DIR" restart 2>/dev/null; then
+            warn "solver restart 失败，尝试 down + up..."
+            compose_in "$SOLVER_DIR" down 2>/dev/null || true
+            compose_in "$SOLVER_DIR" up -d || warn "solver 启动失败"
+        fi
+        ok "Turnstile Solver 已重启"
+    fi
+
+    # 3. 重启主服务
     info "重启 $APP_CONTAINER..."
     if compose_in "$INSTALL_DIR" restart; then
         ok "服务已重启"
@@ -1605,12 +1815,16 @@ cmd_uninstall() {
             ensure_docker || return 1
             info "停止服务..."
             compose_in "$INSTALL_DIR" stop 2>/dev/null || true
+            if [ -f "$SOLVER_COMPOSE_FILE" ]; then
+                compose_in "$SOLVER_DIR" stop 2>/dev/null || true
+            fi
             ok "已停止"
             ;;
         2)
             if ! is_installed; then warn "未安装"; return 0; fi
             ensure_docker || return 1
             uninstall_app_only
+            uninstall_solver_suite
             rm -f "$COMPOSE_FILE" "${COMPOSE_FILE}.bak"
             ok "服务已卸载"
             ;;
@@ -1630,8 +1844,9 @@ cmd_uninstall() {
             local cw
             read -rp '  请输入 "DELETE" 确认: ' cw
             if [ "$cw" != "DELETE" ]; then warn "已取消"; return 0; fi
-            # 先清本部署代理容器（PROXY_DIR 在 INSTALL_DIR 内，目录删除后容器仍会残留）
+            # 先清本部署代理/solver 容器（目录在 INSTALL_DIR 内，目录删除后容器仍会残留）
             uninstall_proxy_suite
+            uninstall_solver_suite
             uninstall_app_only
             docker rmi "$IMAGE" 2>/dev/null || true
             rm -rf "$INSTALL_DIR"
@@ -1648,6 +1863,7 @@ cmd_uninstall() {
             log ""
             local sub
             sub=$(ask "请选择" "2")
+            uninstall_solver_suite
             case "$sub" in
                 1) compose_in "$INSTALL_DIR" stop 2>/dev/null || true ;;
                 2) uninstall_app_only; rm -f "$COMPOSE_FILE" "${COMPOSE_FILE}.bak" ;;
@@ -1800,6 +2016,23 @@ cmd_status() {
         fi
     else
         log "     未部署（脚本不会扫描系统中其它 WARP/Flare）"
+    fi
+
+    log ""
+    log "  🧩 Turnstile Solver (可选组件)"
+    if has_own_solver_suite; then
+        local solver_running solver_declared
+        solver_running=$(count_own_solver_running)
+        solver_declared=$(count_own_solver_declared)
+        log "     目录:          $SOLVER_DIR"
+        log "     Solver:        运行 $solver_running / 声明 $solver_declared"
+        if [ -f "$CONFIG_FILE" ] && validate_json "$CONFIG_FILE"; then
+            local solver_urls
+            solver_urls=$(jq_get_array "$CONFIG_FILE" '.turnstile.solver_urls' | tr '\n' ' ' | sed 's/  */ /g; s/ $//')
+            [ -n "$solver_urls" ] && log "     solver_urls:   $solver_urls"
+        fi
+    else
+        log "     未部署（安装时可启用，也可后续手动起容器）"
     fi
 
     if is_installed && validate_json "$CONFIG_FILE"; then

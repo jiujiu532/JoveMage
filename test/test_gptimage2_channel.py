@@ -110,7 +110,9 @@ class Gptimage2RoutingTests(unittest.TestCase):
         assert entry is not None
         self.assertTrue(entry.registerable)
         self.assertEqual(entry.meter_kind, "credits")
-        self.assertEqual(entry.credential_type, "api_key")
+        # 显示列展示 cookie（credential_field 仍 api_key，生图主凭证）
+        self.assertEqual(entry.credential_type, "cookie")
+        self.assertEqual(entry.credential_field, "api_key")
         self.assertEqual(entry.image_families, ("gpt-image",))
 
     def test_model_prefix_routing(self) -> None:

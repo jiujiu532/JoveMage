@@ -92,7 +92,21 @@ def get_register_channel(channel_id: str) -> RegisterChannelEntry | None:
 
 
 def list_registerable_channels() -> list[RegisterChannelEntry]:
-    """返回全部已登记的注册机渠道（先 bootstrap 已知入口）。"""
+    """返回全部已登记的注册机渠道（先按注册表声明引导）。
+
+    优先遍历 channels/registry 中 registerable 渠道，凡声明了 register_module
+    的惰性引导其注册机模块自我登记；_BOOTSTRAP 仅作历史兜底。
+    """
+    try:
+        from services.channels.registry import list_channel_entries
+
+        for entry in list_channel_entries():
+            if not getattr(entry, "registerable", False):
+                continue
+            if entry.id not in _REGISTRY:
+                _bootstrap(entry.id)
+    except Exception:
+        pass
     for channel_id in list(_BOOTSTRAP):
         if channel_id not in _REGISTRY:
             _bootstrap(channel_id)

@@ -3106,6 +3106,48 @@ def wait_for_code(mail_config: dict, mailbox: dict) -> str | None:
         provider.close()
 
 
+def wait_for_message(
+    mail_config: dict,
+    mailbox: dict,
+    on_message: Callable[[dict[str, Any]], ResultT | None],
+) -> ResultT | None:
+    """等待一封新邮件并交由 ``on_message`` 提取结果。
+
+    ``wait_for_code`` 只认 6 位数字码；需要从邮件正文/链接提取结果
+    （如 igly 的邮箱验证链接）时用它。跳过建箱前旧信与已处理过的新信
+    （复用 ``_seen_code_message_refs`` 去重），与 wait_for_code 语义一致。
+    """
+    channel = str(mailbox.get("_channel_id") or mailbox.get("channel_id") or "chatgpt")
+    provider = _create_provider(
+        mail_config,
+        str(mailbox.get("provider") or ""),
+        str(mailbox.get("provider_ref") or ""),
+        channel_id=channel,
+    )
+    try:
+        seen_value = mailbox.setdefault("_seen_code_message_refs", [])
+        if not isinstance(seen_value, list):
+            seen_value = []
+            mailbox["_seen_code_message_refs"] = seen_value
+        seen_refs = {str(item) for item in seen_value}
+
+        def extract_unseen(message: dict[str, Any]) -> ResultT | None:
+            if _message_before_code_boundary(mailbox, message):
+                return None
+            ref = _message_tracking_ref(message)
+            if ref in seen_refs:
+                return None
+            result = on_message(message)
+            if result is not None:
+                seen_value.append(ref)
+                seen_refs.add(ref)
+            return result
+
+        return provider.wait_for(mailbox, extract_unseen)
+    finally:
+        provider.close()
+
+
 def mark_mailbox_result(mailbox: dict, *, success: bool, error: Exception | str | None = None) -> None:
     """注册流程结束后更新邮箱池状态。
 

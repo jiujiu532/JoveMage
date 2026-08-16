@@ -7,18 +7,24 @@ from __future__ import annotations
 
 from services.channels.registry import (
     DEFAULT_CHANNEL_ID,
+    UNKNOWN_CHANNEL_ID,
     ChannelEntry,
     channel_for_model,
     get_channel,
+    get_turnstile_requirement,
     list_channel_entries,
     list_channels,
+    resolve_public_channel_id,
 )
 
 __all__ = [
     "DEFAULT_CHANNEL_ID",
+    "UNKNOWN_CHANNEL_ID",
     "ChannelEntry",
     "channel_for_model",
     "get_channel",
+    "get_turnstile_requirement",
     "list_channel_entries",
     "list_channels",
+    "resolve_public_channel_id",
 ]

@@ -33,6 +33,7 @@ from services.model_catalog_service import get_model_catalog
 from services.proxy_service import proxy_settings, test_clearance, test_proxy
 from services.realtime_monitor_service import realtime_monitor_service
 from services.runtime_log_service import list_runtime_logs
+from services.solver.health import check_solver_health, test_solve
 from utils.timezone import beijing_now, parse_to_beijing_naive
 
 
@@ -67,6 +68,7 @@ SETTINGS_UPDATE_KEYS = {
     "image_upscale_enabled",
     "image_upscale_engine",
     "channels",
+    "turnstile",
     "log_levels",
     "global_system_prompt",
     "sensitive_words",
@@ -931,6 +933,18 @@ def create_router(app_version: str) -> APIRouter:
     async def test_proxy_clearance_endpoint(body: ClearanceTestRequest, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         return {"result": await run_in_threadpool(test_clearance, body.target_url)}
+
+    @router.get("/api/solver/health")
+    async def solver_health(authorization: str | None = Header(default=None)):
+        """遍历 turnstile.solver_urls 逐节点探测 /health + /health/stats。单个不可达不拖垮整体。"""
+        require_admin(authorization)
+        return {"results": await run_in_threadpool(check_solver_health)}
+
+    @router.post("/api/solver/test-solve")
+    async def solver_test_solve(authorization: str | None = Header(default=None)):
+        """对 Cloudflare 官方 demo 真实试解一次（消耗一次求解配额属预期）。"""
+        require_admin(authorization)
+        return await run_in_threadpool(test_solve)
 
     @router.get("/api/storage/info")
     async def get_storage_info(authorization: str | None = Header(default=None)):

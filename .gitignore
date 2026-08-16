@@ -53,6 +53,7 @@ tests/
 !/test/test_sentinel_turnstile.py
 !/test/test_register_pool_metrics.py
 !/test/test_register_schedule.py
+!/test/test_igly_register.py
 !/test/test_ahem_mail_provider.py
 !/test/test_outlook_email_api_provider.py
 !/test/test_jovemail_provider.py
@@ -101,6 +102,8 @@ tests/
 !/test/test_account_watcher_throttle.py
 !/test/test_firefly_probe.py
 !/test/test_inspect_preview.py
+!/test/test_turnstile_solver.py
+!/test/test_solver_api.py
 docs/*.md
 scripts/test_*.py
 web/

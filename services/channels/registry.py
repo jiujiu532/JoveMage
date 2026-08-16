@@ -50,6 +50,12 @@ class ChannelEntry:
     video_orchestrator: str = ""
     image_model_provider: str = ""
     video_model_provider: str = ""
+    # —— Cloudflare Turnstile 人机验证声明：本渠道注册/登录是否强过 CF 质询 ——
+    # needs_turnstile=True 且 turnstile_sitekey 非空时，注册机/客户端经
+    # get_turnstile_requirement() 统一查询求解参数。
+    needs_turnstile: bool = False
+    turnstile_sitekey: str = ""
+    turnstile_action: str = ""
     # —— 埋缝期占位，本期不实现 ——
     rate_budget: dict[str, Any] | None = None
     model_resolver: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
@@ -84,6 +90,9 @@ class ChannelEntry:
             "import_mode": self.import_mode or None,
             "settings_panel": self.settings_panel or self.id,
             "credential_field": self.credential_field or None,
+            "needs_turnstile": self.needs_turnstile,
+            "turnstile_sitekey": self.turnstile_sitekey or None,
+            "turnstile_action": self.turnstile_action or None,
         }
 
 
@@ -155,6 +164,9 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         register_module="services.register.vivify_register",
         image_orchestrator="services.protocol.vivify_orchestration:stream_vivify_image_outputs",
         image_model_provider="services.backends.vivify_catalog:list_vivify_image_families",
+        # 注册被 Cloudflare Turnstile 挡；sitekey 见 vivify 研究报告，action 待实证留空
+        needs_turnstile=True,
+        turnstile_sitekey="0x4AAAAAAEOphfuI-BwV_UfQ",
     )
     gptimage2 = ChannelEntry(
         id="gptimage2",
@@ -179,7 +191,33 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         image_orchestrator="services.protocol.gptimage2_orchestration:stream_gptimage2_image_outputs",
         image_model_provider="services.backends.gptimage2_catalog:list_gptimage2_models",
     )
-    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2)}
+    # igly：注册机已落地（register_module），其余 orchestrator/meter/probe/model_provider
+    # 本期未实现，先留空，勿声明不存在的模块路径。
+    # 模型族按研究报告（.trellis/tasks/08-16-igly-channel/research/gen.md）的模型前缀族声明，待接入核实。
+    igly = ChannelEntry(
+        id="igly",
+        name="igly",
+        icon="mdi:image-sync-outline",
+        color="cyan",
+        is_default=False,
+        credential_type="cookie",  # 显示列展示 cookie；生图主凭证仍是 session_token（credential_field）
+        registerable=True,
+        capabilities=["image", "video"],
+        enabled=False,
+        config_ns="channels.igly",
+        meter_kind="credits",
+        image_families=("nano-banana", "seedream", "gpt-image"),  # 待接入核实
+        video_families=("seedance", "kling"),  # 待接入核实
+        short_name="igly",
+        settings_panel="igly",
+        credential_field="session_token",
+        register_module="services.register.igly_register",
+        # 注册/登录强过 Cloudflare Turnstile：sitekey/action 见 research/auth.md（已实测）
+        needs_turnstile=True,
+        turnstile_sitekey="0x4AAAAAAD9joh5IYgpZtFVH",
+        turnstile_action="auth-signup",
+    )
+    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2, igly)}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -247,6 +285,25 @@ def list_channel_entries() -> list[ChannelEntry]:
 def list_channels() -> list[dict[str, Any]]:
     """返回全部渠道的公共描述（无账号统计），enabled 现读。"""
     return [entry.to_public_dict() for entry in list_channel_entries()]
+
+
+def get_turnstile_requirement(channel_id: str) -> dict | None:
+    """返回渠道的 Cloudflare Turnstile 求解要求；无要求时返回 None。
+
+    仅当 entry 声明 needs_turnstile=True 且 sitekey 非空时返回
+    ``{"sitekey": ..., "action": ...}``（action 未实证时可能为 None）。
+    供注册机/客户端统一查询，避免各自硬编码渠道特判。
+    """
+    key = str(channel_id or "").strip().lower()
+    entry = _REGISTRY.get(key)
+    if entry is None:
+        return None
+    if not entry.needs_turnstile or not entry.turnstile_sitekey:
+        return None
+    return {
+        "sitekey": entry.turnstile_sitekey,
+        "action": entry.turnstile_action or None,
+    }
 
 
 def get_meter(channel_id: str):
