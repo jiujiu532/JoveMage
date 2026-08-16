@@ -95,6 +95,38 @@ def get_credits_with_session(
     return _parse_credits(data)
 
 
+def get_credits_with_browser_session(
+    session: Any,
+    *,
+    base_url: str = DEFAULT_BASE_URL,
+    proxy: str | None = None,
+    timeout: float = 30.0,
+) -> int:
+    """GET /api/me/credits（复用注册时的浏览器 session cookie jar）。
+
+    better-auth 的 session 校验要完整 cookie jar，手工拼 token cookie 会 401。
+    注册流程里 session 已持有 sign-up/verify 的合法 cookie，直接复用。
+    """
+    if session is None:
+        raise Gptimage2AuthError("browser session required", status_code=401)
+    url = f"{_base(base_url)}/api/me/credits"
+    try:
+        resp = session.get(url, timeout=timeout, **proxy_kwargs(proxy))
+    except Exception as exc:
+        raise Gptimage2UpstreamTemporary(
+            f"get credits network error: {exc}", error_type="network"
+        ) from exc
+    if resp.status_code >= 400:
+        _raise_http(resp.status_code, resp.text or "", "get-credits")
+    try:
+        data = resp.json()
+    except Exception as exc:
+        raise Gptimage2RequestError(
+            f"get-credits decode: {_truncate(resp.text or '', 200)}"
+        ) from exc
+    return _parse_credits(data)
+
+
 def _parse_credits(data: Any) -> int:
     """解析 /api/me/credits。实测结构：{plan,paidCredits,freeImagesRemaining,totalImages}。
 

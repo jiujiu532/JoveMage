@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import secrets
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from curl_cffi import requests as curl_requests
@@ -17,11 +17,10 @@ from services.account_service import account_service
 from services.backends.gptimage2_auth import (
     create_api_key,
     extract_session_token_from_cookie_jar,
-    send_verification_otp,
     sign_up_email,
     verify_email_otp,
 )
-from services.backends.gptimage2_client import get_credits_with_session
+from services.backends.gptimage2_client import get_credits_with_browser_session
 from services.backends.gptimage2_constants import (
     DEFAULT_BASE_URL,
     IMPERSONATE,
@@ -159,17 +158,11 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
                     proxy=register_proxy or None,
                     session=session,
                 )
-                step(index, "send-verification-otp")
-                try:
-                    send_verification_otp(
-                        email,
-                        base_url=base,
-                        proxy=register_proxy or None,
-                        session=session,
-                    )
-                except Exception as send_exc:
-                    # sign-up 可能已触发 OTP；send 失败不致命，继续等码
-                    step(index, f"send-otp 失败（可能已自动发）: {send_exc}", "yellow")
+                # sign-up 会自动发第一封 OTP；立即再发只会造出两封，
+                # 取到先到的旧码必验证失败。以注册时刻为界只取最新邮件。
+                # 预留时钟偏移：AHEM 服务器时间戳可能落后于本地约 30s，
+                # 过紧的边界会把刚到的新邮件误判为旧信而永远超时。
+                mailbox["_code_not_before"] = datetime.now(timezone.utc) - timedelta(seconds=30)
 
                 step(index, "等待邮箱 OTP")
                 otp = mail_provider.wait_for_code(mail_cfg, mailbox)
@@ -201,7 +194,8 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
 
                 remaining = INITIAL_CREDITS
                 try:
-                    remaining = int(get_credits_with_session(token, base_url=base, proxy=register_proxy or None))
+                    # 复用注册时的浏览器 session（完整 cookie jar），better-auth 才认
+                    remaining = int(get_credits_with_browser_session(session, base_url=base, proxy=register_proxy or None))
                 except Exception as credit_exc:
                     step(index, f"查积分失败，用默认 {INITIAL_CREDITS}: {credit_exc}", "yellow")
                     remaining = INITIAL_CREDITS
