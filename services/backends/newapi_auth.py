@@ -98,7 +98,7 @@ _DEFAULT_CHANNEL_CFG: dict[str, Any] = {
     "turnstile": "none",
     "turnstile_site_key": "",
     "turnstile_manual_token": "",
-    "turnstile_solver": "",  # detect 命中的求解方式：manual | flaresolverr
+    "turnstile_solver": "",  # detect 命中的求解方式：manual | flaresolverr | local
     "flaresolverr_url": "",
     "proxy": "",
     "timeout": 30.0,
@@ -507,6 +507,75 @@ def _solve_flaresolverr_turnstile(
     )
 
 
+def _turnstile_local_fallback(
+    channel_cfg: dict[str, Any],
+    *,
+    proxy: str | None = None,
+    reason: str = "",
+) -> str:
+    """detect+solver=local 失败后的兜底：手动 token → FlareSolverr → NewApiNeedTurnstile。
+
+    仅用于显式 `turnstile_solver=local` 命中本地 solver 但未能解出（异常 / 空 token /
+    缺 sitekey / 缺 page_url）的场景；none/manual/flaresolverr/空 solver 语义不受影响。
+    """
+    token = str(channel_cfg.get("turnstile_manual_token") or "").strip()
+    if token:
+        return token
+    if str(channel_cfg.get("flaresolverr_url") or "").strip():
+        return _solve_flaresolverr_turnstile(channel_cfg, proxy=proxy)
+    hint = f" ({reason})" if reason else ""
+    raise NewApiNeedTurnstile(
+        f"turnstile detect solver=local failed{hint}: no manual token / flaresolverr fallback",
+        status_code=400,
+    )
+
+
+def _solve_local_turnstile(
+    channel_cfg: dict[str, Any],
+    detection: dict[str, Any],
+    *,
+    proxy: str | None = None,
+) -> str:
+    """detect + `turnstile_solver=local`：调用公共 ``services.solver.solve_turnstile``。
+
+    - sitekey：/status 探测结果（``detection["sitekey"]``）优先，配置 ``turnstile_site_key`` 兜底
+    - page_url：``site_origin`` 优先，``control_base`` 兜底
+    - proxy 原样透传（保证解题与后续注册请求同一出口 IP）
+    - 60s 墙钟预算 / 2 次尝试（与注册侧 budget_seconds/max_attempts 对齐）
+    solver 失败（异常或空 token）回退 手动 token → FlareSolverr → NewApiNeedTurnstile。
+    """
+    from services.solver import solve_turnstile
+
+    sitekey = str(detection.get("sitekey") or "").strip() or str(
+        channel_cfg.get("turnstile_site_key") or ""
+    ).strip()
+    if not sitekey:
+        logger.warning("newapi detect solver=local: no sitekey from /status or config")
+        return _turnstile_local_fallback(channel_cfg, proxy=proxy, reason="no sitekey")
+    page_url = str(
+        channel_cfg.get("site_origin") or channel_cfg.get("control_base") or ""
+    ).strip().rstrip("/")
+    if not page_url:
+        logger.warning("newapi detect solver=local: no site_origin/control_base")
+        return _turnstile_local_fallback(channel_cfg, proxy=proxy, reason="no page_url")
+    try:
+        token = solve_turnstile(
+            page_url=page_url,
+            site_key=sitekey,
+            proxy=proxy,
+            max_attempts=2,
+            budget_seconds=60.0,
+        )
+    except Exception as exc:
+        logger.warning(
+            f"newapi detect solver=local solve failed: {redact_auth_diagnostic(str(exc))[:200]}"
+        )
+        token = ""
+    if token:
+        return str(token)
+    return _turnstile_local_fallback(channel_cfg, proxy=proxy, reason="solver failed")
+
+
 def resolve_turnstile_token(
     channel_cfg: dict[str, Any],
     *,
@@ -518,7 +587,9 @@ def resolve_turnstile_token(
     - none：返回 ""（不做任何探测）
     - manual：返回配置里的 turnstile_manual_token
     - flaresolverr：调用 FlareSolverr 求解
-    - detect：先 GET /api/status；turnstile_check=true 时按 turnstile_solver 求解，
+    - detect：先 GET /api/status；turnstile_check=true 时按 turnstile_solver 求解：
+      local→公共本地 solver，manual→手动 token，flaresolverr→FlareSolverr，
+      空→无 flaresolverr_url 走 manual、有 flaresolverr_url 走 FlareSolverr；
       否则返回 ""
     """
     mode = str(channel_cfg.get("turnstile") or "none").strip().lower()
@@ -537,6 +608,8 @@ def resolve_turnstile_token(
         if not detection.get("enabled"):
             return ""
         solver = str(channel_cfg.get("turnstile_solver") or "").strip().lower()
+        if solver == "local":
+            return _solve_local_turnstile(channel_cfg, detection, proxy=proxy)
         if solver == "manual" or (
             not solver and not str(channel_cfg.get("flaresolverr_url") or "").strip()
         ):

@@ -270,6 +270,123 @@ class NewApiTurnstileTests(unittest.TestCase):
             self.assertEqual(na.resolve_turnstile_token(cfg), "tok-detect")
 
 
+class NewApiTurnstileLocalTests(unittest.TestCase):
+    """newapi detect + turnstile_solver=local：公共本地 solver 求解 + 兜底链。"""
+
+    @staticmethod
+    def _detect_json(*, enabled: bool = True, sitekey: str = "sk-0x-status") -> dict:
+        return {
+            "success": True,
+            "data": {"turnstile_check": enabled, "turnstile_site_key": sitekey},
+        }
+
+    def _cfg(self, **overrides) -> dict:
+        cfg = na.channel_config("elss")
+        cfg["turnstile"] = "detect"
+        cfg["turnstile_solver"] = "local"
+        cfg.update(overrides)
+        return cfg
+
+    def test_detect_local_success_via_alias(self) -> None:
+        # turnstile_solver=local 是公共本地 solver 的 mirror alias：命中即调 solve_turnstile
+        cfg = self._cfg(turnstile_manual_token="tok-manual")
+        with (
+            _patch_request([], json_data=self._detect_json()),
+            mock.patch("services.solver.solve_turnstile", return_value="tok-local") as m,
+        ):
+            token = na.resolve_turnstile_token(cfg, proxy="socks5://p:1080")
+        self.assertEqual(token, "tok-local")
+        m.assert_called_once()
+        kwargs = m.call_args.kwargs
+        self.assertEqual(kwargs["page_url"], "https://elss.ai")
+        self.assertEqual(kwargs["site_key"], "sk-0x-status")
+        self.assertEqual(kwargs["proxy"], "socks5://p:1080")
+        self.assertEqual(kwargs["max_attempts"], 2)
+        self.assertEqual(kwargs["budget_seconds"], 60.0)
+
+    def test_detect_local_sitekey_prefers_status_over_config(self) -> None:
+        cfg = self._cfg(turnstile_site_key="sk-cfg")
+        with (
+            _patch_request([], json_data=self._detect_json(sitekey="sk-status")),
+            mock.patch("services.solver.solve_turnstile", return_value="tok-local") as m,
+        ):
+            na.resolve_turnstile_token(cfg)
+        self.assertEqual(m.call_args.kwargs["site_key"], "sk-status")
+
+    def test_detect_local_sitekey_config_fallback_when_status_empty(self) -> None:
+        cfg = self._cfg(turnstile_site_key="sk-cfg")
+        with (
+            _patch_request([], json_data=self._detect_json(sitekey="")),
+            mock.patch("services.solver.solve_turnstile", return_value="tok-local") as m,
+        ):
+            na.resolve_turnstile_token(cfg)
+        self.assertEqual(m.call_args.kwargs["site_key"], "sk-cfg")
+
+    def test_detect_local_passes_proxy(self) -> None:
+        cfg = self._cfg()
+        with (
+            _patch_request([], json_data=self._detect_json()),
+            mock.patch("services.solver.solve_turnstile", return_value="tok-local") as m,
+        ):
+            na.resolve_turnstile_token(cfg, proxy="socks5://u:p@h:1080")
+        self.assertEqual(m.call_args.kwargs["proxy"], "socks5://u:p@h:1080")
+
+    def test_detect_local_solver_failure_falls_back_manual(self) -> None:
+        cfg = self._cfg(
+            turnstile_manual_token="tok-manual",
+            flaresolverr_url="http://fs:8191",
+        )
+        with (
+            _patch_request([], json_data=self._detect_json()),
+            mock.patch("services.solver.solve_turnstile", side_effect=RuntimeError("solver down")),
+        ):
+            token = na.resolve_turnstile_token(cfg)
+        self.assertEqual(token, "tok-manual")
+
+    def test_detect_local_solver_failure_falls_back_flaresolverr(self) -> None:
+        cfg = self._cfg(turnstile_manual_token="", flaresolverr_url="http://fs:8191")
+        fs_json = {
+            "solution": {
+                "cookies": [{"name": "cf-turnstile-response", "value": "tok-fs"}]
+            }
+        }
+        with (
+            mock.patch.object(
+                na.curl_requests,
+                "request",
+                return_value=_FakeResponse(text="{}", json_data=self._detect_json()),
+            ),
+            mock.patch.object(
+                na.curl_requests,
+                "post",
+                return_value=_FakeResponse(text="{}", json_data=fs_json),
+            ),
+            mock.patch("services.solver.solve_turnstile", side_effect=RuntimeError("solver down")),
+        ):
+            token = na.resolve_turnstile_token(cfg)
+        self.assertEqual(token, "tok-fs")
+
+    def test_detect_local_solver_exception_no_fallback_raises_need_turnstile(self) -> None:
+        # 裸 solver 异常必须收敛为 NewApiNeedTurnstile，避免污染域名拉黑判定
+        cfg = self._cfg(turnstile_manual_token="", flaresolverr_url="")
+        with (
+            _patch_request([], json_data=self._detect_json()),
+            mock.patch("services.solver.solve_turnstile", side_effect=RuntimeError("boom")),
+        ):
+            with self.assertRaises(ne.NewApiNeedTurnstile):
+                na.resolve_turnstile_token(cfg)
+
+    def test_detect_local_no_sitekey_no_fallback_raises(self) -> None:
+        cfg = self._cfg(turnstile_manual_token="", flaresolverr_url="")
+        with (
+            _patch_request([], json_data=self._detect_json(sitekey="")),
+            mock.patch("services.solver.solve_turnstile") as m,
+        ):
+            with self.assertRaises(ne.NewApiNeedTurnstile):
+                na.resolve_turnstile_token(cfg)
+        m.assert_not_called()
+
+
 class NewApiAuthFlowTests(unittest.TestCase):
     def test_verification_builds_query(self) -> None:
         calls: list = []
@@ -488,6 +605,59 @@ class NewApiRegisterWorkerTests(unittest.TestCase):
         self.assertEqual(len(account_updates), 1)
         # OTP 不落日志/账号
         self.assertNotIn("A1B2C3", json.dumps(payload))
+
+    def test_worker_solves_turnstile_once_and_reuses_token(self) -> None:
+        # detect+local：同一 worker 的 verification/register/login 只求解一次、复用同一 token
+        rt = self._make_runtime("elss")
+        mailbox = {"provider": "x", "provider_ref": "r1", "address": "u@test.example"}
+        fake_session = mock.MagicMock()
+        cfg = dict(na.channel_config("elss"))
+        cfg.update(turnstile="detect", turnstile_solver="local", turnstile_site_key="sk-0x")
+
+        turnstile_kwargs: list[dict] = []
+
+        def _spy_verification(*args, **kwargs):
+            turnstile_kwargs.append(("verification", kwargs))
+            return {}
+
+        def _spy_register(*args, **kwargs):
+            turnstile_kwargs.append(("register", kwargs))
+            return {}
+
+        def _spy_login(*args, **kwargs):
+            turnstile_kwargs.append(("login", kwargs))
+            return {"user_id": 7, "access_token": None, "data": {}}
+
+        with (
+            mock.patch.object(nr, "channel_config", return_value=cfg),
+            mock.patch.object(nr, "resolve_turnstile_token", return_value="tok-once") as m_resolve,
+            mock.patch.object(nr.mail_provider, "create_mailbox", return_value=mailbox),
+            mock.patch.object(nr.mail_provider, "wait_for_code", return_value="A1B2C3"),
+            mock.patch.object(nr.mail_provider, "mark_mailbox_result"),
+            mock.patch.object(nr, "verification", side_effect=_spy_verification),
+            mock.patch.object(nr, "register", side_effect=_spy_register),
+            mock.patch.object(nr, "login", side_effect=_spy_login),
+            mock.patch.object(
+                nr,
+                "self_quota",
+                return_value={"quota": 500000, "aff_code": "AFF", "data": {}},
+            ),
+            mock.patch.object(
+                nr,
+                "create_token",
+                return_value={"key": "sk-reg", "token_id": "tok_9", "data": {}},
+            ),
+            mock.patch.object(nr, "new_session", return_value=fake_session),
+            mock.patch.object(nr.account_service, "add_account_items", return_value={"added": 1}),
+        ):
+            result = nr.worker(0, rt)
+
+        self.assertTrue(result["ok"])
+        m_resolve.assert_called_once()
+        self.assertEqual(m_resolve.call_args.args[0], cfg)
+        self.assertEqual(len(turnstile_kwargs), 3)
+        for _, kwargs in turnstile_kwargs:
+            self.assertEqual(kwargs.get("turnstile_token"), "tok-once")
 
     def test_worker_failure_returns_error_and_bumps_fail(self) -> None:
         rt = self._make_runtime("tokshub")

@@ -20,6 +20,7 @@ from services.backends.newapi_auth import (
     new_session,
     quota_to_cents,
     register,
+    resolve_turnstile_token,
     self_quota,
     verification,
 )
@@ -125,11 +126,14 @@ def _run_register_flow(
     *,
     proxy: str,
     otp: str,
+    turnstile_token: str = "",
 ) -> dict[str, Any]:
     """new-api 控制面全流程：register → login → self → create_token（OTP 由调用方收取）。
 
     返回 {"api_key","token_id","user_id","quota","quota_per_unit","access_token"}。
     使用独立 cookie session（注册完即可丢弃，控制面身份由 email/password/user_id 重建）。
+    turnstile_token 由 worker 统一求解一次后透传，避免 verification/register/login
+    各自重复探测/求解。
     """
     cfg = channel_config(channel_id)
     session = new_session()
@@ -144,6 +148,7 @@ def _run_register_flow(
             channel_cfg=cfg,
             proxy=proxy,
             session=session,
+            turnstile_token=turnstile_token,
         )
         # 3. 登录 → user_id + 会话（Bearer/JWT 仅辅助，不假设必存在）
         identity = login(
@@ -152,6 +157,7 @@ def _run_register_flow(
             channel_cfg=cfg,
             proxy=proxy,
             session=session,
+            turnstile_token=turnstile_token,
         )
         user_id = identity.get("user_id")
         access_token = identity.get("access_token") or ""
@@ -224,8 +230,19 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
             password = _gen_password()
             step(index, f"邮箱 {email}")
 
+            # Turnstile 统一求解一次（detect/local 等耗时 solver 只跑一趟），
+            # 同一 worker 的 verification/register/login 复用同一 token。
+            step(index, "求解 Turnstile")
+            cfg = channel_config(channel_id)
+            turnstile_token = resolve_turnstile_token(cfg, proxy=register_proxy or None)
+
             step(index, "发送验证码")
-            verification(email, channel_cfg=channel_config(channel_id), proxy=register_proxy or None)
+            verification(
+                email,
+                channel_cfg=cfg,
+                proxy=register_proxy or None,
+                turnstile_token=turnstile_token,
+            )
 
             step(index, "等待邮箱 OTP")
             otp = mail_provider.wait_for_code(mail_cfg, mailbox)
@@ -239,6 +256,7 @@ def worker(index: int, runtime: SharedRegisterRuntime | None = None) -> dict[str
                 password,
                 proxy=register_proxy or "",
                 otp=otp,
+                turnstile_token=turnstile_token,
             )
             api_key = result["api_key"]
             user_id = result.get("user_id")
