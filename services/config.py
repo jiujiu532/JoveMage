@@ -727,6 +727,8 @@ NEWAPI_FLAT_CONFIG_KEYS: tuple[str, ...] = (
     "quota_divisor",
     "token_name",
     "aff_code",
+    "default_model",
+    "upstream_model",
     "model_prices",
     "default_price_usd",
 )

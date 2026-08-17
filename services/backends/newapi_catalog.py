@@ -91,6 +91,64 @@ def _channel_upstream_model(cid: str) -> str:
     return strip_channel_prefix(cid, text) or ""
 
 
+# 明显文本模型前缀：这类模型误投到 /v1/images/generations 必失败，直接 400 提示。
+# 不追求穷举——漏网的未知模型仍放行（可能是平台私有图片模型），打上游失败代价可控。
+_TEXT_MODEL_PREFIXES: tuple[str, ...] = (
+    "gpt-4",
+    "gpt-5",
+    "gpt-3",
+    "gpt-oss",
+    "o1",
+    "o3",
+    "o4",
+    "o5",
+    "claude-",
+    "claude3",
+    "claude4",
+    "claude5",
+    "gemini",
+    "deepseek",
+    "llama",
+    "qwen",
+    "glm",
+    "mistral",
+    "phi-",
+    "command-",
+    "grok",
+)
+
+
+def _looks_like_text_model(low: str) -> bool:
+    return any(low.startswith(prefix) for prefix in _TEXT_MODEL_PREFIXES)
+
+
+def _is_acceptable_image_model(cid: str, bare: str) -> bool:
+    """显式请求的裸模型是否允许送 Images API。
+
+    放行：图片模型族（``gpt-image-*`` / ``dall-e-*``）、用户显式定价/配置的模型
+    （``model_prices`` 键、``default_model`` / ``upstream_model``），以及未知模型
+    （可能是平台私有图片模型，价格回落 default_price_usd）。
+    仅拒绝明显文本模型前缀（如 ``gpt-4o`` / ``gpt-5``），避免误投到
+    ``POST /v1/images/generations``。
+    """
+    low = str(bare or "").strip().lower()
+    if not low:
+        return False
+    if low.startswith("gpt-image") or low.startswith("dall-e"):
+        return True
+    raw = _config_value(cid, "model_prices", None)
+    if isinstance(raw, dict):
+        for key in raw:
+            k = str(key or "").strip().lower()
+            if k == low or k == f"{cid}-{low}":
+                return True
+    if low == str(_channel_default_model(cid) or "").lower():
+        return True
+    if low == str(_channel_upstream_model(cid) or "").lower():
+        return True
+    return not _looks_like_text_model(low)
+
+
 def _builtin_price_usd(cid: str) -> dict[str, float]:
     merged = dict(_DEFAULT_PRICE_USD)
     if cid == "tokshub":
@@ -216,6 +274,9 @@ def resolve_newapi_image_model(
     else:
         bare = strip_channel_prefix(cid, raw)
         if not bare:
+            return None
+        if not _is_acceptable_image_model(cid, bare):
+            # 显式请求的文本/未知模型 → 不送 Images API（防 gpt-4o 误投）
             return None
         is_default_request = str(bare).lower() == str(default_bare or "").lower()
 

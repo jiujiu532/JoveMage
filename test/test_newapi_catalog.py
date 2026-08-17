@@ -181,5 +181,73 @@ class NewApiDefaultModelTests(unittest.TestCase):
         self.assertEqual(cat.list_newapi_image_models("elss"), list(cat._DEFAULT_MODELS))
 
 
+class NewApiFamilyGuardTests(unittest.TestCase):
+    """显式请求防误投：明显文本模型（gpt-4o 等）不送 Images API；
+    未知模型放行（可能是平台私有图片模型），用户显式定价/配置的模型放行。"""
+
+    def _side_effect(self, mapping: dict[tuple[str, str], object]):
+        def _get(cid, key, default=None):
+            return mapping.get((str(cid or "").strip().lower(), str(key or "").strip()), default)
+
+        return _get
+
+    def test_text_model_rejected(self) -> None:
+        self.assertIsNone(cat.resolve_newapi_image_model("elss", "elss-gpt-4o"))
+        self.assertIsNone(cat.resolve_newapi_image_model("tokshub", "tokshub-gpt-4o"))
+        self.assertIsNone(cat.resolve_newapi_image_model("elss", "elss-gpt-5"))
+
+    def test_unknown_platform_model_still_allowed(self) -> None:
+        # 非文本前缀的未知模型不误伤：价格回落 default_price_usd
+        resolved = cat.resolve_newapi_image_model("elss", "elss-some-image-xyz")
+        self.assertIsNotNone(resolved)
+        self.assertEqual(resolved["model"], "some-image-xyz")
+        self.assertEqual(resolved["price_cents"], 2)
+        self.assertEqual(
+            cat.resolve_newapi_image_model("tokshub", "tokshub-some-image-xyz")["price_cents"], 19
+        )
+
+    def test_image_families_accepted(self) -> None:
+        self.assertEqual(
+            cat.resolve_newapi_image_model("elss", "elss-gpt-image-2")["model"], "gpt-image-2"
+        )
+        self.assertEqual(cat.resolve_newapi_image_model("elss", "elss-dall-e-3")["model"], "dall-e-3")
+        self.assertEqual(
+            cat.resolve_newapi_image_model("tokshub", "tokshub-dall-e-2")["model"], "dall-e-2"
+        )
+
+    def test_user_priced_non_image_model_accepted(self) -> None:
+        # 用户给自定义模型定价 → 显式配置，允许投递
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect({("elss", "model_prices"): {"my-painter": 5}}),
+        ):
+            resolved = cat.resolve_newapi_image_model("elss", "elss-my-painter")
+        self.assertEqual(resolved["model"], "my-painter")
+        self.assertEqual(resolved["price_cents"], 500)
+
+    def test_default_model_non_image_accepted(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect({("elss", "default_model"): "my-default"}),
+        ):
+            resolved = cat.resolve_newapi_image_model("elss", "elss-my-default")
+        self.assertEqual(resolved["model"], "my-default")
+
+    def test_upstream_model_non_image_accepted(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect({("elss", "upstream_model"): "my-upstream"}),
+        ):
+            resolved = cat.resolve_newapi_image_model("elss", "elss-my-upstream")
+        self.assertEqual(resolved["upstream_model"], "my-upstream")
+
+    def test_empty_model_still_falls_back_default(self) -> None:
+        # 校验只约束显式请求；空模型仍回落渠道默认
+        self.assertEqual(cat.resolve_newapi_image_model("elss", "")["model"], "gpt-image-2")
+
+
 if __name__ == "__main__":
     unittest.main()
