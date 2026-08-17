@@ -91,6 +91,60 @@ def _dynamic_image_models() -> list[str]:
     return models
 
 
+# newapi 共享渠道（elss/tokshub）：依赖旁路 catalog，缺模块静默跳过
+_NEWAPI_IMAGE_CHANNELS: tuple[str, ...] = ("elss", "tokshub")
+
+
+def _channel_enabled(channel_id: str) -> bool:
+    value = None
+    try:
+        from services.config import config
+
+        value = config.channel_config_value(channel_id, "enabled", None)
+    except Exception:
+        return False
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float)):
+        return bool(value)
+    if isinstance(value, str):
+        return value.strip().lower() in {"1", "true", "yes", "on"}
+    return False
+
+
+def _dynamic_newapi_image_models() -> list[str]:
+    """newapi 共享渠道（elss/tokshub）图片模型 id；渠道开 + 有可用账号时经 catalog 注入。"""
+    models: list[str] = []
+    accounts = account_service.list_accounts()
+    for channel_id in _NEWAPI_IMAGE_CHANNELS:
+        if not _channel_enabled(channel_id):
+            continue
+        has_account = any(
+            isinstance(account, dict)
+            and account_service._normalize_source_type(account.get("source_type")) == channel_id
+            and account_service._is_image_account_available(account)
+            for account in accounts
+        )
+        if not has_account:
+            continue
+        try:
+            from services.backends.newapi_catalog import list_newapi_image_models
+        except ImportError:
+            continue
+        try:
+            listed = list_newapi_image_models(channel_id)
+        except Exception:
+            continue
+        if not isinstance(listed, list):
+            continue
+        for item in listed:
+            model = str(item or "").strip()
+            if not model:
+                continue
+            models.append(model if model.lower().startswith(f"{channel_id}-") else f"{channel_id}-{model}")
+    return models
+
+
 def list_models() -> dict[str, Any]:
     catalog = get_model_catalog()
     data: list[Any] = []
@@ -103,5 +157,6 @@ def list_models() -> dict[str, Any]:
         _append_model(data, seen, model, owned_by=owner)
     _append_models(data, seen, catalog.get("image_models"))
     _append_models(data, seen, _dynamic_image_models())
+    _append_models(data, seen, _dynamic_newapi_image_models(), owned_by="newapi")
 
     return {"object": "list", "data": data}

@@ -2515,6 +2515,15 @@ def _generate_single_image(
 
 def stream_image_outputs_with_pool(request: ConversationRequest) -> Iterator[ImageOutput]:
     """并行生成多张图片，每张图片使用独立线程和账号，互不阻塞。"""
+    # newapi 共享渠道（elss/tokshub）按模型前缀分发（注册表未登记也命中）。
+    from services.protocol.newapi_orchestration import is_newapi_channel_model
+
+    if is_newapi_channel_model(request.model):
+        from services.protocol.newapi_orchestration import stream_newapi_image_outputs
+
+        yield from stream_newapi_image_outputs(request)
+        return
+
     # 图片/视频渠道均从注册表取得私有编排入口；主体 ChatGPT 保留既有链路。
     from services.channels.dispatch import get_image_orchestrator
     from services.channels.registry import channel_for_model, get_channel
