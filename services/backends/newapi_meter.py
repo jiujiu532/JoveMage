@@ -8,7 +8,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from services.backends.newapi_catalog import min_price_cents, resolve_image_model
+from services.backends.newapi_catalog import min_price_cents, resolve_newapi_image_model
 from services.backends.newapi_errors import NewApiCreditsExhausted
 from services.channels.meter import BaseMeter, read_credits_balance
 from services.channels.registry import register_meter
@@ -21,10 +21,10 @@ class NewApiMeter(BaseMeter):
         self._cid = str(channel_id or "").strip().lower()
 
     def cost_of(self, request: Any) -> int | None:
-        resolved = resolve_image_model(self._cid, getattr(request, "model", None))
+        resolved = resolve_newapi_image_model(self._cid, getattr(request, "model", None))
         if resolved is None:
             return None
-        return resolved["price_cents"]
+        return resolved["cost_cents"]
 
     def balance_of(self, account: dict) -> int | None:
         return read_credits_balance(account)

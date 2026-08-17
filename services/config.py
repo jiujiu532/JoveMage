@@ -725,7 +725,8 @@ NEWAPI_FLAT_CONFIG_KEYS: tuple[str, ...] = (
     "quota_divisor",
     "token_name",
     "aff_code",
-    "image_model_prices",
+    "model_prices",
+    "default_price_usd",
 )
 
 # UI 字段名 → auth 配置键（在一个地方映射）

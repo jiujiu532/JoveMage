@@ -28,6 +28,7 @@ class NewApiChannelEntryTests(unittest.TestCase):
             self.assertTrue(entry.registerable)
             self.assertEqual(entry.meter_kind, "credits")
             self.assertIn("image", entry.capabilities)
+            self.assertIn("edit", entry.capabilities)
             self.assertEqual(entry.config_ns, f"channels.{cid}")
             self.assertEqual(entry.credential_field, "access_token")
             self.assertEqual(entry.probe_module, "services.backends.newapi_probe")
@@ -69,6 +70,7 @@ class NewApiDescriptorIntegrationTests(unittest.TestCase):
         self.assertEqual(desc["meter_kind"], "credits")
         self.assertEqual(desc["credential_field"], "access_token")
         self.assertIn("image", desc["capabilities"])
+        self.assertIn("edit", desc["capabilities"])
         self.assertEqual(desc["min_cost"], 2)
         self.assertIn("circuit", desc)
 
