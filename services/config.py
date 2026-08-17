@@ -704,8 +704,11 @@ def _igly_config_value(
 
 
 # ELSS / ToksHub 共享 new-api 渠道：UI 字段名 → auth 配置键（唯一映射点）。
-# auth 层（newapi_auth.channel_config）消费的是 control_base / api_base；
-# 前端设置面板使用 base_url / api_base_url。这里统一在读取路径映射，避免各调用方散判。
+# 契约对齐（与 frontend settings.ts 的 normalizeNewApiChannelEntry 及
+# newapi_auth.channel_config 一致）：
+#   `<id>_control_base` 是控制面（→ nested control_base）；
+#   `<id>_base_url` 是旧推理面 api_base 别名（→ nested api_base）；
+#   nested 权威键仍为 control_base / api_base。这里统一在读取路径映射，避免各调用方散判。
 NEWAPI_CHANNEL_IDS: tuple[str, ...] = ("elss", "tokshub")
 
 # 兼容顶层平铺键（elss_<key> / tokshub_<key>），key 为 auth/UI 配置键；
@@ -715,7 +718,6 @@ NEWAPI_FLAT_CONFIG_KEYS: tuple[str, ...] = (
     "control_base",
     "api_base",
     "base_url",
-    "api_base_url",
     "turnstile",
     "turnstile_site_key",
     "turnstile_manual_token",
@@ -729,17 +731,18 @@ NEWAPI_FLAT_CONFIG_KEYS: tuple[str, ...] = (
     "default_price_usd",
 )
 
-# UI 字段名 → auth 配置键（在一个地方映射）
+# UI 字段名 → auth 配置键（在一个地方映射）。
+# `base_url`（平铺键 <id>_base_url / 旧 nested 键）是旧推理面 api_base 的别名；
+# control_base / api_base 本身就是 auth 键，无需别名。
 NEWAPI_UI_KEY_ALIASES: dict[str, str] = {
-    "base_url": "control_base",
-    "api_base_url": "api_base",
+    "base_url": "api_base",
 }
 
 
 def _normalize_newapi_channel_section(section: object) -> dict[str, object]:
     """把 new-api 渠道命名空间里的 UI 字段名映射成 auth 配置键。
 
-    base_url → control_base、api_base_url → api_base；已存在的 auth 键优先，不覆盖。
+    base_url → api_base（旧推理面别名）；已存在的 auth 键优先，不覆盖。
     """
     out = dict(section) if isinstance(section, dict) else {}
     for ui_key, auth_key in NEWAPI_UI_KEY_ALIASES.items():
@@ -1487,7 +1490,7 @@ class ConfigStore:
 
         new-api 渠道（elss/tokshub）额外做两件事：
         1. 兼容顶层平铺键 elss_<key> / tokshub_<key>（nested 缺省时兜底）
-        2. UI 字段名 base_url / api_base_url → auth 键 control_base / api_base（唯一映射点）
+        2. UI 字段名 base_url → auth 键 api_base（唯一映射点；<id>_base_url 是旧推理面别名）
         """
         cid = str(channel_id or "").strip().lower()
         channels = self.data.get("channels")

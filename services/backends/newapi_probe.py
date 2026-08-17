@@ -34,6 +34,7 @@ from services.backends.newapi_errors import (
     is_retryable_status,
 )
 from services.channels.probe_dispatch import ProbeOutcome, register_probe
+from utils.diagnostics import redact_auth_diagnostic
 
 
 def _api_key_of(account: dict[str, Any]) -> str:
@@ -47,7 +48,7 @@ def _proxy_of(account: dict[str, Any]) -> str | None:
 
 def _raise_http_balance(status: int, body: str, context: str) -> None:
     """按状态/文案把 /v1/token/balance 响应归类为 new-api 异常。"""
-    text = str(body or "")[:300]
+    text = redact_auth_diagnostic(str(body or "")[:300])
     exc = classify_biz_message(text, code=status)
     low = text.lower()
     if isinstance(exc, NewApiRequestError):
@@ -100,7 +101,7 @@ def fetch_balance_points(
         )
     except Exception as exc:
         raise NewApiUpstreamTemporary(
-            f"{url} network error: {exc}",
+            f"{url} network error: {redact_auth_diagnostic(str(exc))[:300]}",
             error_type="network",
         ) from exc
     if resp.status_code >= 400:
@@ -108,7 +109,9 @@ def fetch_balance_points(
     try:
         payload = resp.json()
     except Exception as exc:
-        raise NewApiRequestError(f"{url} decode: {(resp.text or '')[:200]}") from exc
+        raise NewApiRequestError(
+            f"{url} decode: {redact_auth_diagnostic((resp.text or '')[:200])}"
+        ) from exc
     if not isinstance(payload, dict):
         raise NewApiRequestError(f"{url} non-object response", status_code=resp.status_code)
     if "error" in payload:

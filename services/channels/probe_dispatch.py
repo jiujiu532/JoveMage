@@ -371,8 +371,9 @@ def refresh_bypass_account(
     error = ""
 
     # credits 渠道：一次探活同时完成判活与余额回写，避免 double hop。
-    # 能 details 就 details（vivify/firefly），去硬编码特判；其它渠道走 dispatch_probe。
-    details_probe = _CREDITS_DETAILS_PROBES.get(channel_id)
+    # 能 details 就 details（vivify/firefly/gptimage2/elss/tokshub），去硬编码特判；
+    # 其它渠道走 dispatch_probe。details 表访问时惰性取/刷新，不缓存模块导入期结果。
+    details_probe = _get_credits_details_probes().get(channel_id)
     if details_probe is not None:
         try:
             outcome, remaining, error = details_probe(account)
@@ -394,7 +395,7 @@ def refresh_bypass_account(
 
 
 def _load_credits_details_probes() -> dict[str, Any]:
-    """按注册表惰性收集 credits 渠道的 details 探活函数（一次拿 outcome+余额）。
+    """按注册表收集 credits 渠道的 details 探活函数（一次拿 outcome+余额）。
 
     约定：meter_kind=credits 的渠道，其 probe_module 导出 ``probe_<id>_details``。
     新 credits 渠道实现该函数即自动接入，无需在此登记。
@@ -420,4 +421,16 @@ def _load_credits_details_probes() -> dict[str, Any]:
     return table
 
 
-_CREDITS_DETAILS_PROBES: dict[str, Any] = _load_credits_details_probes()
+def _get_credits_details_probes() -> dict[str, Any]:
+    """访问时惰性取/刷新 credits 渠道的 details 探活表（每次重取，不缓存模块导入期结果）。
+
+    约定：meter_kind=credits 的渠道，其 probe_module 导出 ``probe_<id>_details``。
+    新 credits 渠道实现该函数即自动接入，无需在此登记。
+
+    不在模块导入期构建：newapi_probe 会反向 import probe_dispatch，若在模块导入期
+    收集会把半初始化的 newapi_probe 收进去而漏掉 elss/tokshub。改为运行时每次访问
+    重新 import + getattr：既保留既有渠道（vivify/firefly/gptimage2），又自动纳入
+    新渠道（含后导入的 newapi_probe）。importlib.import_module 命中 sys.modules 缓存，
+    仅 list + getattr，开销可忽略。
+    """
+    return _load_credits_details_probes()

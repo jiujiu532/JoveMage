@@ -75,15 +75,14 @@ class NewApiDescriptorIntegrationTests(unittest.TestCase):
         self.assertIn("circuit", desc)
 
     def test_credits_details_probes_registered(self) -> None:
-        # probe_dispatch 的 credits details 表按 probe_<id>_details 约定收集
-        import importlib
-
+        # probe_dispatch 的 credits details 表按 probe_<id>_details 约定收集；
+        # 访问时惰性构建，模块导入期不做（避免 newapi_probe 循环导入漏渠道）。
         from services.channels import probe_dispatch
 
-        importlib.reload(probe_dispatch)
-        table = probe_dispatch._CREDITS_DETAILS_PROBES
+        table = probe_dispatch._get_credits_details_probes()
         self.assertIn("elss", table)
         self.assertIn("tokshub", table)
+        self.assertIn("vivify", table)
 
 
 if __name__ == "__main__":

@@ -111,6 +111,7 @@ tests/
 !/test/test_newapi_probe.py
 !/test/test_newapi_channel_entry.py
 !/test/test_newapi_orchestration.py
+!/test/test_newapi_probe_dispatch.py
 docs/*.md
 scripts/test_*.py
 web/

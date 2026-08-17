@@ -148,6 +148,37 @@ class NewApiProbeTests(unittest.TestCase):
         ):
             self.assertEqual(np.elss_probe.probe(self._account()), ProbeOutcome.OK)
 
+    def test_http_error_redacts_sensitive_text(self) -> None:
+        # 响应体带 Bearer/JWT 时，异常文案应经 redact_auth_diagnostic 脱敏
+        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def"
+        with mock.patch.object(
+            np.curl_requests,
+            "get",
+            return_value=_FakeResponse(
+                status_code=401,
+                text=f'{{"error": {{"message": "Bearer {jwt} invalid"}}}}',
+            ),
+        ):
+            outcome, _remaining, error = np.probe_tokshub_details(self._account())
+        self.assertEqual(outcome, ProbeOutcome.INVALID)
+        self.assertNotIn(jwt, error)
+        self.assertIn("[REDACTED]", error)
+
+    def test_decode_error_redacts_sensitive_text(self) -> None:
+        # 非 JSON 响应体带 JWT 时，decode 异常文案同样脱敏
+        jwt = "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.abc.def"
+        from services.backends import newapi_errors as ne
+
+        with mock.patch.object(
+            np.curl_requests,
+            "get",
+            return_value=_FakeResponse(status_code=200, text=f"not json {jwt}"),
+        ):
+            with self.assertRaises(ne.NewApiRequestError) as ctx:
+                np.fetch_balance_points("sk", na.channel_config("elss"))
+        self.assertNotIn(jwt, str(ctx.exception))
+        self.assertIn("[REDACTED]", str(ctx.exception))
+
 
 if __name__ == "__main__":
     unittest.main()
