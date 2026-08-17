@@ -133,19 +133,24 @@ def create_router() -> APIRouter:
     async def start_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         channel = (body.channel if body else None) or "chatgpt"
-        return {"register": register_service.start(channel)}
+        register_service.start(channel)
+        # 注册页按渠道消费 legacy 快照；不能返回全量 {shared, channels}，
+        # 否则刚点击启动会先把当前 Tab 的 stats/logs 解析为空，只能等 SSE/轮询纠正。
+        return {"register": register_service.get_legacy(channel)}
 
     @router.post("/api/register/stop")
     async def stop_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         channel = (body.channel if body else None) or "chatgpt"
-        return {"register": register_service.stop(channel)}
+        register_service.stop(channel)
+        return {"register": register_service.get_legacy(channel)}
 
     @router.post("/api/register/reset")
     async def reset_register(body: ChannelActionRequest | None = None, authorization: str | None = Header(default=None)):
         require_admin(authorization)
         channel = (body.channel if body else None) or "chatgpt"
-        return {"register": register_service.reset(channel)}
+        register_service.reset(channel)
+        return {"register": register_service.get_legacy(channel)}
 
     @router.post("/api/register/outlook-pool/reset")
     async def reset_outlook_pool(body: OutlookPoolResetRequest, authorization: str | None = Header(default=None)):

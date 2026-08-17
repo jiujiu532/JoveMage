@@ -164,5 +164,40 @@ class DomainBanRulesConfigTests(unittest.TestCase):
         self.assertEqual(rules["chatgpt"], [])
 
 
-if __name__ == "__main__":
-    unittest.main()
+class RegisterActionResponseTests(unittest.TestCase):
+    def setUp(self) -> None:
+        from fastapi import FastAPI
+
+        app = FastAPI()
+        app.include_router(create_router())
+        self.client = TestClient(app)
+        self.headers = {"Authorization": "Bearer test-auth"}
+        self.auth_patch = mock.patch("api.register.require_admin", return_value={"role": "admin"})
+        self.auth_patch.start()
+        self.addCleanup(self.auth_patch.stop)
+
+    def test_actions_return_requested_channel_legacy_snapshot(self) -> None:
+        legacy = {
+            "channel": "tokshub",
+            "enabled": True,
+            "stats": {"success": 1, "done": 1},
+            "logs": [{"text": "tokshub 注册成功"}],
+        }
+        with (
+            mock.patch("api.register.register_service.start") as start,
+            mock.patch("api.register.register_service.stop") as stop,
+            mock.patch("api.register.register_service.reset") as reset,
+            mock.patch("api.register.register_service.get_legacy", return_value=legacy) as get_legacy,
+        ):
+            for action, service_method in (("start", start), ("stop", stop), ("reset", reset)):
+                response = self.client.post(
+                    f"/api/register/{action}",
+                    headers=self.headers,
+                    json={"channel": "tokshub"},
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["register"], legacy)
+                service_method.assert_called_once_with("tokshub")
+                service_method.reset_mock()
+        self.assertEqual(get_legacy.call_count, 3)
+        self.assertTrue(all(call.args == ("tokshub",) for call in get_legacy.call_args_list))
