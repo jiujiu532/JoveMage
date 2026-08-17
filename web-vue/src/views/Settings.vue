@@ -507,11 +507,16 @@
         :settings="localSettings"
       />
 
-      <!-- 独立渠道设置面板：注册表渠道 id → Settings{Pascal渠道id}Panel.vue，glob 自动挂载；无面板走通用 fallback -->
+      <!-- 独立渠道设置面板：new-api 两渠道共用参数化面板；其余渠道自动发现同名面板。 -->
       <template v-else-if="activeChannelSettingsId && localSettings">
+        <SettingsNewApiChannelPanel
+          v-if="isNewApiChannelSettingsTab"
+          :settings="localSettings"
+          :channel-id="activeChannelSettingsId"
+        />
         <component
           :is="activeChannelSettingsPanel"
-          v-if="activeChannelSettingsPanel"
+          v-else-if="activeChannelSettingsPanel"
           :settings="localSettings"
         />
         <div v-else class="space-y-4">
@@ -625,6 +630,7 @@ const SettingsStoragePanel = defineAsyncComponent(() => import('@/views/settings
 const SettingsCanvasPanel = defineAsyncComponent(() => import('@/views/settings/SettingsCanvasPanel.vue'))
 const SettingsApiDocsPanel = defineAsyncComponent(() => import('@/views/settings/SettingsApiDocsPanel.vue'))
 const SettingsTurnstilePanel = defineAsyncComponent(() => import('@/views/settings/SettingsTurnstilePanel.vue'))
+const SettingsNewApiChannelPanel = defineAsyncComponent(() => import('@/views/settings/SettingsNewApiChannelPanel.vue'))
 
 /**
  * 独立渠道设置面板自动注册：`Settings{Pascal渠道id}Panel.vue` → 渠道 id（小写）。
@@ -714,6 +720,14 @@ const activeChannelSettingsName = computed(() => {
   if (!id) return ''
   const descriptor = getChannel(id)
   return channelShortName(descriptor) || id
+})
+
+/** new-api 共享设置面板渠道：elss / tokshub（共用 SettingsNewApiChannelPanel） */
+const NEW_API_CHANNEL_IDS = ['elss', 'tokshub'] as const
+
+const isNewApiChannelSettingsTab = computed(() => {
+  const id = activeChannelSettingsId.value
+  return Boolean(id && (NEW_API_CHANNEL_IDS as readonly string[]).includes(id))
 })
 
 watch(settingsTabs, (tabs) => {

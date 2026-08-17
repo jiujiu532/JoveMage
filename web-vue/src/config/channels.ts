@@ -150,6 +150,34 @@ export const DEFAULT_CHANNELS: readonly ChannelDescriptor[] = Object.freeze([
     image_families: ['gpt-image'],
     video_families: [],
   },
+  {
+    id: 'elss',
+    name: 'ELSS',
+    icon: 'mdi:image-outline',
+    color: 'sky',
+    is_default: false,
+    credential_type: 'token',
+    registerable: true,
+    capabilities: ['image', 'edit'],
+    enabled: false,
+    meter_kind: 'credits',
+    image_families: ['gpt-image'],
+    video_families: [],
+  },
+  {
+    id: 'tokshub',
+    name: 'ToksHub',
+    icon: 'mdi:image-multiple-outline',
+    color: 'lime',
+    is_default: false,
+    credential_type: 'token',
+    registerable: true,
+    capabilities: ['image', 'edit'],
+    enabled: false,
+    meter_kind: 'credits',
+    image_families: ['gpt-image'],
+    video_families: [],
+  },
 ] as const satisfies readonly ChannelDescriptor[])
 
 /** 运行时注册表（响应式）；初始=本地默认，可被 setChannelsFromApi 替换 */
@@ -304,6 +332,12 @@ export function setChannelsFromApi(channels: unknown): ChannelDescriptor[] {
     next.push(normalizeDescriptor({ ...source, id }))
   }
   if (!next.length) return listChannels()
+  // 补齐本地默认表中后端未返回的渠道（新渠道后端未就绪时仍出现在设置页 Tab）
+  for (const fallback of DEFAULT_CHANNELS) {
+    if (seen.has(fallback.id)) continue
+    seen.add(fallback.id)
+    next.push(normalizeDescriptor({ ...fallback, id: fallback.id }))
+  }
   // 保证至少有一个 default
   if (!next.some((item) => item.is_default)) {
     next[0] = { ...next[0], is_default: true, color: null }

@@ -76,10 +76,40 @@ export interface ImageErrorMessages {
 
 /** 单渠道设置覆盖；布尔为 null/缺省 = 跟随全局默认 */
 export interface ChannelSettingsEntry {
+  /** 渠道总开关（new-api 图片渠道 nested-only；ChatGPT/Firefly/Vivify 走各自平铺键） */
+  enabled?: boolean
   auto_remove_invalid?: boolean | null
   auto_remove_exhausted?: boolean | null
   /** 探活间隔（分钟）；ChatGPT 仍兼容顶层 refresh_account_interval_minute */
   probe_interval_minutes?: number
+  /** 控制面根地址（认证层契约键名），如 https://elss.ai/api（注册/余额查询用） */
+  control_base?: string
+  /** 推理面根地址（认证层契约键名），如 https://api.elss.ai（生图请求用） */
+  api_base?: string
+  /** 对外默认模型 id */
+  default_model?: string
+  /** 上游模型 id（发往 new-api 网关的真实模型） */
+  upstream_model?: string
+  /** 单次生图超时（秒） */
+  gen_timeout_sec?: number
+  /** 可轮换错误最大换号重试次数 */
+  retry_max_attempts?: number
+  /** 余额有效期（分钟）：超过则选中该号时顺手刷新一次余额 */
+  credits_ttl_minutes?: number
+  /** new-api 内部 quota 转 USD 除数（usd = quota/divisor；默认 500000） */
+  quota_divisor?: number
+  /** 模型 → USD/张；权威价格源 */
+  model_prices?: Record<string, number>
+  /** 价格表缺模型时的兜底；null = 费用未知不做预筛 */
+  default_price_usd?: number | null
+  /**
+   * 注册 Turnstile 兜底（后端 newapi_auth.channel_config 读取，与 channels.<id> 平级）。
+   * mode: none | detect | manual | flaresolverr，默认 none。
+   */
+  turnstile?: 'none' | 'detect' | 'manual' | 'flaresolverr'
+  turnstile_site_key?: string
+  turnstile_manual_token?: string
+  flaresolverr_url?: string
 }
 
 export interface Settings {
@@ -252,6 +282,30 @@ export interface Settings {
   gptimage2_retry_max_attempts?: number
   gptimage2_base_url?: string
   gptimage2_credits_ttl_minutes?: number
+  /** ELSS 旧平铺配置，仅用于读取兼容；保存时写 channels.elss。 */
+  elss_enabled?: boolean
+  elss_control_base?: string
+  elss_base_url?: string
+  elss_default_model?: string
+  elss_upstream_model?: string
+  elss_gen_timeout_sec?: number
+  elss_retry_max_attempts?: number
+  elss_credits_ttl_minutes?: number
+  elss_model_prices?: Record<string, number>
+  elss_default_price_usd?: number | null
+  elss_quota_divisor?: number
+  /** ToksHub 旧平铺配置，仅用于读取兼容；保存时写 channels.tokshub。 */
+  tokshub_enabled?: boolean
+  tokshub_control_base?: string
+  tokshub_base_url?: string
+  tokshub_default_model?: string
+  tokshub_upstream_model?: string
+  tokshub_gen_timeout_sec?: number
+  tokshub_retry_max_attempts?: number
+  tokshub_credits_ttl_minutes?: number
+  tokshub_model_prices?: Record<string, number>
+  tokshub_default_price_usd?: number | null
+  tokshub_quota_divisor?: number
   /** 域名黑名单自定义匹配规则（按渠道分桶，global=公用）；名单条目本身不走设置保存 */
   domain_ban_rules?: DomainBanRulesByChannel
   proxy_profiles?: Array<{

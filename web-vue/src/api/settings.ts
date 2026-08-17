@@ -1,5 +1,5 @@
 import apiClient from './client'
-import type { DomainBanRule, ImageErrorMessages, ProxyRuntimeSettings, Settings, SettingsUpdateResponse } from '@/types/api'
+import type { ChannelSettingsEntry, DomainBanRule, ImageErrorMessages, ProxyRuntimeSettings, Settings, SettingsUpdateResponse } from '@/types/api'
 
 export type RawSettings = Record<string, any>
 
@@ -296,9 +296,48 @@ function triBoolValue(value: unknown): boolean | null | undefined {
   return boolValue(value, false)
 }
 
+/** 模型价格表：模型 → 非负 USD。空/坏数据 → {}（无价格信息，面板用渠道默认价展示）。 */
+function normalizePriceMap(raw: unknown): Record<string, number> {
+  if (raw && typeof raw === 'object' && !Array.isArray(raw)) {
+    const result: Record<string, number> = {}
+    for (const [key, value] of Object.entries(raw as Record<string, unknown>)) {
+      const name = cleanString(key)
+      if (!name) continue
+      const num = Number(value)
+      if (!Number.isFinite(num) || num < 0) continue
+      result[name] = num
+    }
+    return result
+  }
+  return {}
+}
+
+/** 可空数值：''/null/非法 → null（未知，不预筛）；合法数字 → number；未定义保持未定义。 */
+function nullableNumber(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined
+  if (value === null || value === '') return null
+  const num = Number(value)
+  return Number.isFinite(num) ? num : null
+}
+
+function normalizeTurnstileMode(value: unknown): ChannelSettingsEntry['turnstile'] {
+  const mode = cleanString(value).toLowerCase()
+  return ['none', 'detect', 'manual', 'flaresolverr'].includes(mode)
+    ? mode as NonNullable<ChannelSettingsEntry['turnstile']>
+    : 'none'
+}
+
+/** 去掉字符串尾斜杠（URL 规范化）；非字符串原样返回 null 标记。 */
+function trimTrailingSlash(value: unknown): string {
+  return cleanString(value).replace(/\/+$/, '')
+}
+
 function normalizeChannelSettingsEntry(raw: unknown): Settings['channels'] extends Record<string, infer T> | undefined ? T : never {
   const source = raw && typeof raw === 'object' ? raw as RawSettings : {}
   const entry: NonNullable<Settings['channels']>[string] = {}
+  if ('enabled' in source) {
+    entry.enabled = boolValue(source.enabled, false)
+  }
   if ('auto_remove_invalid' in source) {
     entry.auto_remove_invalid = triBoolValue(source.auto_remove_invalid) ?? null
   }
@@ -308,10 +347,94 @@ function normalizeChannelSettingsEntry(raw: unknown): Settings['channels'] exten
   if ('probe_interval_minutes' in source && source.probe_interval_minutes != null && source.probe_interval_minutes !== '') {
     entry.probe_interval_minutes = Math.trunc(numberValue(source.probe_interval_minutes, 5, 1))
   }
+  // new-api 图片渠道（elss / tokshub）nested-only 配置
+  // 空字符串 URL = 未配，省略该键（后端 channel_config 遇空串会覆盖站点默认，故空=不写）
+  if ('control_base' in source) {
+    const v = trimTrailingSlash(source.control_base)
+    if (v) entry.control_base = v
+  }
+  if ('api_base' in source) {
+    const v = trimTrailingSlash(source.api_base)
+    if (v) entry.api_base = v
+  }
+  if ('default_model' in source) {
+    entry.default_model = cleanString(source.default_model)
+  }
+  if ('upstream_model' in source) {
+    entry.upstream_model = cleanString(source.upstream_model)
+  }
+  if ('gen_timeout_sec' in source && source.gen_timeout_sec != null && source.gen_timeout_sec !== '') {
+    entry.gen_timeout_sec = Math.trunc(numberValue(source.gen_timeout_sec, 180, 1))
+  }
+  if ('retry_max_attempts' in source && source.retry_max_attempts != null && source.retry_max_attempts !== '') {
+    entry.retry_max_attempts = Math.trunc(numberValue(source.retry_max_attempts, 3, 1))
+  }
+  if ('credits_ttl_minutes' in source && source.credits_ttl_minutes != null && source.credits_ttl_minutes !== '') {
+    entry.credits_ttl_minutes = Math.trunc(numberValue(source.credits_ttl_minutes, 30, 1))
+  }
+  if ('quota_divisor' in source && source.quota_divisor != null && source.quota_divisor !== '') {
+    entry.quota_divisor = Math.trunc(numberValue(source.quota_divisor, 500000, 1))
+  }
+  if ('model_prices' in source) {
+    entry.model_prices = normalizePriceMap(source.model_prices)
+  }
+  if ('default_price_usd' in source) {
+    entry.default_price_usd = nullableNumber(source.default_price_usd)
+  }
+  if ('turnstile' in source) {
+    entry.turnstile = normalizeTurnstileMode(source.turnstile)
+  }
+  if ('turnstile_site_key' in source) {
+    entry.turnstile_site_key = cleanString(source.turnstile_site_key)
+  }
+  if ('turnstile_manual_token' in source) {
+    entry.turnstile_manual_token = cleanString(source.turnstile_manual_token)
+  }
+  if ('flaresolverr_url' in source) {
+    entry.flaresolverr_url = cleanString(source.flaresolverr_url)
+  }
   return entry
 }
 
-function normalizeChannelsMap(raw: unknown): Settings['channels'] {
+/**
+ * new-api 渠道（elss / tokshub）条目 = 嵌套 channels.<id> 规范化 + 旧平铺键兜底。
+ * 兼容旧配置：nested 字段优先，缺失时读 <id>_* 平铺键（只读兼容，不反向写平铺）。
+ * 键名与认证层契约一致（control_base / api_base），绝不写 base_url 或 toks。
+ * 平铺特例：api_base 的旧平铺键是 <id>_base_url（后端 channel_value 的 base_url→api_base 别名）。
+ */
+function normalizeNewApiChannelEntry(
+  raw: unknown,
+  flat: RawSettings,
+  channelId: string,
+): NonNullable<Settings['channels']>[string] | undefined {
+  const entry = normalizeChannelSettingsEntry(raw)
+  const flatKey = (name: string) => `${channelId}_${name}`
+  let hasAny = Object.keys(entry).length > 0
+
+  const setFlat = (nestedKey: keyof NonNullable<Settings['channels']>[string], name: string, apply: (value: unknown) => void) => {
+    if (entry[nestedKey] !== undefined) return
+    const key = name === 'api_base' ? flatKey('base_url') : flatKey(name)
+    if (!(key in flat)) return
+    apply(flat[key])
+    hasAny = true
+  }
+
+  setFlat('enabled', 'enabled', (v) => { entry.enabled = boolValue(v, false) })
+  setFlat('control_base', 'control_base', (v) => { entry.control_base = trimTrailingSlash(v) })
+  setFlat('api_base', 'api_base', (v) => { entry.api_base = trimTrailingSlash(v) })
+  setFlat('default_model', 'default_model', (v) => { entry.default_model = cleanString(v) })
+  setFlat('upstream_model', 'upstream_model', (v) => { entry.upstream_model = cleanString(v) })
+  setFlat('gen_timeout_sec', 'gen_timeout_sec', (v) => { entry.gen_timeout_sec = Math.trunc(numberValue(v, 180, 1)) })
+  setFlat('retry_max_attempts', 'retry_max_attempts', (v) => { entry.retry_max_attempts = Math.trunc(numberValue(v, 3, 1)) })
+  setFlat('credits_ttl_minutes', 'credits_ttl_minutes', (v) => { entry.credits_ttl_minutes = Math.trunc(numberValue(v, 30, 1)) })
+  setFlat('quota_divisor', 'quota_divisor', (v) => { entry.quota_divisor = Math.trunc(numberValue(v, 500000, 1)) })
+  setFlat('model_prices', 'model_prices', (v) => { entry.model_prices = normalizePriceMap(v) })
+  setFlat('default_price_usd', 'default_price_usd', (v) => { entry.default_price_usd = nullableNumber(v) })
+
+  return hasAny ? entry : undefined
+}
+
+function normalizeChannelsMap(raw: unknown): NonNullable<Settings['channels']> {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
   const result: NonNullable<Settings['channels']> = {}
   for (const [key, value] of Object.entries(raw as RawSettings)) {
@@ -329,6 +452,9 @@ function cloneChannelsForSave(raw: Settings['channels'] | undefined): RawSetting
     const id = cleanString(key).toLowerCase()
     if (!id || !value || typeof value !== 'object') continue
     const entry: RawSettings = {}
+    if (typeof value.enabled === 'boolean') {
+      entry.enabled = value.enabled
+    }
     if ('auto_remove_invalid' in value) {
       entry.auto_remove_invalid = value.auto_remove_invalid == null ? null : Boolean(value.auto_remove_invalid)
     }
@@ -337,6 +463,56 @@ function cloneChannelsForSave(raw: Settings['channels'] | undefined): RawSetting
     }
     if (typeof value.probe_interval_minutes === 'number' && Number.isFinite(value.probe_interval_minutes)) {
       entry.probe_interval_minutes = Math.trunc(Math.max(1, value.probe_interval_minutes))
+    }
+    // new-api 图片渠道（elss / tokshub）nested-only 配置；空串 URL 不写，让后端回落站点默认
+    if (typeof value.control_base === 'string' && value.control_base.trim()) {
+      entry.control_base = value.control_base.trim().replace(/\/+$/, '')
+    }
+    if (typeof value.api_base === 'string' && value.api_base.trim()) {
+      entry.api_base = value.api_base.trim().replace(/\/+$/, '')
+    }
+    if (typeof value.default_model === 'string') {
+      entry.default_model = value.default_model.trim()
+    }
+    if (typeof value.upstream_model === 'string') {
+      entry.upstream_model = value.upstream_model.trim()
+    }
+    if (typeof value.gen_timeout_sec === 'number' && Number.isFinite(value.gen_timeout_sec)) {
+      entry.gen_timeout_sec = Math.trunc(Math.max(1, value.gen_timeout_sec))
+    }
+    if (typeof value.retry_max_attempts === 'number' && Number.isFinite(value.retry_max_attempts)) {
+      entry.retry_max_attempts = Math.trunc(Math.max(1, value.retry_max_attempts))
+    }
+    if (typeof value.credits_ttl_minutes === 'number' && Number.isFinite(value.credits_ttl_minutes)) {
+      entry.credits_ttl_minutes = Math.trunc(Math.max(1, value.credits_ttl_minutes))
+    }
+    if (typeof value.quota_divisor === 'number' && Number.isFinite(value.quota_divisor)) {
+      entry.quota_divisor = Math.trunc(Math.max(1, value.quota_divisor))
+    }
+    if (value.model_prices && typeof value.model_prices === 'object' && !Array.isArray(value.model_prices)) {
+      const prices: Record<string, number> = {}
+      for (const [name, price] of Object.entries(value.model_prices)) {
+        const key = String(name || '').trim()
+        const num = Number(price)
+        if (!key || !Number.isFinite(num) || num < 0) continue
+        prices[key] = num
+      }
+      entry.model_prices = prices
+    }
+    if (value.default_price_usd !== undefined) {
+      entry.default_price_usd = value.default_price_usd === null ? null : Number(value.default_price_usd)
+    }
+    if (value.turnstile !== undefined) {
+      entry.turnstile = normalizeTurnstileMode(value.turnstile)
+    }
+    if (typeof value.turnstile_site_key === 'string') {
+      entry.turnstile_site_key = value.turnstile_site_key.trim()
+    }
+    if (typeof value.turnstile_manual_token === 'string') {
+      entry.turnstile_manual_token = value.turnstile_manual_token.trim()
+    }
+    if (typeof value.flaresolverr_url === 'string') {
+      entry.flaresolverr_url = value.flaresolverr_url.trim()
     }
     payload[id] = entry
   }
@@ -384,7 +560,15 @@ export function normalizeSettings(raw: RawSettings | null | undefined): Settings
       if (engine === 'pillow_lanczos' || engine === 'sharp_lanczos3') return engine
       return 'sharp_lanczos3'
     })(),
-    channels: normalizeChannelsMap(source.channels),
+    channels: (() => {
+      const channels = normalizeChannelsMap(source.channels)
+      // new-api 渠道：嵌套 channels.<id> 为权威；旧平铺键仅兜底显示兼容
+      const elssEntry = normalizeNewApiChannelEntry(source.channels?.elss, source, 'elss')
+      if (elssEntry) channels.elss = elssEntry
+      const tokshubEntry = normalizeNewApiChannelEntry(source.channels?.tokshub, source, 'tokshub')
+      if (tokshubEntry) channels.tokshub = tokshubEntry
+      return channels
+    })(),
     log_levels: Array.isArray(source.log_levels)
       ? source.log_levels.map((item) => cleanString(item).toLowerCase()).filter((item) => ['debug', 'info', 'warning', 'error'].includes(item))
       : [],
