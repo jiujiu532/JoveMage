@@ -107,6 +107,11 @@ export interface ChannelSettingsEntry {
    * mode: none | detect | manual | flaresolverr，默认 none。
    */
   turnstile?: 'none' | 'detect' | 'manual' | 'flaresolverr'
+  /**
+   * detect 命中的求解方式（仅 turnstile=detect 时有意义；后端 newapi_auth 读取）。
+   * local=复用全局镜像 solver；manual=手动 token；flaresolverr=FlareSolverr；空=未设。
+   */
+  turnstile_solver?: 'local' | 'manual' | 'flaresolverr' | ''
   turnstile_site_key?: string
   turnstile_manual_token?: string
   flaresolverr_url?: string

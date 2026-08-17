@@ -277,7 +277,7 @@
 
             <FormField label="Site Key">
               <template #label-extra>
-                <HelpTip text="manual / flaresolverr 模式下使用的 Turnstile sitekey。" />
+                <HelpTip text="manual / flaresolverr / detect 求解时使用的 Turnstile sitekey。" />
               </template>
               <Input
                 v-model.trim="turnstileSitekey"
@@ -288,12 +288,30 @@
             </FormField>
 
             <FormField
-              v-if="turnstileMode === 'manual'"
+              v-if="turnstileMode === 'detect'"
+              label="求解方式"
+              class="sm:col-span-2"
+            >
+              <template #label-extra>
+                <HelpTip text="探测到上游要求 Turnstile 时采用哪种方式求解：本地镜像 Solver / 手动 Token / FlareSolverr。" />
+              </template>
+              <GroupedSelectMenu
+                :model-value="turnstileSolver"
+                :options="turnstileSolverOptions"
+                selected-indicator="none"
+                :aria-label="`${meta.name} 注册挑战求解方式`"
+                block
+                @update:model-value="setTurnstileSolver"
+              />
+            </FormField>
+
+            <FormField
+              v-if="showManualToken"
               label="手动 Token"
               class="sm:col-span-2"
             >
               <template #label-extra>
-                <HelpTip text="manual 模式下预填的 turnstile token（可选）。" />
+                <HelpTip text="manual 模式或 detect 求解方式为「手动 Token」时预填的 turnstile token（可选）。" />
               </template>
               <Input
                 v-model.trim="turnstileManualToken"
@@ -304,12 +322,12 @@
             </FormField>
 
             <FormField
-              v-if="turnstileMode === 'flaresolverr'"
+              v-if="showFlaresolverrUrl"
               label="FlareSolverr URL"
               class="sm:col-span-2"
             >
               <template #label-extra>
-                <HelpTip text="flaresolverr 模式下的求解服务地址，例如 http://flaresolverr:8191。" />
+                <HelpTip text="flaresolverr 模式或 detect 求解方式为 FlareSolverr 时的求解服务地址，例如 http://flaresolverr:8191。" />
               </template>
               <Input
                 v-model.trim="turnstileFlaresolverrUrl"
@@ -319,6 +337,9 @@
               />
             </FormField>
           </div>
+          <p v-if="showLocalSolverHint" class="nap-card__hint">
+            求解方式为「本地镜像 Solver」：探测命中后复用全局系统设置中的镜像打码服务（设置 → Turnstile 打码），注册出口复用注册页所选代理；无需在此填写 Token 或 FlareSolverr 地址。
+          </p>
         </section>
 
         <SurfaceBox tone="muted" density="compact" class="text-xs leading-5 text-muted-foreground">
@@ -618,9 +639,14 @@ const turnstileMode = computed(() => entry.value?.turnstile || 'none')
 
 function setTurnstileMode(value: string | number) {
   const mode = String(value || '').toLowerCase()
-  ensureChannelEntry().turnstile = ['none', 'detect', 'manual', 'flaresolverr'].includes(mode)
+  const target = ensureChannelEntry()
+  target.turnstile = ['none', 'detect', 'manual', 'flaresolverr'].includes(mode)
     ? mode as NonNullable<ChannelSettingsEntry['turnstile']>
     : 'none'
+  // detect：求解方式默认并保存 local（镜像 solver）
+  if (target.turnstile === 'detect' && !target.turnstile_solver) {
+    target.turnstile_solver = 'local'
+  }
 }
 
 const turnstileSitekey = computed({
@@ -637,6 +663,52 @@ const turnstileFlaresolverrUrl = computed({
   get: () => String(entry.value?.flaresolverr_url || ''),
   set: (value: string) => { ensureChannelEntry().flaresolverr_url = String(value || '') },
 })
+
+/** detect 命中的求解方式选项：local=镜像 solver（默认）；manual=手动 token；flaresolverr=FlareSolverr */
+const turnstileSolverOptions = [
+  { label: '本地镜像 Solver', value: 'local' },
+  { label: '手动 Token', value: 'manual' },
+  { label: 'FlareSolverr', value: 'flaresolverr' },
+]
+
+const turnstileSolver = computed<string>({
+  get: () => {
+    const value = entry.value?.turnstile_solver
+    if (value && ['local', 'manual', 'flaresolverr'].includes(value)) return value
+    // detect 模式下未设求解方式时默认 local（镜像 solver）
+    return turnstileMode.value === 'detect' ? 'local' : ''
+  },
+  set: (value: string) => {
+    const solver = String(value || '').toLowerCase()
+    const target = ensureChannelEntry()
+    target.turnstile_solver = ['local', 'manual', 'flaresolverr'].includes(solver)
+      ? solver as NonNullable<ChannelSettingsEntry['turnstile_solver']>
+      : ''
+  },
+})
+
+function setTurnstileSolver(value: string | number) {
+  turnstileSolver.value = String(value || '')
+}
+
+/** 手动 Token：顶层 manual，或 detect + 子策略 manual 时展示 */
+const showManualToken = computed(() => {
+  if (turnstileMode.value === 'manual') return true
+  if (turnstileMode.value === 'detect') return turnstileSolver.value === 'manual'
+  return false
+})
+
+/** FlareSolverr URL：顶层 flaresolverr，或 detect + 子策略 flaresolverr 时展示 */
+const showFlaresolverrUrl = computed(() => {
+  if (turnstileMode.value === 'flaresolverr') return true
+  if (turnstileMode.value === 'detect') return turnstileSolver.value === 'flaresolverr'
+  return false
+})
+
+/** detect + 本地镜像 Solver：提示复用全局镜像打码服务与注册代理 */
+const showLocalSolverHint = computed(() => (
+  turnstileMode.value === 'detect' && turnstileSolver.value === 'local'
+))
 </script>
 
 <style scoped>

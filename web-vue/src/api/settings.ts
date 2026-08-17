@@ -327,6 +327,14 @@ function normalizeTurnstileMode(value: unknown): ChannelSettingsEntry['turnstile
     : 'none'
 }
 
+/** Turnstile 求解方式归一化：local/manual/flaresolverr 合法；其余/空 → ''（未设）。 */
+function normalizeTurnstileSolver(value: unknown): NonNullable<ChannelSettingsEntry['turnstile_solver']> {
+  const solver = cleanString(value).toLowerCase()
+  return ['local', 'manual', 'flaresolverr'].includes(solver)
+    ? solver as NonNullable<ChannelSettingsEntry['turnstile_solver']>
+    : ''
+}
+
 /** 去掉字符串尾斜杠（URL 规范化）；非字符串原样返回 null 标记。 */
 function trimTrailingSlash(value: unknown): string {
   return cleanString(value).replace(/\/+$/, '')
@@ -383,6 +391,9 @@ function normalizeChannelSettingsEntry(raw: unknown): Settings['channels'] exten
   }
   if ('turnstile' in source) {
     entry.turnstile = normalizeTurnstileMode(source.turnstile)
+  }
+  if ('turnstile_solver' in source) {
+    entry.turnstile_solver = normalizeTurnstileSolver(source.turnstile_solver)
   }
   if ('turnstile_site_key' in source) {
     entry.turnstile_site_key = cleanString(source.turnstile_site_key)
@@ -504,6 +515,12 @@ function cloneChannelsForSave(raw: Settings['channels'] | undefined): RawSetting
     }
     if (value.turnstile !== undefined) {
       entry.turnstile = normalizeTurnstileMode(value.turnstile)
+    }
+    if (value.turnstile_solver !== undefined || value.turnstile === 'detect') {
+      // detect 模式：求解方式默认并保存 local；其余模式只写已设的合法求解方式（空=未设不写）
+      const solver = value.turnstile_solver === undefined ? '' : normalizeTurnstileSolver(value.turnstile_solver)
+      const next = value.turnstile === 'detect' && !solver ? 'local' : solver
+      if (next) entry.turnstile_solver = next
     }
     if (typeof value.turnstile_site_key === 'string') {
       entry.turnstile_site_key = value.turnstile_site_key.trim()
