@@ -104,6 +104,7 @@ tests/
 !/test/test_inspect_preview.py
 !/test/test_turnstile_solver.py
 !/test/test_solver_api.py
+!/test/test_newapi_channel.py
 docs/*.md
 scripts/test_*.py
 web/

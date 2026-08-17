@@ -46,6 +46,8 @@ _BOOTSTRAP: dict[str, str] = {
     "chatgpt": "services.register.openai_register",
     "vivify": "services.register.vivify_register",
     "gptimage2": "services.register.gptimage2_register",
+    "elss": "services.register.newapi_register",
+    "tokshub": "services.register.newapi_register",
 }
 
 
