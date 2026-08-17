@@ -2546,6 +2546,8 @@ function startChannelLiveUpdate(channel: string) {
       }
     }
     source.onerror = () => {
+      // 旧 EventSource 关闭后仍可能补发 error；不能误关闭已替换的新连接。
+      if (eventSources.get(channel) !== source) return
       stopChannelLiveUpdate(channel)
       startChannelPolling(channel)
     }
@@ -2563,24 +2565,38 @@ function stopChannelLiveUpdate(channel: string) {
   }
 }
 
-// 全渠道并行订阅：每渠道各开一条 EventSource（后端 events 已按 channel 过滤）
-function startLiveUpdates() {
-  for (const channel of registerableChannelIds()) {
-    startChannelLiveUpdate(channel)
-  }
+// 当前 tab 单路 SSE：避免为所有可注册渠道常驻连接，挤占同源浏览器连接池。
+// 切换 tab 时关闭旧订阅、再订阅新渠道；其它渠道仍在首次加载时已有快照。
+function startLiveUpdates(channel = activeChannel.value) {
+  const current = String(channel || getDefaultChannel().id).trim().toLowerCase() || getDefaultChannel().id
+  stopLiveUpdates()
+  startChannelLiveUpdate(current)
 }
 
 function stopLiveUpdates() {
   for (const channel of Array.from(eventSources.keys())) {
     stopChannelLiveUpdate(channel)
   }
+  for (const channel of Array.from(pollTimers.keys())) {
+    stopChannelPolling(channel)
+  }
 }
 
 // 轮询：成功拿到新快照且 enabled===false 才停；加载失败累计计数，连续失败且有 token 时切回 SSE 自愈
 const pollFailCount = new Map<string, number>()
+// 轮询代际：stop/switch/unmount 后让已在途的 async 回调失效，禁止旧回调重建连接。
+const pollGeneration = new Map<string, number>()
+
+function nextPollGeneration(channel: string) {
+  const next = (pollGeneration.get(channel) || 0) + 1
+  pollGeneration.set(channel, next)
+  return next
+}
+
 function startChannelPolling(channel: string) {
   stopChannelPolling(channel)
   pollFailCount.set(channel, 0)
+  const generation = nextPollGeneration(channel)
   const timer = window.setInterval(async () => {
     // 不能用「快照引用变化」判断成败——get_legacy 每次必返回新对象，引用恒不等（曾是死代码）
     let failed = false
@@ -2589,6 +2605,7 @@ function startChannelPolling(channel: string) {
     } catch {
       failed = true
     }
+    if (pollGeneration.get(channel) !== generation) return
     if (!failed) {
       pollFailCount.set(channel, 0)
       if (channelSnapshots.value[channel]?.enabled === false) {
@@ -2608,6 +2625,7 @@ function startChannelPolling(channel: string) {
 }
 
 function stopChannelPolling(channel: string) {
+  nextPollGeneration(channel)
   const timer = pollTimers.get(channel)
   if (timer) {
     window.clearInterval(timer)
@@ -2651,8 +2669,7 @@ function normalizeLogLevel(level?: string) {
   return 'info'
 }
 
-// 切 tab：只换 activeChannel（展示），不发请求、不影响其它渠道订阅与后台任务
-// 但需把 proxy 控件/展开态同步到新渠道快照，避免沿用上渠道的 UI 状态误存（P1-C）
+// 切 tab：切换当前快照与实时订阅，避免所有渠道长期占用同源连接。
 function switchChannel(id: string) {
   activeChannel.value = String(id || getDefaultChannel().id).trim().toLowerCase() || getDefaultChannel().id
   const snap = channelSnapshots.value[activeChannel.value]
@@ -2660,6 +2677,7 @@ function switchChannel(id: string) {
     syncRegisterProxyControlsFromValue(snap.proxy)
     pruneExpandedProviderKeys(snap.mail.providers || [])
   }
+  startLiveUpdates(activeChannel.value)
 }
 
 onMounted(async () => {
