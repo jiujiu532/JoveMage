@@ -56,9 +56,6 @@ class ChannelEntry:
     needs_turnstile: bool = False
     turnstile_sitekey: str = ""
     turnstile_action: str = ""
-    # Turnstile token 注入字段名：空=走上游默认（body "cf-turnstile-response" 等）；
-    # piccreator 实测经请求头 "X-Turnstile-Token" 传递（research/turnstile-config.md）。
-    turnstile_token_field: str = ""
     # —— 埋缝期占位，本期不实现 ——
     rate_budget: dict[str, Any] | None = None
     model_resolver: Callable[..., Any] | None = field(default=None, repr=False, compare=False)
@@ -96,7 +93,6 @@ class ChannelEntry:
             "needs_turnstile": self.needs_turnstile,
             "turnstile_sitekey": self.turnstile_sitekey or None,
             "turnstile_action": self.turnstile_action or None,
-            "turnstile_token_field": self.turnstile_token_field or None,
         }
 
 
@@ -221,33 +217,7 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         turnstile_sitekey="0x4AAAAAAD9joh5IYgpZtFVH",
         turnstile_action="auth-signup",
     )
-    # piccreator：注册机接入中（register_module 已声明，见 .trellis/tasks/08-17-piccreator-channel）；
-    # 生图链路复用 vivify/kie 系，后续单独任务，orchestrator/meter/probe 暂不声明。
-    # Turnstile 为自适应/managed：curl_cffi 当前可绕，sitekey/action/token_field 见 research/turnstile-config.md（已实测）。
-    piccreator = ChannelEntry(
-        id="piccreator",
-        name="Pic Creator",
-        icon="mdi:image-plus",
-        color="sky",
-        is_default=False,
-        credential_type="cookie",  # 显示列展示 cookie；生图主凭证仍是 session_token（credential_field）
-        registerable=True,
-        capabilities=["image"],
-        enabled=False,
-        config_ns="channels.piccreator",
-        meter_kind="credits",
-        image_families=("nano-banana", "seedream", "gpt-image"),  # 待接入核实
-        video_families=(),
-        short_name="Pic Creator",
-        settings_panel="piccreator",
-        credential_field="session_token",
-        register_module="services.register.piccreator_register",
-        needs_turnstile=True,
-        turnstile_sitekey="0x4AAAAAADzSCIP_MZPfySr2",
-        turnstile_action="signup",
-        turnstile_token_field="X-Turnstile-Token",
-    )
-    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2, igly, piccreator)}
+    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2, igly)}
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -321,8 +291,7 @@ def get_turnstile_requirement(channel_id: str) -> dict | None:
     """返回渠道的 Cloudflare Turnstile 求解要求；无要求时返回 None。
 
     仅当 entry 声明 needs_turnstile=True 且 sitekey 非空时返回
-    ``{"sitekey": ..., "action": ...}``（action 未实证时可能为 None；
-    token_field 已实证时额外带 ``token_field``，缺省由调用方回落默认）。
+    ``{"sitekey": ..., "action": ...}``（action 未实证时可能为 None）。
     供注册机/客户端统一查询，避免各自硬编码渠道特判。
     """
     key = str(channel_id or "").strip().lower()
@@ -331,13 +300,10 @@ def get_turnstile_requirement(channel_id: str) -> dict | None:
         return None
     if not entry.needs_turnstile or not entry.turnstile_sitekey:
         return None
-    result: dict[str, Any] = {
+    return {
         "sitekey": entry.turnstile_sitekey,
         "action": entry.turnstile_action or None,
     }
-    if entry.turnstile_token_field:
-        result["token_field"] = entry.turnstile_token_field
-    return result
 
 
 def get_meter(channel_id: str):
