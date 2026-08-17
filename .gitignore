@@ -105,6 +105,11 @@ tests/
 !/test/test_turnstile_solver.py
 !/test/test_solver_api.py
 !/test/test_newapi_channel.py
+!/test/test_newapi_channel_config.py
+!/test/test_newapi_catalog.py
+!/test/test_newapi_meter.py
+!/test/test_newapi_probe.py
+!/test/test_newapi_channel_entry.py
 docs/*.md
 scripts/test_*.py
 web/

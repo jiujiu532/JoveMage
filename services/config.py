@@ -703,6 +703,52 @@ def _igly_config_value(
     return default
 
 
+# ELSS / ToksHub 共享 new-api 渠道：UI 字段名 → auth 配置键（唯一映射点）。
+# auth 层（newapi_auth.channel_config）消费的是 control_base / api_base；
+# 前端设置面板使用 base_url / api_base_url。这里统一在读取路径映射，避免各调用方散判。
+NEWAPI_CHANNEL_IDS: tuple[str, ...] = ("elss", "tokshub")
+
+# 兼容顶层平铺键（elss_<key> / tokshub_<key>），key 为 auth/UI 配置键；
+# nested（channels.<id>.<key>）优先，顶层平铺仅作兜底。
+NEWAPI_FLAT_CONFIG_KEYS: tuple[str, ...] = (
+    "enabled",
+    "control_base",
+    "api_base",
+    "base_url",
+    "api_base_url",
+    "turnstile",
+    "turnstile_site_key",
+    "turnstile_manual_token",
+    "flaresolverr_url",
+    "proxy",
+    "quota_per_unit",
+    "quota_divisor",
+    "token_name",
+    "aff_code",
+    "image_model_prices",
+)
+
+# UI 字段名 → auth 配置键（在一个地方映射）
+NEWAPI_UI_KEY_ALIASES: dict[str, str] = {
+    "base_url": "control_base",
+    "api_base_url": "api_base",
+}
+
+
+def _normalize_newapi_channel_section(section: object) -> dict[str, object]:
+    """把 new-api 渠道命名空间里的 UI 字段名映射成 auth 配置键。
+
+    base_url → control_base、api_base_url → api_base；已存在的 auth 键优先，不覆盖。
+    """
+    out = dict(section) if isinstance(section, dict) else {}
+    for ui_key, auth_key in NEWAPI_UI_KEY_ALIASES.items():
+        if auth_key in out:
+            continue
+        if ui_key in out:
+            out[auth_key] = out[ui_key]
+    return out
+
+
 def migrate_gptimage2_flat_keys_to_namespace(
     data: dict[str, object] | None,
     *,
@@ -1436,12 +1482,24 @@ class ConfigStore:
     _DEFAULT_PROBE_INTERVAL_MINUTES = 30
 
     def _channel_section(self, channel_id: str) -> dict[str, object]:
-        """读 channels.<id> 字典；不存在返回空 dict。"""
+        """读 channels.<id> 字典；不存在返回空 dict。
+
+        new-api 渠道（elss/tokshub）额外做两件事：
+        1. 兼容顶层平铺键 elss_<key> / tokshub_<key>（nested 缺省时兜底）
+        2. UI 字段名 base_url / api_base_url → auth 键 control_base / api_base（唯一映射点）
+        """
+        cid = str(channel_id or "").strip().lower()
         channels = self.data.get("channels")
-        if not isinstance(channels, dict):
-            return {}
-        section = channels.get(channel_id)
-        return section if isinstance(section, dict) else {}
+        section = channels.get(cid) if isinstance(channels, dict) else None
+        out = dict(section) if isinstance(section, dict) else {}
+        if cid in NEWAPI_CHANNEL_IDS:
+            # 顶层平铺键兜底（nested 优先，不覆盖）
+            for key in NEWAPI_FLAT_CONFIG_KEYS:
+                flat = f"{cid}_{key}"
+                if flat in self.data and key not in out:
+                    out[key] = self.data[flat]
+            out = _normalize_newapi_channel_section(out)
+        return out
 
     @staticmethod
     def _default_auto_remove_invalid(channel_id: str) -> bool:

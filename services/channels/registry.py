@@ -217,7 +217,59 @@ def _build_static_registry() -> dict[str, ChannelEntry]:
         turnstile_sitekey="0x4AAAAAAD9joh5IYgpZtFVH",
         turnstile_action="auth-signup",
     )
-    return {channel.id: channel for channel in (chatgpt, firefly, vivify, gptimage2, igly)}
+    # ELSS / ToksHub：共享 new-api 底座（auth/client/register 已落地），本骨架接入
+    # meter/probe/目录。图片编排（image_orchestrator）由 newapi-orchestration 另立，
+    # 本期不声明，避免指向不存在模块。
+    elss = ChannelEntry(
+        id="elss",
+        name="ELSS",
+        icon="mdi:lightning-bolt-circle",
+        color="teal",
+        is_default=False,
+        credential_type="token",
+        registerable=True,
+        capabilities=["image"],
+        enabled=False,
+        config_ns="channels.elss",
+        meter_kind="credits",
+        image_families=("gpt-image",),
+        video_families=(),
+        short_name="ELSS",
+        owner="new-api",
+        settings_panel="elss",
+        credential_field="access_token",
+        meter_module="services.backends.newapi_meter",
+        probe_module="services.backends.newapi_probe",
+        register_module="services.register.newapi_register",
+        image_model_provider="services.backends.newapi_catalog:list_elss_image_models",
+    )
+    tokshub = ChannelEntry(
+        id="tokshub",
+        name="ToksHub",
+        icon="mdi:lightning-bolt-circle",
+        color="orange",
+        is_default=False,
+        credential_type="token",
+        registerable=True,
+        capabilities=["image"],
+        enabled=False,
+        config_ns="channels.tokshub",
+        meter_kind="credits",
+        image_families=("gpt-image",),
+        video_families=(),
+        short_name="ToksHub",
+        owner="new-api",
+        settings_panel="tokshub",
+        credential_field="access_token",
+        meter_module="services.backends.newapi_meter",
+        probe_module="services.backends.newapi_probe",
+        register_module="services.register.newapi_register",
+        image_model_provider="services.backends.newapi_catalog:list_tokshub_image_models",
+    )
+    return {
+        channel.id: channel
+        for channel in (chatgpt, firefly, vivify, gptimage2, igly, elss, tokshub)
+    }
 
 
 _REGISTRY: dict[str, ChannelEntry] = _build_static_registry()
@@ -326,6 +378,8 @@ _METER_BOOTSTRAP: dict[str, str] = {
     "vivify": "services.backends.vivify_meter",
     "firefly": "services.backends.firefly_meter",
     "gptimage2": "services.backends.gptimage2_meter",
+    "elss": "services.backends.newapi_meter",
+    "tokshub": "services.backends.newapi_meter",
 }
 
 
@@ -365,6 +419,8 @@ _PROBE_BOOTSTRAP: dict[str, str] = {
     "vivify": "services.backends.vivify_probe",
     "firefly": "services.backends.firefly_probe",
     "gptimage2": "services.backends.gptimage2_probe",
+    "elss": "services.backends.newapi_probe",
+    "tokshub": "services.backends.newapi_probe",
 }
 
 

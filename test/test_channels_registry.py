@@ -18,16 +18,22 @@ from utils.helper import image_model_channel, is_firefly_model  # noqa: E402
 
 
 class ChannelsRegistryTests(unittest.TestCase):
-    def test_two_entries_registered(self) -> None:
+    def test_all_entries_registered(self) -> None:
         entries = list_channel_entries()
         ids = [c.id for c in entries]
-        self.assertEqual(ids, ["chatgpt", "firefly", "vivify", "gptimage2"])
+        self.assertEqual(
+            ids,
+            ["chatgpt", "firefly", "vivify", "gptimage2", "igly", "elss", "tokshub"],
+        )
         for c in entries:
             self.assertIsInstance(c, ChannelEntry)
 
         # list_channels 返回公共 dict（无 callable 占位）
         public = list_channels()
-        self.assertEqual([item["id"] for item in public], ["chatgpt", "firefly", "vivify", "gptimage2"])
+        self.assertEqual(
+            [item["id"] for item in public],
+            ["chatgpt", "firefly", "vivify", "gptimage2", "igly", "elss", "tokshub"],
+        )
         self.assertIsInstance(public[0], dict)
 
         chatgpt = get_channel("chatgpt")
@@ -64,6 +70,16 @@ class ChannelsRegistryTests(unittest.TestCase):
         self.assertEqual(vivify.meter_kind, "credits")
         self.assertEqual(vivify.config_ns, "channels.vivify")
         self.assertEqual(vivify.color, "violet")
+
+        for cid in ("elss", "tokshub"):
+            entry = get_channel(cid)
+            self.assertIsNotNone(entry)
+            assert entry is not None
+            self.assertFalse(entry.is_default)
+            self.assertEqual(entry.credential_type, "token")
+            self.assertTrue(entry.registerable)
+            self.assertEqual(entry.meter_kind, "credits")
+            self.assertEqual(entry.config_ns, f"channels.{cid}")
 
     def test_registerable_flags(self) -> None:
         self.assertTrue(get_channel("chatgpt").registerable)  # type: ignore[union-attr]
