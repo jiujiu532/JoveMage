@@ -121,12 +121,14 @@ def channel_config(channel_id: object) -> dict[str, Any]:
     site = dict(_KNOWN_SITES.get(cid, {}))
     merged: dict[str, Any] = {**_DEFAULT_CHANNEL_CFG, **site, "id": cid}
 
-    # config.json channels.<id>.* 覆盖（不存在返回空 dict）
+    # config.json channels.<id>.* 覆盖（不存在返回空 dict）。
+    # 走 ConfigStore 公开 channel_config（会 reload_if_changed，改盘即时生效），
+    # 不用私有 _channel_section（读到的是上次加载的旧 data）。
     section: dict[str, Any] = {}
     try:
         from services.config import config as app_config
 
-        section = app_config._channel_section(cid)
+        section = app_config.channel_config(cid)
     except Exception:
         section = {}
     if isinstance(section, dict):

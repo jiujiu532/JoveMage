@@ -732,6 +732,7 @@ def _refresh_newapi_credits(
     """生图成功后回写本地余额：远端刷新不由本编排负责（无 get_credits API），按 price_cents 本地估算。
 
     成功不扣本地 quota（旁路积分渠道）；仅把 remaining_credits 按预估费用调低并刷新鲜度。
+    账号无余额基线（remaining_credits / credits 均缺）时保持未知：不写 0、不标 fresh。
     """
     if estimated_cost is None or estimated_cost <= 0:
         return
@@ -740,6 +741,9 @@ def _refresh_newapi_credits(
         credits = account.get("credits")
         if isinstance(credits, dict):
             prev = credits.get("remaining", credits.get("available"))
+    if prev is None:
+        # 无余额基线 → 保持未知，禁止写 0 或标记 fresh
+        return
     try:
         remaining = max(0, int(prev or 0) - int(estimated_cost))
     except (TypeError, ValueError):

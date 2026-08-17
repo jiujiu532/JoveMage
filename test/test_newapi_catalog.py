@@ -80,13 +80,105 @@ class NewApiCatalogTests(unittest.TestCase):
         self.assertEqual(resolved["channel_model"], "elss-gpt-image-2")
         self.assertEqual(resolved["price_cents"], 2)
         self.assertEqual(resolved["cost_cents"], 2)
-        self.assertIsNone(cat.resolve_newapi_image_model("elss", ""))
+        # 空模型 → 回落渠道默认模型（不再返回 None）
+        default = cat.resolve_newapi_image_model("elss", "")
+        self.assertIsNotNone(default)
+        self.assertEqual(default["model"], "gpt-image-2")
+        self.assertEqual(default["upstream_model"], "gpt-image-2")
+        self.assertEqual(default["channel_model"], "elss-gpt-image-2")
+        self.assertEqual(default["price_cents"], 2)
 
     def test_resolve_image_model_compat(self) -> None:
         # 旧名兼容：返回同形状（含 upstream_model / cost_cents）
         resolved = cat.resolve_image_model("tokshub", "gpt-image-2")
         self.assertEqual(resolved["upstream_model"], "gpt-image-2")
         self.assertEqual(resolved["cost_cents"], 19)
+
+
+class NewApiDefaultModelTests(unittest.TestCase):
+    """channels.<id>.default_model / upstream_model 不得是死设置。"""
+
+    def _side_effect(self, mapping: dict[tuple[str, str], object]):
+        def _get(cid, key, default=None):
+            return mapping.get((str(cid or "").strip().lower(), str(key or "").strip()), default)
+
+        return _get
+
+    def test_default_model_resolves_empty_request(self) -> None:
+        # 未配 default_model → 内置 gpt-image-2
+        resolved = cat.resolve_newapi_image_model("elss", "")
+        self.assertEqual(resolved["model"], "gpt-image-2")
+        self.assertEqual(resolved["upstream_model"], "gpt-image-2")
+        self.assertEqual(resolved["price_cents"], 2)
+
+    def test_default_model_config_controls_empty_and_default(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect({("elss", "default_model"): "dall-e-3"}),
+        ):
+            resolved = cat.resolve_newapi_image_model("elss", "")
+            self.assertEqual(resolved["model"], "dall-e-3")
+            self.assertEqual(resolved["upstream_model"], "dall-e-3")
+            self.assertEqual(resolved["channel_model"], "elss-dall-e-3")
+            # 请求默认模型同样命中默认
+            resolved2 = cat.resolve_newapi_image_model("elss", "elss-dall-e-3")
+            self.assertEqual(resolved2["upstream_model"], "dall-e-3")
+
+    def test_upstream_override_only_for_default_equivalent_request(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect(
+                {
+                    ("elss", "default_model"): "gpt-image-2",
+                    ("elss", "upstream_model"): "gpt-image-2-v2",
+                }
+            ),
+        ):
+            # 默认请求 → 上游覆盖，价格/前缀仍按公开模型
+            resolved = cat.resolve_newapi_image_model("elss", "elss-gpt-image-2")
+            self.assertEqual(resolved["upstream_model"], "gpt-image-2-v2")
+            self.assertEqual(resolved["model"], "gpt-image-2")
+            self.assertEqual(resolved["channel_model"], "elss-gpt-image-2")
+            self.assertEqual(resolved["price_cents"], 2)
+            self.assertEqual(resolved["cost_cents"], 2)
+            # 等价：裸模型请求
+            resolved2 = cat.resolve_newapi_image_model("elss", "gpt-image-2")
+            self.assertEqual(resolved2["upstream_model"], "gpt-image-2-v2")
+            # 空模型等价默认
+            resolved3 = cat.resolve_newapi_image_model("elss", "")
+            self.assertEqual(resolved3["upstream_model"], "gpt-image-2-v2")
+            # 显式非默认模型 → 原样上游，不覆盖
+            resolved4 = cat.resolve_newapi_image_model("elss", "elss-dall-e-3")
+            self.assertEqual(resolved4["upstream_model"], "dall-e-3")
+            self.assertEqual(resolved4["price_cents"], 4)
+
+    def test_upstream_model_prefixed_stripped(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect(
+                {
+                    ("elss", "default_model"): "elss-gpt-image-2",
+                    ("elss", "upstream_model"): "elss-gpt-image-2-v2",
+                }
+            ),
+        ):
+            resolved = cat.resolve_newapi_image_model("elss", "elss-gpt-image-2")
+            self.assertEqual(resolved["upstream_model"], "gpt-image-2-v2")
+            self.assertEqual(resolved["model"], "gpt-image-2")
+
+    def test_list_models_includes_default_model(self) -> None:
+        with mock.patch.object(
+            config,
+            "channel_config_value",
+            side_effect=self._side_effect({("elss", "default_model"): "custom-model"}),
+        ):
+            listed = cat.list_newapi_image_models("elss")
+        self.assertIn("custom-model", listed)
+        # 未配置时不重复内置默认
+        self.assertEqual(cat.list_newapi_image_models("elss"), list(cat._DEFAULT_MODELS))
 
 
 if __name__ == "__main__":

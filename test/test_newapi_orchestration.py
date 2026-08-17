@@ -60,9 +60,44 @@ def _make_fake_catalog() -> ModuleType:
 
 
 def _install_fake_catalog():
+    """注入 newapi_catalog 假模块，返回可传给 _uninstall_fake_catalog 的恢复状态。
+
+    必须同时覆盖 sys.modules 与 services.backends 包属性：`from services.backends
+    import newapi_catalog` 会先取包属性，光改 sys.modules 在其它测试文件已导入
+    真实模块（例如 test_newapi_catalog / test_newapi_meter 先行）时会被包属性遮蔽。
+    """
     fake_catalog = _make_fake_catalog()
+    prev_module = sys.modules.get("services.backends.newapi_catalog")
     sys.modules["services.backends.newapi_catalog"] = fake_catalog
-    return fake_catalog
+    prev_attr = None
+    try:
+        import services.backends as backend_pkg
+
+        prev_attr = getattr(backend_pkg, "newapi_catalog", None)
+        backend_pkg.newapi_catalog = fake_catalog
+    except Exception:
+        pass
+    return (prev_module, prev_attr)
+
+
+def _uninstall_fake_catalog(state):
+    prev_module, prev_attr = state
+    try:
+        import services.backends as backend_pkg
+
+        if prev_attr is not None:
+            backend_pkg.newapi_catalog = prev_attr
+        else:
+            try:
+                delattr(backend_pkg, "newapi_catalog")
+            except AttributeError:
+                pass
+    except Exception:
+        pass
+    if prev_module is not None:
+        sys.modules["services.backends.newapi_catalog"] = prev_module
+    else:
+        sys.modules.pop("services.backends.newapi_catalog", None)
 
 
 def _load_orchestration():
@@ -328,7 +363,8 @@ class NewApiSingleImageTests(unittest.TestCase):
     def setUp(self) -> None:
         self.no = _load_orchestration()
         self.gen = self.no._generate_single_newapi
-        _install_fake_catalog()
+        self._fake_catalog_state = _install_fake_catalog()
+        self.addCleanup(_uninstall_fake_catalog, self._fake_catalog_state)
         self.tracker = _InflightTracker()
         self._patches = [
             mock.patch.object(self.no, "_monitor_image_stage", return_value=None),
@@ -464,7 +500,8 @@ class NewApiImageBytesTests(unittest.TestCase):
 
     def setUp(self) -> None:
         self.no = _load_orchestration()
-        _install_fake_catalog()
+        self._fake_catalog_state = _install_fake_catalog()
+        self.addCleanup(_uninstall_fake_catalog, self._fake_catalog_state)
         from services.backends import newapi_client
 
         fake = mock.Mock(wraps=newapi_client)
@@ -499,7 +536,8 @@ class NewApiCatalogInjectTests(unittest.TestCase):
     """模型目录注入：渠道开启 + 有可用号才出现 elss/tokshub 模型。"""
 
     def setUp(self) -> None:
-        _install_fake_catalog()
+        self._fake_catalog_state = _install_fake_catalog()
+        self.addCleanup(_uninstall_fake_catalog, self._fake_catalog_state)
 
     def _accounts(self):
         return [
@@ -555,6 +593,58 @@ class NewApiCatalogInjectTests(unittest.TestCase):
         ids = {item.get("id") for item in result.get("data") if isinstance(item, dict)}
         self.assertIn("tokshub-gpt-image-2", ids)
         self.assertNotIn("elss-gpt-image-2", ids)
+
+
+class NewApiCreditsRefreshTests(unittest.TestCase):
+    """_refresh_newapi_credits 余额回写：未知余额保持未知，不写 0、不标 fresh。"""
+
+    def setUp(self) -> None:
+        self.no = _load_orchestration()
+
+    def test_unknown_balance_stays_unknown(self) -> None:
+        # 账号无 remaining_credits / credits → 不 update_account、不改写 account
+        account = {"email": "x@example.com", "status": "正常"}
+        with mock.patch.object(self.no.account_service, "update_account") as m:
+            self.no._refresh_newapi_credits(
+                "tok-u", account, channel="elss", estimated_cost=10
+            )
+        m.assert_not_called()
+        self.assertNotIn("remaining_credits", account)
+        self.assertNotIn("credits", account)
+        self.assertNotIn("last_credits_checked_at", account)
+
+    def test_unknown_balance_skips_even_when_credits_empty_dict(self) -> None:
+        account = {"email": "x@example.com", "credits": {}}
+        with mock.patch.object(self.no.account_service, "update_account") as m:
+            self.no._refresh_newapi_credits(
+                "tok-u", account, channel="elss", estimated_cost=10
+            )
+        m.assert_not_called()
+
+    def test_known_balance_decrements_and_marks_fresh(self) -> None:
+        account = {
+            "email": "x@example.com",
+            "remaining_credits": 100,
+            "credits": {"remaining": 100, "available": 100},
+        }
+        with mock.patch.object(self.no.account_service, "update_account") as m:
+            self.no._refresh_newapi_credits(
+                "tok-k", account, channel="tokshub", estimated_cost=19
+            )
+        self.assertEqual(m.call_count, 1)
+        token, fields = m.call_args[0]
+        self.assertEqual(token, "tok-k")
+        self.assertEqual(fields["remaining_credits"], 81)
+        self.assertEqual(fields["credits"], {"remaining": 81, "available": 81})
+        self.assertIn("last_credits_checked_at", fields)
+
+    def test_no_estimated_cost_skips(self) -> None:
+        account = {"email": "x@example.com", "remaining_credits": 100}
+        with mock.patch.object(self.no.account_service, "update_account") as m:
+            self.no._refresh_newapi_credits(
+                "tok-k", account, channel="elss", estimated_cost=None
+            )
+        m.assert_not_called()
 
 
 if __name__ == "__main__":

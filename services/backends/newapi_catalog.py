@@ -66,6 +66,31 @@ def _config_value(channel_id: str, key: str, default: object = None) -> object:
         return default
 
 
+def _channel_default_model(cid: str) -> str:
+    """渠道默认模型（bare id）：config ``channels.<id>.default_model`` > 内置 gpt-image-2。
+
+    默认模型必须出现在模型目录，并作为「空/等价模型请求」的解析目标。
+    """
+    raw = _config_value(cid, "default_model", None)
+    text = str(raw or "").strip()
+    if text:
+        return strip_channel_prefix(cid, text) or "gpt-image-2"
+    return "gpt-image-2"
+
+
+def _channel_upstream_model(cid: str) -> str:
+    """渠道上游覆盖模型（bare id）：config ``channels.<id>.upstream_model``。
+
+    仅对「默认/等价请求」生效（见 resolve_newapi_image_model）；
+    未配置返回空串（不覆盖）。
+    """
+    raw = _config_value(cid, "upstream_model", None)
+    text = str(raw or "").strip()
+    if not text:
+        return ""
+    return strip_channel_prefix(cid, text) or ""
+
+
 def _builtin_price_usd(cid: str) -> dict[str, float]:
     merged = dict(_DEFAULT_PRICE_USD)
     if cid == "tokshub":
@@ -141,8 +166,13 @@ def min_price_cents(channel_id: object) -> int:
 
 
 def list_newapi_image_models(channel_id: object) -> list[str]:
-    """静态声明模型族（bare id）。"""
-    return list(_DEFAULT_MODELS)
+    """静态声明模型族（bare id）+ 渠道默认模型（bare id，去重）。"""
+    cid = _channel_key(channel_id)
+    models = list(_DEFAULT_MODELS)
+    default = _channel_default_model(cid)
+    if default and default not in models:
+        models.append(default)
+    return models
 
 
 def list_elss_image_models() -> list[str]:
@@ -162,6 +192,11 @@ def resolve_newapi_image_model(
 ) -> dict[str, Any] | None:
     """解析对外模型 id → 上游参数；无法解析返回 None。
 
+    - 空/未指定模型回落渠道默认模型（``channels.<id>.default_model``，缺省 gpt-image-2）
+    - 显式模型请求优先：``upstream_model`` 仅对「默认/等价请求」生效
+      （空模型，或请求模型 == 渠道默认模型），其余显式模型按裸 id 原样上游
+    - 价格/前缀按**公开模型**（bare）计算，不受上游覆盖影响
+
     返回字段（编排层依赖，勿改名）：
     - ``channel_id`` / ``model``（裸上游模型 id）/ ``channel_model``（带渠道前缀）
     - ``upstream_model``：真正发给 ``POST /v1/images/generations`` 的 model
@@ -169,18 +204,31 @@ def resolve_newapi_image_model(
     - ``cost_cents``：本次请求成本（单张口径；编排层按 n 乘算）
     - ``size`` / ``quality``：透传（骨架未做档位映射，保留供后续校准）
     """
-    raw = str(model or "").strip()
-    if not raw:
-        return None
     cid = _channel_key(channel_id)
-    bare = strip_channel_prefix(cid, raw)
-    if not bare:
-        return None
+    raw = str(model or "").strip()
+    default_bare = _channel_default_model(cid)
+    if not raw:
+        # 空模型 → 渠道默认模型（等价于默认请求，允许上游覆盖）
+        bare = default_bare
+        if not bare:
+            return None
+        is_default_request = True
+    else:
+        bare = strip_channel_prefix(cid, raw)
+        if not bare:
+            return None
+        is_default_request = str(bare).lower() == str(default_bare or "").lower()
+
+    upstream = bare
+    if is_default_request:
+        override = _channel_upstream_model(cid)
+        if override:
+            upstream = override
     cents = price_cents(cid, bare)
     return {
         "channel_id": cid,
         "model": bare,
-        "upstream_model": bare,
+        "upstream_model": upstream,
         "channel_model": f"{cid}-{bare}",
         "price_cents": cents,
         "cost_cents": cents,

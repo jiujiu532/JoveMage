@@ -31,8 +31,10 @@ class NewApiMeterTests(unittest.TestCase):
         self.assertEqual(nm.elss_meter.cost_of(_Req("mystery-model")), 2)
         self.assertEqual(nm.tokshub_meter.cost_of(_Req("mystery-model")), 19)
 
-    def test_cost_of_empty_model_none(self) -> None:
-        self.assertIsNone(nm.elss_meter.cost_of(_Req("")))
+    def test_cost_of_empty_model_uses_default(self) -> None:
+        # 空模型回落渠道默认模型（elss 默认 gpt-image-2 → 2¢；tokshub → 19¢）
+        self.assertEqual(nm.elss_meter.cost_of(_Req("")), 2)
+        self.assertEqual(nm.tokshub_meter.cost_of(_Req("")), 19)
 
     def test_balance_of(self) -> None:
         self.assertEqual(nm.elss_meter.balance_of({"remaining_credits": 100}), 100)

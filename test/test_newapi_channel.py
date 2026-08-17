@@ -161,6 +161,81 @@ class NewApiChannelConfigTests(unittest.TestCase):
         self.assertEqual(cfg["quota_divisor"], 500_000)
         self.assertEqual(cfg["quota_per_unit"], 500_000)
 
+    def test_channel_config_uses_reloading_config_store_api(self) -> None:
+        # 必须走 ConfigStore 公开 channel_config（reload_if_changed），而非私有 _channel_section
+        from services.config import config as app_config
+
+        with mock.patch.object(
+            app_config,
+            "channel_config",
+            return_value={"turnstile": "manual", "turnstile_manual_token": "tok-reload"},
+        ) as mock_cc:
+            cfg = na.channel_config("elss")
+        mock_cc.assert_called_once_with("elss")
+        self.assertEqual(cfg["turnstile"], "manual")
+        self.assertEqual(cfg["turnstile_manual_token"], "tok-reload")
+
+
+class NewApiChannelConfigStoreTests(unittest.TestCase):
+    """channel_config 经 ConfigStore 公开 API（会 reload）读 channels.<id>.*。"""
+
+    def setUp(self) -> None:
+        from services.config import config as app_config
+
+        self._orig_data = app_config.data
+        self._mtime_patch = mock.patch.object(
+            app_config, "_config_mtime_ns", return_value=app_config._loaded_mtime_ns
+        )
+        self._mtime_patch.start()
+        self.addCleanup(self._mtime_patch.stop)
+        self.addCleanup(self._restore_data)
+
+    def _restore_data(self) -> None:
+        from services.config import config as app_config
+
+        app_config.data = self._orig_data
+
+    def test_section_from_config_store_merged(self) -> None:
+        from services.config import config as app_config
+
+        app_config.data = {
+            "channels": {
+                "elss": {
+                    "control_base": "https://c.example/api",
+                    "api_base": "https://api.c.example",
+                    "turnstile": "manual",
+                    "turnstile_manual_token": "tok-1",
+                    "default_model": "gpt-image-2",
+                    "upstream_model": "gpt-image-2-v2",
+                }
+            }
+        }
+        cfg = na.channel_config("elss")
+        self.assertEqual(cfg["control_base"], "https://c.example/api")
+        self.assertEqual(cfg["api_base"], "https://api.c.example")
+        self.assertEqual(cfg["turnstile"], "manual")
+        self.assertEqual(cfg["turnstile_manual_token"], "tok-1")
+        self.assertEqual(cfg["default_model"], "gpt-image-2")
+        self.assertEqual(cfg["upstream_model"], "gpt-image-2-v2")
+
+    def test_flat_fallback_still_applies_via_config_store(self) -> None:
+        from services.config import config as app_config
+
+        app_config.data = {
+            "elss_control_base": "https://flat.example/api",
+            "elss_base_url": "https://flat-api.example",
+            "channels": {
+                "elss": {
+                    "control_base": "https://nested.example/api",
+                    "api_base": "https://nested-api.example",
+                }
+            },
+        }
+        cfg = na.channel_config("elss")
+        # nested 优先
+        self.assertEqual(cfg["control_base"], "https://nested.example/api")
+        self.assertEqual(cfg["api_base"], "https://nested-api.example")
+
 
 class NewApiTurnstileTests(unittest.TestCase):
     def test_none_mode_returns_empty_token(self) -> None:
