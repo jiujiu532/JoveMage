@@ -45,6 +45,7 @@ jobs:
               || { echo "::error::tag $GITHUB_REF_NAME does not match VERSION $v_file"; exit 1; }
           fi
 
+      - name: Set up QEMU
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
