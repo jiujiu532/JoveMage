@@ -28,3 +28,23 @@ web_dist
 
 assets
 README.md
+
+# 本地工作树、代理临时目录与参考资料（不进入 CI 构建上下文）
+.claude/
+.codex/
+.cursor/
+.grok/
+.opencode/
+.agents/
+.codegraph/
+.trellis/
+.playwright-cli/
+_isolated_run/
+参考/
+*.bak
+*.bak-*
+日志.md
+
+# 已移除的独立旁路项目
+gptimage2-openai/
+gptimage2plus-openai/

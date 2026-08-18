@@ -29,7 +29,22 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Set up QEMU
+      - name: Check version consistency
+        shell: bash
+        run: |
+          set -euo pipefail
+          v_file=$(tr -d '[:space:]' < VERSION)
+          v_py=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          v_js=$(node -p "require('./web-vue/package.json').version")
+          echo "VERSION=$v_file pyproject=$v_py package.json=$v_js"
+          [ -n "$v_file" ] && [ "$v_file" = "$v_py" ] && [ "$v_file" = "$v_js" ] \
+            || { echo "::error::VERSION, pyproject.toml, and web-vue/package.json must match"; exit 1; }
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            v_tag=${GITHUB_REF_NAME#v}
+            [ "$v_tag" = "$v_file" ] \
+              || { echo "::error::tag $GITHUB_REF_NAME does not match VERSION $v_file"; exit 1; }
+          fi
+
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64

@@ -1,9 +1,0 @@
-# binaries
-gptimage2-openai
-gptimage2-openai.exe
-*.exe
-*.test
-
-# local env
-.env
-.env.*

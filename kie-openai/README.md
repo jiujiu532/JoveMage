@@ -158,5 +158,4 @@ POST https://kieai.redpandaai.co/api/file-base64-upload
 ## 说明
 
 - 需要有效 kie API Key 与积分；不足返回 `billing_error`（HTTP 402）。
-- 与仓库内 `gptimage2-openai`（对接 gptimage2.im/evolink）相互独立。
 - 仅供学习 / 自用；请遵守上游服务条款。
