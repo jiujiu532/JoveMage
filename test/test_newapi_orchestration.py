@@ -595,6 +595,28 @@ class NewApiCatalogInjectTests(unittest.TestCase):
         self.assertNotIn("elss-gpt-image-2", ids)
 
 
+class NewApiMonitorStageTests(unittest.TestCase):
+    """new-api 传上游模型给监控时，不得与 request.model 重复传参。"""
+
+    def test_monitor_accepts_explicit_upstream_model(self) -> None:
+        from services.protocol import conversation
+
+        request = _make_request(model="elss-gpt-image-2", call_id="call-monitor", trace_image_perf=True)
+        with mock.patch.object(conversation.realtime_monitor_service, "stage") as stage:
+            conversation._monitor_image_stage(
+                request,
+                "image_starting_generation",
+                model="gpt-image-2",
+                channel="elss",
+            )
+        stage.assert_called_once_with(
+            "call-monitor",
+            "image_starting_generation",
+            model="gpt-image-2",
+            channel="elss",
+        )
+
+
 class NewApiCreditsRefreshTests(unittest.TestCase):
     """_refresh_newapi_credits 余额回写：未知余额保持未知，不写 0、不标 fresh。"""
 

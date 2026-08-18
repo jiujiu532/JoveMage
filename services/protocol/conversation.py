@@ -232,7 +232,8 @@ def _image_message_error_metadata(message: str) -> tuple[int, str, str]:
 
 def _monitor_image_stage(request: "ConversationRequest", event: str, **data: Any) -> None:
     if request.trace_image_perf and request.call_id:
-        realtime_monitor_service.stage(request.call_id, event, model=request.model, **data)
+        data.setdefault("model", request.model)
+        realtime_monitor_service.stage(request.call_id, event, **data)
 
 
 def _raise_if_request_cancelled(request: "ConversationRequest") -> None:
