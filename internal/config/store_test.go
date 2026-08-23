@@ -1,0 +1,252 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"testing"
+)
+
+func envMap(values map[string]string) EnvLookup {
+	return func(key string) (string, bool) {
+		value, ok := values[key]
+		return value, ok
+	}
+}
+
+func TestLoadFromMapRequiresAuthKey(t *testing.T) {
+	t.Parallel()
+	if _, err := LoadFromMap(map[string]any{"base_url": "http://x"}, nil); err == nil {
+		t.Fatal("expected missing auth-key to fail")
+	}
+}
+
+func TestEnvAuthKeyOverridesConfig(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{"auth-key": "file-key"}, envMap(map[string]string{
+		AuthKeyEnv: " env-key ",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := store.AuthKey(); got != "env-key" {
+		t.Fatalf("auth key = %q, want env-key", got)
+	}
+}
+
+func TestBlankEnvAuthKeyDoesNotFallBackToFile(t *testing.T) {
+	t.Parallel()
+	_, err := LoadFromMap(map[string]any{"auth-key": "file-key"}, envMap(map[string]string{
+		AuthKeyEnv: "   ",
+	}))
+	if err == nil {
+		t.Fatal("blank CHATGPT2API_AUTH_KEY must not fall back to file auth-key")
+	}
+}
+
+func TestUnsetEnvAuthKeyUsesFile(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{"auth-key": "file-key"}, envMap(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.AuthKey() != "file-key" {
+		t.Fatalf("auth key = %q", store.AuthKey())
+	}
+}
+
+func TestPublicProjectionMasksSecretsAndKeepsUnknownFields(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{
+		"auth-key":           "super-secret",
+		"custom_future_flag": true,
+		"channels": map[string]any{
+			"firefly": map[string]any{"enabled": true, "poll_interval_sec": 3},
+		},
+		"backup": map[string]any{
+			"secret_access_key": "r2-secret",
+			"passphrase":        "lock",
+			"bucket":            "media",
+		},
+		"image_storage": map[string]any{
+			"webdav_password": "dav-pass",
+			"mode":            "webdav",
+		},
+		"ai_review": map[string]any{"api_key": "sk-review-key"},
+		"proxy_runtime": map[string]any{
+			"enabled": true,
+			"clearance": map[string]any{
+				"cf_cookies":   "cf=1",
+				"cf_clearance": "clearance-token",
+				"mode":         "manual",
+			},
+		},
+		"turnstile": map[string]any{
+			"solver_urls":   "http://127.0.0.1:5072, http://127.0.0.1:5073/",
+			"capsolver_key": "cap-secret",
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := store.Public()
+	if _, exists := public["auth-key"]; exists {
+		t.Fatal("auth-key must not appear in public projection")
+	}
+	if public["custom_future_flag"] != true {
+		t.Fatal("unknown fields must be preserved")
+	}
+	backup := public["backup"].(map[string]any)
+	if backup["secret_access_key"] != "" || backup["passphrase"] != "" {
+		t.Fatalf("backup secrets leaked: %#v", backup)
+	}
+	if backup["has_secret_access_key"] != true || backup["has_passphrase"] != true {
+		t.Fatalf("backup has_* flags missing: %#v", backup)
+	}
+	storage := public["image_storage"].(map[string]any)
+	if storage["webdav_password"] != "" || storage["has_webdav_password"] != true {
+		t.Fatalf("image storage secrets leaked: %#v", storage)
+	}
+	review := public["ai_review"].(map[string]any)
+	if review["api_key"] != "" || review["has_api_key"] != true {
+		t.Fatalf("ai_review secrets leaked: %#v", review)
+	}
+	runtime := public["proxy_runtime"].(map[string]any)
+	clearance := runtime["clearance"].(map[string]any)
+	if clearance["cf_cookies"] != "" || clearance["cf_clearance"] != "" {
+		t.Fatalf("clearance leaked: %#v", clearance)
+	}
+	if clearance["has_cf_cookies"] != true || clearance["has_cf_clearance"] != true {
+		t.Fatalf("clearance has_* flags missing: %#v", clearance)
+	}
+	turnstile := public["turnstile"].(map[string]any)
+	urls, _ := turnstile["solver_urls"].([]string)
+	if len(urls) != 2 || urls[0] != "http://127.0.0.1:5072" || urls[1] != "http://127.0.0.1:5073" {
+		t.Fatalf("solver urls = %#v", urls)
+	}
+	if _, exists := turnstile["capsolver_key"]; exists {
+		t.Fatal("legacy turnstile secrets must not be projected")
+	}
+	if !store.ChannelEnabled("firefly", false) {
+		t.Fatal("channels.firefly.enabled should be readable")
+	}
+}
+
+func TestPublicSolverURLsStayEmptyWhenUnconfigured(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{"auth-key": "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := store.Public()
+	turnstile := public["turnstile"].(map[string]any)
+	urls, _ := turnstile["solver_urls"].([]string)
+	if len(urls) != 0 {
+		t.Fatalf("public solver_urls should stay empty, got %#v", urls)
+	}
+	runtime := store.SolverURLs()
+	if len(runtime) != 1 || runtime[0] != DefaultSolverURL {
+		t.Fatalf("runtime fallback = %#v", runtime)
+	}
+}
+
+func TestLegacyFlatKeysAreReadableWithoutWriting(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{
+		"auth-key":         "k",
+		"basic":            map[string]any{"proxy": "socks5://x", "base_url": "https://example/"},
+		"clearance_mode":   "flaresolverr",
+		"flaresolverr_url": "http://flare:8191",
+		"firefly_enabled":  true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.BaseURL() != "https://example" {
+		t.Fatalf("base url = %q", store.BaseURL())
+	}
+	raw := store.Raw()
+	if raw["proxy"] != "socks5://x" {
+		t.Fatalf("legacy basic.proxy not promoted: %#v", raw["proxy"])
+	}
+	runtime := raw["proxy_runtime"].(map[string]any)
+	clearance := runtime["clearance"].(map[string]any)
+	if clearance["mode"] != "flaresolverr" {
+		t.Fatalf("legacy clearance not promoted: %#v", clearance)
+	}
+	if _, exists := raw["clearance_mode"]; !exists {
+		t.Fatal("legacy flat keys must remain readable")
+	}
+	if !store.ChannelEnabled("firefly", false) {
+		t.Fatal("legacy firefly_enabled should be readable")
+	}
+}
+
+func TestLoadMissingFileUsesEnvAuthKey(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	store, err := Load(LoadOptions{
+		Path:    path,
+		Version: "0.9.1",
+		Env:     envMap(map[string]string{AuthKeyEnv: "from-env"}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.AuthKey() != "from-env" {
+		t.Fatalf("auth key = %q", store.AuthKey())
+	}
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("missing config.json must not be created in Slice 0")
+	}
+}
+
+func TestAsBoolAcceptsJSONNumbers(t *testing.T) {
+	t.Parallel()
+	if !asBool(float64(1), false) || asBool(float64(0), true) {
+		t.Fatal("json numbers 1/0 should map to true/false")
+	}
+	if asBool(float64(2), false) {
+		t.Fatal("other numbers should keep fallback")
+	}
+	store, err := LoadFromMap(map[string]any{
+		"auth-key":        "k",
+		"firefly_enabled": float64(1),
+		"channels": map[string]any{
+			"vivify": map[string]any{"enabled": float64(0)},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !store.ChannelEnabled("firefly", false) {
+		t.Fatal("firefly_enabled=1 should be true")
+	}
+	if store.ChannelEnabled("vivify", true) {
+		t.Fatal("channels.vivify.enabled=0 should be false")
+	}
+}
+
+func TestLoadRecoversFromBackup(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte("{"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path+".bak", []byte(`{"auth-key":"backup-key","keep":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(LoadOptions{
+		Path:    path,
+		Version: "test",
+		Env:     envMap(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.AuthKey() != "backup-key" {
+		t.Fatalf("auth key = %q", store.AuthKey())
+	}
+	if store.Raw()["keep"].(float64) != 1 {
+		t.Fatalf("backup payload not loaded: %#v", store.Raw())
+	}
+}

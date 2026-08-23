@@ -1,0 +1,544 @@
+package config
+
+import (
+	"encoding/json"
+	"fmt"
+	"os"
+	"strings"
+
+	"github.com/jiujiu532/jovemage/internal/version"
+)
+
+const (
+	AuthKeyEnv    = "CHATGPT2API_AUTH_KEY"
+	BaseURLEnv    = "CHATGPT2API_BASE_URL"
+	ConfigPathEnv = "CHATGPT2API_CONFIG"
+	ListenEnv     = "CHATGPT2API_LISTEN"
+	HostEnv       = "CHATGPT2API_HOST"
+	PortEnv       = "CHATGPT2API_PORT"
+
+	DefaultListen     = "127.0.0.1:8000"
+	DefaultSolverURL  = "http://127.0.0.1:5072"
+	DefaultConfigFile = "config.json"
+)
+
+// EnvLookup 与 os.LookupEnv 对齐：ok=true 表示环境变量存在（即使值为空白）。
+type EnvLookup func(key string) (value string, ok bool)
+
+// Store 是 Slice 0 的只读 ConfigStore：兼容 config.json、环境变量覆盖、
+// 未知字段保留和 secret-safe projection，不接管 Python 写入。
+type Store struct {
+	path    string
+	raw     map[string]any
+	env     EnvLookup
+	version string
+}
+
+type LoadOptions struct {
+	Path        string
+	Version     string
+	VersionPath string
+	Env         EnvLookup
+}
+
+func Load(opts LoadOptions) (*Store, error) {
+	env := opts.Env
+	if env == nil {
+		env = os.LookupEnv
+	}
+	path := strings.TrimSpace(opts.Path)
+	if path == "" {
+		if value, ok := env(ConfigPathEnv); ok {
+			path = strings.TrimSpace(value)
+		}
+	}
+	if path == "" {
+		path = DefaultConfigFile
+	}
+
+	raw, err := readJSONObject(path)
+	if err != nil {
+		return nil, err
+	}
+	raw = promoteLegacySettings(raw)
+
+	store := &Store{
+		path:    path,
+		raw:     raw,
+		env:     env,
+		version: strings.TrimSpace(opts.Version),
+	}
+	if store.version == "" {
+		store.version = version.Read(version.Resolve(opts.VersionPath))
+	}
+	if strings.TrimSpace(store.AuthKey()) == "" {
+		return nil, fmt.Errorf("auth-key 未设置：请设置环境变量 %s 或在 config.json 中填写 auth-key", AuthKeyEnv)
+	}
+	return store, nil
+}
+
+// LoadFromMap 供测试注入配置，不要求真实 config.json。
+func LoadFromMap(raw map[string]any, env EnvLookup) (*Store, error) {
+	if env == nil {
+		env = func(string) (string, bool) { return "", false }
+	}
+	cloned := cloneMap(raw)
+	if cloned == nil {
+		cloned = map[string]any{}
+	}
+	store := &Store{
+		path:    "",
+		raw:     promoteLegacySettings(cloned),
+		env:     env,
+		version: version.Fallback,
+	}
+	if strings.TrimSpace(store.AuthKey()) == "" {
+		return nil, fmt.Errorf("auth-key 未设置：请设置环境变量 %s 或在配置中填写 auth-key", AuthKeyEnv)
+	}
+	return store, nil
+}
+
+func (s *Store) Path() string { return s.path }
+
+func (s *Store) Version() string {
+	if s == nil || strings.TrimSpace(s.version) == "" {
+		return version.Fallback
+	}
+	return s.version
+}
+
+func (s *Store) SetVersion(value string) {
+	if s == nil {
+		return
+	}
+	s.version = strings.TrimSpace(value)
+}
+
+func (s *Store) AuthKey() string {
+	if s == nil {
+		return ""
+	}
+	// 环境变量存在即参与优先级（含空白）：空白不得回退到文件里的合法 auth-key。
+	if value, ok := s.lookupEnv(AuthKeyEnv); ok {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(asString(s.raw["auth-key"]))
+}
+
+func (s *Store) BaseURL() string {
+	if s == nil {
+		return ""
+	}
+	if value := strings.TrimSpace(s.getenv(BaseURLEnv)); value != "" {
+		return strings.TrimRight(value, "/")
+	}
+	return strings.TrimRight(strings.TrimSpace(asString(s.raw["base_url"])), "/")
+}
+
+func (s *Store) ListenAddress() string {
+	if s == nil {
+		return DefaultListen
+	}
+	if value := strings.TrimSpace(s.getenv(ListenEnv)); value != "" {
+		return value
+	}
+	host := strings.TrimSpace(s.getenv(HostEnv))
+	port := strings.TrimSpace(s.getenv(PortEnv))
+	if host == "" && port == "" {
+		return DefaultListen
+	}
+	if host == "" {
+		host = "127.0.0.1"
+	}
+	if port == "" {
+		port = "8000"
+	}
+	return host + ":" + port
+}
+
+func (s *Store) LogLevels() []string {
+	if s == nil {
+		return nil
+	}
+	raw, ok := s.raw["log_levels"].([]any)
+	if !ok {
+		return nil
+	}
+	allowed := map[string]struct{}{
+		"debug":   {},
+		"info":    {},
+		"warning": {},
+		"error":   {},
+	}
+	out := make([]string, 0, len(raw))
+	for _, item := range raw {
+		level := strings.ToLower(strings.TrimSpace(asString(item)))
+		if _, ok := allowed[level]; ok {
+			out = append(out, level)
+		}
+	}
+	return out
+}
+
+// ConfiguredSolverURLs 只返回配置里的 solver_urls，未配置时为空，不注入运行时默认值。
+func (s *Store) ConfiguredSolverURLs() []string {
+	if s == nil {
+		return []string{}
+	}
+	section := mapOf(s.raw["turnstile"])
+	if section == nil {
+		return []string{}
+	}
+	urls := normalizeSolverURLs(section["solver_urls"])
+	if urls == nil {
+		return []string{}
+	}
+	return urls
+}
+
+// SolverURLs 是运行时地址：配置为空时回落到 DefaultSolverURL。
+func (s *Store) SolverURLs() []string {
+	urls := s.ConfiguredSolverURLs()
+	if len(urls) == 0 {
+		return []string{DefaultSolverURL}
+	}
+	return urls
+}
+
+func (s *Store) ChannelSection(channelID string) map[string]any {
+	id := strings.ToLower(strings.TrimSpace(channelID))
+	if s == nil || id == "" {
+		return map[string]any{}
+	}
+	channels := mapOf(s.raw["channels"])
+	if channels == nil {
+		return map[string]any{}
+	}
+	section := mapOf(channels[id])
+	if section == nil {
+		return map[string]any{}
+	}
+	return cloneMap(section)
+}
+
+func (s *Store) ChannelEnabled(channelID string, fallback bool) bool {
+	section := s.ChannelSection(channelID)
+	if value, ok := section["enabled"]; ok {
+		return asBool(value, fallback)
+	}
+	id := strings.ToLower(strings.TrimSpace(channelID))
+	if s != nil && id != "" {
+		if value, ok := s.raw[id+"_enabled"]; ok {
+			return asBool(value, fallback)
+		}
+	}
+	return fallback
+}
+
+// Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
+func (s *Store) Raw() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	return cloneMap(s.raw)
+}
+
+// Public 是管理端/测试用的 secret-safe projection：去掉 auth-key，敏感字段改 has_*。
+func (s *Store) Public() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	public := cloneMap(s.raw)
+	delete(public, "auth-key")
+	public["turnstile"] = map[string]any{"solver_urls": s.ConfiguredSolverURLs()}
+	public["backup"] = publicBackup(mapOf(public["backup"]))
+	public["image_storage"] = publicImageStorage(mapOf(public["image_storage"]))
+	public["ai_review"] = publicAIReview(mapOf(public["ai_review"]))
+	if runtime := mapOf(public["proxy_runtime"]); runtime != nil {
+		public["proxy_runtime"] = publicProxyRuntime(runtime)
+	}
+	if basic := mapOf(public["basic"]); basic != nil {
+		public["basic"] = publicBasic(basic, public)
+	}
+	return public
+}
+
+func (s *Store) getenv(key string) string {
+	value, _ := s.lookupEnv(key)
+	return value
+}
+
+func (s *Store) lookupEnv(key string) (string, bool) {
+	if s == nil || s.env == nil {
+		return "", false
+	}
+	return s.env(key)
+}
+
+func readJSONObject(path string) (map[string]any, error) {
+	candidates := []string{path, path + ".bak"}
+	for _, candidate := range candidates {
+		raw, err := os.ReadFile(candidate)
+		if err != nil {
+			continue
+		}
+		var payload any
+		if err := json.Unmarshal(raw, &payload); err != nil {
+			continue
+		}
+		object, ok := payload.(map[string]any)
+		if !ok {
+			continue
+		}
+		return cloneMap(object), nil
+	}
+	if _, err := os.Stat(path); err == nil {
+		return map[string]any{}, nil
+	}
+	return map[string]any{}, nil
+}
+
+func promoteLegacySettings(data map[string]any) map[string]any {
+	return promoteLegacyProxyRuntime(promoteLegacyBasic(data))
+}
+
+func promoteLegacyBasic(data map[string]any) map[string]any {
+	next := cloneMap(data)
+	if next == nil {
+		next = map[string]any{}
+	}
+	basic := mapOf(next["basic"])
+	if basic == nil {
+		return next
+	}
+	if _, exists := next["proxy"]; !exists {
+		if _, ok := basic["proxy"]; ok {
+			next["proxy"] = strings.TrimSpace(asString(basic["proxy"]))
+		}
+	}
+	if _, exists := next["base_url"]; !exists {
+		if _, ok := basic["base_url"]; ok {
+			next["base_url"] = strings.TrimRight(strings.TrimSpace(asString(basic["base_url"])), "/")
+		}
+	}
+	if _, exists := next["image_retention_days"]; !exists {
+		if _, ok := basic["image_expire_hours"]; ok {
+			next["image_retention_days"] = basic["image_expire_hours"]
+		}
+	}
+	return next
+}
+
+func promoteLegacyProxyRuntime(data map[string]any) map[string]any {
+	next := cloneMap(data)
+	if next == nil {
+		next = map[string]any{}
+	}
+	flatMode := strings.ToLower(strings.TrimSpace(asString(next["clearance_mode"])))
+	flatURL := strings.TrimSpace(asString(next["flaresolverr_url"]))
+	if flatMode != "flaresolverr" && flatMode != "manual" && flatURL == "" {
+		return next
+	}
+	if _, ok := next["proxy_runtime"].(map[string]any); ok {
+		return next
+	}
+	mode := flatMode
+	if mode != "flaresolverr" && mode != "manual" {
+		if flatURL != "" {
+			mode = "flaresolverr"
+		} else {
+			return next
+		}
+	}
+	clearance := map[string]any{
+		"enabled": true,
+		"mode":    mode,
+	}
+	if mode == "flaresolverr" {
+		clearance["flaresolverr_url"] = flatURL
+	} else {
+		clearance["flaresolverr_url"] = ""
+	}
+	next["proxy_runtime"] = map[string]any{
+		"enabled":     true,
+		"egress_mode": "direct",
+		"clearance":   clearance,
+	}
+	return next
+}
+
+func normalizeSolverURLs(value any) []string {
+	var raw []any
+	switch typed := value.(type) {
+	case string:
+		for _, item := range strings.Split(typed, ",") {
+			raw = append(raw, item)
+		}
+	case []any:
+		raw = typed
+	case []string:
+		for _, item := range typed {
+			raw = append(raw, item)
+		}
+	default:
+		return nil
+	}
+	out := make([]string, 0, len(raw))
+	seen := map[string]struct{}{}
+	for _, item := range raw {
+		url := strings.TrimRight(strings.TrimSpace(asString(item)), "/")
+		if url == "" {
+			continue
+		}
+		if _, ok := seen[url]; ok {
+			continue
+		}
+		seen[url] = struct{}{}
+		out = append(out, url)
+	}
+	return out
+}
+
+func publicBackup(settings map[string]any) map[string]any {
+	public := cloneMap(settings)
+	if public == nil {
+		public = map[string]any{}
+	}
+	secret := strings.TrimSpace(asString(public["secret_access_key"]))
+	passphrase := strings.TrimSpace(asString(public["passphrase"]))
+	public["secret_access_key"] = ""
+	public["passphrase"] = ""
+	public["has_secret_access_key"] = secret != ""
+	public["has_passphrase"] = passphrase != ""
+	return public
+}
+
+func publicImageStorage(settings map[string]any) map[string]any {
+	public := cloneMap(settings)
+	if public == nil {
+		public = map[string]any{}
+	}
+	password := strings.TrimSpace(asString(public["webdav_password"]))
+	public["webdav_password"] = ""
+	public["has_webdav_password"] = password != ""
+	return public
+}
+
+func publicAIReview(settings map[string]any) map[string]any {
+	public := cloneMap(settings)
+	if public == nil {
+		public = map[string]any{}
+	}
+	apiKey := strings.TrimSpace(asString(public["api_key"]))
+	public["api_key"] = ""
+	public["has_api_key"] = apiKey != ""
+	return public
+}
+
+func publicProxyRuntime(runtime map[string]any) map[string]any {
+	public := cloneMap(runtime)
+	clearance := mapOf(public["clearance"])
+	if clearance == nil {
+		return public
+	}
+	cookies := strings.TrimSpace(asString(clearance["cf_cookies"]))
+	token := strings.TrimSpace(asString(clearance["cf_clearance"]))
+	clearance["cf_cookies"] = ""
+	clearance["cf_clearance"] = ""
+	clearance["has_cf_cookies"] = cookies != ""
+	clearance["has_cf_clearance"] = token != ""
+	public["clearance"] = clearance
+	return public
+}
+
+func publicBasic(basic, settings map[string]any) map[string]any {
+	public := cloneMap(basic)
+	if public == nil {
+		public = map[string]any{}
+	}
+	public["proxy"] = strings.TrimSpace(asString(settings["proxy"]))
+	public["base_url"] = strings.TrimRight(strings.TrimSpace(asString(settings["base_url"])), "/")
+	return public
+}
+
+func asString(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return typed
+	case fmt.Stringer:
+		return typed.String()
+	default:
+		return fmt.Sprint(typed)
+	}
+}
+
+func asBool(value any, fallback bool) bool {
+	switch typed := value.(type) {
+	case nil:
+		return fallback
+	case bool:
+		return typed
+	case int:
+		return boolFromNumber(float64(typed), fallback)
+	case int64:
+		return boolFromNumber(float64(typed), fallback)
+	case float64:
+		return boolFromNumber(typed, fallback)
+	case json.Number:
+		n, err := typed.Float64()
+		if err != nil {
+			return fallback
+		}
+		return boolFromNumber(n, fallback)
+	case string:
+		switch strings.ToLower(strings.TrimSpace(typed)) {
+		case "1", "true", "yes", "on":
+			return true
+		case "0", "false", "no", "off":
+			return false
+		default:
+			return fallback
+		}
+	default:
+		return fallback
+	}
+}
+
+func boolFromNumber(n float64, fallback bool) bool {
+	if n == 1 {
+		return true
+	}
+	if n == 0 {
+		return false
+	}
+	return fallback
+}
+
+func mapOf(value any) map[string]any {
+	typed, ok := value.(map[string]any)
+	if !ok {
+		return nil
+	}
+	return typed
+}
+
+func cloneMap(value map[string]any) map[string]any {
+	if value == nil {
+		return nil
+	}
+	raw, err := json.Marshal(value)
+	if err != nil {
+		out := make(map[string]any, len(value))
+		for key, item := range value {
+			out[key] = item
+		}
+		return out
+	}
+	var out map[string]any
+	if err := json.Unmarshal(raw, &out); err != nil {
+		return map[string]any{}
+	}
+	return out
+}

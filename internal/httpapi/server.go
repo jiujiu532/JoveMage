@@ -1,0 +1,241 @@
+package httpapi
+
+import (
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+
+	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/solver"
+)
+
+type Server struct {
+	Config  *config.Store
+	Logger  *observability.Logger
+	Calls   *observability.CallRecorder
+	Solver  *solver.Client
+	WebRoot string
+}
+
+func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
+	if logger == nil {
+		logger = observability.NewLogger(nil)
+	}
+	if calls == nil {
+		calls = observability.NewCallRecorder()
+	}
+	if solverClient == nil {
+		solverClient = solver.NewClient(nil)
+	}
+	api := &Server{
+		Config:  cfg,
+		Logger:  logger,
+		Calls:   calls,
+		Solver:  solverClient,
+		WebRoot: strings.TrimSpace(webRoot),
+	}
+	mux := http.NewServeMux()
+	mux.HandleFunc("/health", api.handleHealth)
+	mux.HandleFunc("/version", api.handleVersion)
+	mux.HandleFunc("/auth/status", api.handleAuthStatus)
+	mux.HandleFunc("/auth/login", api.handleAuthLogin)
+	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
+	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
+	if api.WebRoot != "" {
+		mux.Handle("/", api.staticHandler())
+	}
+	return withMiddleware(mux, logger)
+}
+
+func withMiddleware(next http.Handler, logger *observability.Logger) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "*")
+		w.Header().Set("Access-Control-Allow-Methods", "*")
+		w.Header().Set("Access-Control-Allow-Headers", "*")
+		if r.Method == http.MethodOptions {
+			w.WriteHeader(http.StatusNoContent)
+			return
+		}
+		requestID, traceID := observability.IDsFromRequest(r)
+		w.Header().Set(observability.RequestIDHeader, requestID)
+		w.Header().Set(observability.TraceIDHeader, traceID)
+		ctx := observability.WithRequestIDs(r.Context(), requestID, traceID)
+		logger.Debug(map[string]any{
+			"event":      "http_request",
+			"method":     r.Method,
+			"path":       r.URL.Path,
+			"request_id": requestID,
+			"trace_id":   traceID,
+		})
+		next.ServeHTTP(w, r.WithContext(ctx))
+	})
+}
+
+func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	payload := map[string]any{
+		"status":  "ok",
+		"healthy": true,
+		"version": s.version(),
+		"storage": map[string]any{
+			"backend": map[string]any{"type": "uninitialized"},
+			"health":  map[string]any{"ok": true},
+		},
+		"proxy_runtime": map[string]any{"enabled": false},
+		"accounts":      map[string]any{},
+	}
+	if wantsJSON(r) {
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.WriteHeader(http.StatusOK)
+	if r.Method == http.MethodHead {
+		return
+	}
+	_, _ = w.Write([]byte(`<!DOCTYPE html><html lang="zh"><head><meta charset="UTF-8"><title>JoveMage health</title></head><body><p>ok</p><div class="refresh">JSON: <span class="api-url">/health?format=json</span></div></body></html>`))
+}
+
+func (s *Server) handleVersion(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"version": s.version()})
+}
+
+func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireIdentity(s.Config, r)
+	if err != nil {
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+			"ok":            false,
+			"authenticated": false,
+			"version":       s.version(),
+		})
+		return
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, authPayload(true, s.version(), identity))
+}
+
+func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireIdentity(s.Config, r)
+	if err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, authPayload(true, s.version(), identity))
+}
+
+func (s *Server) handleSolverHealth(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	if _, err := auth.RequireAdmin(s.Config, r); err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	results := s.Solver.CheckAll(r.Context(), s.Config.SolverURLs())
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"results": results})
+}
+
+func (s *Server) handleSolverTestSolve(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	if _, err := auth.RequireAdmin(s.Config, r); err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	result := s.Solver.TestSolve(r.Context(), s.Config.SolverURLs())
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+}
+
+func (s *Server) staticHandler() http.Handler {
+	root := s.WebRoot
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+			s.methodNotAllowed(w, r)
+			return
+		}
+		rel := strings.TrimPrefix(r.URL.Path, "/")
+		target := filepath.Join(root, filepath.FromSlash(rel))
+		if !isSafePath(root, target) {
+			protocol.WriteError(w, r, http.StatusNotFound, "Not Found")
+			return
+		}
+		info, err := os.Stat(target)
+		if err == nil && !info.IsDir() {
+			http.ServeFile(w, r, target)
+			return
+		}
+		index := filepath.Join(root, "index.html")
+		if _, err := os.Stat(index); err == nil {
+			http.ServeFile(w, r, index)
+			return
+		}
+		protocol.WriteError(w, r, http.StatusNotFound, "Not Found")
+	})
+}
+
+func (s *Server) methodNotAllowed(w http.ResponseWriter, r *http.Request) {
+	protocol.WriteError(w, r, http.StatusMethodNotAllowed, "Method Not Allowed")
+}
+
+func (s *Server) version() string {
+	if s == nil || s.Config == nil {
+		return "0.0.0"
+	}
+	return s.Config.Version()
+}
+
+func authPayload(ok bool, version string, identity *auth.Identity) map[string]any {
+	payload := map[string]any{
+		"ok":            ok,
+		"authenticated": ok,
+		"version":       version,
+	}
+	if identity != nil {
+		payload["role"] = identity.Role
+		payload["subject_id"] = identity.ID
+		payload["name"] = identity.Name
+		payload["allowed_channels"] = identity.AllowedChannels
+	}
+	return payload
+}
+
+func wantsJSON(r *http.Request) bool {
+	return strings.TrimSpace(r.URL.Query().Get("format")) == "json"
+}
+
+func isSafePath(root, target string) bool {
+	absRoot, err := filepath.Abs(root)
+	if err != nil {
+		return false
+	}
+	absTarget, err := filepath.Abs(target)
+	if err != nil {
+		return false
+	}
+	rel, err := filepath.Rel(absRoot, absTarget)
+	if err != nil {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(os.PathSeparator))
+}
