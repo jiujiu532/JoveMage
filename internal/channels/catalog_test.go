@@ -31,6 +31,9 @@ func TestBuiltinRegistryFields(t *testing.T) {
 	if chatgpt.Owner != "chatgpt2api" || chatgpt.ConfigNS != "" {
 		t.Fatalf("chatgpt owner/ns = %#v", chatgpt)
 	}
+	if !hasCapability(chatgpt.Capabilities, "chat") || !hasCapability(chatgpt.Capabilities, "image") || !hasCapability(chatgpt.Capabilities, "edit") {
+		t.Fatalf("chatgpt capabilities = %#v", chatgpt.Capabilities)
+	}
 	if got := chatgpt.Public(); got["credential_field"] != "access_token" || got["settings_panel"] != "chatgpt" {
 		t.Fatalf("chatgpt public = %#v", got)
 	}

@@ -124,7 +124,7 @@ func builtin() []Descriptor {
 			IsDefault:       true,
 			CredentialType:  "token",
 			Registerable:    true,
-			Capabilities:    []string{"chat", "image", "edit"},
+			Capabilities:    []string{"chat", "image", "edit", "search"},
 			Enabled:         true,
 			ConfigNS:        "",
 			MeterKind:       "quota",
