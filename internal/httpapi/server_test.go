@@ -5,15 +5,18 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/solver"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 func testHandler(t *testing.T, solverHTTP *http.Client) http.Handler {
@@ -265,5 +268,263 @@ func TestProtocolErrorHelperMatchesContracts(t *testing.T) {
 	}
 	if anthropic["type"] != "error" {
 		t.Fatalf("anthropic envelope missing: %#v", anthropic)
+	}
+}
+
+func slice1Handler(t *testing.T, extra map[string]any, accounts []map[string]any) http.Handler {
+	t.Helper()
+	raw := map[string]any{
+		"auth-key": "test-auth",
+		"channels": map[string]any{
+			"firefly": map[string]any{"enabled": true, "video_enabled": false},
+		},
+	}
+	for key, value := range extra {
+		raw[key] = value
+	}
+	store, err := config.LoadFromMap(raw, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVersion("0.9.1")
+	return NewWithOptions(Options{
+		Config:  store,
+		Logger:  observability.NewLogger(nil),
+		Calls:   observability.NewCallRecorder(),
+		Storage: storage.Memory{Accounts: accounts},
+	})
+}
+
+func TestV1ModelsRequiresBearerAndKeepsLegacyFields(t *testing.T) {
+	handler := slice1Handler(t, nil, []map[string]any{
+		{"source_type": "firefly", "status": "正常"},
+		{"source_type": "web", "status": "正常"},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth models status = %d %s", rec.Code, rec.Body.String())
+	}
+	var openai map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &openai); err != nil {
+		t.Fatal(err)
+	}
+	errObj, _ := openai["error"].(map[string]any)
+	if errObj == nil || errObj["type"] != "authentication_error" || errObj["code"] != "invalid_api_key" {
+		t.Fatalf("openai envelope = %#v", openai)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("x-api-key", "test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("x-api-key must not authenticate /v1/models, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("models status = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["object"] != "list" {
+		t.Fatalf("object = %#v", payload["object"])
+	}
+	data, _ := payload["data"].([]any)
+	if len(data) == 0 {
+		t.Fatalf("empty models: %#v", payload)
+	}
+	seen := map[string]int{}
+	owners := map[string]string{}
+	for _, item := range data {
+		row, _ := item.(map[string]any)
+		id, _ := row["id"].(string)
+		seen[id]++
+		owners[id], _ = row["owned_by"].(string)
+		if row["object"] != "model" || row["root"] != id || row["parent"] != nil {
+			t.Fatalf("legacy fields = %#v", row)
+		}
+		if _, ok := row["permission"].([]any); !ok {
+			t.Fatalf("permission missing: %#v", row)
+		}
+	}
+	if seen["gpt-5"] != 1 || seen["gpt-image-2"] != 1 || seen["auto"] != 1 {
+		t.Fatalf("base chatgpt models missing/dup = %#v", seen)
+	}
+	if seen["firefly-nano-banana"] != 1 || owners["firefly-nano-banana"] != "adobe-firefly" {
+		t.Fatalf("runtime firefly models = %#v %#v", seen, owners)
+	}
+	if seen["vivify-gpt-image-2"] != 0 {
+		t.Fatalf("disabled/unaccounted channel leaked: %#v", seen)
+	}
+}
+
+func TestAPIChannelsRequiresBearerAndReturnsRegistry(t *testing.T) {
+	handler := slice1Handler(t, nil, []map[string]any{
+		{"source_type": "web", "status": "正常", "last_remote_checked_at": "2026-08-01T12:00:00Z"},
+		{"source_type": "firefly", "status": "正常", "credits": map[string]any{"available": 12}},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/api/channels", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth channels status = %d %s", rec.Code, rec.Body.String())
+	}
+	var fastapi map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &fastapi); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fastapi["detail"]; !ok {
+		t.Fatalf("non-v1 envelope = %#v", fastapi)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/channels", nil)
+	req.Header.Set("x-api-key", "test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("x-api-key must not authenticate /api/channels, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/channels", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("channels status = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	listed, _ := payload["channels"].([]any)
+	if len(listed) != 7 {
+		t.Fatalf("channels = %#v", payload)
+	}
+	byID := map[string]map[string]any{}
+	for _, item := range listed {
+		row, _ := item.(map[string]any)
+		byID[row["id"].(string)] = row
+	}
+	if byID["chatgpt"]["is_default"] != true || byID["chatgpt"]["config_ns"] != "" {
+		t.Fatalf("chatgpt descriptor = %#v", byID["chatgpt"])
+	}
+	if byID["firefly"]["enabled"] != true || byID["firefly"]["config_ns"] != "channels.firefly" {
+		t.Fatalf("firefly descriptor = %#v", byID["firefly"])
+	}
+	if byID["firefly"]["account_count"] != float64(1) || byID["chatgpt"]["account_count"] != float64(1) {
+		t.Fatalf("account counts = %#v %#v", byID["chatgpt"], byID["firefly"])
+	}
+	caps, _ := byID["firefly"]["capabilities"].([]any)
+	for _, cap := range caps {
+		if cap == "video" {
+			t.Fatalf("firefly video capability should be gated: %#v", caps)
+		}
+	}
+}
+
+func TestUserKeyAuthenticatesV1ModelsWithoutWritingAuthKeys(t *testing.T) {
+	dir := t.TempDir()
+	authPath := dir + "/auth_keys.json"
+	raw := `{
+		"items": [
+			{"id":"user-1","name":"Studio","role":"user","key_hash":"` + auth.HashKey("sk-user-live") + `","enabled":true,"allowed_channels":["chatgpt"],"last_used_at":"2026-01-01T00:00:00Z"}
+		]
+	}`
+	if err := os.WriteFile(authPath, []byte(raw), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithOptions(Options{
+		Config:  store,
+		Storage: storage.NewJSONReader(storage.JSONOptions{AuthKeysPath: authPath, DataDir: dir}),
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-user-live")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user key models = %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/api/channels", nil)
+	req.Header.Set("Authorization", "Bearer sk-user-live")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("user key channels = %d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("x-api-key", "sk-user-live")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("x-api-key must not authenticate /v1/models, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-wrong")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("bad key should 401, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	after, err := os.ReadFile(authPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatalf("auth_keys.json must not be written; before=%s after=%s", before, after)
+	}
+}
+
+func TestHealthReportsUnsupportedStorageBackend(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVersion("0.9.1")
+	reader, info := storage.Open(storage.OpenOptions{Kind: "postgres"})
+	if info.OK || info.Status != "unsupported" {
+		t.Fatalf("info = %#v", info)
+	}
+	handler := NewWithOptions(Options{Config: store, Storage: reader})
+	req := httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("health status = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["status"] != "degraded" || payload["healthy"] != false {
+		t.Fatalf("health = %#v", payload)
+	}
+	storagePayload := payload["storage"].(map[string]any)
+	backend := storagePayload["backend"].(map[string]any)
+	health := storagePayload["health"].(map[string]any)
+	if backend["type"] != "postgres" || health["ok"] != false || health["status"] != "unsupported" {
+		t.Fatalf("storage payload = %#v", storagePayload)
 	}
 }

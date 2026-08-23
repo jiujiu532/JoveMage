@@ -181,6 +181,103 @@ func TestLegacyFlatKeysAreReadableWithoutWriting(t *testing.T) {
 	}
 }
 
+func TestChannelBoolReadsNestedThenLegacyFlat(t *testing.T) {
+	t.Parallel()
+	nested, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"channels": map[string]any{
+			"firefly": map[string]any{"enabled": true, "video_enabled": true},
+		},
+		"firefly_video_enabled": false,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nested.ChannelBool("firefly", "video_enabled", false) {
+		t.Fatal("nested channels.firefly.video_enabled should win")
+	}
+
+	flat, err := LoadFromMap(map[string]any{
+		"auth-key":              "k",
+		"firefly_video_enabled": true,
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !flat.ChannelBool("firefly", "video_enabled", false) {
+		t.Fatal("legacy firefly_video_enabled should be readable")
+	}
+	if flat.ChannelBool("firefly", "video_enabled_missing", true) != true {
+		t.Fatal("missing channel bool should use fallback")
+	}
+}
+
+func TestChannelEnvOverridesFireflyEnabledAndVideo(t *testing.T) {
+	t.Parallel()
+	if ChannelEnvKey("firefly", "enabled") != FireflyEnabledEnv {
+		t.Fatalf("enabled env key = %q", ChannelEnvKey("firefly", "enabled"))
+	}
+	if ChannelEnvKey("firefly", "video_enabled") != FireflyVideoEnabledEnv {
+		t.Fatalf("video env key = %q", ChannelEnvKey("firefly", "video_enabled"))
+	}
+
+	nestedOff, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"channels": map[string]any{
+			"firefly": map[string]any{"enabled": false, "video_enabled": false},
+		},
+	}, envMap(map[string]string{
+		FireflyEnabledEnv:      "true",
+		FireflyVideoEnabledEnv: "1",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !nestedOff.ChannelEnabled("firefly", false) {
+		t.Fatal("CHATGPT2API_FIREFLY_ENABLED should override nested false")
+	}
+	if !nestedOff.ChannelBool("firefly", "video_enabled", false) {
+		t.Fatal("CHATGPT2API_FIREFLY_VIDEO_ENABLED should override nested false")
+	}
+
+	blankEnv, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"channels": map[string]any{
+			"firefly": map[string]any{"enabled": true, "video_enabled": true},
+		},
+	}, envMap(map[string]string{
+		FireflyEnabledEnv:      "   ",
+		FireflyVideoEnabledEnv: "",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !blankEnv.ChannelEnabled("firefly", false) {
+		t.Fatal("blank FIREFLY_ENABLED must fall back to nested true")
+	}
+	if !blankEnv.ChannelBool("firefly", "video_enabled", false) {
+		t.Fatal("blank FIREFLY_VIDEO_ENABLED must fall back to nested true")
+	}
+
+	envOff, err := LoadFromMap(map[string]any{
+		"auth-key":              "k",
+		"firefly_enabled":       true,
+		"firefly_video_enabled": true,
+	}, envMap(map[string]string{
+		FireflyEnabledEnv:      "false",
+		FireflyVideoEnabledEnv: "off",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if envOff.ChannelEnabled("firefly", true) {
+		t.Fatal("env false should disable firefly even when flat keys are true")
+	}
+	if envOff.ChannelBool("firefly", "video_enabled", true) {
+		t.Fatal("env off should disable firefly video even when flat keys are true")
+	}
+}
+
 func TestLoadMissingFileUsesEnvAuthKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

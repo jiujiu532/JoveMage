@@ -9,10 +9,12 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/solver"
+	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
 
@@ -21,16 +23,21 @@ type Options struct {
 	VersionPath string
 	Listen      string
 	WebRoot     string
+	DataDir     string
 	Env         config.EnvLookup
 	SolverHTTP  *http.Client
+	Storage     storage.Reader
+	Channels    *channels.Registry
 }
 
 type App struct {
-	Config *config.Store
-	Logger *observability.Logger
-	Calls  *observability.CallRecorder
-	Solver *solver.Client
-	Server *http.Server
+	Config   *config.Store
+	Logger   *observability.Logger
+	Calls    *observability.CallRecorder
+	Solver   *solver.Client
+	Storage  storage.Reader
+	Channels *channels.Registry
+	Server   *http.Server
 }
 
 func New(opts Options) (*App, error) {
@@ -49,12 +56,30 @@ func New(opts Options) (*App, error) {
 	if listen == "" {
 		listen = store.ListenAddress()
 	}
-	handler := httpapi.New(store, logger, calls, solverClient, opts.WebRoot)
+	registry := opts.Channels
+	if registry == nil {
+		registry = channels.Default()
+	}
+	reader := opts.Storage
+	if reader == nil {
+		reader, _ = storage.Open(storage.OpenOptions{DataDir: opts.DataDir, Env: opts.Env})
+	}
+	handler := httpapi.NewWithOptions(httpapi.Options{
+		Config:   store,
+		Logger:   logger,
+		Calls:    calls,
+		Solver:   solverClient,
+		Storage:  reader,
+		Channels: registry,
+		WebRoot:  opts.WebRoot,
+	})
 	return &App{
-		Config: store,
-		Logger: logger,
-		Calls:  calls,
-		Solver: solverClient,
+		Config:   store,
+		Logger:   logger,
+		Calls:    calls,
+		Solver:   solverClient,
+		Storage:  reader,
+		Channels: registry,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           handler,

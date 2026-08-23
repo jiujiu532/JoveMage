@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"strconv"
 	"strings"
 
 	"github.com/jiujiu532/jovemage/internal/version"
@@ -16,6 +17,9 @@ const (
 	ListenEnv     = "CHATGPT2API_LISTEN"
 	HostEnv       = "CHATGPT2API_HOST"
 	PortEnv       = "CHATGPT2API_PORT"
+
+	FireflyEnabledEnv      = "CHATGPT2API_FIREFLY_ENABLED"
+	FireflyVideoEnabledEnv = "CHATGPT2API_FIREFLY_VIDEO_ENABLED"
 
 	DefaultListen     = "127.0.0.1:8000"
 	DefaultSolverURL  = "http://127.0.0.1:5072"
@@ -222,17 +226,78 @@ func (s *Store) ChannelSection(channelID string) map[string]any {
 }
 
 func (s *Store) ChannelEnabled(channelID string, fallback bool) bool {
-	section := s.ChannelSection(channelID)
-	if value, ok := section["enabled"]; ok {
-		return asBool(value, fallback)
+	return s.ChannelBool(channelID, "enabled", fallback)
+}
+
+// ChannelEnvKey 对应 Python CHATGPT2API_<CHANNEL>_<FIELD>，例如
+// CHATGPT2API_FIREFLY_ENABLED / CHATGPT2API_FIREFLY_VIDEO_ENABLED。
+func ChannelEnvKey(channelID, key string) string {
+	id := strings.ToUpper(strings.TrimSpace(channelID))
+	field := strings.ToUpper(strings.TrimSpace(key))
+	if id == "" || field == "" {
+		return ""
 	}
+	return "CHATGPT2API_" + id + "_" + field
+}
+
+// ChannelValue 读路径：非空 env > channels.<id>.<key> > 历史平铺键 <id>_<key>。
+// 环境变量存在但空白时按 Python Firefly 规范回落配置，不覆盖 nested/flat。
+func (s *Store) ChannelValue(channelID, key string) (any, bool) {
 	id := strings.ToLower(strings.TrimSpace(channelID))
-	if s != nil && id != "" {
-		if value, ok := s.raw[id+"_enabled"]; ok {
-			return asBool(value, fallback)
+	field := strings.TrimSpace(key)
+	if s == nil || id == "" || field == "" {
+		return nil, false
+	}
+	if envKey := ChannelEnvKey(id, field); envKey != "" {
+		if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
+			return value, true
 		}
 	}
-	return fallback
+	section := s.ChannelSection(id)
+	if value, ok := section[field]; ok {
+		return value, true
+	}
+	if value, ok := s.raw[id+"_"+field]; ok {
+		return value, true
+	}
+	return nil, false
+}
+
+func (s *Store) ChannelBool(channelID, key string, fallback bool) bool {
+	value, ok := s.ChannelValue(channelID, key)
+	if !ok {
+		return fallback
+	}
+	return asBool(value, fallback)
+}
+
+func (s *Store) Int(key string, fallback int) int {
+	if s == nil {
+		return fallback
+	}
+	return asInt(s.raw[key], fallback)
+}
+
+func (s *Store) ModelCatalog() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	section := mapOf(s.raw["model_catalog"])
+	if section == nil {
+		return map[string]any{}
+	}
+	return cloneMap(section)
+}
+
+func (s *Store) ImageGeneration() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	section := mapOf(s.raw["image_generation"])
+	if section == nil {
+		return map[string]any{}
+	}
+	return cloneMap(section)
 }
 
 // Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
@@ -471,6 +536,33 @@ func asString(value any) string {
 		return typed.String()
 	default:
 		return fmt.Sprint(typed)
+	}
+}
+
+func asInt(value any, fallback int) int {
+	switch typed := value.(type) {
+	case nil:
+		return fallback
+	case int:
+		return typed
+	case int64:
+		return int(typed)
+	case float64:
+		return int(typed)
+	case json.Number:
+		n, err := typed.Int64()
+		if err != nil {
+			return fallback
+		}
+		return int(n)
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(typed))
+		if err != nil {
+			return fallback
+		}
+		return n
+	default:
+		return fallback
 	}
 }
 

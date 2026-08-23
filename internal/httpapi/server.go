@@ -5,44 +5,84 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/solver"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 type Server struct {
-	Config  *config.Store
-	Logger  *observability.Logger
-	Calls   *observability.CallRecorder
-	Solver  *solver.Client
-	WebRoot string
+	Config   *config.Store
+	Logger   *observability.Logger
+	Calls    *observability.CallRecorder
+	Solver   *solver.Client
+	Storage  storage.Reader
+	Channels *channels.Registry
+	WebRoot  string
+}
+
+type Options struct {
+	Config   *config.Store
+	Logger   *observability.Logger
+	Calls    *observability.CallRecorder
+	Solver   *solver.Client
+	Storage  storage.Reader
+	Channels *channels.Registry
+	WebRoot  string
 }
 
 func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
-	if logger == nil {
-		logger = observability.NewLogger(nil)
-	}
-	if calls == nil {
-		calls = observability.NewCallRecorder()
-	}
-	if solverClient == nil {
-		solverClient = solver.NewClient(nil)
-	}
-	api := &Server{
+	return NewWithOptions(Options{
 		Config:  cfg,
 		Logger:  logger,
 		Calls:   calls,
 		Solver:  solverClient,
-		WebRoot: strings.TrimSpace(webRoot),
+		WebRoot: webRoot,
+	})
+}
+
+func NewWithOptions(opts Options) http.Handler {
+	logger := opts.Logger
+	if logger == nil {
+		logger = observability.NewLogger(nil)
+	}
+	calls := opts.Calls
+	if calls == nil {
+		calls = observability.NewCallRecorder()
+	}
+	solverClient := opts.Solver
+	if solverClient == nil {
+		solverClient = solver.NewClient(nil)
+	}
+	registry := opts.Channels
+	if registry == nil {
+		registry = channels.Default()
+	}
+	reader := opts.Storage
+	if reader == nil {
+		reader = storage.Memory{}
+	}
+	api := &Server{
+		Config:   opts.Config,
+		Logger:   logger,
+		Calls:    calls,
+		Solver:   solverClient,
+		Storage:  reader,
+		Channels: registry,
+		WebRoot:  strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", api.handleHealth)
 	mux.HandleFunc("/version", api.handleVersion)
 	mux.HandleFunc("/auth/status", api.handleAuthStatus)
 	mux.HandleFunc("/auth/login", api.handleAuthLogin)
+	mux.HandleFunc("/v1/models", api.handleV1Models)
+	mux.HandleFunc("/api/channels", api.handleAPIChannels)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
 	if api.WebRoot != "" {
@@ -80,14 +120,17 @@ func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
+	info := s.storage().Backend()
+	healthy := info.OK
+	status := "ok"
+	if !healthy {
+		status = "degraded"
+	}
 	payload := map[string]any{
-		"status":  "ok",
-		"healthy": true,
-		"version": s.version(),
-		"storage": map[string]any{
-			"backend": map[string]any{"type": "uninitialized"},
-			"health":  map[string]any{"ok": true},
-		},
+		"status":        status,
+		"healthy":       healthy,
+		"version":       s.version(),
+		"storage":       info.Payload(),
 		"proxy_runtime": map[string]any{"enabled": false},
 		"accounts":      map[string]any{},
 	}
@@ -116,7 +159,7 @@ func (s *Server) handleAuthStatus(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireIdentity(s.Config, r)
+	identity, err := auth.RequireIdentity(s.Config, r, s.storage())
 	if err != nil {
 		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 			"ok":            false,
@@ -133,7 +176,7 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireIdentity(s.Config, r)
+	identity, err := auth.RequireIdentity(s.Config, r, s.storage())
 	if err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
@@ -141,12 +184,55 @@ func (s *Server) handleAuthLogin(w http.ResponseWriter, r *http.Request) {
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, authPayload(true, s.version(), identity))
 }
 
+func (s *Server) handleV1Models(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	if _, err := auth.RequireIdentity(s.Config, r, s.storage()); err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	accounts := channels.AccountsFromRaw(s.storage().LoadAccounts())
+	payload := channels.ListOpenAIModels(s.registry(), s.Config, accounts)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+func (s *Server) handleAPIChannels(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	if _, err := auth.RequireIdentity(s.Config, r, s.storage()); err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	payload := map[string]any{
+		"channels": channels.ListPublic(s.registry(), s.Config, s.storage().LoadAccounts(), time.Now().UTC()),
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+func (s *Server) storage() storage.Reader {
+	if s == nil || s.Storage == nil {
+		return storage.Memory{}
+	}
+	return s.Storage
+}
+
+func (s *Server) registry() *channels.Registry {
+	if s == nil || s.Channels == nil {
+		return channels.Default()
+	}
+	return s.Channels
+}
+
 func (s *Server) handleSolverHealth(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r); err != nil {
+	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
 	}
@@ -159,7 +245,7 @@ func (s *Server) handleSolverTestSolve(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r); err != nil {
+	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
 	}
