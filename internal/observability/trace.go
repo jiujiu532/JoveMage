@@ -57,14 +57,16 @@ func IDsFromRequest(r *http.Request) (requestID, traceID string) {
 }
 
 type CallInfo struct {
-	CallID    string `json:"call_id"`
-	TraceID   string `json:"trace_id"`
-	RequestID string `json:"request_id"`
-	Endpoint  string `json:"endpoint"`
-	Model     string `json:"model"`
-	ChannelID string `json:"channel_id,omitempty"`
-	Status    int    `json:"status,omitempty"`
-	Error     string `json:"error,omitempty"`
+	CallID     string `json:"call_id"`
+	TraceID    string `json:"trace_id"`
+	RequestID  string `json:"request_id"`
+	Endpoint   string `json:"endpoint"`
+	Model      string `json:"model"`
+	ChannelID  string `json:"channel_id,omitempty"`
+	Operation  string `json:"operation,omitempty"`
+	IdentityID string `json:"identity_id,omitempty"`
+	Status     int    `json:"status,omitempty"`
+	Error      string `json:"error,omitempty"`
 }
 
 type StartedCall struct {

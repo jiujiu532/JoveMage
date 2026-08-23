@@ -54,6 +54,10 @@ func (e *Error) Unwrap() error {
 	return nil
 }
 
+func (e *Error) StatusCode() int {
+	return HTTPStatus(e)
+}
+
 func NewError(kind Kind, status int, message string) *Error {
 	return &Error{Kind: kind, Status: status, Message: redactDiagnostic(message)}
 }

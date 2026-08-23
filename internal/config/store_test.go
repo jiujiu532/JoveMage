@@ -278,6 +278,40 @@ func TestChannelEnvOverridesFireflyEnabledAndVideo(t *testing.T) {
 	}
 }
 
+func TestGoMigrateFlagsDefaultOffAndEnvOverride(t *testing.T) {
+	t.Parallel()
+	off, err := LoadFromMap(map[string]any{"auth-key": "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if off.GoChatCompletionsEnabled() || off.GoMessagesEnabled() {
+		t.Fatal("shadow flags must default off")
+	}
+
+	on, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"go_migrate": map[string]any{
+			"chatgpt": map[string]any{"chat_completions": true, "messages": false},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.GoChatCompletionsEnabled() || on.GoMessagesEnabled() {
+		t.Fatal("nested go_migrate flags not applied")
+	}
+
+	envOn, err := LoadFromMap(map[string]any{"auth-key": "k"}, envMap(map[string]string{
+		GoMessagesEnv: "true",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !envOn.GoMessagesEnabled() || envOn.GoChatCompletionsEnabled() {
+		t.Fatal("env flag should enable only messages")
+	}
+}
+
 func TestLoadMissingFileUsesEnvAuthKey(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

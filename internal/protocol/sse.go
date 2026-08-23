@@ -60,13 +60,22 @@ func (e *Encoder) Done() error {
 	return e.writeRaw("data: [DONE]\n\n")
 }
 
-// Error 写出协议错误帧；中途失败不得再发 [DONE]。
+// Error 写出 OpenAI data 错误帧；中途失败不得再发 [DONE]。
 func (e *Encoder) Error(value any) error {
 	if e == nil {
 		return nil
 	}
 	e.failed = true
 	return e.Data(value)
+}
+
+// ErrorEvent 写出带 event 名的错误帧（Anthropic SSE）；同样不再发 [DONE]。
+func (e *Encoder) ErrorEvent(event string, value any) error {
+	if e == nil {
+		return nil
+	}
+	e.failed = true
+	return e.Event(event, value)
 }
 
 func (e *Encoder) Failed() bool {

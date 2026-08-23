@@ -151,3 +151,23 @@ func TestAuthenticateMissingEnabledDefaultsTrue(t *testing.T) {
 		t.Fatalf("missing enabled should default on: %#v %v", identity, err)
 	}
 }
+
+func TestRequireChannelAccess(t *testing.T) {
+	t.Parallel()
+	admin := &Identity{ID: "admin", Role: RoleAdmin}
+	if err := RequireChannelAccess(admin, "chatgpt", "ChatGPT"); err != nil {
+		t.Fatal(err)
+	}
+	openUser := &Identity{ID: "u", Role: RoleUser}
+	if err := RequireChannelAccess(openUser, "chatgpt", "ChatGPT"); err != nil {
+		t.Fatal(err)
+	}
+	scoped := &Identity{ID: "u", Role: RoleUser, AllowedChannels: []string{"firefly"}}
+	err := RequireChannelAccess(scoped, "chatgpt", "ChatGPT")
+	if err == nil || err.Status != http.StatusForbidden {
+		t.Fatalf("expected 403, got %#v", err)
+	}
+	if err := RequireChannelAccess(nil, "chatgpt", "ChatGPT"); err == nil || err.Status != http.StatusUnauthorized {
+		t.Fatalf("nil identity = %#v", err)
+	}
+}

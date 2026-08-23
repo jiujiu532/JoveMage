@@ -17,23 +17,31 @@ import (
 )
 
 type Server struct {
-	Config   *config.Store
-	Logger   *observability.Logger
-	Calls    *observability.CallRecorder
-	Solver   *solver.Client
-	Storage  storage.Reader
-	Channels *channels.Registry
-	WebRoot  string
+	Config       *config.Store
+	Logger       *observability.Logger
+	Calls        *observability.CallRecorder
+	Solver       *solver.Client
+	Storage      storage.Reader
+	Channels     *channels.Registry
+	ChatProvider channels.ChatProvider
+	WebRoot      string
+	// FakeAccount 仅测试注入 shadow 凭据。生产 App 不得设置；
+	// 为空时 chat shadow 拒绝请求，不向 transport 发送任何 token。
+	FakeAccount string
 }
 
 type Options struct {
-	Config   *config.Store
-	Logger   *observability.Logger
-	Calls    *observability.CallRecorder
-	Solver   *solver.Client
-	Storage  storage.Reader
-	Channels *channels.Registry
-	WebRoot  string
+	Config       *config.Store
+	Logger       *observability.Logger
+	Calls        *observability.CallRecorder
+	Solver       *solver.Client
+	Storage      storage.Reader
+	Channels     *channels.Registry
+	ChatProvider channels.ChatProvider
+	WebRoot      string
+	// FakeAccount 仅测试注入 shadow 凭据。生产 App 不得设置；
+	// 为空时 chat shadow 拒绝请求，不向 transport 发送任何 token。
+	FakeAccount string
 }
 
 func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
@@ -68,13 +76,15 @@ func NewWithOptions(opts Options) http.Handler {
 		reader = storage.Memory{}
 	}
 	api := &Server{
-		Config:   opts.Config,
-		Logger:   logger,
-		Calls:    calls,
-		Solver:   solverClient,
-		Storage:  reader,
-		Channels: registry,
-		WebRoot:  strings.TrimSpace(opts.WebRoot),
+		Config:       opts.Config,
+		Logger:       logger,
+		Calls:        calls,
+		Solver:       solverClient,
+		Storage:      reader,
+		Channels:     registry,
+		ChatProvider: opts.ChatProvider,
+		WebRoot:      strings.TrimSpace(opts.WebRoot),
+		FakeAccount:  strings.TrimSpace(opts.FakeAccount),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", api.handleHealth)
@@ -82,6 +92,8 @@ func NewWithOptions(opts Options) http.Handler {
 	mux.HandleFunc("/auth/status", api.handleAuthStatus)
 	mux.HandleFunc("/auth/login", api.handleAuthLogin)
 	mux.HandleFunc("/v1/models", api.handleV1Models)
+	mux.HandleFunc("/v1/chat/completions", api.handleV1ChatCompletions)
+	mux.HandleFunc("/v1/messages", api.handleV1Messages)
 	mux.HandleFunc("/api/channels", api.handleAPIChannels)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)

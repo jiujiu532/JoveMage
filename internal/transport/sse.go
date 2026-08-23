@@ -31,6 +31,49 @@ func NewPayloadStreamWithDelay(delay time.Duration, payloads []string) *PayloadS
 	return &PayloadStream{payloads: append([]string(nil), payloads...), delay: delay}
 }
 
+// FailingStream 先吐出若干 payload，再返回注入错误，供中途失败契约测试。
+type FailingStream struct {
+	mu       sync.Mutex
+	payloads []string
+	index    int
+	fail     error
+	closed   bool
+}
+
+func NewFailingStream(fail error, payloads ...string) *FailingStream {
+	return &FailingStream{payloads: append([]string(nil), payloads...), fail: fail}
+}
+
+func (s *FailingStream) Recv(ctx context.Context) (string, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return "", err
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.closed {
+		return "", io.EOF
+	}
+	if s.index < len(s.payloads) {
+		payload := s.payloads[s.index]
+		s.index++
+		return payload, nil
+	}
+	if s.fail != nil {
+		return "", s.fail
+	}
+	return "", io.EOF
+}
+
+func (s *FailingStream) Close() error {
+	s.mu.Lock()
+	s.closed = true
+	s.mu.Unlock()
+	return nil
+}
+
 func (s *PayloadStream) Recv(ctx context.Context) (string, error) {
 	if ctx == nil {
 		ctx = context.Background()

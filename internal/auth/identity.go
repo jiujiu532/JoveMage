@@ -127,6 +127,32 @@ func RequireV1Identity(store *config.Store, r *http.Request, keys KeySource) (*I
 	return Authenticate(store, TokenFromRequest(r), keys)
 }
 
+func RequireChannelAccess(identity *Identity, channelID, channelName string) *Error {
+	if identity == nil {
+		return unauthorized()
+	}
+	if identity.Role == RoleAdmin {
+		return nil
+	}
+	if len(identity.AllowedChannels) == 0 {
+		return nil
+	}
+	cid := strings.ToLower(strings.TrimSpace(channelID))
+	for _, allowed := range identity.AllowedChannels {
+		if allowed == cid {
+			return nil
+		}
+	}
+	name := strings.TrimSpace(channelName)
+	if name == "" {
+		name = cid
+	}
+	return &Error{
+		Status: http.StatusForbidden,
+		Detail: map[string]any{"error": fmt.Sprintf("当前密钥无权使用「%s」渠道", name)},
+	}
+}
+
 func matchStoredKey(keys KeySource, token string) *Identity {
 	if keys == nil {
 		return nil

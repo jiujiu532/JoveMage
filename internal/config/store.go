@@ -20,6 +20,8 @@ const (
 
 	FireflyEnabledEnv      = "CHATGPT2API_FIREFLY_ENABLED"
 	FireflyVideoEnabledEnv = "CHATGPT2API_FIREFLY_VIDEO_ENABLED"
+	GoChatCompletionsEnv   = "CHATGPT2API_GO_CHATGPT_CHAT_COMPLETIONS"
+	GoMessagesEnv          = "CHATGPT2API_GO_CHATGPT_MESSAGES"
 
 	DefaultListen     = "127.0.0.1:8000"
 	DefaultSolverURL  = "http://127.0.0.1:5072"
@@ -227,6 +229,38 @@ func (s *Store) ChannelSection(channelID string) map[string]any {
 
 func (s *Store) ChannelEnabled(channelID string, fallback bool) bool {
 	return s.ChannelBool(channelID, "enabled", fallback)
+}
+
+func (s *Store) GoChatCompletionsEnabled() bool {
+	return s.goMigrateBool("chatgpt", "chat_completions", GoChatCompletionsEnv)
+}
+
+func (s *Store) GoMessagesEnabled() bool {
+	return s.goMigrateBool("chatgpt", "messages", GoMessagesEnv)
+}
+
+func (s *Store) goMigrateBool(channelID, endpoint, envKey string) bool {
+	if s == nil {
+		return false
+	}
+	if envKey != "" {
+		if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
+			return asBool(value, false)
+		}
+	}
+	section := mapOf(s.raw["go_migrate"])
+	if section == nil {
+		return false
+	}
+	channel := mapOf(section[channelID])
+	if channel == nil {
+		return false
+	}
+	value, ok := channel[endpoint]
+	if !ok {
+		return false
+	}
+	return asBool(value, false)
 }
 
 // ChannelEnvKey 对应 Python CHATGPT2API_<CHANNEL>_<FIELD>，例如

@@ -21,29 +21,31 @@ import (
 )
 
 type Options struct {
-	ConfigPath  string
-	VersionPath string
-	Listen      string
-	WebRoot     string
-	DataDir     string
-	Env         config.EnvLookup
-	SolverHTTP  *http.Client
-	Storage     storage.Reader
-	Channels    *channels.Registry
-	Accounts    *accounts.Pool
-	Tasks       *tasks.Manager
+	ConfigPath   string
+	VersionPath  string
+	Listen       string
+	WebRoot      string
+	DataDir      string
+	Env          config.EnvLookup
+	SolverHTTP   *http.Client
+	Storage      storage.Reader
+	Channels     *channels.Registry
+	Accounts     *accounts.Pool
+	Tasks        *tasks.Manager
+	ChatProvider channels.ChatProvider
 }
 
 type App struct {
-	Config   *config.Store
-	Logger   *observability.Logger
-	Calls    *observability.CallRecorder
-	Solver   *solver.Client
-	Storage  storage.Reader
-	Channels *channels.Registry
-	Accounts *accounts.Pool
-	Tasks    *tasks.Manager
-	Server   *http.Server
+	Config       *config.Store
+	Logger       *observability.Logger
+	Calls        *observability.CallRecorder
+	Solver       *solver.Client
+	Storage      storage.Reader
+	Channels     *channels.Registry
+	Accounts     *accounts.Pool
+	Tasks        *tasks.Manager
+	ChatProvider channels.ChatProvider
+	Server       *http.Server
 }
 
 func New(opts Options) (*App, error) {
@@ -79,23 +81,25 @@ func New(opts Options) (*App, error) {
 		taskManager = tasks.NewManager()
 	}
 	handler := httpapi.NewWithOptions(httpapi.Options{
-		Config:   store,
-		Logger:   logger,
-		Calls:    calls,
-		Solver:   solverClient,
-		Storage:  reader,
-		Channels: registry,
-		WebRoot:  opts.WebRoot,
+		Config:       store,
+		Logger:       logger,
+		Calls:        calls,
+		Solver:       solverClient,
+		Storage:      reader,
+		Channels:     registry,
+		ChatProvider: opts.ChatProvider,
+		WebRoot:      opts.WebRoot,
 	})
 	return &App{
-		Config:   store,
-		Logger:   logger,
-		Calls:    calls,
-		Solver:   solverClient,
-		Storage:  reader,
-		Channels: registry,
-		Accounts: accountPool,
-		Tasks:    taskManager,
+		Config:       store,
+		Logger:       logger,
+		Calls:        calls,
+		Solver:       solverClient,
+		Storage:      reader,
+		Channels:     registry,
+		Accounts:     accountPool,
+		Tasks:        taskManager,
+		ChatProvider: opts.ChatProvider,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           handler,

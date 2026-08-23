@@ -1,0 +1,221 @@
+package httpapi
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"strings"
+	"time"
+
+	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/channels"
+	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
+	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/protocol"
+)
+
+const (
+	pythonFallbackDetail     = "Go ChatGPT shadow is disabled; request remains on the Python backend"
+	imageNotImplemented      = "ChatGPT image generation is not implemented in the Go shadow path"
+	shadowUnavailableDetail  = "Go ChatGPT shadow is unavailable; request was not sent"
+	shadowNoCredentialDetail = "Go ChatGPT shadow has no account credential; request was not sent"
+)
+
+func (s *Server) handleV1ChatCompletions(w http.ResponseWriter, r *http.Request) {
+	s.handleChatShadow(w, r, false)
+}
+
+func (s *Server) handleV1Messages(w http.ResponseWriter, r *http.Request) {
+	s.handleChatShadow(w, r, true)
+}
+
+func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthropic bool) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, authErr := auth.RequireV1Identity(s.Config, r, s.storage())
+	if authErr != nil {
+		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+		return
+	}
+	enabled := false
+	if s.Config != nil {
+		if anthropic {
+			enabled = s.Config.GoMessagesEnabled()
+		} else {
+			enabled = s.Config.GoChatCompletionsEnabled()
+		}
+	}
+	if !enabled {
+		protocol.WriteError(w, r, http.StatusNotImplemented, pythonFallbackDetail)
+		return
+	}
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
+	if err != nil {
+		protocol.WriteError(w, r, http.StatusBadRequest, "invalid request body")
+		return
+	}
+	body, err := protocol.DecodeChatBody(raw)
+	if err != nil {
+		protocol.WriteError(w, r, http.StatusBadRequest, map[string]any{"error": err.Error()})
+		return
+	}
+	channelID := s.registry().ChannelForModel(body.Model)
+	if channelID != chatgpt.ChannelID {
+		protocol.WriteError(w, r, http.StatusNotImplemented, pythonFallbackDetail)
+		return
+	}
+	entry, _ := s.registry().Get(channelID)
+	if scopeErr := auth.RequireChannelAccess(identity, channelID, entry.Name); scopeErr != nil {
+		protocol.WriteError(w, r, scopeErr.Status, scopeErr.Detail)
+		return
+	}
+	if body.ImageRequested {
+		protocol.WriteError(w, r, http.StatusNotImplemented, map[string]any{"error": imageNotImplemented})
+		return
+	}
+
+	provider := s.ChatProvider
+	if provider == nil {
+		protocol.WriteError(w, r, http.StatusServiceUnavailable, shadowUnavailableDetail)
+		return
+	}
+	token := strings.TrimSpace(s.FakeAccount)
+	if token == "" {
+		protocol.WriteError(w, r, http.StatusServiceUnavailable, shadowNoCredentialDetail)
+		return
+	}
+
+	requestID, traceID := observability.IDsFromRequest(r)
+	call, ctx := s.calls().Start(r.Context(), observability.CallInfo{
+		Endpoint:   r.URL.Path,
+		Model:      body.Model,
+		ChannelID:  channelID,
+		Operation:  "chat",
+		IdentityID: identity.ID,
+		RequestID:  requestID,
+		TraceID:    traceID,
+	})
+	chatReq := body.ChatRequest(traceID)
+	chatReq.AccessToken = token
+
+	if body.Stream {
+		s.streamChat(w, ctx, call, provider, chatReq, body, anthropic)
+		return
+	}
+
+	result, completeErr := provider.Complete(ctx, chatReq)
+	status := http.StatusOK
+	if completeErr != nil {
+		status = chatgpt.HTTPStatus(completeErr)
+		call.Complete(status, completeErr)
+		protocol.WriteError(w, r, status, map[string]any{"error": observability.RedactAuth(completeErr.Error(), 300)})
+		return
+	}
+	text := protocol.CollectDeltaText(result.Events)
+	if text == "" {
+		text = result.Text
+	}
+	call.Complete(http.StatusOK, nil)
+	if anthropic {
+		protocol.WriteJSON(w, http.StatusOK, protocol.AnthropicMessage(body.Model, text, ""))
+		return
+	}
+	protocol.WriteJSON(w, http.StatusOK, protocol.OpenAICompletion(body.Model, text, "", 0))
+}
+
+func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, call *observability.StartedCall, provider channels.ChatProvider, chatReq channels.ChatRequest, body protocol.ChatBody, anthropic bool) {
+	enc := protocol.PrepareSSE(w)
+	w.WriteHeader(http.StatusOK)
+	if !anthropic {
+		_ = enc.Open()
+	}
+
+	completionID := protocol.NewCompletionID()
+	messageID := protocol.NewMessageID()
+	created := time.Now().Unix()
+	sentRole := false
+	if anthropic {
+		_ = enc.Event("message_start", map[string]any{
+			"type": "message_start",
+			"message": map[string]any{
+				"id":            messageID,
+				"type":          "message",
+				"role":          "assistant",
+				"model":         body.Model,
+				"content":       []any{},
+				"stop_reason":   nil,
+				"stop_sequence": nil,
+				"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
+			},
+		})
+		_ = enc.Event("content_block_start", map[string]any{
+			"type":          "content_block_start",
+			"index":         0,
+			"content_block": map[string]any{"type": "text", "text": ""},
+		})
+	}
+
+	streamErr := provider.Stream(ctx, chatReq, func(event channels.ChatEvent) error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		if event.Type != chatgpt.EventDelta || event.Delta == "" {
+			return nil
+		}
+		if anthropic {
+			return enc.Event("content_block_delta", map[string]any{
+				"type":  "content_block_delta",
+				"index": 0,
+				"delta": map[string]any{"type": "text_delta", "text": event.Delta},
+			})
+		}
+		delta := map[string]any{"content": event.Delta}
+		if !sentRole {
+			delta["role"] = "assistant"
+			sentRole = true
+		}
+		return enc.Data(protocol.OpenAIChunk(body.Model, completionID, created, delta, nil))
+	})
+	if streamErr != nil {
+		if errors.Is(streamErr, context.Canceled) || errors.Is(streamErr, context.DeadlineExceeded) {
+			call.Complete(499, streamErr)
+			return
+		}
+		call.Complete(chatgpt.HTTPStatus(streamErr), streamErr)
+		if anthropic {
+			_ = enc.Event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+			_ = enc.Event("message_stop", map[string]any{"type": "message_stop"})
+			_ = enc.ErrorEvent("error", protocol.AnthropicStreamError(streamErr))
+			return
+		}
+		_ = enc.Error(protocol.OpenAIStreamError(streamErr))
+		return
+	}
+	call.Complete(http.StatusOK, nil)
+	if anthropic {
+		_ = enc.Event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
+		_ = enc.Event("message_delta", map[string]any{
+			"type":  "message_delta",
+			"delta": map[string]any{"stop_reason": "end_turn", "stop_sequence": nil},
+			"usage": map[string]any{"output_tokens": 0},
+		})
+		_ = enc.Event("message_stop", map[string]any{"type": "message_stop"})
+		return
+	}
+	if !sentRole {
+		_ = enc.Data(protocol.OpenAIChunk(body.Model, completionID, created, map[string]any{"role": "assistant", "content": ""}, nil))
+	}
+	_ = enc.Data(protocol.OpenAIChunk(body.Model, completionID, created, map[string]any{}, "stop"))
+	_ = enc.Done()
+}
+
+func (s *Server) calls() *observability.CallRecorder {
+	if s == nil || s.Calls == nil {
+		return observability.NewCallRecorder()
+	}
+	return s.Calls
+}
