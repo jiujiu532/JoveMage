@@ -3,27 +3,35 @@ package accounts
 import (
 	"context"
 	"errors"
+	"strings"
 	"time"
+
+	"github.com/jiujiu532/jovemage/internal/observability"
 )
 
 type AttemptRequest struct {
 	Select      SelectOptions
 	MaxAttempts int
+	TraceID     string
 	Hook        func(AttemptEvent)
 }
 
 type AttemptEvent struct {
 	Stage     string
 	Attempt   int
+	TraceID   string
 	AccountID string
 	LeaseID   uint64
 	Kind      OutcomeKind
 	Message   string
+	Elapsed   time.Duration
+	Failure   FailureScope
 }
 
 type AttemptResult struct {
 	Reservation Reservation
 	AccountID   string
+	TraceID     string
 	Attempts    int
 	Outcome     Outcome
 	Value       any
@@ -67,6 +75,10 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 	}
 
 	excluded := append([]string(nil), selectOpts.Filter.ExcludeIDs...)
+	traceID := strings.TrimSpace(req.TraceID)
+	if traceID == "" {
+		traceID = observability.NewID()
+	}
 	var last AttemptResult
 	sawExhausted := false
 	sawUnavailable := false
@@ -74,8 +86,15 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 	for attempt := 1; attempt <= maxAttempts; attempt++ {
 		if err := ctx.Err(); err != nil {
 			outcome := ClassifyError(err)
-			r.emit(req.Hook, AttemptEvent{Stage: "cancel", Attempt: attempt, Kind: outcome.Kind, Message: err.Error()})
-			return AttemptResult{Attempts: attempt - 1, Outcome: outcome, Err: err}, err
+			r.emit(req.Hook, AttemptEvent{
+				Stage:   "cancel",
+				Attempt: attempt,
+				TraceID: traceID,
+				Kind:    outcome.Kind,
+				Message: err.Error(),
+				Failure: outcome.Failure,
+			})
+			return AttemptResult{Attempts: attempt - 1, TraceID: traceID, Outcome: outcome, Err: err}, err
 		}
 
 		selectOpts.Filter.ExcludeIDs = excluded
@@ -87,19 +106,29 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 			} else {
 				sawUnavailable = true
 			}
-			r.emit(req.Hook, AttemptEvent{Stage: "select", Attempt: attempt, Kind: outcome.Kind, Message: err.Error()})
-			last = AttemptResult{Attempts: attempt, Outcome: outcome, Err: err}
+			r.emit(req.Hook, AttemptEvent{
+				Stage:   "select",
+				Attempt: attempt,
+				TraceID: traceID,
+				Kind:    outcome.Kind,
+				Message: err.Error(),
+				Failure: outcome.Failure,
+			})
+			last = AttemptResult{Attempts: attempt, TraceID: traceID, Outcome: outcome, Err: err}
 			break
 		}
 
 		r.emit(req.Hook, AttemptEvent{
 			Stage:     "reserve",
 			Attempt:   attempt,
+			TraceID:   traceID,
 			AccountID: res.AccountID,
 			LeaseID:   res.LeaseID,
 		})
 
+		started := time.Now()
 		invoked := r.invoke(ctx, res, exec)
+		elapsed := time.Since(started)
 		outcome := invoked.outcome
 		if invoked.err != nil && outcome.Kind == "" {
 			outcome = ClassifyError(invoked.err)
@@ -107,13 +136,10 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 		if outcome.Kind == "" {
 			outcome = SuccessOutcome()
 		}
-		if ctx.Err() != nil && outcome.Kind == OutcomeSuccess {
-			outcome = ClassifyError(ctx.Err())
-			if invoked.err == nil {
-				invoked.err = ctx.Err()
-			}
-		}
 		execErr := invoked.err
+		if ctx.Err() != nil {
+			outcome, execErr = preferClientOutcome(ctx, outcome, execErr)
+		}
 		if execErr == nil && outcome.Kind != OutcomeSuccess {
 			execErr = outcomeError(outcome)
 		}
@@ -121,15 +147,19 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 		r.emit(req.Hook, AttemptEvent{
 			Stage:     "complete",
 			Attempt:   attempt,
+			TraceID:   traceID,
 			AccountID: res.AccountID,
 			LeaseID:   res.LeaseID,
 			Kind:      outcome.Kind,
 			Message:   outcome.Message,
+			Elapsed:   elapsed,
+			Failure:   outcome.Failure,
 		})
 
 		last = AttemptResult{
 			Reservation: res,
 			AccountID:   res.AccountID,
+			TraceID:     traceID,
 			Attempts:    attempt,
 			Outcome:     outcome,
 			Value:       invoked.value,
@@ -161,6 +191,7 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 			last.Outcome = UnavailableOutcome(last.Err.Error())
 		}
 	}
+	last.TraceID = traceID
 	return last, last.Err
 }
 

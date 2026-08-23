@@ -19,6 +19,15 @@ const (
 	OutcomeTimeout     OutcomeKind = "timeout"
 )
 
+// FailureScope 区分客户端取消/截止 与 上游超时，避免熔断把用户断开当故障。
+type FailureScope string
+
+const (
+	FailureNone     FailureScope = ""
+	FailureClient   FailureScope = "client"
+	FailureUpstream FailureScope = "upstream"
+)
+
 type Transition struct {
 	Status            string
 	Quota             *int
@@ -37,6 +46,7 @@ type Outcome struct {
 	Retryable  bool
 	Rotate     bool
 	Message    string
+	Failure    FailureScope
 	Transition Transition
 }
 
@@ -57,6 +67,7 @@ func RetryableOutcome(message string) Outcome {
 		Retryable: true,
 		Rotate:    true,
 		Message:   message,
+		Failure:   FailureUpstream,
 		Transition: Transition{
 			LastEvent:  "attempt",
 			LastResult: "retryable",
@@ -70,6 +81,7 @@ func UnavailableOutcome(message string) Outcome {
 		Retryable: true,
 		Rotate:    true,
 		Message:   message,
+		Failure:   FailureUpstream,
 		Transition: Transition{
 			LastEvent:  "attempt",
 			LastResult: "unavailable",
@@ -84,6 +96,7 @@ func ExhaustedOutcome(message string) Outcome {
 		Kind:    OutcomeExhausted,
 		Rotate:  true,
 		Message: message,
+		Failure: FailureUpstream,
 		Transition: Transition{
 			Status:            StatusLimited,
 			Quota:             &zero,
@@ -101,6 +114,7 @@ func InvalidOutcome(message string) Outcome {
 		Kind:    OutcomeInvalid,
 		Rotate:  true,
 		Message: message,
+		Failure: FailureUpstream,
 		Transition: Transition{
 			Status:      StatusAbnormal,
 			Quota:       &zero,
@@ -115,15 +129,31 @@ func CanceledOutcome(message string) Outcome {
 	return Outcome{
 		Kind:    OutcomeCanceled,
 		Message: message,
+		Failure: FailureClient,
 	}
 }
 
 func TimeoutOutcome(message string) Outcome {
+	return ClientTimeoutOutcome(message)
+}
+
+func ClientTimeoutOutcome(message string) Outcome {
 	return Outcome{
 		Kind:      OutcomeTimeout,
 		Retryable: true,
 		Rotate:    true,
 		Message:   message,
+		Failure:   FailureClient,
+	}
+}
+
+func UpstreamTimeoutOutcome(message string) Outcome {
+	return Outcome{
+		Kind:      OutcomeTimeout,
+		Retryable: true,
+		Rotate:    true,
+		Message:   message,
+		Failure:   FailureUpstream,
 		Transition: Transition{
 			LastEvent:  "attempt",
 			LastResult: "timeout",
@@ -139,7 +169,7 @@ func ClassifyError(err error) Outcome {
 	case errors.Is(err, context.Canceled):
 		return CanceledOutcome(err.Error())
 	case errors.Is(err, context.DeadlineExceeded):
-		return TimeoutOutcome(err.Error())
+		return ClientTimeoutOutcome(err.Error())
 	case errors.Is(err, ErrQuotaExhausted):
 		return ExhaustedOutcome(err.Error())
 	case errors.Is(err, ErrNoSelectableAccount), errors.Is(err, ErrPoolClosed):
@@ -147,6 +177,27 @@ func ClassifyError(err error) Outcome {
 	default:
 		return UnavailableOutcome(err.Error())
 	}
+}
+
+func preferClientOutcome(ctx context.Context, outcome Outcome, execErr error) (Outcome, error) {
+	if ctx == nil || ctx.Err() == nil {
+		return outcome, execErr
+	}
+	return ClassifyError(ctx.Err()), ctx.Err()
+}
+
+func (o Outcome) CountsAsCircuitFailure() bool {
+	if o.Kind == OutcomeSuccess || o.Kind == OutcomeCanceled {
+		return false
+	}
+	if o.Failure == FailureClient {
+		return false
+	}
+	if o.Failure == FailureUpstream {
+		return true
+	}
+	// 未标 scope 时：timeout 默认客户端；其余失败按上游计。
+	return o.Kind != OutcomeTimeout
 }
 
 func ApplyTransition(account AccountSnapshot, transition Transition, now time.Time) AccountSnapshot {
