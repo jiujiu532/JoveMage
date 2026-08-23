@@ -78,6 +78,7 @@ func (h PolicyHooks) append(event AttemptEvent, action, result string) {
 		AccountID:  accountID,
 		Action:     action,
 		Result:     result,
+		UpstreamID: event.UpstreamID,
 		AttemptSeq: &seq,
 		ElapsedMS:  &ms,
 	}

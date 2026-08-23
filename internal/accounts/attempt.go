@@ -17,15 +17,16 @@ type AttemptRequest struct {
 }
 
 type AttemptEvent struct {
-	Stage     string
-	Attempt   int
-	TraceID   string
-	AccountID string
-	LeaseID   uint64
-	Kind      OutcomeKind
-	Message   string
-	Elapsed   time.Duration
-	Failure   FailureScope
+	Stage      string
+	Attempt    int
+	TraceID    string
+	AccountID  string
+	LeaseID    uint64
+	Kind       OutcomeKind
+	Message    string
+	Elapsed    time.Duration
+	Failure    FailureScope
+	UpstreamID string
 }
 
 type AttemptResult struct {
@@ -145,15 +146,16 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 		}
 		r.Pool.ApplyOutcome(res, outcome)
 		r.emit(req.Hook, AttemptEvent{
-			Stage:     "complete",
-			Attempt:   attempt,
-			TraceID:   traceID,
-			AccountID: res.AccountID,
-			LeaseID:   res.LeaseID,
-			Kind:      outcome.Kind,
-			Message:   outcome.Message,
-			Elapsed:   elapsed,
-			Failure:   outcome.Failure,
+			Stage:      "complete",
+			Attempt:    attempt,
+			TraceID:    traceID,
+			AccountID:  res.AccountID,
+			LeaseID:    res.LeaseID,
+			Kind:       outcome.Kind,
+			Message:    outcome.Message,
+			Elapsed:    elapsed,
+			Failure:    outcome.Failure,
+			UpstreamID: outcome.UpstreamID,
 		})
 
 		last = AttemptResult{

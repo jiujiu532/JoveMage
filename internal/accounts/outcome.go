@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 )
 
@@ -47,7 +48,13 @@ type Outcome struct {
 	Rotate     bool
 	Message    string
 	Failure    FailureScope
+	UpstreamID string
 	Transition Transition
+}
+
+func (o Outcome) WithUpstreamID(id string) Outcome {
+	o.UpstreamID = strings.TrimSpace(id)
+	return o
 }
 
 func SuccessOutcome() Outcome {
