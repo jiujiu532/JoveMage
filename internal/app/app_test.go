@@ -6,7 +6,9 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/tasks"
 )
 
 func TestNewServesHealthWithoutPython(t *testing.T) {
@@ -54,5 +56,26 @@ func TestNewReportsUnsupportedStorageBackend(t *testing.T) {
 	health := storagePayload["health"].(map[string]any)
 	if backend["type"] != "postgres" || health["ok"] != false || health["status"] != "unsupported" {
 		t.Fatalf("storage = %#v", storagePayload)
+	}
+}
+
+func TestNewWiresMemoryAccountPoolAndTaskManager(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	pool := accounts.NewPool(accounts.NewMemoryRepository(), accounts.PoolConfig{})
+	mgr := tasks.NewManager()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Accounts:   pool,
+		Tasks:      mgr,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Accounts != pool {
+		t.Fatal("account pool was not injected")
+	}
+	if application.Tasks != mgr {
+		t.Fatal("task manager was not injected")
 	}
 }

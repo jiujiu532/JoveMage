@@ -9,12 +9,14 @@ import (
 	"syscall"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
+	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
 
@@ -28,6 +30,8 @@ type Options struct {
 	SolverHTTP  *http.Client
 	Storage     storage.Reader
 	Channels    *channels.Registry
+	Accounts    *accounts.Pool
+	Tasks       *tasks.Manager
 }
 
 type App struct {
@@ -37,6 +41,8 @@ type App struct {
 	Solver   *solver.Client
 	Storage  storage.Reader
 	Channels *channels.Registry
+	Accounts *accounts.Pool
+	Tasks    *tasks.Manager
 	Server   *http.Server
 }
 
@@ -64,6 +70,14 @@ func New(opts Options) (*App, error) {
 	if reader == nil {
 		reader, _ = storage.Open(storage.OpenOptions{DataDir: opts.DataDir, Env: opts.Env})
 	}
+	accountPool := opts.Accounts
+	if accountPool == nil {
+		accountPool = accounts.NewPool(accounts.NewMemoryRepository(), accounts.PoolConfig{})
+	}
+	taskManager := opts.Tasks
+	if taskManager == nil {
+		taskManager = tasks.NewManager()
+	}
 	handler := httpapi.NewWithOptions(httpapi.Options{
 		Config:   store,
 		Logger:   logger,
@@ -80,6 +94,8 @@ func New(opts Options) (*App, error) {
 		Solver:   solverClient,
 		Storage:  reader,
 		Channels: registry,
+		Accounts: accountPool,
+		Tasks:    taskManager,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           handler,

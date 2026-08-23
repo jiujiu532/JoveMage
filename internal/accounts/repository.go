@@ -1,0 +1,151 @@
+package accounts
+
+import (
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// Repository 是 Slice 2 的内存账号快照源。实现不得写入 data/ 或 Python StorageBackend。
+type Repository interface {
+	List() []AccountSnapshot
+	Get(id string) (AccountSnapshot, bool)
+	Put(account AccountSnapshot)
+	Apply(id string, fn func(AccountSnapshot) AccountSnapshot) (AccountSnapshot, bool)
+}
+
+type MemoryRepository struct {
+	mu       sync.Mutex
+	accounts map[string]AccountSnapshot
+	order    []string
+}
+
+func NewMemoryRepository(accounts ...AccountSnapshot) *MemoryRepository {
+	repo := &MemoryRepository{accounts: map[string]AccountSnapshot{}}
+	for _, account := range accounts {
+		repo.Put(account)
+	}
+	return repo
+}
+
+func (r *MemoryRepository) List() []AccountSnapshot {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	out := make([]AccountSnapshot, 0, len(r.order))
+	for _, id := range r.order {
+		account, ok := r.accounts[id]
+		if !ok {
+			continue
+		}
+		out = append(out, account.clone())
+	}
+	return out
+}
+
+func (r *MemoryRepository) Get(id string) (AccountSnapshot, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	account, ok := r.lookupLocked(id)
+	if !ok {
+		return AccountSnapshot{}, false
+	}
+	return account.clone(), true
+}
+
+func (r *MemoryRepository) Put(account AccountSnapshot) {
+	if strings.TrimSpace(account.AccessToken) == "" && strings.TrimSpace(account.ID) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.putLocked(normalizeAccount(account))
+}
+
+func (r *MemoryRepository) Apply(id string, fn func(AccountSnapshot) AccountSnapshot) (AccountSnapshot, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	current, ok := r.lookupLocked(id)
+	if !ok {
+		return AccountSnapshot{}, false
+	}
+	next := normalizeAccount(fn(current.clone()))
+	if next.Identity() == "" {
+		return AccountSnapshot{}, false
+	}
+	if next.Identity() != current.Identity() {
+		delete(r.accounts, current.Identity())
+		for i, existing := range r.order {
+			if existing == current.Identity() {
+				r.order = append(r.order[:i], r.order[i+1:]...)
+				break
+			}
+		}
+	}
+	r.putLocked(next)
+	return next.clone(), true
+}
+
+func (r *MemoryRepository) lookupLocked(id string) (AccountSnapshot, bool) {
+	key := strings.TrimSpace(id)
+	if account, ok := r.accounts[key]; ok {
+		return account, true
+	}
+	for _, account := range r.accounts {
+		if account.AccessToken == key || account.ID == key {
+			return account, true
+		}
+	}
+	return AccountSnapshot{}, false
+}
+
+func (r *MemoryRepository) putLocked(account AccountSnapshot) {
+	id := account.Identity()
+	if _, exists := r.accounts[id]; !exists {
+		r.order = append(r.order, id)
+	}
+	r.accounts[id] = account.clone()
+}
+
+func normalizeAccount(account AccountSnapshot) AccountSnapshot {
+	account.AccessToken = strings.TrimSpace(account.AccessToken)
+	account.ID = strings.TrimSpace(account.ID)
+	if account.ID == "" {
+		account.ID = account.AccessToken
+	}
+	account.SourceType = NormalizeSourceType(account.SourceType)
+	account.ChannelID = ChannelIDOf(account.SourceType, account.ChannelID)
+	account.Status = NormalizeStatus(account.Status)
+	if account.Status == "" {
+		account.Status = StatusNormal
+	}
+	if account.Quota < 0 {
+		account.Quota = 0
+	}
+	if !account.LastRemoteChecked.IsZero() {
+		account.LastRemoteChecked = account.LastRemoteChecked.UTC()
+	}
+	return account
+}
+
+func AccountsFromRaw(items []map[string]any) []AccountSnapshot {
+	out := make([]AccountSnapshot, 0, len(items))
+	for _, item := range items {
+		snapshot, ok := SnapshotFromRaw(item)
+		if !ok {
+			continue
+		}
+		out = append(out, snapshot)
+	}
+	sort.SliceStable(out, func(i, j int) bool {
+		return out[i].Identity() < out[j].Identity()
+	})
+	return out
+}
+
+func ClockNow(now func() time.Time) time.Time {
+	if now == nil {
+		return time.Now().UTC()
+	}
+	return now().UTC()
+}

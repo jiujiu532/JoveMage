@@ -1,0 +1,195 @@
+package accounts
+
+import (
+	"context"
+	"errors"
+	"time"
+)
+
+type AttemptRequest struct {
+	Select      SelectOptions
+	MaxAttempts int
+	Hook        func(AttemptEvent)
+}
+
+type AttemptEvent struct {
+	Stage     string
+	Attempt   int
+	AccountID string
+	LeaseID   uint64
+	Kind      OutcomeKind
+	Message   string
+}
+
+type AttemptResult struct {
+	Reservation Reservation
+	AccountID   string
+	Attempts    int
+	Outcome     Outcome
+	Value       any
+	Err         error
+}
+
+type ExecuteFunc func(ctx context.Context, res Reservation, account AccountSnapshot) (any, Outcome, error)
+
+type invokeResult struct {
+	value   any
+	outcome Outcome
+	err     error
+}
+
+type Runner struct {
+	Pool *Pool
+}
+
+func NewRunner(pool *Pool) *Runner {
+	return &Runner{Pool: pool}
+}
+
+func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) (AttemptResult, error) {
+	if r == nil || r.Pool == nil {
+		return AttemptResult{}, errors.New("attempt runner has no pool")
+	}
+	if exec == nil {
+		return AttemptResult{}, errors.New("attempt callback is required")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	maxAttempts := req.MaxAttempts
+	if maxAttempts <= 0 {
+		maxAttempts = 8
+	}
+	selectOpts := req.Select
+	selectOpts.Wait = true
+	if selectOpts.WaitEvery <= 0 {
+		selectOpts.WaitEvery = 10 * time.Millisecond
+	}
+
+	excluded := append([]string(nil), selectOpts.Filter.ExcludeIDs...)
+	var last AttemptResult
+	sawExhausted := false
+	sawUnavailable := false
+
+	for attempt := 1; attempt <= maxAttempts; attempt++ {
+		if err := ctx.Err(); err != nil {
+			outcome := ClassifyError(err)
+			r.emit(req.Hook, AttemptEvent{Stage: "cancel", Attempt: attempt, Kind: outcome.Kind, Message: err.Error()})
+			return AttemptResult{Attempts: attempt - 1, Outcome: outcome, Err: err}, err
+		}
+
+		selectOpts.Filter.ExcludeIDs = excluded
+		res, err := r.Pool.Select(ctx, selectOpts)
+		if err != nil {
+			outcome := ClassifyError(err)
+			if errors.Is(err, ErrQuotaExhausted) {
+				sawExhausted = true
+			} else {
+				sawUnavailable = true
+			}
+			r.emit(req.Hook, AttemptEvent{Stage: "select", Attempt: attempt, Kind: outcome.Kind, Message: err.Error()})
+			last = AttemptResult{Attempts: attempt, Outcome: outcome, Err: err}
+			break
+		}
+
+		r.emit(req.Hook, AttemptEvent{
+			Stage:     "reserve",
+			Attempt:   attempt,
+			AccountID: res.AccountID,
+			LeaseID:   res.LeaseID,
+		})
+
+		invoked := r.invoke(ctx, res, exec)
+		outcome := invoked.outcome
+		if invoked.err != nil && outcome.Kind == "" {
+			outcome = ClassifyError(invoked.err)
+		}
+		if outcome.Kind == "" {
+			outcome = SuccessOutcome()
+		}
+		if ctx.Err() != nil && outcome.Kind == OutcomeSuccess {
+			outcome = ClassifyError(ctx.Err())
+			if invoked.err == nil {
+				invoked.err = ctx.Err()
+			}
+		}
+		execErr := invoked.err
+		if execErr == nil && outcome.Kind != OutcomeSuccess {
+			execErr = outcomeError(outcome)
+		}
+		r.Pool.ApplyOutcome(res, outcome)
+		r.emit(req.Hook, AttemptEvent{
+			Stage:     "complete",
+			Attempt:   attempt,
+			AccountID: res.AccountID,
+			LeaseID:   res.LeaseID,
+			Kind:      outcome.Kind,
+			Message:   outcome.Message,
+		})
+
+		last = AttemptResult{
+			Reservation: res,
+			AccountID:   res.AccountID,
+			Attempts:    attempt,
+			Outcome:     outcome,
+			Value:       invoked.value,
+			Err:         execErr,
+		}
+		if outcome.Kind == OutcomeSuccess {
+			return last, nil
+		}
+		if outcome.Kind == OutcomeExhausted {
+			sawExhausted = true
+		} else {
+			sawUnavailable = true
+		}
+		if outcome.Kind == OutcomeCanceled {
+			return last, last.Err
+		}
+		if !outcome.Rotate && !outcome.Retryable {
+			return last, last.Err
+		}
+		excluded = append(excluded, res.AccountID)
+	}
+
+	if last.Err == nil {
+		if sawExhausted && !sawUnavailable {
+			last.Err = ErrQuotaExhausted
+			last.Outcome = ExhaustedOutcome(last.Err.Error())
+		} else {
+			last.Err = ErrNoSelectableAccount
+			last.Outcome = UnavailableOutcome(last.Err.Error())
+		}
+	}
+	return last, last.Err
+}
+
+func (r *Runner) invoke(ctx context.Context, res Reservation, exec ExecuteFunc) invokeResult {
+	account, _ := r.Pool.repo.Get(res.AccountID)
+	done := make(chan invokeResult, 1)
+	go func() {
+		defer func() {
+			if recovered := recover(); recovered != nil {
+				err := errors.New(shortPanicMessage(recovered))
+				done <- invokeResult{err: err, outcome: UnavailableOutcome(err.Error())}
+			}
+		}()
+		value, outcome, err := exec(ctx, res, account)
+		done <- invokeResult{value: value, outcome: outcome, err: err}
+	}()
+	return <-done
+}
+
+func (r *Runner) emit(hook func(AttemptEvent), event AttemptEvent) {
+	if hook == nil {
+		return
+	}
+	hook(event)
+}
+
+func outcomeError(outcome Outcome) error {
+	if outcome.Message != "" {
+		return errors.New(outcome.Message)
+	}
+	return errors.New(string(outcome.Kind))
+}
