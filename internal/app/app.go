@@ -74,7 +74,7 @@ func New(opts Options) (*App, error) {
 	}
 	accountPool := opts.Accounts
 	if accountPool == nil {
-		accountPool = accounts.NewPool(accounts.NewMemoryRepository(), accounts.PoolConfig{})
+		accountPool = accounts.NewPoolFromRaw(reader.LoadAccounts(), accounts.PoolConfig{})
 	}
 	taskManager := opts.Tasks
 	if taskManager == nil {
@@ -88,6 +88,7 @@ func New(opts Options) (*App, error) {
 		Storage:      reader,
 		Channels:     registry,
 		ChatProvider: opts.ChatProvider,
+		Accounts:     accountPool,
 		WebRoot:      opts.WebRoot,
 	})
 	return &App{

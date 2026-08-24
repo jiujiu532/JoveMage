@@ -149,3 +149,8 @@ func ClockNow(now func() time.Time) time.Time {
 	}
 	return now().UTC()
 }
+
+// NewPoolFromRaw 从只读存储快照构造内存号池，不写 data/。
+func NewPoolFromRaw(items []map[string]any, cfg PoolConfig) *Pool {
+	return NewPool(NewMemoryRepository(AccountsFromRaw(items)...), cfg)
+}

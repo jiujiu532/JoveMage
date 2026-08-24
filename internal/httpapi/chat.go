@@ -5,7 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
-	"strings"
+	"sync"
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/auth"
@@ -83,11 +83,6 @@ func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthro
 		protocol.WriteError(w, r, http.StatusServiceUnavailable, shadowUnavailableDetail)
 		return
 	}
-	token := strings.TrimSpace(s.FakeAccount)
-	if token == "" {
-		protocol.WriteError(w, r, http.StatusServiceUnavailable, shadowNoCredentialDetail)
-		return
-	}
 
 	requestID, traceID := observability.IDsFromRequest(r)
 	call, ctx := s.calls().Start(r.Context(), observability.CallInfo{
@@ -100,24 +95,24 @@ func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthro
 		TraceID:    traceID,
 	})
 	chatReq := body.ChatRequest(traceID)
-	chatReq.AccessToken = token
+	coordinator := s.chatCoordinator()
 
 	if body.Stream {
-		s.streamChat(w, ctx, call, provider, chatReq, body, anthropic)
+		s.streamChat(w, r, ctx, call, coordinator, chatReq, body, anthropic)
 		return
 	}
 
-	result, completeErr := provider.Complete(ctx, chatReq)
-	status := http.StatusOK
+	result, completeErr := coordinator.complete(ctx, chatReq)
 	if completeErr != nil {
-		status = chatgpt.HTTPStatus(completeErr)
+		status := chatgpt.HTTPStatus(completeErr)
 		call.Complete(status, completeErr)
-		protocol.WriteError(w, r, status, map[string]any{"error": observability.RedactAuth(completeErr.Error(), 300)})
+		protocol.WriteError(w, r, status, shadowErrorDetail(completeErr))
 		return
 	}
-	text := protocol.CollectDeltaText(result.Events)
+	chat, _ := result.Value.(channels.ChatResult)
+	text := protocol.CollectDeltaText(chat.Events)
 	if text == "" {
-		text = result.Text
+		text = chat.Text
 	}
 	call.Complete(http.StatusOK, nil)
 	if anthropic {
@@ -127,45 +122,56 @@ func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthro
 	protocol.WriteJSON(w, http.StatusOK, protocol.OpenAICompletion(body.Model, text, "", 0))
 }
 
-func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, call *observability.StartedCall, provider channels.ChatProvider, chatReq channels.ChatRequest, body protocol.ChatBody, anthropic bool) {
-	enc := protocol.PrepareSSE(w)
-	w.WriteHeader(http.StatusOK)
-	if !anthropic {
-		_ = enc.Open()
+func (s *Server) streamChat(w http.ResponseWriter, r *http.Request, ctx context.Context, call *observability.StartedCall, coordinator chatAttemptCoordinator, chatReq channels.ChatRequest, body protocol.ChatBody, anthropic bool) {
+	var (
+		enc          *protocol.Encoder
+		startOnce    sync.Once
+		started      bool
+		opened       bool
+		sentRole     bool
+		completionID = protocol.NewCompletionID()
+		messageID    = protocol.NewMessageID()
+		created      = time.Now().Unix()
+	)
+	start := func() {
+		startOnce.Do(func() {
+			started = true
+			enc = protocol.PrepareSSE(w)
+			w.WriteHeader(http.StatusOK)
+			if !anthropic {
+				_ = enc.Open()
+				return
+			}
+			_ = enc.Event("message_start", map[string]any{
+				"type": "message_start",
+				"message": map[string]any{
+					"id":            messageID,
+					"type":          "message",
+					"role":          "assistant",
+					"model":         body.Model,
+					"content":       []any{},
+					"stop_reason":   nil,
+					"stop_sequence": nil,
+					"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
+				},
+			})
+			_ = enc.Event("content_block_start", map[string]any{
+				"type":          "content_block_start",
+				"index":         0,
+				"content_block": map[string]any{"type": "text", "text": ""},
+			})
+		})
 	}
 
-	completionID := protocol.NewCompletionID()
-	messageID := protocol.NewMessageID()
-	created := time.Now().Unix()
-	sentRole := false
-	if anthropic {
-		_ = enc.Event("message_start", map[string]any{
-			"type": "message_start",
-			"message": map[string]any{
-				"id":            messageID,
-				"type":          "message",
-				"role":          "assistant",
-				"model":         body.Model,
-				"content":       []any{},
-				"stop_reason":   nil,
-				"stop_sequence": nil,
-				"usage":         map[string]any{"input_tokens": 0, "output_tokens": 0},
-			},
-		})
-		_ = enc.Event("content_block_start", map[string]any{
-			"type":          "content_block_start",
-			"index":         0,
-			"content_block": map[string]any{"type": "text", "text": ""},
-		})
-	}
-
-	streamErr := provider.Stream(ctx, chatReq, func(event channels.ChatEvent) error {
+	_, streamErr := coordinator.stream(ctx, chatReq, &opened, func(event channels.ChatEvent) error {
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if event.Type != chatgpt.EventDelta || event.Delta == "" {
+		if event.Type != protocol.EventDelta || event.Delta == "" {
 			return nil
 		}
+		start()
+		opened = true
 		if anthropic {
 			return enc.Event("content_block_delta", map[string]any{
 				"type":  "content_block_delta",
@@ -181,6 +187,12 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, call *ob
 		return enc.Data(protocol.OpenAIChunk(body.Model, completionID, created, delta, nil))
 	})
 	if streamErr != nil {
+		if !started {
+			status := chatgpt.HTTPStatus(streamErr)
+			call.Complete(status, streamErr)
+			protocol.WriteError(w, r, status, shadowErrorDetail(streamErr))
+			return
+		}
 		if errors.Is(streamErr, context.Canceled) || errors.Is(streamErr, context.DeadlineExceeded) {
 			call.Complete(499, streamErr)
 			return
@@ -195,6 +207,7 @@ func (s *Server) streamChat(w http.ResponseWriter, ctx context.Context, call *ob
 		_ = enc.Error(protocol.OpenAIStreamError(streamErr))
 		return
 	}
+	start()
 	call.Complete(http.StatusOK, nil)
 	if anthropic {
 		_ = enc.Event("content_block_stop", map[string]any{"type": "content_block_stop", "index": 0})
@@ -218,4 +231,14 @@ func (s *Server) calls() *observability.CallRecorder {
 		return observability.NewCallRecorder()
 	}
 	return s.Calls
+}
+
+func shadowErrorDetail(err error) any {
+	if isNoCredential(err) {
+		return shadowNoCredentialDetail
+	}
+	if err == nil {
+		return shadowUnavailableDetail
+	}
+	return map[string]any{"error": observability.RedactAuth(err.Error(), 300)}
 }

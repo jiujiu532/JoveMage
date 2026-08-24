@@ -10,6 +10,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/config"
@@ -41,8 +42,35 @@ func chatShadowHandler(t *testing.T, extra map[string]any, env map[string]string
 		Calls:        observability.NewCallRecorder(),
 		Storage:      storage.Memory{AuthKeys: keys},
 		ChatProvider: provider,
-		FakeAccount:  "tok-shadow",
+		Accounts:     shadowTestPool("tok-shadow"),
 	})
+}
+
+func shadowTestPool(token string) *accounts.Pool {
+	if strings.TrimSpace(token) == "" {
+		return accounts.NewPool(accounts.NewMemoryRepository(), accounts.PoolConfig{})
+	}
+	return accounts.NewPoolFromRaw([]map[string]any{{
+		"access_token": token,
+		"status":       "正常",
+		"source_type":  "web",
+	}}, accounts.PoolConfig{})
+}
+
+func fixtureChatPool(items ...map[string]any) *accounts.Pool {
+	return accounts.NewPoolFromRaw(items, accounts.PoolConfig{})
+}
+
+func assertPoolIdle(t *testing.T, pool *accounts.Pool) {
+	t.Helper()
+	if pool == nil {
+		return
+	}
+	for _, slot := range pool.Slots() {
+		if slot.InFlight != 0 {
+			t.Fatalf("reservation still in flight: %+v", slot)
+		}
+	}
 }
 
 func enabledShadowConfig() map[string]any {
@@ -381,7 +409,7 @@ func TestChatShadowDoesNotWriteStorage(t *testing.T) {
 		Config:       store,
 		Storage:      mem,
 		ChatProvider: plugin,
-		FakeAccount:  "tok",
+		Accounts:     shadowTestPool("tok"),
 	})
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5","prompt":"hi"}`))
 	req.Header.Set("Authorization", "Bearer sk-user-live")

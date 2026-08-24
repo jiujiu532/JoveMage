@@ -7,10 +7,12 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -24,10 +26,11 @@ type Server struct {
 	Storage      storage.Reader
 	Channels     *channels.Registry
 	ChatProvider channels.ChatProvider
-	WebRoot      string
-	// FakeAccount 仅测试注入 shadow 凭据。生产 App 不得设置；
-	// 为空时 chat shadow 拒绝请求，不向 transport 发送任何 token。
-	FakeAccount string
+	Accounts     *accounts.Pool
+	// Circuit / Budget 预留给后续统一接线，当前 chat shadow 不得伪造“已接入”。
+	Circuit *policy.CircuitBreaker
+	Budget  *policy.RateBudget
+	WebRoot string
 }
 
 type Options struct {
@@ -38,10 +41,10 @@ type Options struct {
 	Storage      storage.Reader
 	Channels     *channels.Registry
 	ChatProvider channels.ChatProvider
+	Accounts     *accounts.Pool
+	Circuit      *policy.CircuitBreaker
+	Budget       *policy.RateBudget
 	WebRoot      string
-	// FakeAccount 仅测试注入 shadow 凭据。生产 App 不得设置；
-	// 为空时 chat shadow 拒绝请求，不向 transport 发送任何 token。
-	FakeAccount string
 }
 
 func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
@@ -83,8 +86,10 @@ func NewWithOptions(opts Options) http.Handler {
 		Storage:      reader,
 		Channels:     registry,
 		ChatProvider: opts.ChatProvider,
+		Accounts:     opts.Accounts,
+		Circuit:      opts.Circuit,
+		Budget:       opts.Budget,
 		WebRoot:      strings.TrimSpace(opts.WebRoot),
-		FakeAccount:  strings.TrimSpace(opts.FakeAccount),
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/health", api.handleHealth)
