@@ -124,6 +124,54 @@ func (p RuntimeProfile) MarshalJSON() ([]byte, error) {
 	return json.Marshal(p.Public())
 }
 
+// PublicRuntimeStatus 对齐 Python proxy_service.get_runtime_status() 的只读投影。
+// 只输出解析后的非敏感字段；proxy userinfo / cookie / clearance / flaresolverr url 一律不回传。
+type PublicRuntimeStatus struct {
+	Enabled               bool     `json:"enabled"`
+	EgressMode            string   `json:"egress_mode"`
+	ProxySource           string   `json:"proxy_source"`
+	EgressKey             string   `json:"egress_key"`
+	EgressLabel           string   `json:"egress_label"`
+	ImageConcurrencyLimit int      `json:"image_concurrency_limit"`
+	HasProxy              bool     `json:"has_proxy"`
+	SkipSSLVerify         bool     `json:"skip_ssl_verify"`
+	ClearanceEnabled      bool     `json:"clearance_enabled"`
+	ClearanceMode         string   `json:"clearance_mode"`
+	HasClearanceBundle    bool     `json:"has_clearance_bundle"`
+	CachedClearanceHosts  []string `json:"cached_clearance_hosts"`
+}
+
+// publicRuntimeStatus 把解析后的 RuntimeProfile 投影为运行状态。
+// egress_key 经 maskEgressKey 脱敏，避免回传 proxy URL userinfo；clearance 只输出布尔事实。
+func publicRuntimeStatus(profile RuntimeProfile) PublicRuntimeStatus {
+	source := strings.TrimSpace(profile.ProxySource)
+	if source == "" {
+		source = SourceDirect
+	}
+	egressMode := strings.TrimSpace(profile.EgressMode)
+	if egressMode == "" {
+		egressMode = EgressModeDirect
+	}
+	label := strings.TrimSpace(profile.EgressLabel)
+	if label == "" {
+		label = source
+	}
+	return PublicRuntimeStatus{
+		Enabled:               profile.RuntimeEnabled,
+		EgressMode:            egressMode,
+		ProxySource:           source,
+		EgressKey:             maskEgressKey(profile.EgressKey),
+		EgressLabel:           label,
+		ImageConcurrencyLimit: max(0, profile.ImageConcurrencyLimit),
+		HasProxy:              strings.TrimSpace(profile.ProxyURL) != "",
+		SkipSSLVerify:         profile.SkipSSLVerify,
+		ClearanceEnabled:      profile.ClearanceEnabled(),
+		ClearanceMode:         profile.Clearance.normalizedMode(),
+		HasClearanceBundle:    false,
+		CachedClearanceHosts:  []string{},
+	}
+}
+
 func directProfile(source string, runtime RuntimeSettings, resource bool, terminal bool) RuntimeProfile {
 	if strings.TrimSpace(source) == "" {
 		source = SourceDirect

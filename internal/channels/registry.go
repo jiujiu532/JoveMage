@@ -75,7 +75,37 @@ func (r *Registry) ChannelForModel(modelID string) string {
 			return entry.ID
 		}
 	}
+	if r.UnprefixedVideoModel(text) {
+		return UnknownID
+	}
 	return DefaultID
+}
+
+// UnprefixedVideoModel 报告 model 是否为无前缀视频模型（如 sora2/veo31/kling-o3）。
+// 这些模型没有渠道前缀，按注册表的 VideoModels/VideoFamilies 识别，避免落到默认 ChatGPT 文本 provider。
+func (r *Registry) UnprefixedVideoModel(modelID string) bool {
+	text := strings.ToLower(strings.TrimSpace(modelID))
+	if text == "" {
+		return false
+	}
+	for _, entry := range r.List() {
+		if entry.IsDefault {
+			continue
+		}
+		for _, vm := range entry.VideoModels {
+			candidate := strings.ToLower(strings.TrimSpace(vm))
+			if candidate != "" && (text == candidate || strings.HasPrefix(text, candidate+"-")) {
+				return true
+			}
+		}
+		for _, family := range entry.VideoFamilies {
+			f := strings.ToLower(strings.TrimSpace(family))
+			if f != "" && (text == f || strings.HasPrefix(text, f+"-")) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func (r *Registry) BypassIDs() map[string]struct{} {

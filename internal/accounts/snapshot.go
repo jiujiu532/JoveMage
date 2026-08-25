@@ -3,6 +3,7 @@ package accounts
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -48,12 +49,83 @@ func (a AccountSnapshot) Identity() string {
 	if strings.TrimSpace(a.ID) != "" {
 		return strings.TrimSpace(a.ID)
 	}
-	return opaqueAccountID(a.AccessToken)
+	if strings.TrimSpace(a.AccessToken) != "" {
+		return opaqueAccountID(a.AccessToken)
+	}
+	if cookie := rawCookie(a.Fields); cookie != nil && nonEmptyCredentialValue(cookie) {
+		return opaqueCookieID(cookie)
+	}
+	return ""
 }
 
 func opaqueAccountID(token string) string {
 	digest := sha256.Sum256([]byte(strings.TrimSpace(token)))
 	return "token:" + hex.EncodeToString(digest[:])[:10]
+}
+
+// opaqueCookieID 为只有 cookie 的旁路账号（Firefly 等）派生稳定 opaque identity。
+// 对 cookie 做确定性序列化后取 SHA-256 前缀，不暴露明文 cookie。
+func opaqueCookieID(cookie any) string {
+	text := canonicalCookie(cookie)
+	if strings.TrimSpace(text) == "" {
+		return ""
+	}
+	digest := sha256.Sum256([]byte(text))
+	return "cookie:" + hex.EncodeToString(digest[:])[:10]
+}
+
+// canonicalCookie 把 cookie 的 string/list/map 形态确定性序列化为字符串，
+// map 键按字典序排列，保证同一结构两次调用得到相同指纹。
+func canonicalCookie(value any) string {
+	switch typed := value.(type) {
+	case nil:
+		return ""
+	case string:
+		return strings.TrimSpace(typed)
+	case []any:
+		parts := make([]string, 0, len(typed))
+		for _, item := range typed {
+			if text := canonicalCookie(item); text != "" {
+				parts = append(parts, text)
+			}
+		}
+		return strings.Join(parts, "; ")
+	case map[string]any:
+		keys := make([]string, 0, len(typed))
+		for key := range typed {
+			keys = append(keys, key)
+		}
+		sort.Strings(keys)
+		parts := make([]string, 0, len(keys))
+		for _, key := range keys {
+			switch key {
+			case "name", "value":
+				if text := strings.TrimSpace(asString(typed[key])); text != "" {
+					parts = append(parts, key+"="+text)
+				}
+			default:
+				if text := canonicalCookie(typed[key]); text != "" {
+					parts = append(parts, key+"="+text)
+				}
+			}
+		}
+		return strings.Join(parts, "; ")
+	default:
+		return strings.TrimSpace(asString(value))
+	}
+}
+
+func rawCookie(fields map[string]any) any {
+	if fields == nil {
+		return nil
+	}
+	if cookie, ok := fields["cookie"]; ok && nonEmptyCredentialValue(cookie) {
+		return cookie
+	}
+	if cookies, ok := fields["cookies"]; ok && nonEmptyCredentialValue(cookies) {
+		return cookies
+	}
+	return nil
 }
 
 func looksLikeCredentialID(value string) bool {
@@ -263,7 +335,8 @@ func SnapshotFromRaw(raw map[string]any) (AccountSnapshot, bool) {
 	if token == "" {
 		token = strings.TrimSpace(asString(raw["accessToken"]))
 	}
-	if token == "" {
+	cookie := rawCookie(raw)
+	if token == "" && !nonEmptyCredentialValue(cookie) {
 		return AccountSnapshot{}, false
 	}
 	source := NormalizeSourceType(asString(raw["source_type"]))
@@ -272,7 +345,11 @@ func SnapshotFromRaw(raw map[string]any) (AccountSnapshot, bool) {
 		id = strings.TrimSpace(asString(raw["id"]))
 	}
 	if id == "" || id == token || looksLikeCredentialID(id) {
-		id = opaqueAccountID(token)
+		if token != "" {
+			id = opaqueAccountID(token)
+		} else {
+			id = opaqueCookieID(cookie)
+		}
 	}
 	checked, _ := ParseTime(raw["last_remote_checked_at"])
 	snapshot := AccountSnapshot{

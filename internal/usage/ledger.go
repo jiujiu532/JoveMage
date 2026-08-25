@@ -119,6 +119,9 @@ type Query struct {
 	AccountID string
 	TraceID   string
 	Channel   string
+	// Operation 对应 Entry.Action（image/video/edit/chat/refresh/circuit），
+	// 管理台 usage 只读 API 用 operation 入参筛选 action。
+	Operation string
 	From      *float64
 	To        *float64
 	Limit     int
@@ -279,6 +282,9 @@ func Filter(items []Entry, query Query) []Entry {
 		if query.Channel != "" && item.Channel != query.Channel {
 			continue
 		}
+		if query.Operation != "" && item.Action != query.Operation {
+			continue
+		}
 		if query.From != nil && item.TS < *query.From {
 			continue
 		}
@@ -390,6 +396,7 @@ func Matches(entry Entry, query Query) bool {
 		AccountID: query.AccountID,
 		TraceID:   query.TraceID,
 		Channel:   query.Channel,
+		Operation: query.Operation,
 		From:      query.From,
 		To:        query.To,
 		Limit:     MaxQueryLimit,

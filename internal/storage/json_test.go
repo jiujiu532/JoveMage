@@ -76,6 +76,53 @@ func TestJSONReaderLoadsLegacyShapesAndUnknownFields(t *testing.T) {
 	}
 }
 
+func TestProjectRecordIsRecursive(t *testing.T) {
+	t.Parallel()
+	raw := map[string]any{
+		"access_token": "sk-top",
+		"status":       "正常",
+		"cookie": map[string]any{
+			"name":  "cf_clearance",
+			"value": "structured-secret",
+		},
+		"proxy": "http://user:pass@127.0.0.1:8080",
+		"nested": map[string]any{
+			"inner_token": "sk-inner",
+			"keep":        "keep-me",
+			"list":        []any{"a", map[string]any{"refresh_token": "rt"}, "b"},
+		},
+	}
+	projected := ProjectRecord(raw)
+	if projected["access_token"] != "[REDACTED]" {
+		t.Fatalf("top-level token not redacted: %#v", projected)
+	}
+	if projected["proxy"] != "http://[REDACTED]@127.0.0.1:8080" {
+		t.Fatalf("proxy credentials not masked: %#v", projected)
+	}
+	// 结构化凭据整体屏蔽，不把内部细节带出。
+	if projected["cookie"] != "[REDACTED]" {
+		t.Fatalf("structured cookie must be fully redacted: %#v", projected["cookie"])
+	}
+	nested, _ := projected["nested"].(map[string]any)
+	if nested == nil || nested["keep"] != "keep-me" {
+		t.Fatalf("non-secret nested field lost: %#v", projected["nested"])
+	}
+	if nested["inner_token"] != "[REDACTED]" {
+		t.Fatalf("nested token not redacted: %#v", nested)
+	}
+	list, _ := nested["list"].([]any)
+	if len(list) != 3 {
+		t.Fatalf("list changed: %#v", list)
+	}
+	listItem, _ := list[1].(map[string]any)
+	if listItem["refresh_token"] != "[REDACTED]" {
+		t.Fatalf("list nested token not redacted: %#v", list)
+	}
+	if raw["access_token"] != "sk-top" || raw["proxy"] != "http://user:pass@127.0.0.1:8080" {
+		t.Fatal("projection must not mutate raw record")
+	}
+}
+
 func TestJSONReaderAuthKeysListShape(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()

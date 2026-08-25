@@ -80,6 +80,130 @@ func ListOpenAIModels(reg *Registry, cfg *config.Store, accounts []AccountSnapsh
 	return map[string]any{"object": "list", "data": items}
 }
 
+// ModelCatalog 生成管理台 GET /api/model-catalog 的契约：chat/image/video 模型目录、
+// 来源与能力开关。与 Python services/model_catalog_service.get_model_catalog() 对齐。
+func ModelCatalog(reg *Registry, cfg *config.Store, accounts []AccountSnapshot) map[string]any {
+	if reg == nil {
+		reg = Default()
+	}
+	chatModels, chatSource := catalogChatModels(cfg)
+	imageModels, imageSource := catalogImageModels(reg, cfg, accounts)
+	videoModels, videoSource := catalogVideoModels(reg, cfg, accounts)
+
+	allModels := make([]string, 0, len(chatModels)+len(imageModels)+len(videoModels))
+	allModels = appendUniqueStrings(allModels, chatModels)
+	allModels = appendUniqueStrings(allModels, imageModels)
+	allModels = appendUniqueStrings(allModels, videoModels)
+
+	imageUpscale := false
+	if cfg != nil {
+		imageUpscale = cfg.Bool("image_upscale_enabled", false)
+	}
+	return map[string]any{
+		"object":                 "model_catalog",
+		"chat_models":            chatModels,
+		"image_models":           imageModels,
+		"video_models":           videoModels,
+		"all_models":             allModels,
+		"capabilities":           map[string]any{"image_upscale": imageUpscale},
+		"source":                 map[string]any{"chat": chatSource, "image": imageSource, "video": videoSource},
+		"openai_models_endpoint": "/v1/models",
+	}
+}
+
+func catalogChatModels(cfg *config.Store) ([]string, string) {
+	catalog := map[string]any{}
+	if cfg != nil {
+		catalog = cfg.ModelCatalog()
+	}
+	if models := uniqueStrings(catalog["chat_models"]); len(models) > 0 {
+		return models, "config"
+	}
+	combined := make([]string, 0)
+	for _, key := range []string{"base_chat_models", "specialized_chat_models", "image_capable_chat_models"} {
+		combined = appendUniqueStrings(combined, uniqueStrings(catalog[key]))
+	}
+	if len(combined) > 0 {
+		return combined, "config"
+	}
+	return append([]string(nil), fallbackChatModels...), "fallback"
+}
+
+func catalogImageModels(reg *Registry, cfg *config.Store, accounts []AccountSnapshot) ([]string, string) {
+	catalog := map[string]any{}
+	imageGen := map[string]any{}
+	if cfg != nil {
+		catalog = cfg.ModelCatalog()
+		imageGen = cfg.ImageGeneration()
+	}
+	configured := make([]string, 0)
+	for _, source := range []any{
+		imageGen["model_options"],
+		catalog["image_api_models"],
+		imageGen["supported_models"],
+	} {
+		models := uniqueStrings(source)
+		if len(models) > 0 {
+			configured = appendUniqueStrings(configured, models)
+		}
+	}
+	models := make([]string, 0)
+	source := "fallback"
+	if len(configured) > 0 {
+		models = appendUniqueStrings(models, configured)
+		source = "config"
+	} else if hasDefaultImageAccount(accounts) {
+		models = append(models, "gpt-image-2")
+		source = "accounts"
+	} else {
+		models = append(models, "gpt-image-2")
+		source = "fallback"
+	}
+	for _, item := range RuntimeModels(reg, cfg, accounts, "image") {
+		models = appendUniqueStrings(models, []string{item.ID})
+	}
+	return models, source
+}
+
+func catalogVideoModels(reg *Registry, cfg *config.Store, accounts []AccountSnapshot) ([]string, string) {
+	var configured []string
+	if cfg != nil {
+		configured = uniqueStrings(cfg.ModelCatalog()["video_api_models"])
+	}
+	if len(configured) > 0 {
+		return configured, "config"
+	}
+	runtime := RuntimeModels(reg, cfg, accounts, "video")
+	if len(runtime) > 0 {
+		models := make([]string, 0, len(runtime))
+		for _, item := range runtime {
+			models = appendUniqueStrings(models, []string{item.ID})
+		}
+		return models, "runtime"
+	}
+	return []string{}, "empty"
+}
+
+func appendUniqueStrings(dst, src []string) []string {
+	seen := make(map[string]struct{}, len(dst))
+	for _, item := range dst {
+		seen[item] = struct{}{}
+	}
+	out := append([]string(nil), dst...)
+	for _, item := range src {
+		item = strings.TrimSpace(item)
+		if item == "" {
+			continue
+		}
+		if _, ok := seen[item]; ok {
+			continue
+		}
+		seen[item] = struct{}{}
+		out = append(out, item)
+	}
+	return out
+}
+
 func configuredChatModels(cfg *config.Store) []string {
 	catalog := map[string]any{}
 	if cfg != nil {

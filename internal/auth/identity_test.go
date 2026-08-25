@@ -171,3 +171,52 @@ func TestRequireChannelAccess(t *testing.T) {
 		t.Fatalf("nil identity = %#v", err)
 	}
 }
+
+func TestKeyIDFromStoredHashShortHashDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	// 短 hash（含空串与 1..11 位）必须原样返回，不能越界 panic。
+	for _, short := range []string{"", "a", "abc", "1234567890a"} {
+		if got := keyIDFromStoredHash(short); got != short {
+			t.Fatalf("keyIDFromStoredHash(%q) = %q, want unchanged short hash", short, got)
+		}
+	}
+	// 恰好 12 位返回自身；超过 12 位只取前 12 位（兼容既有行为）。
+	if got := keyIDFromStoredHash("123456789012"); got != "123456789012" {
+		t.Fatalf("12-char hash = %q", got)
+	}
+	if got := keyIDFromStoredHash("1234567890123"); got != "123456789012" {
+		t.Fatalf("13-char hash = %q", got)
+	}
+	full := HashKey("sk-user-live")
+	if got := keyIDFromStoredHash(full); got != full[:12] {
+		t.Fatalf("64-char hash = %q, want %q", got, full[:12])
+	}
+}
+
+func TestAuthenticateDerivesFallbackIDFromKeyHash(t *testing.T) {
+	t.Parallel()
+	store := testStore(t)
+	keys := memoryKeys{items: []map[string]any{
+		{"name": "no-id-key", "role": "user", "key_hash": HashKey("sk-no-id")},
+	}}
+	identity, err := Authenticate(store, "sk-no-id", keys)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantID := HashKey("sk-no-id")[:12]
+	if identity.ID != wantID {
+		t.Fatalf("fallback id = %q, want %q", identity.ID, wantID)
+	}
+}
+
+func TestAuthenticateShortKeyHashRecordDoesNotPanic(t *testing.T) {
+	t.Parallel()
+	store := testStore(t)
+	// 记录 key_hash 被手工改短且无 id：认证不得 panic，也不得放行。
+	keys := memoryKeys{items: []map[string]any{
+		{"id": "", "role": "user", "key_hash": "abc"},
+	}}
+	if identity, err := Authenticate(store, "some-token", keys); err == nil {
+		t.Fatalf("short key_hash record must not authenticate: %#v", identity)
+	}
+}

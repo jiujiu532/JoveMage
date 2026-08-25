@@ -225,14 +225,25 @@ func asBool(value any) bool {
 }
 
 func isSecretKey(key string) bool {
-	switch strings.ToLower(strings.TrimSpace(key)) {
-	case "access_token", "refresh_token", "id_token", "password", "cookie",
-		"session_token", "api_key", "apikey", "client_secret", "secret",
-		"key", "token", "cf_clearance", "cf_cookies":
+	lower := strings.ToLower(strings.TrimSpace(key))
+	switch lower {
+	case "access_token", "refresh_token", "id_token", "password", "passwd",
+		"cookie", "cookies", "session_token", "api_key", "apikey", "client_secret",
+		"client_secret_key", "secret", "secret_key", "secret_access_key", "access_key",
+		"key", "token", "bearer", "bearer_token", "authorization", "authorization_header",
+		"auth_header", "cf_clearance", "cf_cookies", "clearance", "passphrase",
+		"userinfo", "proxy_password", "proxy_userinfo":
 		return true
-	default:
-		return false
 	}
+	for _, token := range []string{
+		"token", "cookie", "authorization", "password", "secret", "api_key",
+		"apikey", "clearance", "bearer", "passphrase", "access_key",
+	} {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
 }
 
 var _ Reader = (*JSONReader)(nil)

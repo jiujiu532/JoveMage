@@ -114,7 +114,7 @@ func TestHTTPBridgeTimeoutAndLimits(t *testing.T) {
 	if _, err := bridge.Do(context.Background(), Request{URL: "https://example", Timeout: 20 * time.Millisecond}); !errors.Is(err, context.DeadlineExceeded) {
 		t.Fatalf("timeout = %v", err)
 	}
-	if _, err := bridge.Do(context.Background(), Request{Body: []byte("123456789")}); !errors.Is(err, ErrBridgeRequestTooLarge) {
+	if _, err := bridge.Do(context.Background(), Request{URL: "https://example", Body: []byte("123456789")}); !errors.Is(err, ErrBridgeRequestTooLarge) {
 		t.Fatalf("request limit = %v", err)
 	}
 }
@@ -127,7 +127,7 @@ func TestHTTPBridgeRedactsHelperErrors(t *testing.T) {
 	}))
 	defer helper.Close()
 	bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL})
-	_, err := bridge.Do(context.Background(), Request{})
+	_, err := bridge.Do(context.Background(), Request{URL: "https://upstream.example/chat"})
 	if err == nil {
 		t.Fatal("expected bridge error")
 	}
@@ -144,7 +144,7 @@ func TestHTTPBridgeRejectsOversizedResponseAndChunk(t *testing.T) {
 		}))
 		defer helper.Close()
 		bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL, MaxBodyBytes: 16, MaxEnvelopeBytes: 16})
-		if _, err := bridge.Do(context.Background(), Request{}); !errors.Is(err, ErrBridgeEnvelopeTooLarge) {
+		if _, err := bridge.Do(context.Background(), Request{URL: "https://upstream.example/chat"}); !errors.Is(err, ErrBridgeEnvelopeTooLarge) {
 			t.Fatalf("response limit = %v", err)
 		}
 	})
@@ -156,7 +156,7 @@ func TestHTTPBridgeRejectsOversizedResponseAndChunk(t *testing.T) {
 		}))
 		defer helper.Close()
 		bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL, MaxChunkBytes: 4})
-		stream, err := bridge.Stream(context.Background(), Request{})
+		stream, err := bridge.Stream(context.Background(), Request{URL: "https://upstream.example/chat"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -185,7 +185,7 @@ func TestHTTPBridgeStreamCancellationAndErrorFrames(t *testing.T) {
 		}))
 		defer helper.Close()
 		ctx, cancel := context.WithCancel(context.Background())
-		stream, err := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL}).Stream(ctx, Request{})
+		stream, err := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL}).Stream(ctx, Request{URL: "https://upstream.example/chat"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -204,7 +204,7 @@ func TestHTTPBridgeStreamCancellationAndErrorFrames(t *testing.T) {
 			_ = enc.Encode(bridgeStreamFrame{Error: "cookie=session-secret", Done: true})
 		}))
 		defer helper.Close()
-		stream, err := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL}).Stream(context.Background(), Request{})
+		stream, err := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL}).Stream(context.Background(), Request{URL: "https://upstream.example/chat"})
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -225,7 +225,7 @@ func TestHTTPBridgeRejectsOversizedEncodedFrame(t *testing.T) {
 	}))
 	defer helper.Close()
 	bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL, MaxChunkBytes: 4})
-	stream, err := bridge.Stream(context.Background(), Request{})
+	stream, err := bridge.Stream(context.Background(), Request{URL: "https://upstream.example/chat"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -240,5 +240,97 @@ func TestHTTPBridgeRequiresEndpoint(t *testing.T) {
 	bridge := NewHTTPBridge(HTTPBridgeOptions{})
 	if _, err := bridge.Do(context.Background(), Request{}); !errors.Is(err, ErrBridgeEndpointRequired) {
 		t.Fatalf("missing endpoint = %v", err)
+	}
+}
+
+func TestHTTPBridgeRejectsInvalidEndpointScheme(t *testing.T) {
+	t.Parallel()
+	bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: "ftp://helper.example"})
+	if _, err := bridge.Do(context.Background(), Request{URL: "https://upstream.example/chat"}); !errors.Is(err, ErrBridgeInvalidEndpoint) {
+		t.Fatalf("invalid endpoint scheme = %v", err)
+	}
+}
+
+func TestHTTPBridgeRejectsUnsafeTargetURLs(t *testing.T) {
+	t.Parallel()
+	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(bridgeResponse{Status: 200})
+	}))
+	defer helper.Close()
+	cases := []string{
+		"",
+		"ftp://upstream.example/chat",
+		"http://metadata.google.internal/computeMetadata/v1",
+		"http://metadata/",
+		"http://instance-data.ec2.internal/",
+		"http://169.254.169.254/latest/meta-data",
+		"http://127.0.0.1:18071/fixture",
+		"http://[::1]:18071/fixture",
+		"http://10.0.0.5/internal",
+		"http://192.168.1.10/internal",
+		"http://0.0.0.0:18071/internal",
+		"http://224.0.0.1:18071/internal",
+	}
+	for _, target := range cases {
+		t.Run(target, func(t *testing.T) {
+			bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL})
+			if _, err := bridge.Do(context.Background(), Request{URL: target}); err == nil {
+				t.Fatalf("target %q must be rejected", target)
+			}
+		})
+	}
+}
+
+func TestHTTPBridgeAllowlistGatesTargetsAndCanAllowLoopback(t *testing.T) {
+	t.Parallel()
+	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(bridgeResponse{Status: 200})
+	}))
+	defer helper.Close()
+
+	strict := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL, AllowedTargets: []string{"chatgpt.com", "auth.openai.com"}})
+	if _, err := strict.Do(context.Background(), Request{URL: "https://chatgpt.com/backend-api/conversation"}); err != nil {
+		t.Fatalf("allowlisted host must pass: %v", err)
+	}
+	if _, err := strict.Do(context.Background(), Request{URL: "https://evil.example/chat"}); !errors.Is(err, ErrBridgeTargetNotAllowed) {
+		t.Fatalf("non-allowlisted host must be rejected: %v", err)
+	}
+
+	// 显式 allowlist 可放行 loopback 本地 fixture。
+	fixture := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL, AllowedTargets: []string{"127.0.0.1"}})
+	if _, err := fixture.Do(context.Background(), Request{URL: "http://127.0.0.1:18071/fixture"}); err != nil {
+		t.Fatalf("allowlisted loopback fixture must pass: %v", err)
+	}
+}
+
+func TestHTTPBridgeRejectsUnsafeProxyURLs(t *testing.T) {
+	t.Parallel()
+	helper := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = json.NewEncoder(w).Encode(bridgeResponse{Status: 200})
+	}))
+	defer helper.Close()
+	bridge := NewHTTPBridge(HTTPBridgeOptions{Endpoint: helper.URL})
+	for _, proxy := range []string{
+		"ftp://proxy.example:1080",
+		"http://metadata.google.internal:80",
+		"socks5h://169.254.169.254:1080",
+		"socks5h://0.0.0.0:1080",
+		"socks5h://224.0.0.1:1080",
+		"::not-a-url",
+	} {
+		if _, err := bridge.Do(context.Background(), Request{URL: "https://upstream.example/chat", Proxy: proxy}); err == nil {
+			t.Fatalf("proxy %q must be rejected", proxy)
+		}
+	}
+	// 本地/私网 proxy 是合法代理边界，不应被拒绝。
+	for _, proxy := range []string{
+		"socks5h://proxy:1080",
+		"http://127.0.0.1:8118",
+		"socks5h://10.0.0.2:1080",
+		"",
+	} {
+		if _, err := bridge.Do(context.Background(), Request{URL: "https://upstream.example/chat", Proxy: proxy}); err != nil {
+			t.Fatalf("proxy %q must be allowed: %v", proxy, err)
+		}
 	}
 }

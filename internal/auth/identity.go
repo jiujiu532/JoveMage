@@ -183,7 +183,7 @@ func matchStoredKey(keys KeySource, token string) *Identity {
 		}
 		id := strings.TrimSpace(asAuthString(item["id"]))
 		if id == "" {
-			id = storedHash[:12]
+			id = keyIDFromStoredHash(storedHash)
 		}
 		return &Identity{
 			ID:              id,
@@ -272,4 +272,13 @@ func asAuthString(value any) string {
 	default:
 		return strings.TrimSpace(fmt.Sprint(typed))
 	}
+}
+
+// keyIDFromStoredHash 从存储的 key_hash 派生稳定的账号标识前缀。
+// 正常数据下 key_hash 是 64 位 SHA-256 hex，但手工改短/脏数据不得因越界切片触发 panic。
+func keyIDFromStoredHash(storedHash string) string {
+	if len(storedHash) >= 12 {
+		return storedHash[:12]
+	}
+	return storedHash
 }

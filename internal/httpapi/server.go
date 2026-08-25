@@ -11,11 +11,14 @@ import (
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
+	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
@@ -28,10 +31,18 @@ type Server struct {
 	Channels     *channels.Registry
 	ChatProvider channels.ChatProvider
 	Accounts     *accounts.Pool
+	// Meter 是可选的 ChatGPT quota 预筛计量器；nil 时 shadow 保留旧的无预筛路径。
+	Meter channels.ChannelMeter
 	// Circuit / Budget 是进程内 shadow policy；Ledger 同样只保留内存观察数据。
 	Circuit *policy.CircuitBreaker
 	Budget  *policy.RateBudget
 	Ledger  *usage.Ledger
+	// Proxy 是内存代理注册表；只读投影 API 用它返回脱敏快照，不写 data/config。
+	Proxy *proxy.GroupRegistry
+	// Tasks 是进程内任务状态；只读管理 API 不触发任务执行或持久化。
+	Tasks *tasks.Manager
+	// Media 是只读 Gallery 核心；nil 时 `/api/images` 返回空 Gallery。
+	Media   *media.Gallery
 	WebRoot string
 }
 
@@ -44,9 +55,13 @@ type Options struct {
 	Channels     *channels.Registry
 	ChatProvider channels.ChatProvider
 	Accounts     *accounts.Pool
+	Meter        channels.ChannelMeter
 	Circuit      *policy.CircuitBreaker
 	Budget       *policy.RateBudget
 	Ledger       *usage.Ledger
+	Proxy        *proxy.GroupRegistry
+	Tasks        *tasks.Manager
+	Media        *media.Gallery
 	WebRoot      string
 }
 
@@ -81,6 +96,14 @@ func NewWithOptions(opts Options) http.Handler {
 	if reader == nil {
 		reader = storage.Memory{}
 	}
+	proxyRegistry := opts.Proxy
+	if proxyRegistry == nil {
+		proxyRegistry = proxy.NewGroupRegistry()
+	}
+	taskManager := opts.Tasks
+	if taskManager == nil {
+		taskManager = tasks.NewManager()
+	}
 	api := &Server{
 		Config:       opts.Config,
 		Logger:       logger,
@@ -90,9 +113,13 @@ func NewWithOptions(opts Options) http.Handler {
 		Channels:     registry,
 		ChatProvider: opts.ChatProvider,
 		Accounts:     opts.Accounts,
+		Meter:        opts.Meter,
 		Circuit:      opts.Circuit,
 		Budget:       opts.Budget,
 		Ledger:       opts.Ledger,
+		Proxy:        proxyRegistry,
+		Tasks:        taskManager,
+		Media:        opts.Media,
 		WebRoot:      strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
@@ -104,6 +131,28 @@ func NewWithOptions(opts Options) http.Handler {
 	mux.HandleFunc("/v1/chat/completions", api.handleV1ChatCompletions)
 	mux.HandleFunc("/v1/messages", api.handleV1Messages)
 	mux.HandleFunc("/api/channels", api.handleAPIChannels)
+	mux.HandleFunc("/api/settings", api.handleAPISettings)
+	mux.HandleFunc("/api/model-catalog", api.handleAPIModelCatalog)
+	mux.HandleFunc("/api/storage/info", api.handleAPIStorageInfo)
+	mux.HandleFunc("/api/accounts", api.handleAPIAccounts)
+	mux.HandleFunc("/api/accounts/ids", api.handleAPIAccountIDs)
+	mux.HandleFunc("/api/account-groups", api.handleAPIAccountGroups)
+	mux.HandleFunc("/api/auth/users", api.handleAPIAuthUsers)
+	mux.HandleFunc("/api/proxy", api.handleAPIProxy)
+	mux.HandleFunc("/api/proxy/profiles", api.handleAPIProxyProfiles)
+	mux.HandleFunc("/api/proxy/groups", api.handleAPIProxyGroups)
+	mux.HandleFunc("/api/proxy/runtime", api.handleAPIProxyRuntime)
+	mux.HandleFunc("/api/tasks", api.handleAPITasks)
+	mux.HandleFunc("/api/tasks/{id}", api.handleAPITaskByID)
+	mux.HandleFunc("/api/images", api.handleMediaGallery)
+	mux.HandleFunc("/api/images/tags", api.handleMediaImageTags)
+	mux.HandleFunc("/api/images/storage", api.handleMediaImageStorage)
+	mux.HandleFunc("/api/runtime-logs", api.handleAPIRuntimeLogs)
+	mux.HandleFunc("/api/logs", api.handleAPILogs)
+	mux.HandleFunc("/api/monitor/realtime", api.handleAPIMonitorRealtime)
+	mux.HandleFunc("/api/monitor/realtime/{call_id}", api.handleAPIMonitorRealtimeDetail)
+	mux.HandleFunc("/api/usage", api.handleAPIUsage)
+	mux.HandleFunc("/api/channel-usage", api.handleAPIChannelUsage)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
 	if api.WebRoot != "" {

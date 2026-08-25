@@ -123,6 +123,68 @@ func isImageChatRequest(payload map[string]any) bool {
 			}
 		}
 	}
+	if messagesContentHasImage(payload["messages"]) {
+		return true
+	}
+	return false
+}
+
+// messagesContentHasImage 检查 messages 的 content 中是否包含图片 part
+// （image_url / input_image / image / image_file 等常见结构）。
+// 只标记是否请求图片，不下载 URL、不解码/保存 base64。
+func messagesContentHasImage(value any) bool {
+	items, ok := value.([]any)
+	if !ok {
+		return false
+	}
+	for _, item := range items {
+		object, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if contentHasImagePart(object["content"]) {
+			return true
+		}
+	}
+	return false
+}
+
+func contentHasImagePart(content any) bool {
+	switch typed := content.(type) {
+	case []any:
+		for _, part := range typed {
+			if imageContentPart(part) {
+				return true
+			}
+		}
+	case []map[string]any:
+		for _, part := range typed {
+			if imageContentPart(part) {
+				return true
+			}
+		}
+	case map[string]any:
+		return imageContentPart(typed)
+	}
+	return false
+}
+
+func imageContentPart(part any) bool {
+	object, ok := part.(map[string]any)
+	if !ok {
+		return false
+	}
+	switch strings.ToLower(strings.TrimSpace(asString(object["type"]))) {
+	case "image_url", "input_image", "image", "image_file":
+		return true
+	}
+	// 兼容省略 type 但携带 image_url/input_image 键的变体。
+	if _, ok := object["image_url"]; ok {
+		return true
+	}
+	if _, ok := object["input_image"]; ok {
+		return true
+	}
 	return false
 }
 

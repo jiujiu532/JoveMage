@@ -53,6 +53,41 @@ func TestDecodeChatBodyDetectsImageAndSystem(t *testing.T) {
 	}
 }
 
+func TestDecodeChatBodyDetectsImageContentParts(t *testing.T) {
+	t.Parallel()
+	imageBodies := []string{
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"https://example.com/a.png"}}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"image_file","image_file":{"file_id":"file-abc"}}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"image_url":"https://example.com/b.png"}]}]}`,
+	}
+	for _, raw := range imageBodies {
+		body, err := DecodeChatBody([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode image part %s err=%v", raw, err)
+		}
+		if !body.ImageRequested {
+			t.Fatalf("image content part not detected: %s", raw)
+		}
+	}
+
+	textBodies := []string{
+		`{"model":"gpt-5","messages":[{"role":"user","content":"describe this image"}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"text","text":"plain text part"}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":"hi"},{"role":"assistant","content":[{"type":"text","text":"ok"}]}]}`,
+	}
+	for _, raw := range textBodies {
+		body, err := DecodeChatBody([]byte(raw))
+		if err != nil {
+			t.Fatalf("decode text body %s err=%v", raw, err)
+		}
+		if body.ImageRequested {
+			t.Fatalf("text content must not be image: %s", raw)
+		}
+	}
+}
+
 func TestWriteOpenAIStreamSuccessAndEmpty(t *testing.T) {
 	t.Parallel()
 	var b strings.Builder

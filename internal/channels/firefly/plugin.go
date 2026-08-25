@@ -74,6 +74,20 @@ func (p Plugin) GenerateVideo(ctx context.Context, req channels.VideoRequest) (c
 
 func (p Plugin) AttemptImage(ctx context.Context, _ accounts.Reservation, account accounts.AccountSnapshot, req channels.ImageRequest) (any, accounts.Outcome, error) {
 	req.AccessToken = firstNonEmpty(req.AccessToken, account.AccessToken)
+	if strings.TrimSpace(req.AccessToken) == "" {
+		// cookie-only 账号：先从私有 ProviderView 取 cookie 刷新 IMS token。
+		// refresh 结果与 cookie 只在本回调内存在，不进入 outcome/ledger/trace。
+		view := account.ProviderView()
+		if cookie := view["cookie"]; cookie == nil || NormalizeCookie(cookie) == "" {
+			err := AuthError("empty access token and no cookie", 401)
+			return nil, Classify(err), err
+		}
+		refreshed, err := p.Refresher().Refresh(ctx, view)
+		if err != nil {
+			return nil, Classify(err), err
+		}
+		req.AccessToken = refreshed.AccessToken
+	}
 	result, err := p.Generate(ctx, req)
 	if err != nil {
 		return nil, Classify(err), err

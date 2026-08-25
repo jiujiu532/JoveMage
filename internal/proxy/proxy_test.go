@@ -43,6 +43,24 @@ func TestMaskProxyURLHidesPassword(t *testing.T) {
 	}
 }
 
+func TestMaskProxyCredentialsOnlyMasksWhenPresent(t *testing.T) {
+	cases := map[string]string{
+		"http://user:pass@127.0.0.1:8080":     "http://[REDACTED]@127.0.0.1:8080",
+		"socks5://alice:s3cret@10.0.0.8:1080": "socks5://[REDACTED]@10.0.0.8:1080",
+		"127.0.0.1:8080:alice:s3cret":         "http://[REDACTED]@127.0.0.1:8080",
+		"http://proxy.example:8080":           "http://proxy.example:8080",
+		"127.0.0.1:8080":                      "127.0.0.1:8080",
+		"socks5h://127.0.0.1:1080":            "socks5h://127.0.0.1:1080",
+		"":                                    "",
+		"plain text":                          "plain text",
+	}
+	for in, want := range cases {
+		if got := MaskProxyCredentials(in); got != want {
+			t.Fatalf("MaskProxyCredentials(%q)=%q want %q", in, got, want)
+		}
+	}
+}
+
 func TestPublicProfileOmitsRawURLAndSecrets(t *testing.T) {
 	profile := RuntimeProfile{
 		ProxyURL:       "http://alice:s3cret@127.0.0.1:8080",
@@ -728,4 +746,86 @@ func equalStrings(got, want []string) bool {
 		}
 	}
 	return true
+}
+
+func TestRuntimeStatusPublicRedactsSecrets(t *testing.T) {
+	reg := NewGroupRegistry()
+	reg.SetRuntime(RuntimeSettings{
+		Enabled:          true,
+		EgressMode:       EgressModeSingleProxy,
+		ProxyURL:         "http://eve:pass@runtime:7000",
+		ResourceProxyURL: "http://frank:pass@resource:7001",
+		Clearance: ClearanceSettings{
+			Enabled:         true,
+			Mode:            ClearanceModeFlareSolverr,
+			CFCookies:       "cf_clearance=secret-cookie",
+			CFClearance:     "clearance-token",
+			UserAgent:       "Mozilla/5.0 secret-ua",
+			FlareSolverrURL: "http://solver:8191",
+		},
+	})
+	status := reg.RuntimeStatus()
+
+	if !status.Enabled || status.EgressMode != EgressModeSingleProxy {
+		t.Fatalf("status = %#v", status)
+	}
+	if status.ProxySource != "runtime" {
+		t.Fatalf("proxy_source = %q", status.ProxySource)
+	}
+	if !status.HasProxy {
+		t.Fatalf("has_proxy = %v", status.HasProxy)
+	}
+	if !status.ClearanceEnabled || status.ClearanceMode != ClearanceModeFlareSolverr {
+		t.Fatalf("clearance = %#v", status)
+	}
+	if status.HasClearanceBundle || len(status.CachedClearanceHosts) != 0 {
+		t.Fatalf("clearance bundle = %#v", status.CachedClearanceHosts)
+	}
+
+	raw, err := json.Marshal(status)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(raw)
+	for _, secret := range []string{"eve:pass", "frank:pass", "secret-cookie", "clearance-token", "secret-ua", "http://solver:8191", "dave:token"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("runtime status json leaked %q: %s", secret, text)
+		}
+	}
+	if !strings.Contains(status.EgressKey, "[REDACTED]@") {
+		t.Fatalf("egress_key must be masked, got %q", status.EgressKey)
+	}
+}
+
+func TestRuntimeStatusDirectWhenDisabled(t *testing.T) {
+	reg := NewGroupRegistry() // runtime 默认 disabled + direct
+	status := reg.RuntimeStatus()
+	if status.Enabled {
+		t.Fatalf("disabled runtime enabled = %v", status.Enabled)
+	}
+	if status.ProxySource != SourceDirect || status.EgressMode != EgressModeDirect {
+		t.Fatalf("direct status = %#v", status)
+	}
+	if status.HasProxy {
+		t.Fatalf("direct status has_proxy = %v", status.HasProxy)
+	}
+	if status.EgressKey != SourceDirect {
+		t.Fatalf("direct egress_key = %q", status.EgressKey)
+	}
+}
+
+func TestRuntimeStatusDefaultReferenceWinsOverRuntime(t *testing.T) {
+	reg := NewGroupRegistry()
+	reg.SetRuntime(RuntimeSettings{Enabled: true, EgressMode: EgressModeSingleProxy, ProxyURL: "http://eve:pass@runtime:7000"})
+	reg.SetDefaultReference("http://dave:token@2.2.2.2:9")
+	status := reg.RuntimeStatus()
+	if status.ProxySource != "default" {
+		t.Fatalf("proxy_source = %q", status.ProxySource)
+	}
+	if status.EgressLabel != "default" {
+		t.Fatalf("egress_label = %q", status.EgressLabel)
+	}
+	if !status.HasProxy || strings.Contains(status.EgressKey, "dave:token") {
+		t.Fatalf("status = %#v egress_key=%q", status, status.EgressKey)
+	}
 }

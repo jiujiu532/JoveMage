@@ -207,7 +207,7 @@ func (a AccountSnapshot) ProbeView() map[string]any {
 }
 
 // ProviderView 是渠道 provider 的私有凭据绑定。
-// 只保留 ChatGPT/transport 需要的凭据、代理和指纹字段，禁止透传未知 raw Fields。
+// 只保留 ChatGPT/transport 需要的凭据、代理、指纹和 Firefly cookie，禁止透传未知 raw Fields。
 func (a AccountSnapshot) ProviderView() map[string]any {
 	out := map[string]any{}
 	for _, key := range []string{
@@ -218,6 +218,7 @@ func (a AccountSnapshot) ProviderView() map[string]any {
 		copyCredentialField(out, a.Fields, key)
 	}
 	copyCredentialField(out, a.Fields, "access_token")
+	copyPrivateCredentialField(out, a.Fields, "cookie")
 	if fp, ok := credentialFingerprint(a.Fields); ok {
 		out["fp"] = fp
 	}

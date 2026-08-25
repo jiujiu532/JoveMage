@@ -336,6 +336,83 @@ func TestChatShadowRejectsImageAndBypassChannel(t *testing.T) {
 	}
 }
 
+func TestChatShadowRejectsImageContentParts(t *testing.T) {
+	plugin := fakeChatPlugin(func(context.Context, transport.Request) (transport.Response, error) {
+		t.Fatal("image content part must not call transport")
+		return transport.Response{}, nil
+	})
+	recorder := observability.NewCallRecorder()
+	store, err := config.LoadFromMap(map[string]any{
+		"auth-key": "test-auth",
+		"go_migrate": map[string]any{
+			"chatgpt": map[string]any{"chat_completions": true, "messages": true},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithOptions(Options{
+		Config: store,
+		Logger: observability.NewLogger(nil),
+		Calls:  recorder,
+		Storage: storage.Memory{AuthKeys: []map[string]any{{
+			"id":       "user-1",
+			"role":     "user",
+			"key_hash": auth.HashKey("sk-user-live"),
+			"enabled":  true,
+		}}},
+		ChatProvider: plugin,
+		Accounts:     shadowTestPool("tok-shadow"),
+	})
+	bodies := []string{
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"text","text":"what is this?"},{"type":"image_url","image_url":{"url":"https://secret.example.com/a.png"}}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"input_image","image_url":"data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}]}]}`,
+		`{"model":"gpt-5","messages":[{"role":"user","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg=="}}]}]}`,
+	}
+	for _, raw := range bodies {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(raw))
+		req.Header.Set("Authorization", "Bearer sk-user-live")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("image content status = %d body=%s payload=%s", rec.Code, rec.Body.String(), raw)
+		}
+		response := rec.Body.String()
+		if strings.Contains(response, "secret.example.com") || strings.Contains(response, "iVBORw0KGgo") {
+			t.Fatalf("image data leaked into response: %s", response)
+		}
+	}
+	for _, item := range recorder.Snapshot() {
+		raw, _ := json.Marshal(item)
+		if strings.Contains(string(raw), "secret.example.com") || strings.Contains(string(raw), "iVBORw0KGgo") {
+			t.Fatalf("image data leaked into trace: %s", raw)
+		}
+	}
+	if len(recorder.Snapshot()) != 0 {
+		t.Fatalf("image content must not start a call, got %d", len(recorder.Snapshot()))
+	}
+}
+
+func TestChatShadowRejectsUnprefixedVideoModel(t *testing.T) {
+	plugin := fakeChatPlugin(func(context.Context, transport.Request) (transport.Response, error) {
+		t.Fatal("unprefixed video model must not call transport")
+		return transport.Response{}, nil
+	})
+	handler := chatShadowHandler(t, enabledShadowConfig(), nil, plugin, nil)
+	for _, model := range []string{"sora2", "veo31", "kling-o3", "sora2-4s-16x9", "veo31-ref"} {
+		req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+model+`","messages":[{"role":"user","content":"hi"}]}`))
+		req.Header.Set("Authorization", "Bearer test-auth")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotImplemented {
+			t.Fatalf("video model %s status = %d %s", model, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "Python backend") {
+			t.Fatalf("video model %s must use python fallback detail: %s", model, rec.Body.String())
+		}
+	}
+}
+
 func TestChatShadowChannelScope(t *testing.T) {
 	plugin := fakeChatPlugin(func(context.Context, transport.Request) (transport.Response, error) {
 		t.Fatal("scoped-out key must not call transport")

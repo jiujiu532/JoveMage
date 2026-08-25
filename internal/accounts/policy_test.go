@@ -308,8 +308,11 @@ func TestMeterViewStripsSecretsAndProviderViewKeepsOnlyRequiredFields(t *testing
 	if provider["access_token"] != "access-secret" || provider["refresh_token"] != "refresh-secret" || provider["proxy"] == nil {
 		t.Fatalf("provider credential view = %#v", provider)
 	}
-	if provider["password"] != nil || provider["unknown"] != nil || provider["cookie"] != nil {
+	if provider["password"] != nil || provider["unknown"] != nil {
 		t.Fatalf("provider view leaked unrelated fields = %#v", provider)
+	}
+	if provider["cookie"] != "sid=cookie-secret" {
+		t.Fatalf("provider view must keep private cookie = %#v", provider)
 	}
 	fp, ok := provider["fp"].(map[string]any)
 	if !ok || fp["oai-device-id"] != "device-1" {
@@ -365,6 +368,28 @@ func TestProbeViewKeepsPrivateCookieShapes(t *testing.T) {
 	}
 	if outcome := channels.NewCreditsProbe(nil).Probe(context.Background(), probe); outcome != channels.ProbeOK {
 		t.Fatalf("structured cookie probe = %s", outcome)
+	}
+}
+
+func TestProviderViewKeepsStructuredCookie(t *testing.T) {
+	account := AccountSnapshot{
+		SourceType: "firefly",
+		Fields: map[string]any{
+			"cookie": []any{map[string]any{"name": "sid", "value": "cookie-secret"}},
+		},
+	}
+	meter := account.MeterView()
+	if _, ok := meter["cookie"]; ok {
+		t.Fatalf("meter leaked cookie: %#v", meter)
+	}
+	provider := account.ProviderView()
+	cookies, ok := provider["cookie"].([]any)
+	if !ok || len(cookies) != 1 {
+		t.Fatalf("provider cookie = %#v", provider["cookie"])
+	}
+	first, ok := cookies[0].(map[string]any)
+	if !ok || first["name"] != "sid" || first["value"] != "cookie-secret" {
+		t.Fatalf("structured cookie not preserved: %#v", cookies[0])
 	}
 }
 

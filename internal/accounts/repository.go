@@ -54,7 +54,7 @@ func (r *MemoryRepository) Get(id string) (AccountSnapshot, bool) {
 }
 
 func (r *MemoryRepository) Put(account AccountSnapshot) {
-	if strings.TrimSpace(account.AccessToken) == "" && strings.TrimSpace(account.ID) == "" {
+	if strings.TrimSpace(account.AccessToken) == "" && strings.TrimSpace(account.ID) == "" && !nonEmptyCredentialValue(rawCookie(account.Fields)) {
 		return
 	}
 	r.mu.Lock()
@@ -111,7 +111,11 @@ func normalizeAccount(account AccountSnapshot) AccountSnapshot {
 	account.AccessToken = strings.TrimSpace(account.AccessToken)
 	account.ID = strings.TrimSpace(account.ID)
 	if account.ID == "" {
-		account.ID = opaqueAccountID(account.AccessToken)
+		if account.AccessToken != "" {
+			account.ID = opaqueAccountID(account.AccessToken)
+		} else if cookie := rawCookie(account.Fields); cookie != nil && nonEmptyCredentialValue(cookie) {
+			account.ID = opaqueCookieID(cookie)
+		}
 	}
 	account.SourceType = NormalizeSourceType(account.SourceType)
 	account.ChannelID = ChannelIDOf(account.SourceType, account.ChannelID)

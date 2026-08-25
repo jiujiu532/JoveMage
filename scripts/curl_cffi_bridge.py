@@ -36,6 +36,10 @@ _SECRET_RE = re.compile(
     r"(?i)((?:access_token|refresh_token|id_token|cookie|password|api_key|secret|proxy)\s*[:=]\s*)[^\s,;]+"
 )
 
+_PROXY_SCHEMES = {"http", "https", "socks5", "socks5h", "socks4", "socks4a"}
+_REDIRECT_STATUSES = {301, 302, 303, 307, 308}
+_MAX_REDIRECTS = 5
+
 # Windows: WSAECONNABORTED / WSAECONNRESET / WSAESHUTDOWN
 _WIN_DISCONNECT_ERRORS = {10053, 10054, 10058}
 
@@ -149,7 +153,35 @@ def _target_is_blocked(target: str) -> bool:
         address = ipaddress.ip_address(host)
     except ValueError:
         return False
-    return address.is_link_local or address.is_unspecified or address.is_multicast
+    if address.is_link_local or address.is_unspecified or address.is_multicast:
+        return True
+    # 私网（RFC1918/ULA/CGNAT）默认拒绝，但保留 loopback 供本地 fixture。
+    return bool(address.is_private and not address.is_loopback)
+
+
+def _validate_proxy(proxy: str) -> str:
+    proxy = (proxy or "").strip()
+    if not proxy:
+        return ""
+    parsed = urlparse(proxy)
+    if parsed.scheme.lower() not in _PROXY_SCHEMES or not parsed.netloc:
+        raise ValueError("proxy must use http/https/socks")
+    host = (parsed.hostname or "").lower().rstrip(".")
+    if host in {"metadata.google.internal", "metadata", "instance-data.ec2.internal"}:
+        raise ValueError("proxy target is blocked")
+    try:
+        address = ipaddress.ip_address(host)
+    except ValueError:
+        return proxy
+    if address.is_link_local or address.is_unspecified or address.is_multicast:
+        raise ValueError("proxy target is blocked")
+    return proxy
+
+
+def _resolve_redirect(target: str, location: str) -> str:
+    from urllib.parse import urljoin
+
+    return urljoin(target, location)
 
 
 def _headers(value: object) -> dict[str, str]:
@@ -306,7 +338,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
         headers = _headers(request.get("headers"))
         body = _decode_body(request.get("body_b64"), self.server.max_request_bytes)
         form = _form(request.get("form"))
-        proxy = str(request.get("proxy") or "").strip()
+        proxy = _validate_proxy(request.get("proxy"))
         timeout_ms = max(0, int(request.get("timeout_ms") or 0))
         timeout = timeout_ms / 1000 if timeout_ms else 300
         stream = bool(request.get("stream"))
@@ -338,7 +370,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
                 resources,
                 aborted=self._aborted,
             )
-            response = session.request(**kwargs)
+            response = self._request_with_redirects(session, kwargs)
             if response is not None:
                 resources.append(response)
             if self._downstream_gone():
@@ -352,6 +384,36 @@ class BridgeHandler(BaseHTTPRequestHandler):
             stop.set()
             _close_quietly(response)
             _close_quietly(session)
+
+    def _request_with_redirects(self, session: requests.Session, kwargs: dict[str, Any]) -> requests.Response:
+        """禁用自动重定向，逐跳校验 Location 目标后才手动跟随。
+
+        防止上游 3xx 指向 metadata/link-local/私网时被 curl_cffi 静默转发；
+        同时限制重定向必须停留在原主机，避免 Authorization 头被带到跨主机目标。
+        """
+        original_host = (urlparse(str(kwargs.get("url") or "")).hostname or "").lower().rstrip(".")
+        current = str(kwargs.get("url") or "").strip()
+        for _ in range(_MAX_REDIRECTS + 1):
+            response = session.request(allow_redirects=False, **kwargs)
+            status = int(getattr(response, "status_code", 0))
+            if status not in _REDIRECT_STATUSES:
+                return response
+            location = str(response.headers.get("Location") or response.headers.get("location") or "").strip()
+            response.close()
+            if not location:
+                raise ValueError("upstream redirect has no Location header")
+            resolved = _resolve_redirect(current, location)
+            parsed = urlparse(resolved)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("upstream redirect target must use http or https")
+            if _target_is_blocked(resolved):
+                raise ValueError("upstream redirect target is blocked")
+            if (parsed.hostname or "").lower().rstrip(".") != original_host:
+                raise ValueError("upstream redirect host is not allowed")
+            current = resolved
+            kwargs = dict(kwargs)
+            kwargs["url"] = resolved
+        raise ValueError("upstream redirect limit exceeded")
 
     def _write_response(self, response: requests.Response) -> None:
         chunks: list[bytes] = []

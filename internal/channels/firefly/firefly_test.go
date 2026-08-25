@@ -280,6 +280,80 @@ func TestFakeAuthQuotaTemporaryOnAsyncJob(t *testing.T) {
 	}
 }
 
+func TestAttemptImageRefreshesCookieOnlyAccountWithoutLeakingCookie(t *testing.T) {
+	now := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
+	token := fakeJWT(map[string]any{"user_id": "acct-cookie", "exp": 9999999999})
+	transport := NewFakeTransport(func(_ context.Context, req Request) (Response, error) {
+		switch {
+		case strings.Contains(req.URL, "/ims/check/"):
+			if req.Headers["Cookie"] != "sid=secret-cookie" {
+				t.Fatalf("cookie header = %q", req.Headers["Cookie"])
+			}
+			return Response{Status: 200, Body: JSONBody(map[string]any{"access_token": token, "expires_in": 3600})}, nil
+		case strings.Contains(req.URL, "/ims/profile/"):
+			return Response{Status: 200, Body: JSONBody(map[string]any{"displayName": "Ada", "userId": "acct-cookie"})}, nil
+		case strings.Contains(req.URL, "/credits/balance"):
+			return Response{Status: 200, Body: JSONBody(map[string]any{"total": map[string]any{"quota": map[string]any{"total": 20, "used": 0, "available": 20}}})}, nil
+		case strings.Contains(req.URL, "/generate-async"):
+			if req.Headers["Authorization"] != "Bearer "+token {
+				t.Fatalf("generate auth = %q", req.Headers["Authorization"])
+			}
+			if cookie := req.Headers["Cookie"]; cookie != "" {
+				t.Fatalf("generate must not carry cookie: %q", cookie)
+			}
+			return Response{Status: 200, Body: JSONBody(map[string]any{"jobId": "job-cookie", "links": map[string]any{"result": "https://example/jobs/job-cookie"}})}, nil
+		case strings.Contains(req.URL, "example/jobs"):
+			return Response{Status: 200, Body: JSONBody(map[string]any{"status": "SUCCEEDED", "outputs": []any{map[string]any{"image": map[string]any{"presignedUrl": "https://cdn.example/cookie.png"}}}})}, nil
+		case strings.Contains(req.URL, "cdn.example"):
+			return Response{Status: 200, Body: []byte("OK")}, nil
+		default:
+			t.Fatalf("unexpected url %s", req.URL)
+			return Response{}, nil
+		}
+	})
+	plugin := New(transport)
+
+	account, ok := accounts.SnapshotFromRaw(map[string]any{"cookie": "sid=secret-cookie", "source_type": "firefly", "status": accounts.StatusNormal})
+	if !ok {
+		t.Fatal("expected cookie-only snapshot")
+	}
+	pool := accounts.NewPool(accounts.NewMemoryRepository(account), accounts.PoolConfig{Now: func() time.Time { return now }, Concurrency: 1})
+	hooks := accounts.PolicyHooks{Channel: "firefly", Resource: "image", Action: usage.ActionImage, Ledger: usage.NewLedger()}
+
+	result, err := accounts.NewRunner(pool).Run(context.Background(), accounts.AttemptRequest{
+		MaxAttempts: 1,
+		TraceID:     "trace-cookie",
+		Hook:        hooks.OnEvent,
+		Select:      accounts.SelectOptions{Filter: accounts.Filter{ChannelID: "firefly", SourceType: "firefly"}},
+	}, func(ctx context.Context, res accounts.Reservation, acct accounts.AccountSnapshot) (any, accounts.Outcome, error) {
+		return plugin.AttemptImage(ctx, res, acct, channels.ImageRequest{Model: "firefly-nano-banana-pro", Prompt: "cat"})
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.AccountID != account.Identity() || !strings.HasPrefix(result.AccountID, "cookie:") {
+		t.Fatalf("result account = %q, want opaque cookie id %q", result.AccountID, account.Identity())
+	}
+	if strings.Contains(result.AccountID, "secret-cookie") {
+		t.Fatalf("result account leaked cookie: %q", result.AccountID)
+	}
+	if result.Outcome.UpstreamID != "job-cookie" || strings.Contains(result.Outcome.Message, "secret-cookie") {
+		t.Fatalf("outcome = %+v", result.Outcome)
+	}
+	media, ok := result.Value.(channels.MediaResult)
+	if !ok || string(media.Bytes) != "OK" || media.UpstreamID != "job-cookie" {
+		t.Fatalf("media result = %+v ok=%v", result.Value, ok)
+	}
+	for _, entry := range hooks.Ledger.Query(usage.Query{Limit: 10}) {
+		if strings.Contains(entry.AccountID, "secret-cookie") || strings.Contains(entry.Note, "secret-cookie") {
+			t.Fatalf("ledger leaked cookie: %+v", entry)
+		}
+		if !strings.HasPrefix(entry.AccountID, "cookie:") {
+			t.Fatalf("ledger account id must be opaque: %+v", entry)
+		}
+	}
+}
+
 func TestAttemptRunnerRotatesOnQuotaAndRecordsUpstreamID(t *testing.T) {
 	now := time.Date(2026, 8, 24, 12, 0, 0, 0, time.UTC)
 	repo := accounts.NewMemoryRepository(

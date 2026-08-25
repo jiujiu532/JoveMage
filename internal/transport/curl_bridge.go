@@ -9,7 +9,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
+	"net/url"
 	"strings"
 	"sync"
 	"time"
@@ -26,9 +28,15 @@ const (
 
 var (
 	ErrBridgeEndpointRequired = errors.New("curl_cffi bridge endpoint is required")
+	ErrBridgeInvalidEndpoint  = errors.New("curl_cffi bridge endpoint must use http or https")
 	ErrBridgeRequestTooLarge  = errors.New("curl_cffi bridge request is too large")
 	ErrBridgeEnvelopeTooLarge = errors.New("curl_cffi bridge response is too large")
 	ErrBridgeChunkTooLarge    = errors.New("curl_cffi bridge stream chunk is too large")
+	ErrBridgeInvalidTargetURL = errors.New("curl_cffi bridge target URL is invalid")
+	ErrBridgeTargetNotAllowed = errors.New("curl_cffi bridge target is not allowed by allowlist")
+	ErrBridgeTargetBlocked    = errors.New("curl_cffi bridge target is blocked")
+	ErrBridgeInvalidProxy     = errors.New("curl_cffi bridge proxy is invalid")
+	ErrBridgeProxyBlocked     = errors.New("curl_cffi bridge proxy target is blocked")
 )
 
 // HTTPBridge 只负责调用独立的 curl_cffi helper，不包含任何渠道业务。
@@ -41,6 +49,7 @@ type HTTPBridge struct {
 	maxEnvelopeBytes int64
 	maxChunkBytes    int
 	authToken        string
+	allowlist        map[string]struct{}
 }
 
 type HTTPBridgeOptions struct {
@@ -50,6 +59,10 @@ type HTTPBridgeOptions struct {
 	MaxEnvelopeBytes int64
 	MaxChunkBytes    int
 	AuthToken        string
+	// AllowedTargets 是显式目标主机 allowlist（hostname，忽略端口与大小写）。
+	// 为空时 bridge 使用默认拒绝规则（metadata/link-local/unspecified/multicast/loopback/私网 IP 字面量）。
+	// 非空时仅允许匹配的主机，且 allowlist 内主机可显式放行 loopback/私网 fixture。
+	AllowedTargets []string
 }
 
 func NewHTTPBridge(opts HTTPBridgeOptions) *HTTPBridge {
@@ -76,6 +89,7 @@ func NewHTTPBridge(opts HTTPBridgeOptions) *HTTPBridge {
 		maxEnvelopeBytes: maxEnvelope,
 		maxChunkBytes:    maxChunk,
 		authToken:        strings.TrimSpace(opts.AuthToken),
+		allowlist:        buildAllowlist(opts.AllowedTargets),
 	}
 }
 
@@ -83,6 +97,9 @@ func (b *HTTPBridge) Kind() Kind { return KindCurlCFFI }
 
 func (b *HTTPBridge) Do(ctx context.Context, req Request) (Response, error) {
 	if err := b.validate(); err != nil {
+		return Response{}, err
+	}
+	if err := b.validateTarget(req); err != nil {
 		return Response{}, err
 	}
 	if int64(len(req.Body)) > b.maxBodyBytes {
@@ -133,6 +150,9 @@ func (b *HTTPBridge) Do(ctx context.Context, req Request) (Response, error) {
 
 func (b *HTTPBridge) Stream(ctx context.Context, req Request) (Stream, error) {
 	if err := b.validate(); err != nil {
+		return nil, err
+	}
+	if err := b.validateTarget(req); err != nil {
 		return nil, err
 	}
 	if int64(len(req.Body)) > b.maxBodyBytes {
@@ -196,6 +216,112 @@ func (b *HTTPBridge) Download(ctx context.Context, req Request) (Response, error
 func (b *HTTPBridge) validate() error {
 	if b == nil || strings.TrimSpace(b.endpoint) == "" {
 		return ErrBridgeEndpointRequired
+	}
+	parsed, err := url.Parse(b.endpoint)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ErrBridgeInvalidEndpoint
+	}
+	return nil
+}
+
+// validateTarget 在请求发出前收紧本地安全边界：
+//   - 目标必须是 http/https 且带 host；
+//   - 显式 allowlist 非空时目标主机必须命中；
+//   - 目标 IP 字面量默认拒绝 metadata/link-local/unspecified/multicast/loopback/私网，
+//     allowlist 内主机可显式放行（本地 fixture）；
+//   - 主机名不做 DNS 解析（无网络依赖），由 Python helper 再做一次同规则校验；
+//   - proxy 仅做格式与危险地址校验（本地/私网 proxy 合法）。
+func (b *HTTPBridge) validateTarget(req Request) error {
+	rawURL := strings.TrimSpace(req.URL)
+	if rawURL == "" {
+		return ErrBridgeInvalidTargetURL
+	}
+	parsed, err := url.Parse(rawURL)
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return ErrBridgeInvalidTargetURL
+	}
+	host := normalizeHost(parsed.Hostname())
+	allowed := false
+	if len(b.allowlist) > 0 {
+		_, allowed = b.allowlist[host]
+		if !allowed {
+			return fmt.Errorf("%w: %q", ErrBridgeTargetNotAllowed, host)
+		}
+	}
+	if isBlockedTargetHost(host, allowed) {
+		return fmt.Errorf("%w: %q", ErrBridgeTargetBlocked, host)
+	}
+	if err := validateBridgeProxy(req.Proxy); err != nil {
+		return err
+	}
+	return nil
+}
+
+func buildAllowlist(entries []string) map[string]struct{} {
+	out := make(map[string]struct{}, len(entries))
+	for _, entry := range entries {
+		host := normalizeHost(entry)
+		if host != "" {
+			out[host] = struct{}{}
+		}
+	}
+	return out
+}
+
+// normalizeHost 归一化主机：小写、去尾点、剥离端口。IPv6 保持原样。
+func normalizeHost(value string) string {
+	value = strings.ToLower(strings.TrimSpace(value))
+	value = strings.TrimSuffix(value, ".")
+	if host, _, err := net.SplitHostPort(value); err == nil {
+		value = host
+	}
+	return value
+}
+
+// isBlockedTargetHost 判断目标主机是否在默认拒绝清单内。
+// allowed=true 表示该主机被显式 allowlist 放行，可覆盖 loopback/私网字面量。
+func isBlockedTargetHost(host string, allowed bool) bool {
+	host = strings.ToLower(strings.TrimSuffix(host, "."))
+	switch host {
+	case "metadata.google.internal", "metadata", "instance-data.ec2.internal":
+		return true
+	}
+	ip := net.ParseIP(host)
+	if ip == nil {
+		// 主机名：不在此处解析 DNS，由 helper 侧再做一次 IP 校验。
+		return false
+	}
+	if ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() ||
+		ip.IsUnspecified() || ip.IsMulticast() || ip.IsPrivate() {
+		return !allowed
+	}
+	return false
+}
+
+// validateBridgeProxy 只校验 proxy 格式和危险地址；loopback/私网 proxy 是合法本地代理。
+func validateBridgeProxy(proxy string) error {
+	proxy = strings.TrimSpace(proxy)
+	if proxy == "" {
+		return nil
+	}
+	parsed, err := url.Parse(proxy)
+	if err != nil || parsed.Host == "" {
+		return ErrBridgeInvalidProxy
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5", "socks5h", "socks4", "socks4a":
+	default:
+		return ErrBridgeInvalidProxy
+	}
+	host := normalizeHost(parsed.Hostname())
+	switch host {
+	case "metadata.google.internal", "metadata", "instance-data.ec2.internal":
+		return ErrBridgeProxyBlocked
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
+			return ErrBridgeProxyBlocked
+		}
 	}
 	return nil
 }

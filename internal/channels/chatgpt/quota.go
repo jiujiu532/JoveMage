@@ -17,7 +17,19 @@ func NewQuotaMeter() QuotaMeter {
 	return QuotaMeter{minCost: 1}
 }
 
-func (m QuotaMeter) CostOf(any) *int { return nil }
+// CostOf 返回本次请求的已知成本。文本对话按 min_cost(1) 计；图片/未知形态返回
+// nil（不预筛），避免把图片额度未知的账号误判为余额不足。
+func (m QuotaMeter) CostOf(request any) *int {
+	req, ok := request.(channels.ChatRequest)
+	if !ok {
+		return nil
+	}
+	if IsImageConversation(req) {
+		return nil
+	}
+	cost := m.MinCost()
+	return &cost
+}
 
 func (m QuotaMeter) BalanceOf(account map[string]any) *int {
 	return ReadQuotaBalance(account)

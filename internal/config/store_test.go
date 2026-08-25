@@ -1,8 +1,10 @@
 package config
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -435,5 +437,178 @@ func TestLoadRecoversFromBackup(t *testing.T) {
 	}
 	if store.Raw()["keep"].(float64) != 1 {
 		t.Fatalf("backup payload not loaded: %#v", store.Raw())
+	}
+}
+
+func TestPublicMasksProxyCredentialsAndNestedSecrets(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{
+		"auth-key":       "k",
+		"proxy":          "http://user:pass@proxy.example:8080",
+		"fallback_proxy": "socks5h://fb:secret@fallback:1080",
+		"basic":          map[string]any{"proxy": "http://bob:secret@basic:9000"},
+		"proxy_runtime": map[string]any{
+			"enabled":            true,
+			"proxy_url":          "http://alice:pw@run-proxy:3128",
+			"resource_proxy_url": "http://res:pass@res-proxy:3128",
+		},
+		"channels": map[string]any{
+			"chatgpt": map[string]any{"access_token": "tok-live", "enabled": true},
+			"firefly": map[string]any{"cookie": "cf-cookie-secret", "enabled": false},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := store.Public()
+
+	if public["proxy"] != "http://[REDACTED]@proxy.example:8080" {
+		t.Fatalf("top-level proxy not masked: %#v", public["proxy"])
+	}
+	if public["has_proxy"] != true {
+		t.Fatalf("top-level has_proxy missing: %#v", public["has_proxy"])
+	}
+	if public["fallback_proxy"] != "socks5h://[REDACTED]@fallback:1080" {
+		t.Fatalf("fallback proxy not masked: %#v", public["fallback_proxy"])
+	}
+	if public["has_fallback_proxy"] != true {
+		t.Fatalf("has_fallback_proxy missing: %#v", public["has_fallback_proxy"])
+	}
+
+	basic := public["basic"].(map[string]any)
+	// basic.proxy 按 Python 惯例取自顶层已提升的 proxy（顶层存在时 basic.proxy 不单独生效）。
+	if basic["proxy"] != "http://[REDACTED]@proxy.example:8080" {
+		t.Fatalf("basic proxy not masked: %#v", basic["proxy"])
+	}
+	if basic["has_proxy"] != true {
+		t.Fatalf("basic has_proxy missing: %#v", basic["has_proxy"])
+	}
+
+	runtime := public["proxy_runtime"].(map[string]any)
+	if runtime["proxy_url"] != "http://[REDACTED]@run-proxy:3128" {
+		t.Fatalf("runtime proxy_url not masked: %#v", runtime["proxy_url"])
+	}
+	if runtime["has_proxy"] != true {
+		t.Fatalf("runtime has_proxy missing: %#v", runtime["has_proxy"])
+	}
+	if runtime["resource_proxy_url"] != "http://[REDACTED]@res-proxy:3128" {
+		t.Fatalf("runtime resource_proxy_url not masked: %#v", runtime["resource_proxy_url"])
+	}
+	if runtime["has_resource_proxy"] != true {
+		t.Fatalf("runtime has_resource_proxy missing: %#v", runtime["has_resource_proxy"])
+	}
+	if runtime["enabled"] != true {
+		t.Fatalf("runtime enabled lost: %#v", runtime["enabled"])
+	}
+
+	channels := public["channels"].(map[string]any)
+	chatgpt := channels["chatgpt"].(map[string]any)
+	if chatgpt["access_token"] != "[REDACTED]" || chatgpt["enabled"] != true {
+		t.Fatalf("nested chatgpt secret leaked: %#v", chatgpt)
+	}
+	firefly := channels["firefly"].(map[string]any)
+	if firefly["cookie"] != "[REDACTED]" || firefly["enabled"] != false {
+		t.Fatalf("nested firefly secret leaked: %#v", firefly)
+	}
+
+	blob, err := json.Marshal(public)
+	if err != nil {
+		t.Fatal(err)
+	}
+	text := string(blob)
+	for _, sentinel := range []string{
+		"user:pass", "fb:secret", "bob:secret", "alice:pw", "res:pass",
+		"tok-live", "cf-cookie-secret",
+	} {
+		if strings.Contains(text, sentinel) {
+			t.Fatalf("sentinel leaked in public settings JSON: %s in %s", sentinel, text)
+		}
+	}
+	if !strings.Contains(text, "[REDACTED]") {
+		t.Fatalf("expected [REDACTED] markers in public settings: %s", text)
+	}
+}
+
+func TestPublicKeepsUnmaskedProxyAndMissingSecrets(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{
+		"auth-key":      "k",
+		"proxy":         "http://proxy.example:8080",
+		"channels":      map[string]any{"firefly": map[string]any{"enabled": true}},
+		"model_catalog": map[string]any{"gpt-4o": "chatgpt"},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	public := store.Public()
+	if public["proxy"] != "http://proxy.example:8080" {
+		t.Fatalf("credential-free proxy must stay unmasked: %#v", public["proxy"])
+	}
+	if public["has_proxy"] != true {
+		t.Fatalf("has_proxy should reflect a configured proxy: %#v", public["has_proxy"])
+	}
+	if _, exists := public["has_fallback_proxy"]; exists {
+		t.Fatalf("has_fallback_proxy should be absent when fallback_proxy unset: %#v", public)
+	}
+	channels := public["channels"].(map[string]any)
+	firefly := channels["firefly"].(map[string]any)
+	if firefly["enabled"] != true {
+		t.Fatalf("channel enabled flag lost: %#v", firefly)
+	}
+	catalog := public["model_catalog"].(map[string]any)
+	if catalog["gpt-4o"] != "chatgpt" {
+		t.Fatalf("model catalog lost: %#v", catalog)
+	}
+}
+
+func TestImageStorageModeNormalization(t *testing.T) {
+	cases := []struct {
+		name     string
+		settings map[string]any
+		want     string
+	}{
+		{"unset defaults to local", nil, "local"},
+		{"disabled defaults to local", map[string]any{"enabled": false, "mode": "webdav"}, "local"},
+		{"webdav kept", map[string]any{"enabled": true, "mode": "webdav"}, "webdav"},
+		{"both kept", map[string]any{"enabled": true, "mode": "both"}, "both"},
+		{"local kept", map[string]any{"enabled": true, "mode": "local"}, "local"},
+		{"invalid mode falls back to local", map[string]any{"enabled": true, "mode": "s3"}, "local"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			raw := map[string]any{"auth-key": "test-auth"}
+			if tc.settings != nil {
+				raw["image_storage"] = tc.settings
+			}
+			store, err := LoadFromMap(raw, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := store.ImageStorageMode(); got != tc.want {
+				t.Fatalf("ImageStorageMode() = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+func TestImageStorageGetterKeepsSecretOffPublicProjection(t *testing.T) {
+	store, err := LoadFromMap(map[string]any{
+		"auth-key": "test-auth",
+		"image_storage": map[string]any{
+			"enabled":         true,
+			"mode":            "webdav",
+			"webdav_password": "dav-pass",
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	settings := store.ImageStorage()
+	if settings["webdav_password"] != "dav-pass" {
+		t.Fatalf("raw getter should expose internal settings: %#v", settings)
+	}
+	public := store.Public()["image_storage"].(map[string]any)
+	if public["webdav_password"] != "" || public["has_webdav_password"] != true {
+		t.Fatalf("public projection must mask webdav_password: %#v", public)
 	}
 }

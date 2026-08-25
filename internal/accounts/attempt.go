@@ -14,6 +14,9 @@ type AttemptRequest struct {
 	MaxAttempts int
 	TraceID     string
 	Hook        func(AttemptEvent)
+	// CanAfford 在选中账号后、invoke provider 前调用；返回 false 表示该账号本地余额
+	// 不足以支付已知成本，直接按额度耗尽轮换，不发起 provider。nil 时跳过预筛。
+	CanAfford func(account AccountSnapshot) bool
 }
 
 type AttemptEvent struct {
@@ -102,9 +105,15 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 		res, err := r.Pool.Select(ctx, selectOpts)
 		if err != nil {
 			outcome := ClassifyError(err)
-			if errors.Is(err, ErrQuotaExhausted) {
+			switch {
+			case errors.Is(err, ErrQuotaExhausted):
 				sawExhausted = true
-			} else {
+			case errors.Is(err, ErrNoSelectableAccount) && sawExhausted && !sawUnavailable:
+				// 所有候选账号都已因额度耗尽被排除/标限流；保持额度耗尽语义，
+				// 而不是退化成「无可用账号」的 503。
+				err = ErrQuotaExhausted
+				outcome = ExhaustedOutcome(err.Error())
+			default:
 				sawUnavailable = true
 			}
 			r.emit(req.Hook, AttemptEvent{
@@ -126,6 +135,31 @@ func (r *Runner) Run(ctx context.Context, req AttemptRequest, exec ExecuteFunc) 
 			AccountID: res.AccountID,
 			LeaseID:   res.LeaseID,
 		})
+
+		if req.CanAfford != nil {
+			candidate, _ := r.Pool.repo.Get(res.AccountID)
+			if !req.CanAfford(candidate) {
+				outcome := ExhaustedOutcome("insufficient quota: local balance cannot afford known cost")
+				// 本地余额预筛不是上游失败，不应计入熔断 failCount。
+				outcome.Failure = FailureClient
+				r.Pool.ApplyOutcome(res, outcome)
+				r.emit(req.Hook, AttemptEvent{
+					Stage:      "complete",
+					Attempt:    attempt,
+					TraceID:    traceID,
+					AccountID:  res.AccountID,
+					LeaseID:    res.LeaseID,
+					Kind:       outcome.Kind,
+					Message:    outcome.Message,
+					Failure:    outcome.Failure,
+					UpstreamID: outcome.UpstreamID,
+				})
+				sawExhausted = true
+				last = AttemptResult{Attempts: attempt, TraceID: traceID, AccountID: res.AccountID, Outcome: outcome}
+				excluded = append(excluded, res.AccountID)
+				continue
+			}
+		}
 
 		started := time.Now()
 		invoked := r.invoke(ctx, res, exec)

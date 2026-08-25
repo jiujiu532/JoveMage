@@ -56,6 +56,28 @@ func MaskProxyURL(raw string) string {
 	return proxyCredentialPattern.ReplaceAllString(NormalizeProxyURL(text), "${1}[REDACTED]@")
 }
 
+// MaskProxyCredentials 仅在字符串含代理 URL userinfo 时屏蔽凭据，不做 scheme 归一化。
+// 与 MaskProxyURL 不同，本函数用于存储/配置投影的安全兜底：无凭据的字符串保持原样，
+// 避免把 host:port 误改写成带 scheme 的 URL，也避免污染非敏感字段。
+func MaskProxyCredentials(raw string) string {
+	text := strings.TrimSpace(raw)
+	if text == "" {
+		return ""
+	}
+	if masked := proxyCredentialPattern.ReplaceAllString(text, "${1}[REDACTED]@"); masked != text {
+		return masked
+	}
+	if strings.Contains(text, "://") {
+		return text
+	}
+	if normalized := colonProxyToURL(text); normalized != text {
+		if masked := proxyCredentialPattern.ReplaceAllString(normalized, "${1}[REDACTED]@"); masked != normalized {
+			return masked
+		}
+	}
+	return text
+}
+
 func EgressKeyForProxy(raw string) string {
 	normalized := NormalizeProxyURL(strings.TrimSpace(raw))
 	if normalized == "" {

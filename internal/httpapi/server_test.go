@@ -63,6 +63,39 @@ func TestHealthAndVersion(t *testing.T) {
 	}
 }
 
+func TestMiddlewareSanitizesRequestAndTraceIDs(t *testing.T) {
+	handler := testHandler(t, nil)
+	req := httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
+	req.Header.Set(observability.RequestIDHeader, "Bearer sk-injected-secret")
+	req.Header.Set(observability.TraceIDHeader, "eyJhbGciOiJIUzI1NiJ9.aaa.bbb\r\nX-Injected: 1")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	gotRequestID := rec.Header().Get(observability.RequestIDHeader)
+	gotTraceID := rec.Header().Get(observability.TraceIDHeader)
+	if gotRequestID == "" || strings.Contains(gotRequestID, "sk-injected-secret") || strings.Contains(gotRequestID, " ") {
+		t.Fatalf("request id was not sanitized: %q", gotRequestID)
+	}
+	if gotTraceID == "" || strings.Contains(gotTraceID, "eyJ") || strings.ContainsAny(gotTraceID, "\r\n") {
+		t.Fatalf("trace id was not sanitized: %q", gotTraceID)
+	}
+	if gotTraceID != gotRequestID {
+		t.Fatalf("invalid trace id must fall back to request id: %q != %q", gotTraceID, gotRequestID)
+	}
+
+	// 合法 opaque 值应原样保留。
+	req = httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
+	req.Header.Set(observability.RequestIDHeader, "req-abc-123")
+	req.Header.Set(observability.TraceIDHeader, "trace_456")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if got := rec.Header().Get(observability.RequestIDHeader); got != "req-abc-123" {
+		t.Fatalf("valid request id not preserved: %q", got)
+	}
+	if got := rec.Header().Get(observability.TraceIDHeader); got != "trace_456" {
+		t.Fatalf("valid trace id not preserved: %q", got)
+	}
+}
+
 func TestHealthJSONFormatIsExactAndHEADHasNoBody(t *testing.T) {
 	handler := testHandler(t, nil)
 

@@ -44,12 +44,40 @@ func TraceIDFrom(ctx context.Context) string {
 	return value
 }
 
+// maxRequestIDLength 限制客户端可注入的 request/trace ID 长度，
+// 防止超长 JWT/Bearer 或日志放大。
+const maxRequestIDLength = 64
+
+// sanitizeID 只接受短的不透明标识符：字母、数字、连字符、下划线。
+// 拒绝 Bearer/JWT/eyJ 前缀、CRLF/空白、非安全字符和超长输入，
+// 这些都可能用于日志注入、响应头分裂或把凭据写入 trace。
+// 空字符串表示未提供，由调用方生成新 ID。
+func sanitizeID(value string) string {
+	value = strings.TrimSpace(value)
+	if value == "" || len(value) > maxRequestIDLength {
+		return ""
+	}
+	lower := strings.ToLower(value)
+	if strings.Contains(lower, "bearer") || strings.Contains(lower, "eyj") {
+		return ""
+	}
+	for i := 0; i < len(value); i++ {
+		c := value[i]
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		isDigit := c >= '0' && c <= '9'
+		if !isLetter && !isDigit && c != '-' && c != '_' {
+			return ""
+		}
+	}
+	return value
+}
+
 func IDsFromRequest(r *http.Request) (requestID, traceID string) {
-	requestID = strings.TrimSpace(r.Header.Get(RequestIDHeader))
+	requestID = sanitizeID(r.Header.Get(RequestIDHeader))
 	if requestID == "" {
 		requestID = NewID()
 	}
-	traceID = strings.TrimSpace(r.Header.Get(TraceIDHeader))
+	traceID = sanitizeID(r.Header.Get(TraceIDHeader))
 	if traceID == "" {
 		traceID = requestID
 	}
@@ -60,6 +88,7 @@ type CallInfo struct {
 	CallID     string `json:"call_id"`
 	TraceID    string `json:"trace_id"`
 	RequestID  string `json:"request_id"`
+	Time       string `json:"time,omitempty"`
 	Endpoint   string `json:"endpoint"`
 	Model      string `json:"model"`
 	ChannelID  string `json:"channel_id,omitempty"`
@@ -123,6 +152,9 @@ func (r *CallRecorder) Start(ctx context.Context, info CallInfo) (*StartedCall, 
 	}
 	if info.TraceID == "" {
 		info.TraceID = info.CallID
+	}
+	if info.Time == "" {
+		info.Time = time.Now().In(beijing).Format("2006-01-02 15:04:05")
 	}
 	return &StartedCall{
 		info: info,

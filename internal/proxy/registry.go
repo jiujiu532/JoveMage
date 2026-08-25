@@ -196,6 +196,14 @@ func (r *GroupRegistry) Runtime() RuntimeSettings {
 	return r.runtime.Clone()
 }
 
+// RuntimeStatus 解析默认 upstream profile 并返回脱敏运行状态（只读）。
+// 不触发网络探活/测试/lease，不写任何持久化；输出对齐 Python
+// proxy_service.get_runtime_status() 的兼容投影。
+func (r *GroupRegistry) RuntimeStatus() PublicRuntimeStatus {
+	profile := NewResolver(r, NewSelector(nil, nil)).Resolve(ResolveOptions{Upstream: true})
+	return publicRuntimeStatus(profile)
+}
+
 func (r *GroupRegistry) Snapshot() RegistrySnapshot {
 	return RegistrySnapshot{
 		Groups:        r.Groups(),

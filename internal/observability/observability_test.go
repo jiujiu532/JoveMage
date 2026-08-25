@@ -2,6 +2,8 @@ package observability
 
 import (
 	"context"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -106,5 +108,84 @@ func TestCallRecorderCompletesOnce(t *testing.T) {
 	}
 	if snap[0].Error != "" {
 		t.Fatalf("second Complete must not overwrite: %#v", snap[0])
+	}
+}
+
+func TestCallRecorderStartSetsTime(t *testing.T) {
+	recorder := NewCallRecorder()
+	started, _ := recorder.Start(context.Background(), CallInfo{CallID: "call-t", Endpoint: "/v1/chat/completions"})
+	started.Complete(200, nil)
+	started, _ = recorder.Start(context.Background(), CallInfo{CallID: "call-e", Time: "2026-08-26 12:00:00", Endpoint: "/v1/chat/completions"})
+	started.Complete(200, nil)
+	snap := recorder.Snapshot()
+	if len(snap) != 2 {
+		t.Fatalf("snapshot = %#v", snap)
+	}
+	if snap[0].Time == "" {
+		t.Fatalf("Start must auto-fill timestamp, got %#v", snap[0])
+	}
+	if snap[1].Time != "2026-08-26 12:00:00" {
+		t.Fatalf("explicit Time must be preserved, got %#v", snap[1])
+	}
+}
+
+func TestSanitizeIDAcceptsSafeOpaqueFormat(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"abc-123",
+		"req_abc_123",
+		strings.Repeat("a", maxRequestIDLength),
+		"  trimmed-value  ",
+	} {
+		if got := sanitizeID(value); got == "" {
+			t.Fatalf("sanitizeID(%q) should be accepted", value)
+		}
+	}
+}
+
+func TestSanitizeIDRejectsCredentialsAndInjection(t *testing.T) {
+	t.Parallel()
+	for _, value := range []string{
+		"",
+		"   ",
+		strings.Repeat("a", maxRequestIDLength+1),
+		"Bearer abcdef",
+		"bearer token-value",
+		"eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.aaa.bbb",
+		"req-id\r\nX-Injected: 1",
+		"req-id\nX-Injected: 1",
+		"space in id",
+		"dot.value",
+		"slash/id",
+		"query?x=1",
+	} {
+		if got := sanitizeID(value); got != "" {
+			t.Fatalf("sanitizeID(%q) must be rejected, got %q", value, got)
+		}
+	}
+}
+
+func TestIDsFromRequestSanitizesInvalidHeaders(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.Header.Set(RequestIDHeader, "Bearer sk-secret")
+	req.Header.Set(TraceIDHeader, "eyJhbGciOiJIUzI1NiJ9.aaa.bbb")
+	requestID, traceID := IDsFromRequest(req)
+	if requestID == "" || strings.Contains(requestID, "sk-secret") {
+		t.Fatalf("invalid request id must be regenerated, got %q", requestID)
+	}
+	if traceID != requestID {
+		t.Fatalf("invalid trace id must fall back to request id, got %q", traceID)
+	}
+}
+
+func TestIDsFromRequestPreservesValidOpaqueIDs(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	req.Header.Set(RequestIDHeader, "req-valid-123")
+	req.Header.Set(TraceIDHeader, "trace_valid_456")
+	requestID, traceID := IDsFromRequest(req)
+	if requestID != "req-valid-123" || traceID != "trace_valid_456" {
+		t.Fatalf("valid ids must be preserved: %q %q", requestID, traceID)
 	}
 }

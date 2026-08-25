@@ -1,5 +1,10 @@
 package chatgpt
 
+import (
+	"net/url"
+	"strings"
+)
+
 const (
 	ChannelID = "chatgpt"
 
@@ -48,3 +53,17 @@ var (
 	SearchHint  = "search"
 	ImageHint   = "picture_v2"
 )
+
+// AllowedUpstreamHosts 是 ChatGPT 插件实际访问的上游主机集合，
+// 用于收紧 curl_cffi bridge 的显式目标 allowlist（单一来源，派生自 URL 常量）。
+func AllowedUpstreamHosts() []string {
+	return []string{hostOf(BaseURL), hostOf(OAuthTokenURL)}
+}
+
+func hostOf(rawURL string) string {
+	parsed, err := url.Parse(strings.TrimSpace(rawURL))
+	if err != nil || parsed.Hostname() == "" {
+		return ""
+	}
+	return strings.ToLower(strings.TrimSuffix(parsed.Hostname(), "."))
+}

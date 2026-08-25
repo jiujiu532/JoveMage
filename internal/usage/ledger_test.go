@@ -197,6 +197,27 @@ func TestNormalizeRedactsNoteAndSanitizesExtra(t *testing.T) {
 	}
 }
 
+func TestLedgerQueryFiltersByOperation(t *testing.T) {
+	t.Parallel()
+	ledger := NewLedger()
+	mustAppend(t, ledger, Entry{TS: 1, TraceID: "t1", Channel: "chatgpt", AccountID: "a1", Action: ActionChat, Result: ResultSuccess})
+	mustAppend(t, ledger, Entry{TS: 2, TraceID: "t2", Channel: "firefly", AccountID: "a2", Action: ActionImage, Result: ResultSuccess})
+	mustAppend(t, ledger, Entry{TS: 3, TraceID: "t3", Channel: "firefly", AccountID: "a2", Action: ActionEdit, Result: ResultFailed})
+
+	if got := ledger.Query(Query{Operation: ActionChat, Limit: 10}); len(got) != 1 || got[0].TraceID != "t1" {
+		t.Fatalf("operation=chat = %+v", got)
+	}
+	if got := ledger.Query(Query{Operation: ActionImage, Limit: 10}); len(got) != 1 || got[0].TraceID != "t2" {
+		t.Fatalf("operation=image = %+v", got)
+	}
+	if got := ledger.Query(Query{Operation: "nope", Limit: 10}); len(got) != 0 {
+		t.Fatalf("unknown operation = %+v", got)
+	}
+	if !Matches(ledger.All()[0], Query{Operation: ActionChat, Limit: 10}) {
+		t.Fatal("Matches with operation")
+	}
+}
+
 func mustAppend(t *testing.T, ledger *Ledger, entry Entry) {
 	t.Helper()
 	if _, ok := ledger.Append(entry); !ok {

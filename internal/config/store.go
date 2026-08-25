@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
 
@@ -352,6 +353,14 @@ func (s *Store) Int(key string, fallback int) int {
 	return asInt(s.raw[key], fallback)
 }
 
+// Bool 读取顶层布尔配置。
+func (s *Store) Bool(key string, fallback bool) bool {
+	if s == nil {
+		return fallback
+	}
+	return asBool(s.raw[key], fallback)
+}
+
 func (s *Store) ModelCatalog() map[string]any {
 	if s == nil {
 		return map[string]any{}
@@ -374,6 +383,35 @@ func (s *Store) ImageGeneration() map[string]any {
 	return cloneMap(section)
 }
 
+// ImageStorage 返回 image_storage 配置段副本。webdav_password 属于敏感字段，
+// 调用方不得写入日志或对外响应；公共投影请用 Public()。
+func (s *Store) ImageStorage() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	section := mapOf(s.raw["image_storage"])
+	if section == nil {
+		return map[string]any{}
+	}
+	return cloneMap(section)
+}
+
+// ImageStorageMode 返回归一化的 image_storage 模式：local|webdav|both。
+// 与 Python `_normalize_image_storage_settings` 一致：未配置或未启用时归为 "local"。
+func (s *Store) ImageStorageMode() string {
+	settings := s.ImageStorage()
+	mode := strings.ToLower(strings.TrimSpace(asString(settings["mode"])))
+	if !asBool(settings["enabled"], false) {
+		return "local"
+	}
+	switch mode {
+	case "local", "webdav", "both":
+		return mode
+	default:
+		return "local"
+	}
+}
+
 // Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
 func (s *Store) Raw() map[string]any {
 	if s == nil {
@@ -382,7 +420,8 @@ func (s *Store) Raw() map[string]any {
 	return cloneMap(s.raw)
 }
 
-// Public 是管理端/测试用的 secret-safe projection：去掉 auth-key，敏感字段改 has_*。
+// Public 是管理端/测试用的 secret-safe projection：去掉 auth-key，敏感字段改 has_*，
+// 代理 URL 只保留掩码形式，未知嵌套敏感字段与代理凭据递归脱敏。
 func (s *Store) Public() map[string]any {
 	if s == nil {
 		return map[string]any{}
@@ -402,7 +441,17 @@ func (s *Store) Public() map[string]any {
 	if migration := mapOf(public["go_migrate"]); migration != nil {
 		public["go_migrate"] = publicGoMigrate(migration)
 	}
-	return public
+	if value, ok := public["proxy"]; ok {
+		text := strings.TrimSpace(asString(value))
+		public["proxy"] = proxy.MaskProxyCredentials(text)
+		public["has_proxy"] = text != ""
+	}
+	if value, ok := public["fallback_proxy"]; ok {
+		text := strings.TrimSpace(asString(value))
+		public["fallback_proxy"] = proxy.MaskProxyCredentials(text)
+		public["has_fallback_proxy"] = text != ""
+	}
+	return sanitizePublicMap(public)
 }
 
 func (s *Store) getenv(key string) string {
@@ -579,6 +628,19 @@ func publicAIReview(settings map[string]any) map[string]any {
 
 func publicProxyRuntime(runtime map[string]any) map[string]any {
 	public := cloneMap(runtime)
+	if public == nil {
+		public = map[string]any{}
+	}
+	if value, ok := public["proxy_url"]; ok {
+		text := strings.TrimSpace(asString(value))
+		public["proxy_url"] = proxy.MaskProxyCredentials(text)
+		public["has_proxy"] = text != ""
+	}
+	if value, ok := public["resource_proxy_url"]; ok {
+		text := strings.TrimSpace(asString(value))
+		public["resource_proxy_url"] = proxy.MaskProxyCredentials(text)
+		public["has_resource_proxy"] = text != ""
+	}
 	clearance := mapOf(public["clearance"])
 	if clearance == nil {
 		return public
@@ -618,9 +680,98 @@ func publicBasic(basic, settings map[string]any) map[string]any {
 	if public == nil {
 		public = map[string]any{}
 	}
-	public["proxy"] = strings.TrimSpace(asString(settings["proxy"]))
+	proxyText := strings.TrimSpace(asString(settings["proxy"]))
+	public["proxy"] = proxy.MaskProxyCredentials(proxyText)
+	public["has_proxy"] = proxyText != ""
 	public["base_url"] = strings.TrimRight(strings.TrimSpace(asString(settings["base_url"])), "/")
 	return public
+}
+
+var sensitiveConfigKeyTokens = []string{
+	"token", "cookie", "authorization", "password", "secret", "api_key", "apikey",
+	"clearance", "bearer", "passphrase", "access_key",
+}
+
+// sanitizePublicMap 是 Public() 的递归安全兜底：屏蔽未知嵌套敏感字段（子串匹配可覆盖
+// 渠道前缀键，如 firefly_cookie / chatgpt_access_token），并把字符串中的代理 URL
+// userinfo 掩码。has_* / masked_* 布尔投影键不参与整值脱敏，避免误删已有 has_* 惯例。
+func sanitizePublicMap(value map[string]any) map[string]any {
+	if value == nil {
+		return map[string]any{}
+	}
+	out := make(map[string]any, len(value))
+	for key, item := range value {
+		out[key] = sanitizePublicValue(key, item)
+	}
+	return out
+}
+
+func sanitizePublicValue(key string, value any) any {
+	if isSensitiveConfigKey(key) && !isPublicFlagKey(key) && !isEmptyPublicValue(value) {
+		switch typed := value.(type) {
+		case map[string]any:
+			// 敏感键的 map 可能是混合 section（如 proxy_runtime.clearance），
+			// 递归处理而不是整段删除，保留 has_* 惯例与非敏感设置项。
+			return sanitizePublicMap(typed)
+		case []any, []string:
+			// 敏感键的列表值（如结构化 cookies）整体脱敏。
+			return "[REDACTED]"
+		default:
+			return "[REDACTED]"
+		}
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		return sanitizePublicMap(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = sanitizePublicValue("", item)
+		}
+		return out
+	case []string:
+		out := make([]string, len(typed))
+		for i, item := range typed {
+			out[i] = proxy.MaskProxyCredentials(item)
+		}
+		return out
+	case string:
+		return proxy.MaskProxyCredentials(typed)
+	default:
+		return value
+	}
+}
+
+func isSensitiveConfigKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	for _, token := range sensitiveConfigKeyTokens {
+		if strings.Contains(lower, token) {
+			return true
+		}
+	}
+	return false
+}
+
+func isPublicFlagKey(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return strings.HasPrefix(lower, "has_") || strings.HasPrefix(lower, "masked_")
+}
+
+func isEmptyPublicValue(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		return len(typed) == 0
+	case []string:
+		return len(typed) == 0
+	case map[string]any:
+		return len(typed) == 0
+	default:
+		return false
+	}
 }
 
 func asString(value any) string {

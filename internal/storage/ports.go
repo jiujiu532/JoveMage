@@ -1,5 +1,11 @@
 package storage
 
+import (
+	"strings"
+
+	"github.com/jiujiu532/jovemage/internal/proxy"
+)
+
 // Reader 是 Slice 1 的只读存储端口。实现不得写入 accounts / auth_keys / channel_usage。
 type Reader interface {
 	LoadAccounts() []map[string]any
@@ -47,6 +53,8 @@ type UsageQuery struct {
 	AccountID string
 	TraceID   string
 	Channel   string
+	// Operation 对应 channel_usage 记录的 action 字段，是管理台 usage 只读 API 的 operation 筛选入参。
+	Operation string
 	From      *float64
 	To        *float64
 	Limit     int
@@ -84,6 +92,9 @@ func FilterUsage(items []map[string]any, query UsageQuery) []map[string]any {
 		if query.Channel != "" && asString(item["channel"]) != query.Channel {
 			continue
 		}
+		if query.Operation != "" && asString(item["action"]) != query.Operation {
+			continue
+		}
 		ts := asFloat(item["ts"])
 		if query.From != nil && ts < *query.From {
 			continue
@@ -107,20 +118,55 @@ func FilterUsage(items []map[string]any, query UsageQuery) []map[string]any {
 	return matched
 }
 
-// ProjectRecord 是对外投影：保留未知字段，仅把已知敏感键改成 [REDACTED]。
+// ProjectRecord 是对外投影：递归保留未知字段，仅把已知敏感键改成 [REDACTED]，
+// 并把字符串值中的代理 URL userinfo 屏蔽为 [REDACTED]@。非敏感字段（如 provider
+// fingerprint）保持不变；本函数不修改原始记录。
 func ProjectRecord(raw map[string]any) map[string]any {
 	out := cloneMap(raw)
+	if out == nil {
+		return map[string]any{}
+	}
 	for key, value := range out {
-		if !isSecretKey(key) {
-			continue
-		}
-		text, ok := value.(string)
-		if !ok || text == "" {
-			continue
-		}
-		out[key] = "[REDACTED]"
+		out[key] = projectValue(key, value)
 	}
 	return out
+}
+
+func projectValue(key string, value any) any {
+	if isSecretKey(key) && !isEmptyProjectValue(value) {
+		return "[REDACTED]"
+	}
+	switch typed := value.(type) {
+	case map[string]any:
+		return ProjectRecord(typed)
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = projectValue("", item)
+		}
+		return out
+	case string:
+		return proxy.MaskProxyCredentials(typed)
+	default:
+		return value
+	}
+}
+
+func isEmptyProjectValue(value any) bool {
+	switch typed := value.(type) {
+	case nil:
+		return true
+	case string:
+		return strings.TrimSpace(typed) == ""
+	case []any:
+		return len(typed) == 0
+	case []string:
+		return len(typed) == 0
+	case map[string]any:
+		return len(typed) == 0
+	default:
+		return false
+	}
 }
 
 func ProjectRecords(items []map[string]any) []map[string]any {

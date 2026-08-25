@@ -8,6 +8,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
@@ -84,16 +85,17 @@ func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthro
 		return
 	}
 
-	requestID, traceID := observability.IDsFromRequest(r)
-	call, ctx := s.calls().Start(r.Context(), observability.CallInfo{
+	// 中间件已把清洗后的 request/trace ID 写入 context，这里直接从 context 取，
+	// 避免 handler 二次读取原始 header（未清洗值可能包含注入或凭据）。
+	ctx := r.Context()
+	call, _ := s.calls().Start(ctx, observability.CallInfo{
 		Endpoint:   r.URL.Path,
 		Model:      body.Model,
 		ChannelID:  channelID,
 		Operation:  "chat",
 		IdentityID: identity.ID,
-		RequestID:  requestID,
-		TraceID:    traceID,
 	})
+	traceID := observability.TraceIDFrom(ctx)
 	chatReq := body.ChatRequest(traceID)
 	coordinator := s.chatCoordinator()
 
@@ -239,6 +241,14 @@ func shadowErrorDetail(err error) any {
 	}
 	if err == nil {
 		return shadowUnavailableDetail
+	}
+	if chatgpt.Classify(err).Kind == accounts.OutcomeExhausted {
+		// 额度耗尽保持 Python 兼容的 insufficient_quota type/code，而不是默认 rate_limit_error。
+		return map[string]any{"error": map[string]any{
+			"type":    "insufficient_quota",
+			"code":    "insufficient_quota",
+			"message": observability.RedactAuth(err.Error(), 300),
+		}}
 	}
 	return map[string]any{"error": observability.RedactAuth(err.Error(), 300)}
 }

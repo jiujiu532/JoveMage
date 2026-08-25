@@ -75,6 +75,45 @@ func TestChannelForModelPrefixRouting(t *testing.T) {
 	}
 }
 
+func TestChannelForModelUnprefixedVideoModels(t *testing.T) {
+	t.Parallel()
+	reg := Default()
+	videoModels := map[string]string{
+		"sora2":         UnknownID,
+		"sora2-pro":     UnknownID,
+		"sora2-4s-16x9": UnknownID,
+		"veo31":         UnknownID,
+		"veo31-ref":     UnknownID,
+		"veo31-fast":    UnknownID,
+		"kling-o3":      UnknownID,
+		"kling3":        UnknownID,
+		"seedance":      UnknownID,
+		"kling-o3-pro":  UnknownID,
+	}
+	for model, want := range videoModels {
+		if got := reg.ChannelForModel(model); got != want {
+			t.Fatalf("ChannelForModel(%q)=%q want %q", model, got, want)
+		}
+		if !reg.UnprefixedVideoModel(model) {
+			t.Fatalf("UnprefixedVideoModel(%q)=false want true", model)
+		}
+	}
+	textModels := map[string]string{
+		"gpt-5":                 "chatgpt",
+		"auto":                  "chatgpt",
+		"gpt-image-2":           "chatgpt",
+		"firefly-sora2-4s-16x9": "firefly",
+	}
+	for model, want := range textModels {
+		if got := reg.ChannelForModel(model); got != want {
+			t.Fatalf("ChannelForModel(%q)=%q want %q", model, got, want)
+		}
+		if reg.UnprefixedVideoModel(model) {
+			t.Fatalf("UnprefixedVideoModel(%q)=true want false", model)
+		}
+	}
+}
+
 func TestFireflyLiveProjectionHonorsEnvOverrides(t *testing.T) {
 	t.Parallel()
 	store, err := config.LoadFromMap(map[string]any{

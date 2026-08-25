@@ -35,6 +35,101 @@ func TestSnapshotFromRawUsesOpaqueIdentityWhenIDMissing(t *testing.T) {
 	}
 }
 
+func TestSnapshotFromRawAcceptsCookieOnlyFireflyAccount(t *testing.T) {
+	cookie := "sid=secret-cookie; ccs=other-secret"
+	first, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "firefly"})
+	if !ok {
+		t.Fatal("expected cookie-only snapshot")
+	}
+	if first.AccessToken != "" {
+		t.Fatalf("cookie-only must not carry access token: %q", first.AccessToken)
+	}
+	if strings.Contains(first.ID, cookie) || strings.Contains(first.ID, "secret-cookie") {
+		t.Fatalf("identity must not contain plaintext cookie: %q", first.ID)
+	}
+	if !strings.HasPrefix(first.ID, "cookie:") {
+		t.Fatalf("identity prefix = %q", first.ID)
+	}
+	second, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "firefly"})
+	if !ok || second.ID != first.ID {
+		t.Fatalf("cookie identity must be stable: %q vs %q", first.ID, second.ID)
+	}
+	other, ok := SnapshotFromRaw(map[string]any{"cookie": "sid=another-secret", "source_type": "firefly"})
+	if !ok || other.ID == first.ID {
+		t.Fatalf("different cookies must differ: %q vs %q", first.ID, other.ID)
+	}
+	// 结构化 cookie 也要生成稳定 identity。
+	structured := map[string]any{
+		"cookie":      []any{map[string]any{"name": "sid", "value": "structured-secret"}},
+		"source_type": "firefly",
+	}
+	structFirst, ok := SnapshotFromRaw(structured)
+	if !ok {
+		t.Fatal("expected structured cookie snapshot")
+	}
+	if strings.Contains(structFirst.ID, "structured-secret") || !strings.HasPrefix(structFirst.ID, "cookie:") {
+		t.Fatalf("structured cookie identity = %q", structFirst.ID)
+	}
+	structSecond, ok := SnapshotFromRaw(map[string]any{
+		"cookie":      []any{map[string]any{"name": "sid", "value": "structured-secret"}},
+		"source_type": "firefly",
+	})
+	if !ok || structSecond.ID != structFirst.ID {
+		t.Fatalf("structured cookie identity must be stable: %q vs %q", structFirst.ID, structSecond.ID)
+	}
+	if !ok || structSecond.ID == first.ID {
+		t.Fatalf("structured and string cookie must differ: %q vs %q", structFirst.ID, first.ID)
+	}
+}
+
+func TestSnapshotFromRawRejectsNoCredential(t *testing.T) {
+	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "firefly"}); ok {
+		t.Fatal("snapshot without token or cookie must be rejected")
+	}
+	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "firefly", "cookie": ""}); ok {
+		t.Fatal("snapshot with empty cookie must be rejected")
+	}
+}
+
+func TestAccountsFromRawKeepsCookieOnlyAndTokenAccounts(t *testing.T) {
+	items := []map[string]any{
+		{"cookie": "sid=aaa", "source_type": "firefly", "status": "正常"},
+		{"access_token": "tok-1", "source_type": "web", "status": "正常"},
+		{"source_type": "firefly"},
+		{"cookie": "", "source_type": "firefly"},
+	}
+	got := AccountsFromRaw(items)
+	if len(got) != 2 {
+		t.Fatalf("accounts = %d, want 2", len(got))
+	}
+	ids := map[string]bool{}
+	for _, account := range got {
+		ids[account.Identity()] = true
+		if strings.Contains(account.Identity(), "aaa") || strings.Contains(account.Identity(), "tok-1") {
+			t.Fatalf("identity leaked credential: %q", account.Identity())
+		}
+	}
+	if len(ids) != 2 {
+		t.Fatalf("identities must be distinct: %#v", ids)
+	}
+}
+
+func TestMemoryRepositoryKeepsCookieOnlyAccount(t *testing.T) {
+	repo := NewMemoryRepository()
+	repo.Put(AccountSnapshot{SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Fields: map[string]any{"cookie": "sid=repo-cookie"}})
+	accounts := repo.List()
+	if len(accounts) != 1 {
+		t.Fatalf("repo accounts = %d, want 1", len(accounts))
+	}
+	got := accounts[0]
+	if got.AccessToken != "" || got.ID == "" {
+		t.Fatalf("cookie-only repo account = %+v", got)
+	}
+	if strings.Contains(got.Identity(), "repo-cookie") {
+		t.Fatalf("repo identity leaked cookie: %q", got.Identity())
+	}
+}
+
 func TestEvaluateFreshnessBoundary(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	freshness := 60 * time.Second
