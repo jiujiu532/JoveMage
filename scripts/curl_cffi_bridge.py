@@ -9,13 +9,17 @@ from __future__ import annotations
 
 import argparse
 import base64
+import errno
 import hmac
 import ipaddress
 import json
 import os
 import re
+import select
+import socket
+import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
-from typing import Any, Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlparse
 
 from curl_cffi import requests
@@ -24,12 +28,20 @@ BRIDGE_TOKEN_HEADER = "X-JoveMage-Bridge-Token"
 DEFAULT_MAX_REQUEST_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_RESPONSE_BYTES = 16 * 1024 * 1024
 DEFAULT_MAX_CHUNK_BYTES = 2 * 1024 * 1024
+_DISCONNECT_POLL_INTERVAL = 0.05
 
 _AUTH_RE = re.compile(r"(?i)(authorization\s*[:=]\s*)(?:bearer\s+)?[^\s,;]+")
 _BEARER_RE = re.compile(r"(?i)\bBearer\s+[^\s,;]+")
 _SECRET_RE = re.compile(
     r"(?i)((?:access_token|refresh_token|id_token|cookie|password|api_key|secret|proxy)\s*[:=]\s*)[^\s,;]+"
 )
+
+# Windows: WSAECONNABORTED / WSAECONNRESET / WSAESHUTDOWN
+_WIN_DISCONNECT_ERRORS = {10053, 10054, 10058}
+
+
+class _ClientGone(Exception):
+    """下游已断开 helper 连接，停止继续写回或迭代上游。"""
 
 
 def _safe_error(exc: BaseException) -> str:
@@ -38,6 +50,80 @@ def _safe_error(exc: BaseException) -> str:
     text = _BEARER_RE.sub("Bearer [REDACTED]", text)
     text = _SECRET_RE.sub(r"\1[REDACTED]", text)
     return text[:300]
+
+
+def _is_disconnect_error(exc: BaseException) -> bool:
+    if isinstance(exc, (BrokenPipeError, ConnectionResetError, ConnectionAbortedError, _ClientGone)):
+        return True
+    if isinstance(exc, OSError):
+        winerror = getattr(exc, "winerror", None)
+        if winerror in _WIN_DISCONNECT_ERRORS:
+            return True
+        if exc.errno in {errno.EPIPE, errno.ECONNRESET, errno.ECONNABORTED}:
+            return True
+    return False
+
+
+def _close_quietly(resource: object | None) -> None:
+    close = getattr(resource, "close", None)
+    if not callable(close):
+        return
+    try:
+        close()
+    except Exception:
+        pass
+
+
+def _client_disconnected(sock: object | None) -> bool:
+    if sock is None:
+        return False
+    try:
+        readable, _, exceptional = select.select([sock], [], [sock], 0)
+    except (OSError, ValueError, TypeError):
+        return True
+    if exceptional:
+        return True
+    if not readable:
+        return False
+    try:
+        pending = sock.recv(1, socket.MSG_PEEK)
+    except BlockingIOError:
+        return False
+    except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError):
+        return True
+    except OSError:
+        return True
+    return pending == b""
+
+
+def _start_disconnect_watch(
+    sock: object | None,
+    stop: threading.Event,
+    resources: list[object],
+    *,
+    aborted: threading.Event | None = None,
+    interval: float = _DISCONNECT_POLL_INTERVAL,
+) -> threading.Thread | None:
+    if sock is None:
+        return None
+
+    def abort() -> None:
+        if aborted is not None:
+            aborted.set()
+        for resource in tuple(resources):
+            _close_quietly(resource)
+
+    def run() -> None:
+        while True:
+            if _client_disconnected(sock):
+                abort()
+                return
+            if stop.wait(interval):
+                return
+
+    thread = threading.Thread(target=run, name="curl-cffi-bridge-disconnect", daemon=True)
+    thread.start()
+    return thread
 
 
 def _decode_body(value: object, max_bytes: int) -> bytes:
@@ -86,9 +172,15 @@ def _response_headers(response: requests.Response) -> dict[str, str]:
     return {str(key): str(value) for key, value in response.headers.items()}
 
 
-def _iter_sse_payloads(response: requests.Response, max_chunk_bytes: int) -> Iterator[bytes]:
+def _iter_sse_payloads(
+    response: requests.Response,
+    max_chunk_bytes: int,
+    should_stop: Callable[[], bool] | None = None,
+) -> Iterator[bytes]:
     pending = b""
     for chunk in response.iter_content():
+        if should_stop is not None and should_stop():
+            return
         if not chunk:
             continue
         pending += bytes(chunk)
@@ -109,7 +201,9 @@ def _iter_sse_payloads(response: requests.Response, max_chunk_bytes: int) -> Ite
             if len(payload) > max_chunk_bytes:
                 raise ValueError("upstream SSE payload is too large")
             yield payload
-    if pending.strip():
+            if should_stop is not None and should_stop():
+                return
+    if pending.strip() and (should_stop is None or not should_stop()):
         data = [line[5:].lstrip(b" ") for line in pending.split(b"\n") if line.startswith(b"data:")]
         if data:
             payload = b"\n".join(data)
@@ -148,7 +242,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
         # 禁止 BaseHTTPRequestHandler 将请求内容或 header 输出到 stderr。
         return
 
+    def _downstream_gone(self) -> bool:
+        aborted = getattr(self, "_aborted", None)
+        if aborted is not None and aborted.is_set():
+            return True
+        return _client_disconnected(getattr(self, "connection", None))
+
     def do_POST(self) -> None:
+        self._aborted = threading.Event()
         if self.path not in {"/", "/v1/transport"}:
             self._json_error(404, "not found")
             return
@@ -159,8 +260,14 @@ class BridgeHandler(BaseHTTPRequestHandler):
             request = self._read_request()
             self._transport(request)
         except ValueError as exc:
+            if self._downstream_gone():
+                self.close_connection = True
+                return
             self._json_error(400, _safe_error(exc))
         except Exception as exc:
+            if self._downstream_gone() or _is_disconnect_error(exc):
+                self.close_connection = True
+                return
             self._json_error(502, _safe_error(exc))
 
     def _authorized(self) -> bool:
@@ -220,31 +327,55 @@ class BridgeHandler(BaseHTTPRequestHandler):
 
         session = requests.Session(impersonate=self.server.impersonate, verify=self.server.verify)
         response: requests.Response | None = None
+        stop = threading.Event()
+        self._aborted = threading.Event()
+        # 可变列表：先监视 session，拿到 response 后再追加，断开时两者一起关。
+        resources: list[object] = [session]
         try:
+            _start_disconnect_watch(
+                self.connection,
+                stop,
+                resources,
+                aborted=self._aborted,
+            )
             response = session.request(**kwargs)
+            if response is not None:
+                resources.append(response)
+            if self._downstream_gone():
+                self.close_connection = True
+                return
             if stream:
                 self._write_stream(response)
             else:
                 self._write_response(response)
         finally:
-            if response is not None:
-                try:
-                    response.close()
-                except Exception:
-                    pass
-            session.close()
+            stop.set()
+            _close_quietly(response)
+            _close_quietly(session)
 
     def _write_response(self, response: requests.Response) -> None:
         chunks: list[bytes] = []
         size = 0
-        for chunk in response.iter_content():
-            if not chunk:
-                continue
-            raw = bytes(chunk)
-            size += len(raw)
-            if size > self.server.max_response_bytes:
-                raise ValueError("upstream response is too large")
-            chunks.append(raw)
+        try:
+            for chunk in response.iter_content():
+                if self._downstream_gone():
+                    self.close_connection = True
+                    return
+                if not chunk:
+                    continue
+                raw = bytes(chunk)
+                size += len(raw)
+                if size > self.server.max_response_bytes:
+                    raise ValueError("upstream response is too large")
+                chunks.append(raw)
+        except Exception as exc:
+            if self._downstream_gone() or _is_disconnect_error(exc):
+                self.close_connection = True
+                return
+            raise
+        if self._downstream_gone():
+            self.close_connection = True
+            return
         payload = {
             "status": int(response.status_code),
             "headers": _response_headers(response),
@@ -258,31 +389,55 @@ class BridgeHandler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", "no-cache")
         self.send_header("Connection", "close")
         self.end_headers()
-        self._frame({"status": int(response.status_code), "headers": _response_headers(response)})
         try:
-            for payload in _iter_sse_payloads(response, self.server.max_chunk_bytes):
+            self._frame({"status": int(response.status_code), "headers": _response_headers(response)})
+            for payload in _iter_sse_payloads(
+                response,
+                self.server.max_chunk_bytes,
+                should_stop=self._downstream_gone,
+            ):
                 self._frame({"chunk_b64": base64.b64encode(payload).decode("ascii")})
-            self._frame({"done": True})
+            if not self._downstream_gone():
+                self._frame({"done": True})
+        except _ClientGone:
+            return
         except Exception as exc:
-            self._frame({"error": _safe_error(exc), "done": True})
-        self.close_connection = True
+            if self._downstream_gone() or _is_disconnect_error(exc):
+                return
+            try:
+                self._frame({"error": _safe_error(exc), "done": True})
+            except Exception:
+                return
+        finally:
+            self.close_connection = True
 
     def _frame(self, value: dict[str, Any]) -> None:
         raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8") + b"\n"
-        self.wfile.write(raw)
-        self.wfile.flush()
+        try:
+            self.wfile.write(raw)
+            self.wfile.flush()
+        except Exception as exc:
+            if self._downstream_gone() or _is_disconnect_error(exc):
+                raise _ClientGone from exc
+            raise
 
     def _json_error(self, status: int, message: str) -> None:
         self._json(status, {"error": message})
 
     def _json(self, status: int, value: dict[str, Any]) -> None:
         raw = json.dumps(value, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-        self.send_response(status)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(raw)))
-        self.send_header("Connection", "close")
-        self.end_headers()
-        self.wfile.write(raw)
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+        except Exception as exc:
+            if self._downstream_gone() or _is_disconnect_error(exc):
+                self.close_connection = True
+                return
+            raise
         self.close_connection = True
 
 
