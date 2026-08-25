@@ -409,6 +409,7 @@ class BridgeHandler(BaseHTTPRequestHandler):
             except Exception:
                 return
         finally:
+            _close_quietly(response)
             self.close_connection = True
 
     def _frame(self, value: dict[str, Any]) -> None:

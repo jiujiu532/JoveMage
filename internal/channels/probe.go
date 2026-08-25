@@ -2,7 +2,6 @@ package channels
 
 import (
 	"context"
-	"fmt"
 	"strings"
 )
 
@@ -71,8 +70,7 @@ func (p CreditsProbe) Probe(ctx context.Context, account map[string]any) ProbeOu
 		return ProbeInvalid
 	}
 	token := strings.TrimSpace(fieldString(account["access_token"]))
-	cookie := strings.TrimSpace(fieldString(account["cookie"]))
-	if token == "" && cookie == "" {
+	if token == "" && !hasCookieValue(account["cookie"]) {
 		return ProbeInvalid
 	}
 	meter := p.Meter
@@ -89,14 +87,42 @@ func (p CreditsProbe) Probe(ctx context.Context, account map[string]any) ProbeOu
 	return ProbeOK
 }
 
+func hasCookieValue(value any) bool {
+	switch typed := value.(type) {
+	case string:
+		return strings.TrimSpace(typed) != ""
+	case []any:
+		for _, item := range typed {
+			if hasCookieValue(item) {
+				return true
+			}
+		}
+		return false
+	case map[string]any:
+		if cookie, ok := typed["cookie"]; ok {
+			return hasCookieValue(cookie)
+		}
+		if cookies, ok := typed["cookies"]; ok {
+			return hasCookieValue(cookies)
+		}
+		name, hasName := typed["name"]
+		value, hasValue := typed["value"]
+		return hasName && hasValue && strings.TrimSpace(fieldString(name)) != "" && hasCookieValue(value)
+	default:
+		return false
+	}
+}
+
 func fieldString(value any) string {
 	switch typed := value.(type) {
 	case nil:
 		return ""
 	case string:
 		return typed
+	case []byte:
+		return string(typed)
 	default:
-		return strings.TrimSpace(fmt.Sprint(typed))
+		return ""
 	}
 }
 

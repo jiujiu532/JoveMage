@@ -150,8 +150,12 @@ func (c Client) Complete(ctx context.Context, req channels.ChatRequest) (channel
 
 func (p Plugin) AttemptChat(ctx context.Context, _ accounts.Reservation, account accounts.AccountSnapshot, req channels.ChatRequest) (any, accounts.Outcome, error) {
 	req.AccessToken = firstNonEmpty(req.AccessToken, account.AccessToken)
+	provider := account.ProviderView()
 	if req.Account == nil {
-		req.Account = account.MeterView()
+		req.Account = provider
+	}
+	if proxy, ok := provider["proxy"].(string); ok {
+		req.Proxy = firstNonEmpty(req.Proxy, proxy)
 	}
 	result, err := p.Complete(ctx, req)
 	if err != nil {

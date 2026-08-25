@@ -30,6 +30,10 @@ func (m QuotaMeter) MinCost() int {
 	return m.minCost
 }
 
+// UsesQuotaView marks the meter as requiring the ChatGPT quota projection.
+// The accounts package uses this optional capability to keep credits and quota separate.
+func (QuotaMeter) UsesQuotaView() bool { return true }
+
 func (m QuotaMeter) CanAfford(account map[string]any, cost *int) bool {
 	return channels.DefaultCanAfford(m, account, cost)
 }

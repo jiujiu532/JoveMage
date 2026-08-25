@@ -29,7 +29,7 @@ func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 	}
 
 	before, _ := repo.Get("ff")
-	if outcome := hooks.Probe.Probe(context.Background(), before.MeterView()); outcome != channels.ProbeOK {
+	if outcome := hooks.Probe.Probe(context.Background(), before.ProbeView()); outcome != channels.ProbeOK {
 		t.Fatalf("probe = %s", outcome)
 	}
 	afterProbe, _ := repo.Get("ff")
@@ -269,6 +269,127 @@ func TestMeterViewDoesNotInventCreditsFromZeroQuota(t *testing.T) {
 	}
 	if !meter.CanAfford(view, channels.IntPtr(6)) {
 		t.Fatal("chatgpt quota must not be treated as credits")
+	}
+}
+
+func TestMeterViewStripsSecretsAndProviderViewKeepsOnlyRequiredFields(t *testing.T) {
+	t.Parallel()
+	account := AccountSnapshot{
+		ID:          "chatgpt",
+		AccessToken: "access-secret",
+		SourceType:  "web",
+		Status:      StatusNormal,
+		Fields: map[string]any{
+			"access_token":      "access-secret",
+			"refresh_token":     "refresh-secret",
+			"cookie":            "sid=cookie-secret",
+			"password":          "password-secret",
+			"api_key":           "key-secret",
+			"proxy":             "socks5://user:proxy-secret@127.0.0.1:1",
+			"quota":             0,
+			"remaining_credits": 4,
+			"unknown":           "must-not-leak",
+			"fp": map[string]any{
+				"oai-device-id": "device-1",
+				"user-agent":    "UA-1",
+			},
+		},
+	}
+	meter := account.MeterView()
+	for _, key := range []string{"access_token", "refresh_token", "cookie", "password", "api_key", "proxy", "quota", "unknown"} {
+		if _, ok := meter[key]; ok {
+			t.Fatalf("meter view leaked %q: %#v", key, meter)
+		}
+	}
+	if meter["remaining_credits"] != 4 || meter["has_credential"] != true {
+		t.Fatalf("meter facts = %#v", meter)
+	}
+	provider := account.ProviderView()
+	if provider["access_token"] != "access-secret" || provider["refresh_token"] != "refresh-secret" || provider["proxy"] == nil {
+		t.Fatalf("provider credential view = %#v", provider)
+	}
+	if provider["password"] != nil || provider["unknown"] != nil || provider["cookie"] != nil {
+		t.Fatalf("provider view leaked unrelated fields = %#v", provider)
+	}
+	fp, ok := provider["fp"].(map[string]any)
+	if !ok || fp["oai-device-id"] != "device-1" {
+		t.Fatalf("provider fingerprint = %#v", provider["fp"])
+	}
+}
+
+func TestQuotaViewPreservesTypedZeroAndQuotaMeterRejectsIt(t *testing.T) {
+	account := AccountSnapshot{ID: "chatgpt", AccessToken: "access-secret", Quota: 0}
+	view := account.QuotaView()
+	if view["quota"] != 0 {
+		t.Fatalf("typed zero quota = %#v", view)
+	}
+	hooks := PolicyHooks{Meter: quotaMeterForTest{}}
+	if hooks.CanAfford(account, 1) {
+		t.Fatal("zero quota must not afford a known request")
+	}
+}
+
+type quotaMeterForTest struct{}
+
+func (quotaMeterForTest) CostOf(any) *int { return channels.IntPtr(1) }
+func (quotaMeterForTest) BalanceOf(account map[string]any) *int {
+	if value, ok := account["quota"].(int); ok {
+		return &value
+	}
+	return nil
+}
+func (quotaMeterForTest) MinCost() int { return 1 }
+func (quotaMeterForTest) CanAfford(account map[string]any, cost *int) bool {
+	balance := quotaMeterForTest{}.BalanceOf(account)
+	return balance != nil && cost != nil && *balance >= *cost
+}
+func (quotaMeterForTest) IsExhausted(error) bool { return false }
+func (quotaMeterForTest) UsesQuotaView() bool    { return true }
+
+func TestProbeViewKeepsPrivateCookieShapes(t *testing.T) {
+	account := AccountSnapshot{
+		SourceType: "firefly",
+		Fields: map[string]any{
+			"cookie":            []any{map[string]any{"name": "sid", "value": "cookie-secret"}},
+			"remaining_credits": 2,
+		},
+	}
+	meter := account.MeterView()
+	if _, ok := meter["cookie"]; ok {
+		t.Fatalf("meter leaked cookie: %#v", meter)
+	}
+	probe := account.ProbeView()
+	cookies, ok := probe["cookie"].([]any)
+	if !ok || len(cookies) != 1 {
+		t.Fatalf("probe cookie = %#v", probe["cookie"])
+	}
+	if outcome := channels.NewCreditsProbe(nil).Probe(context.Background(), probe); outcome != channels.ProbeOK {
+		t.Fatalf("structured cookie probe = %s", outcome)
+	}
+}
+
+func TestProbeRejectsHasCredentialWithoutCredential(t *testing.T) {
+	probe := channels.NewCreditsProbe(nil)
+	if outcome := probe.Probe(context.Background(), map[string]any{
+		"has_credential":    true,
+		"remaining_credits": 2,
+	}); outcome != channels.ProbeInvalid {
+		t.Fatalf("fake credential probe = %s", outcome)
+	}
+}
+
+func TestProviderViewCopiesFieldAccessTokenWithoutAccountID(t *testing.T) {
+	account := AccountSnapshot{Fields: map[string]any{
+		"access_token": "access-secret",
+		"account_id":   "eyJcredential.jwt.secret",
+		"proxy":        "http://user:password@127.0.0.1:8080",
+	}}
+	provider := account.ProviderView()
+	if provider["access_token"] != "access-secret" {
+		t.Fatalf("field access token = %#v", provider)
+	}
+	if _, ok := provider["account_id"]; ok {
+		t.Fatalf("credential account id leaked: %#v", provider)
 	}
 }
 

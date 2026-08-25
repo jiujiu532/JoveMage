@@ -81,8 +81,12 @@ func chatSelectOptions() accounts.SelectOptions {
 
 func bindChatRequest(req channels.ChatRequest, res accounts.Reservation, account accounts.AccountSnapshot) channels.ChatRequest {
 	req.AccessToken = firstNonEmpty(strings.TrimSpace(res.Token), strings.TrimSpace(account.AccessToken), strings.TrimSpace(req.AccessToken))
+	provider := account.ProviderView()
 	if req.Account == nil {
-		req.Account = account.MeterView()
+		req.Account = provider
+	}
+	if proxy, ok := provider["proxy"].(string); ok {
+		req.Proxy = firstNonEmpty(req.Proxy, proxy)
 	}
 	return req
 }
