@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -8,8 +9,10 @@ import (
 	"testing"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
+	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/tasks"
+	"github.com/jiujiu532/jovemage/internal/transport"
 )
 
 func TestNewServesHealthWithoutPython(t *testing.T) {
@@ -80,6 +83,87 @@ func TestNewWiresMemoryAccountPoolAndTaskManager(t *testing.T) {
 		t.Fatal("task manager was not injected")
 	}
 }
+
+func TestNewWiresConfiguredCurlBridgeWithoutEnablingShadow(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.CurlBridgeEndpointEnv, "http://127.0.0.1:5073/v1/transport")
+	t.Setenv(config.CurlBridgeTokenEnv, "bridge-secret")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.ChatProvider == nil {
+		t.Fatal("configured bridge must inject a ChatProvider")
+	}
+
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"gpt-5","messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotImplemented {
+		t.Fatalf("configured provider must not enable shadow: %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestNewRejectsUnauthenticatedRemoteCurlBridge(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.CurlBridgeEndpointEnv, "https://bridge.example/v1/transport")
+	_, err := New(Options{ConfigPath: t.TempDir() + "/missing.json"})
+	if err == nil || !strings.Contains(err.Error(), "requires an authentication token") {
+		t.Fatalf("remote bridge error = %v", err)
+	}
+}
+
+func TestNewRejectsRemotePlainHTTPBridge(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.CurlBridgeEndpointEnv, "http://bridge.example/v1/transport")
+	t.Setenv(config.CurlBridgeTokenEnv, "bridge-secret")
+	_, err := New(Options{ConfigPath: t.TempDir() + "/missing.json"})
+	if err == nil || !strings.Contains(err.Error(), "must use https") {
+		t.Fatalf("plain HTTP bridge error = %v", err)
+	}
+}
+
+func TestNewRejectsInvalidCurlBridgeEndpoint(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.CurlBridgeEndpointEnv, "://invalid")
+	_, err := New(Options{ConfigPath: t.TempDir() + "/missing.json"})
+	if err == nil || !strings.Contains(err.Error(), "must use http or https") {
+		t.Fatalf("invalid bridge error = %v", err)
+	}
+}
+
+func TestNewKeepsExplicitChatProviderPrecedence(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.CurlBridgeEndpointEnv, "://invalid")
+	provider := appChatProviderStub{}
+	application, err := New(Options{
+		ConfigPath:   t.TempDir() + "/missing.json",
+		ChatProvider: provider,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := application.ChatProvider.(appChatProviderStub); !ok {
+		t.Fatalf("explicit provider was replaced: %T", application.ChatProvider)
+	}
+}
+
+type appChatProviderStub struct{}
+
+func (appChatProviderStub) Complete(context.Context, channels.ChatRequest) (channels.ChatResult, error) {
+	return channels.ChatResult{}, nil
+}
+
+func (appChatProviderStub) Stream(context.Context, channels.ChatRequest, func(channels.ChatEvent) error) error {
+	return nil
+}
+
+var _ channels.ChatProvider = appChatProviderStub{}
+var _ transport.Transport = (*transport.HTTPBridge)(nil)
 
 func TestNewLeavesChatShadowDisabledWithoutProviderOrCredentials(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")

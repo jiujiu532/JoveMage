@@ -22,6 +22,8 @@ const (
 	FireflyVideoEnabledEnv = "CHATGPT2API_FIREFLY_VIDEO_ENABLED"
 	GoChatCompletionsEnv   = "CHATGPT2API_GO_CHATGPT_CHAT_COMPLETIONS"
 	GoMessagesEnv          = "CHATGPT2API_GO_CHATGPT_MESSAGES"
+	CurlBridgeEndpointEnv  = "CHATGPT2API_CURL_BRIDGE_ENDPOINT"
+	CurlBridgeTokenEnv     = "CHATGPT2API_CURL_BRIDGE_TOKEN"
 
 	DefaultListen     = "127.0.0.1:8000"
 	DefaultSolverURL  = "http://127.0.0.1:5072"
@@ -239,6 +241,44 @@ func (s *Store) GoMessagesEnabled() bool {
 	return s.goMigrateBool("chatgpt", "messages", GoMessagesEnv)
 }
 
+// CurlBridgeEndpoint/CurlBridgeToken 读取临时 curl_cffi helper 边界。
+// 环境变量一旦存在（含空值）即覆盖配置，允许部署侧显式禁用。
+func (s *Store) CurlBridgeEndpoint() string {
+	if s == nil {
+		return ""
+	}
+	if value, ok := s.lookupEnv(CurlBridgeEndpointEnv); ok {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(asString(s.curlBridgeSection()["endpoint"]))
+}
+
+func (s *Store) CurlBridgeToken() string {
+	if s == nil {
+		return ""
+	}
+	if value, ok := s.lookupEnv(CurlBridgeTokenEnv); ok {
+		return strings.TrimSpace(value)
+	}
+	return strings.TrimSpace(asString(s.curlBridgeSection()["token"]))
+}
+
+func (s *Store) curlBridgeSection() map[string]any {
+	migration := mapOf(s.raw["go_migrate"])
+	if migration == nil {
+		return map[string]any{}
+	}
+	transport := mapOf(migration["transport"])
+	if transport == nil {
+		return map[string]any{}
+	}
+	section := mapOf(transport["curl_cffi"])
+	if section == nil {
+		return map[string]any{}
+	}
+	return section
+}
+
 func (s *Store) goMigrateBool(channelID, endpoint, envKey string) bool {
 	if s == nil {
 		return false
@@ -358,6 +398,9 @@ func (s *Store) Public() map[string]any {
 	}
 	if basic := mapOf(public["basic"]); basic != nil {
 		public["basic"] = publicBasic(basic, public)
+	}
+	if migration := mapOf(public["go_migrate"]); migration != nil {
+		public["go_migrate"] = publicGoMigrate(migration)
 	}
 	return public
 }
@@ -547,6 +590,26 @@ func publicProxyRuntime(runtime map[string]any) map[string]any {
 	clearance["has_cf_cookies"] = cookies != ""
 	clearance["has_cf_clearance"] = token != ""
 	public["clearance"] = clearance
+	return public
+}
+
+func publicGoMigrate(migration map[string]any) map[string]any {
+	public := cloneMap(migration)
+	transportSection := mapOf(public["transport"])
+	if transportSection == nil {
+		return public
+	}
+	transportPublic := cloneMap(transportSection)
+	bridge := mapOf(transportPublic["curl_cffi"])
+	if bridge == nil {
+		return public
+	}
+	bridgePublic := cloneMap(bridge)
+	token := strings.TrimSpace(asString(bridgePublic["token"]))
+	bridgePublic["token"] = ""
+	bridgePublic["has_token"] = token != ""
+	transportPublic["curl_cffi"] = bridgePublic
+	public["transport"] = transportPublic
 	return public
 }
 

@@ -3,20 +3,25 @@ package app
 import (
 	"context"
 	"errors"
+	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
+	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
+	"github.com/jiujiu532/jovemage/internal/transport"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
 
@@ -80,6 +85,19 @@ func New(opts Options) (*App, error) {
 	if taskManager == nil {
 		taskManager = tasks.NewManager()
 	}
+	chatProvider := opts.ChatProvider
+	if chatProvider == nil {
+		endpoint := store.CurlBridgeEndpoint()
+		if endpoint != "" {
+			if err := validateCurlBridgeEndpoint(endpoint, store.CurlBridgeToken()); err != nil {
+				return nil, err
+			}
+			chatProvider = chatgpt.New(transport.NewHTTPBridge(transport.HTTPBridgeOptions{
+				Endpoint:  endpoint,
+				AuthToken: store.CurlBridgeToken(),
+			}))
+		}
+	}
 	handler := httpapi.NewWithOptions(httpapi.Options{
 		Config:       store,
 		Logger:       logger,
@@ -87,7 +105,7 @@ func New(opts Options) (*App, error) {
 		Solver:       solverClient,
 		Storage:      reader,
 		Channels:     registry,
-		ChatProvider: opts.ChatProvider,
+		ChatProvider: chatProvider,
 		Accounts:     accountPool,
 		WebRoot:      opts.WebRoot,
 	})
@@ -100,13 +118,32 @@ func New(opts Options) (*App, error) {
 		Channels:     registry,
 		Accounts:     accountPool,
 		Tasks:        taskManager,
-		ChatProvider: opts.ChatProvider,
+		ChatProvider: chatProvider,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           handler,
 			ReadHeaderTimeout: 10 * time.Second,
 		},
 	}, nil
+}
+
+func validateCurlBridgeEndpoint(endpoint, token string) error {
+	parsed, err := url.Parse(strings.TrimSpace(endpoint))
+	if err != nil || parsed.Host == "" || (parsed.Scheme != "http" && parsed.Scheme != "https") {
+		return errors.New("curl_cffi bridge endpoint must use http or https")
+	}
+	host := strings.ToLower(parsed.Hostname())
+	loopback := host == "localhost"
+	if ip := net.ParseIP(host); ip != nil {
+		loopback = ip.IsLoopback()
+	}
+	if !loopback && parsed.Scheme != "https" {
+		return errors.New("remote curl_cffi bridge endpoint must use https")
+	}
+	if strings.TrimSpace(token) == "" {
+		return errors.New("curl_cffi bridge endpoint requires an authentication token")
+	}
+	return nil
 }
 
 func (a *App) Handler() http.Handler {

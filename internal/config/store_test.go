@@ -84,6 +84,14 @@ func TestPublicProjectionMasksSecretsAndKeepsUnknownFields(t *testing.T) {
 			"solver_urls":   "http://127.0.0.1:5072, http://127.0.0.1:5073/",
 			"capsolver_key": "cap-secret",
 		},
+		"go_migrate": map[string]any{
+			"transport": map[string]any{
+				"curl_cffi": map[string]any{
+					"endpoint": "http://127.0.0.1:5073/v1/transport",
+					"token":    "bridge-secret",
+				},
+			},
+		},
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -125,6 +133,15 @@ func TestPublicProjectionMasksSecretsAndKeepsUnknownFields(t *testing.T) {
 	}
 	if _, exists := turnstile["capsolver_key"]; exists {
 		t.Fatal("legacy turnstile secrets must not be projected")
+	}
+	migration := public["go_migrate"].(map[string]any)
+	transportSection := migration["transport"].(map[string]any)
+	bridge := transportSection["curl_cffi"].(map[string]any)
+	if bridge["token"] != "" || bridge["has_token"] != true {
+		t.Fatalf("curl bridge secret leaked: %#v", bridge)
+	}
+	if bridge["endpoint"] != "http://127.0.0.1:5073/v1/transport" {
+		t.Fatalf("curl bridge endpoint lost: %#v", bridge)
 	}
 	if !store.ChannelEnabled("firefly", false) {
 		t.Fatal("channels.firefly.enabled should be readable")
@@ -309,6 +326,45 @@ func TestGoMigrateFlagsDefaultOffAndEnvOverride(t *testing.T) {
 	}
 	if !envOn.GoMessagesEnabled() || envOn.GoChatCompletionsEnabled() {
 		t.Fatal("env flag should enable only messages")
+	}
+}
+
+func TestCurlBridgeConfigAndEnvOverride(t *testing.T) {
+	t.Parallel()
+	store, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"go_migrate": map[string]any{
+			"transport": map[string]any{
+				"curl_cffi": map[string]any{
+					"endpoint": " http://127.0.0.1:5073/v1/transport ",
+					"token":    "file-secret",
+				},
+			},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if store.CurlBridgeEndpoint() != "http://127.0.0.1:5073/v1/transport" || store.CurlBridgeToken() != "file-secret" {
+		t.Fatalf("bridge config = %q token=%q", store.CurlBridgeEndpoint(), store.CurlBridgeToken())
+	}
+
+	disabled, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"go_migrate": map[string]any{
+			"transport": map[string]any{
+				"curl_cffi": map[string]any{"endpoint": "http://file", "token": "file-secret"},
+			},
+		},
+	}, envMap(map[string]string{
+		CurlBridgeEndpointEnv: "",
+		CurlBridgeTokenEnv:    "env-secret",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disabled.CurlBridgeEndpoint() != "" || disabled.CurlBridgeToken() != "env-secret" {
+		t.Fatalf("env override = %q token=%q", disabled.CurlBridgeEndpoint(), disabled.CurlBridgeToken())
 	}
 }
 

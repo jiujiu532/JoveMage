@@ -174,3 +174,16 @@ runtime_capacity:
   request_queue_timeout_seconds: 2
 
 proxy_profiles: []
+
+# Go 迁移期的 shadow/临时传输开关；默认全部关闭，不会接管 Python 流量。
+go_migrate:
+  chatgpt:
+    chat_completions: false
+    messages: false
+  transport:
+    curl_cffi:
+      # 仅在明确配置 endpoint 时创建 ChatGPT bridge provider。
+      # 本机 helper 默认地址：http://127.0.0.1:5073/v1/transport
+      endpoint: ""
+      # 非本机 endpoint 必须设置强随机 token；不要提交真实值。
+      token: ""
