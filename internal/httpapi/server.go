@@ -16,6 +16,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
+	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
 type Server struct {
@@ -27,9 +28,10 @@ type Server struct {
 	Channels     *channels.Registry
 	ChatProvider channels.ChatProvider
 	Accounts     *accounts.Pool
-	// Circuit / Budget 预留给后续统一接线，当前 chat shadow 不得伪造“已接入”。
+	// Circuit / Budget 是进程内 shadow policy；Ledger 同样只保留内存观察数据。
 	Circuit *policy.CircuitBreaker
 	Budget  *policy.RateBudget
+	Ledger  *usage.Ledger
 	WebRoot string
 }
 
@@ -44,6 +46,7 @@ type Options struct {
 	Accounts     *accounts.Pool
 	Circuit      *policy.CircuitBreaker
 	Budget       *policy.RateBudget
+	Ledger       *usage.Ledger
 	WebRoot      string
 }
 
@@ -89,6 +92,7 @@ func NewWithOptions(opts Options) http.Handler {
 		Accounts:     opts.Accounts,
 		Circuit:      opts.Circuit,
 		Budget:       opts.Budget,
+		Ledger:       opts.Ledger,
 		WebRoot:      strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()

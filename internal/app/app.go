@@ -18,10 +18,12 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/transport"
+	"github.com/jiujiu532/jovemage/internal/usage"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
 
@@ -38,6 +40,9 @@ type Options struct {
 	Accounts     *accounts.Pool
 	Tasks        *tasks.Manager
 	ChatProvider channels.ChatProvider
+	Circuit      *policy.CircuitBreaker
+	Budget       *policy.RateBudget
+	Ledger       *usage.Ledger
 }
 
 type App struct {
@@ -50,6 +55,9 @@ type App struct {
 	Accounts     *accounts.Pool
 	Tasks        *tasks.Manager
 	ChatProvider channels.ChatProvider
+	Circuit      *policy.CircuitBreaker
+	Budget       *policy.RateBudget
+	Ledger       *usage.Ledger
 	Server       *http.Server
 }
 
@@ -85,6 +93,18 @@ func New(opts Options) (*App, error) {
 	if taskManager == nil {
 		taskManager = tasks.NewManager()
 	}
+	circuit := opts.Circuit
+	if circuit == nil {
+		circuit = policy.NewCircuitBreaker(policy.CircuitConfig{})
+	}
+	budget := opts.Budget
+	if budget == nil {
+		budget = policy.NewRateBudget(policy.RateBudgetConfig{})
+	}
+	ledger := opts.Ledger
+	if ledger == nil {
+		ledger = usage.NewLedger()
+	}
 	chatProvider := opts.ChatProvider
 	if chatProvider == nil {
 		endpoint := store.CurlBridgeEndpoint()
@@ -107,6 +127,9 @@ func New(opts Options) (*App, error) {
 		Channels:     registry,
 		ChatProvider: chatProvider,
 		Accounts:     accountPool,
+		Circuit:      circuit,
+		Budget:       budget,
+		Ledger:       ledger,
 		WebRoot:      opts.WebRoot,
 	})
 	return &App{
@@ -119,6 +142,9 @@ func New(opts Options) (*App, error) {
 		Accounts:     accountPool,
 		Tasks:        taskManager,
 		ChatProvider: chatProvider,
+		Circuit:      circuit,
+		Budget:       budget,
+		Ledger:       ledger,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           handler,
@@ -179,6 +205,9 @@ func (a *App) Run(ctx context.Context) error {
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = a.Server.Shutdown(shutdownCtx)
+		if a.Budget != nil {
+			a.Budget.Close()
+		}
 		return <-errCh
 	case err := <-errCh:
 		return err

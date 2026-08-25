@@ -9,6 +9,32 @@ import (
 	"time"
 )
 
+func TestSnapshotFromRawUsesOpaqueIdentityWhenIDMissing(t *testing.T) {
+	token := "tok-account-identity-secret"
+	first, ok := SnapshotFromRaw(map[string]any{"access_token": token, "source_type": "web"})
+	if !ok {
+		t.Fatal("expected snapshot")
+	}
+	second, ok := SnapshotFromRaw(map[string]any{"access_token": token, "source_type": "web"})
+	if !ok {
+		t.Fatal("expected second snapshot")
+	}
+	if first.ID == token || first.ID == "" || first.ID != second.ID {
+		t.Fatalf("identity = %q, second = %q", first.ID, second.ID)
+	}
+	if !strings.HasPrefix(first.ID, "token:") {
+		t.Fatalf("identity prefix = %q", first.ID)
+	}
+	if first.AccessToken != token {
+		t.Fatalf("provider credential changed = %q", first.AccessToken)
+	}
+
+	explicit, ok := SnapshotFromRaw(map[string]any{"access_token": token, "id": "stable-id", "source_type": "web"})
+	if !ok || explicit.ID != "stable-id" {
+		t.Fatalf("explicit identity = %+v, ok=%v", explicit, ok)
+	}
+}
+
 func TestEvaluateFreshnessBoundary(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	freshness := 60 * time.Second

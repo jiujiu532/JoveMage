@@ -3,27 +3,51 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"net/http"
 	"strings"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
+	"github.com/jiujiu532/jovemage/internal/policy"
+	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
-const shadowChatMaxAttempts = 8
+const (
+	shadowChatMaxAttempts = 8
+	shadowChatChannel     = chatgpt.ChannelID
+	shadowChatResource    = "chat"
+	shadowCircuitDetail   = "Go ChatGPT shadow circuit is open; request was not sent"
+	shadowBudgetDetail    = "Go ChatGPT shadow rate budget is exhausted; request was not sent"
+)
+
+var (
+	errShadowCircuitOpen = chatgpt.TemporaryError(shadowCircuitDetail, http.StatusServiceUnavailable)
+	errShadowBudget      = chatgpt.QuotaError(shadowBudgetDetail, http.StatusTooManyRequests)
+)
 
 // chatAttemptCoordinator 把通用 ChatProvider 接到 AttemptRunner。
 // HTTP 层只依赖 ChatProvider，凭据和 snapshot 只在 callback 内绑定，不进入 CallRecorder。
+// Circuit / Budget / Ledger 是可选观察层；全部为 nil 时保持旧测试旁路。
 type chatAttemptCoordinator struct {
 	pool     *accounts.Pool
 	provider channels.ChatProvider
+	circuit  *policy.CircuitBreaker
+	budget   *policy.RateBudget
+	ledger   *usage.Ledger
 }
 
 func (s *Server) chatCoordinator() chatAttemptCoordinator {
 	if s == nil {
 		return chatAttemptCoordinator{}
 	}
-	return chatAttemptCoordinator{pool: s.Accounts, provider: s.ChatProvider}
+	return chatAttemptCoordinator{
+		pool:     s.Accounts,
+		provider: s.ChatProvider,
+		circuit:  s.Circuit,
+		budget:   s.Budget,
+		ledger:   s.Ledger,
+	}
 }
 
 func (c chatAttemptCoordinator) runner() *accounts.Runner {
@@ -31,6 +55,19 @@ func (c chatAttemptCoordinator) runner() *accounts.Runner {
 		return nil
 	}
 	return accounts.NewRunner(c.pool)
+}
+
+func (c chatAttemptCoordinator) policyHooks() accounts.PolicyHooks {
+	if c.circuit == nil && c.ledger == nil {
+		return accounts.PolicyHooks{}
+	}
+	return accounts.PolicyHooks{
+		Channel:  shadowChatChannel,
+		Resource: shadowChatResource,
+		Action:   usage.ActionChat,
+		Circuit:  c.circuit,
+		Ledger:   c.ledger,
+	}
 }
 
 func chatSelectOptions() accounts.SelectOptions {
@@ -54,16 +91,54 @@ func classifyChat(err error) accounts.Outcome {
 	return chatgpt.Classify(err)
 }
 
+func (c chatAttemptCoordinator) acquirePolicy() (policy.RateLease, error) {
+	if c.circuit != nil && !c.circuit.Allow(shadowChatChannel, shadowChatResource) {
+		return policy.RateLease{}, errShadowCircuitOpen
+	}
+	if c.budget == nil {
+		return policy.RateLease{}, nil
+	}
+	lease, ok := c.budget.TryAcquire(shadowChatChannel, shadowChatResource)
+	if !ok {
+		if c.circuit != nil {
+			c.circuit.ReleaseProbe(shadowChatChannel, shadowChatResource)
+		}
+		return policy.RateLease{}, errShadowBudget
+	}
+	return lease, nil
+}
+
+func (c chatAttemptCoordinator) releasePolicy(lease policy.RateLease) {
+	lease.Release()
+	if c.circuit != nil {
+		c.circuit.ReleaseProbe(shadowChatChannel, shadowChatResource)
+	}
+}
+
+func (c chatAttemptCoordinator) attemptRequest(traceID string) accounts.AttemptRequest {
+	req := accounts.AttemptRequest{
+		Select:      chatSelectOptions(),
+		MaxAttempts: shadowChatMaxAttempts,
+		TraceID:     traceID,
+	}
+	hooks := c.policyHooks()
+	if hooks.Circuit != nil || hooks.Ledger != nil {
+		req.Hook = hooks.OnEvent
+	}
+	return req
+}
+
 func (c chatAttemptCoordinator) complete(ctx context.Context, req channels.ChatRequest) (accounts.AttemptResult, error) {
 	runner := c.runner()
 	if runner == nil || c.provider == nil {
 		return accounts.AttemptResult{Outcome: accounts.UnavailableOutcome(shadowNoCredentialDetail), Err: accounts.ErrNoSelectableAccount}, accounts.ErrNoSelectableAccount
 	}
-	return runner.Run(ctx, accounts.AttemptRequest{
-		Select:      chatSelectOptions(),
-		MaxAttempts: shadowChatMaxAttempts,
-		TraceID:     req.TraceID,
-	}, func(ctx context.Context, res accounts.Reservation, account accounts.AccountSnapshot) (any, accounts.Outcome, error) {
+	lease, err := c.acquirePolicy()
+	if err != nil {
+		return accounts.AttemptResult{Outcome: classifyChat(err), Err: err}, err
+	}
+	defer c.releasePolicy(lease)
+	return runner.Run(ctx, c.attemptRequest(req.TraceID), func(ctx context.Context, res accounts.Reservation, account accounts.AccountSnapshot) (any, accounts.Outcome, error) {
 		bound := bindChatRequest(req, res, account)
 		if strings.TrimSpace(bound.AccessToken) == "" {
 			err := chatgpt.AuthError("access_token is required", 401)
@@ -85,11 +160,12 @@ func (c chatAttemptCoordinator) stream(ctx context.Context, req channels.ChatReq
 	if runner == nil || c.provider == nil {
 		return accounts.AttemptResult{Outcome: accounts.UnavailableOutcome(shadowNoCredentialDetail), Err: accounts.ErrNoSelectableAccount}, accounts.ErrNoSelectableAccount
 	}
-	return runner.Run(ctx, accounts.AttemptRequest{
-		Select:      chatSelectOptions(),
-		MaxAttempts: shadowChatMaxAttempts,
-		TraceID:     req.TraceID,
-	}, func(ctx context.Context, res accounts.Reservation, account accounts.AccountSnapshot) (any, accounts.Outcome, error) {
+	lease, err := c.acquirePolicy()
+	if err != nil {
+		return accounts.AttemptResult{Outcome: classifyChat(err), Err: err}, err
+	}
+	defer c.releasePolicy(lease)
+	return runner.Run(ctx, c.attemptRequest(req.TraceID), func(ctx context.Context, res accounts.Reservation, account accounts.AccountSnapshot) (any, accounts.Outcome, error) {
 		if opened != nil && *opened {
 			err := errors.New("chatgpt shadow stream already committed")
 			outcome := classifyChat(err)

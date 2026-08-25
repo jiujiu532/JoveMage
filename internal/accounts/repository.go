@@ -111,7 +111,7 @@ func normalizeAccount(account AccountSnapshot) AccountSnapshot {
 	account.AccessToken = strings.TrimSpace(account.AccessToken)
 	account.ID = strings.TrimSpace(account.ID)
 	if account.ID == "" {
-		account.ID = account.AccessToken
+		account.ID = opaqueAccountID(account.AccessToken)
 	}
 	account.SourceType = NormalizeSourceType(account.SourceType)
 	account.ChannelID = ChannelIDOf(account.SourceType, account.ChannelID)

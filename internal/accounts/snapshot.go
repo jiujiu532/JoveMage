@@ -1,6 +1,8 @@
 package accounts
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"strconv"
 	"strings"
 	"time"
@@ -46,7 +48,20 @@ func (a AccountSnapshot) Identity() string {
 	if strings.TrimSpace(a.ID) != "" {
 		return strings.TrimSpace(a.ID)
 	}
-	return strings.TrimSpace(a.AccessToken)
+	return opaqueAccountID(a.AccessToken)
+}
+
+func opaqueAccountID(token string) string {
+	digest := sha256.Sum256([]byte(strings.TrimSpace(token)))
+	return "token:" + hex.EncodeToString(digest[:])[:10]
+}
+
+func looksLikeCredentialID(value string) bool {
+	text := strings.TrimSpace(value)
+	if strings.HasPrefix(text, "eyJ") && strings.Count(text, ".") == 2 {
+		return true
+	}
+	return strings.HasPrefix(strings.ToLower(text), "bearer ")
 }
 
 func (a AccountSnapshot) clone() AccountSnapshot {
@@ -256,8 +271,8 @@ func SnapshotFromRaw(raw map[string]any) (AccountSnapshot, bool) {
 	if id == "" {
 		id = strings.TrimSpace(asString(raw["id"]))
 	}
-	if id == "" {
-		id = token
+	if id == "" || id == token || looksLikeCredentialID(id) {
+		id = opaqueAccountID(token)
 	}
 	checked, _ := ParseTime(raw["last_remote_checked_at"])
 	snapshot := AccountSnapshot{
