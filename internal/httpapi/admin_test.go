@@ -128,9 +128,10 @@ func TestAdminRoutesHEADAndMethodNotAllowed(t *testing.T) {
 			}
 		})
 		t.Run(path+"_post_405", func(t *testing.T) {
-			// /api/settings 已支持 POST（C1 Settings 写）；其余只读路由应 405。
-			if path == "/api/settings" {
-				t.Skip("settings POST is supported")
+			// /api/settings 已支持 POST（C1 Settings 写），/api/auth/users 已支持
+			// POST（C3a Auth Users create）；其余只读路由应 405。
+			if path == "/api/settings" || path == "/api/auth/users" {
+				t.Skip("POST is supported")
 			}
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
 			req.Header.Set("Authorization", "Bearer test-auth")

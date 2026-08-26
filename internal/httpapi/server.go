@@ -48,6 +48,9 @@ type Server struct {
 	// gate，但本 slice 不暴露 owner 管理 API，也不改变现有只读行为。nil 表示
 	// 控制面未装配。
 	Control *control.Manager
+	// AuthUsers 是 Phase C3a Auth Users 写仓库；nil 时写路径返回 503（非 JSON
+	// 后端为 storage_backend_unsupported，其余为 write_not_enabled）。
+	AuthUsers auth.AuthUsersRepository
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -71,6 +74,7 @@ type Options struct {
 	Tasks        *tasks.Manager
 	Media        *media.Gallery
 	Control      *control.Manager
+	AuthUsers    auth.AuthUsersRepository
 	WebRoot      string
 }
 
@@ -141,6 +145,7 @@ func NewServer(opts Options) *Server {
 		Tasks:        taskManager,
 		Media:        opts.Media,
 		Control:      opts.Control,
+		AuthUsers:    opts.AuthUsers,
 		WebRoot:      strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
@@ -160,6 +165,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/accounts/ids", api.handleAPIAccountIDs)
 	mux.HandleFunc("/api/account-groups", api.handleAPIAccountGroups)
 	mux.HandleFunc("/api/auth/users", api.handleAPIAuthUsers)
+	mux.HandleFunc("/api/auth/users/{key_id}", api.handleAPIAuthUsersByID)
 	mux.HandleFunc("/api/proxy", api.handleAPIProxy)
 	mux.HandleFunc("/api/proxy/profiles", api.handleAPIProxyProfiles)
 	mux.HandleFunc("/api/proxy/profiles/{profile_id}", api.handleAPIProxyProfileDelete)

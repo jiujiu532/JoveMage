@@ -134,127 +134,16 @@ func (s *Server) handleAPIAccountIDs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleAPIAuthUsers 兼容 Python GET /api/auth/users：只返回 role=user 密钥的公开投影。
-// 投影不含 key_hash 或任何明文 key/token。
+// handleAPIAuthUsers 兼容 Python /api/auth/users：GET/HEAD 只读列表，POST 创建
+// role=user 密钥（C3a 写，见 admin_authusers.go）。
 func (s *Server) handleAPIAuthUsers(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.handleAuthUsersList(w, r)
+	case http.MethodPost:
+		s.handleAuthUsersCreate(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
-	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
-		return
-	}
-	items := make([]map[string]any, 0)
-	for _, raw := range s.storage().LoadAuthKeys() {
-		if item := publicUserKey(s.registry(), raw); item != nil {
-			items = append(items, item)
-		}
-	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"items": items})
-}
-
-// publicUserKey 对齐 Python auth_service._normalize_item + _public_item：
-// 仅接受 role=user 且带 key_hash 的记录；输出不含 key_hash / 明文 key。
-func publicUserKey(reg *channels.Registry, raw map[string]any) map[string]any {
-	if raw == nil {
-		return nil
-	}
-	role := strings.ToLower(strings.TrimSpace(cleanString(raw["role"])))
-	if role != "user" {
-		return nil
-	}
-	keyHash := cleanString(raw["key_hash"])
-	if keyHash == "" {
-		return nil
-	}
-	id := cleanString(raw["id"])
-	if id == "" {
-		id = keyHashPrefix(keyHash)
-	}
-	name := cleanString(raw["name"])
-	if name == "" {
-		name = "普通用户"
-	}
-	// last_used_at 对齐 Python 的 `_clean(...) or None`：缺省/空白时返回 null 而非空串。
-	var lastUsedAt any
-	if value := cleanString(raw["last_used_at"]); value != "" {
-		lastUsedAt = value
-	}
-	return map[string]any{
-		"id":               id,
-		"name":             name,
-		"role":             role,
-		"enabled":          keyEnabledState(raw["enabled"]),
-		"created_at":       cleanString(raw["created_at"]),
-		"last_used_at":     lastUsedAt,
-		"allowed_channels": normalizeAllowedChannelList(reg, raw["allowed_channels"]),
-	}
-}
-
-// keyHashPrefix 从 key_hash 派生稳定的 id 前缀，行为与 auth 包一致。
-func keyHashPrefix(keyHash string) string {
-	if len(keyHash) >= 12 {
-		return keyHash[:12]
-	}
-	return keyHash
-}
-
-// normalizeAllowedChannelList 对齐 Python auth_service._normalize_allowed_channels：
-// 非 list / 缺省 / 空 → nil（=全部）；仅保留注册表合法 id，小写去重。
-func normalizeAllowedChannelList(reg *channels.Registry, raw any) []string {
-	var items []any
-	switch typed := raw.(type) {
-	case []any:
-		items = typed
-	case []string:
-		items = make([]any, 0, len(typed))
-		for _, item := range typed {
-			items = append(items, item)
-		}
-	default:
-		return nil
-	}
-	seen := map[string]struct{}{}
-	out := make([]string, 0, len(items))
-	for _, item := range items {
-		cid := strings.ToLower(strings.TrimSpace(cleanString(item)))
-		if cid == "" {
-			continue
-		}
-		if _, exists := seen[cid]; exists {
-			continue
-		}
-		if reg != nil {
-			if _, ok := reg.Get(cid); !ok {
-				continue
-			}
-		}
-		seen[cid] = struct{}{}
-		out = append(out, cid)
-	}
-	if len(out) == 0 {
-		return nil
-	}
-	return out
-}
-
-// keyEnabledState 对齐 auth 包 keyEnabled：nil（缺省 enabled）视为启用。
-func keyEnabledState(value any) bool {
-	if value == nil {
-		return true
-	}
-	switch typed := value.(type) {
-	case bool:
-		return typed
-	case int:
-		return typed != 0
-	case int64:
-		return typed != 0
-	case float64:
-		return typed != 0
-	default:
-		return true
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
@@ -745,5 +746,110 @@ func TestNewProxyRegistryDefaultFlagOffAndNoSideEffects(t *testing.T) {
 	}
 	if len(payload.Profiles) != 1 || payload.Profiles[0]["id"] != "office" {
 		t.Fatalf("profiles = %#v", payload.Profiles)
+	}
+}
+
+func TestNewWiresAuthUsersRepositorySharedWithHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AuthUsers == nil {
+		t.Fatal("JSON backend must assemble an auth users repository")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.AuthUsers != application.AuthUsers {
+		t.Fatal("httpapi server must receive the same auth users repository")
+	}
+}
+
+func TestNewInjectedJSONStorageUsesReaderAuthKeysPath(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	readerDir := t.TempDir()
+	wrongDir := t.TempDir()
+	reader := storage.NewJSONReader(storage.JSONOptions{DataDir: readerDir})
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    wrongDir,
+		Listen:     "127.0.0.1:0",
+		Storage:    reader,
+		Control:    control.NewManager([]string{control.DomainAuthUsers}, staticControlFlags{control.DomainAuthUsers: true}),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AuthUsers == nil {
+		t.Fatal("injected JSON reader with explicit path must assemble auth users repository")
+	}
+	mgr := application.Control
+	ctrl := application.OwnerController
+	if err := ctrl.Switch(control.DomainAuthUsers, "snap-c3a-path", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if mgr == nil {
+		t.Fatal("control manager missing")
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/users", strings.NewReader(`{"name":"PathCheck"}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(readerDir, "auth_keys.json")); err != nil {
+		t.Fatalf("reader auth_keys path was not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wrongDir, "auth_keys.json")); !os.IsNotExist(err) {
+		t.Fatalf("writer must not use opts.DataDir when Storage was injected: %v", err)
+	}
+}
+
+type jsonPathlessReader struct{}
+
+func (jsonPathlessReader) LoadAccounts() []map[string]any     { return nil }
+func (jsonPathlessReader) LoadAuthKeys() []map[string]any     { return nil }
+func (jsonPathlessReader) LoadChannelUsage() []map[string]any { return nil }
+func (jsonPathlessReader) QueryChannelUsage(storage.UsageQuery) []map[string]any {
+	return nil
+}
+func (jsonPathlessReader) Backend() storage.BackendInfo {
+	return storage.BackendInfo{Type: storage.BackendJSON, OK: true, Status: "healthy"}
+}
+
+func TestNewJSONBackendWithoutPathLeavesAuthUsersNil(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Storage:    jsonPathlessReader{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AuthUsers != nil {
+		t.Fatal("JSON reader without auth_keys_path must fail closed")
+	}
+}
+
+func TestNewNonJSONBackendLeavesAuthUsersNil(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv("STORAGE_BACKEND", "postgres")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AuthUsers != nil {
+		t.Fatal("non-JSON backend must not assemble a JSON auth users repository")
 	}
 }

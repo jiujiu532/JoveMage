@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
+	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/config"
@@ -60,6 +61,8 @@ type Options struct {
 	// OwnerDir 覆盖 owner 状态持久化目录；默认 <DataDir>/go_migrate/owners。
 	// 为空时使用该默认目录；owner 状态文件仍仅在显式 Save 时写入。
 	OwnerDir string
+	// AuthUsers 覆盖 Auth Users 写仓库；nil 时组合根在 JSON 后端自动装配。
+	AuthUsers auth.AuthUsersRepository
 }
 
 type App struct {
@@ -83,7 +86,9 @@ type App struct {
 	// 不面向普通用户，HTTP server 不暴露 owner 管理 API。
 	Control         *control.Manager
 	OwnerController *control.Controller
-	Server          *http.Server
+	// AuthUsers 是组合根装配的 Auth Users 写仓库；非 JSON 后端为 nil。
+	AuthUsers auth.AuthUsersRepository
+	Server    *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -110,8 +115,11 @@ func New(opts Options) (*App, error) {
 		registry = channels.Default()
 	}
 	reader := opts.Storage
+	backendInfo := storage.BackendInfo{Type: storage.BackendJSON, OK: true, Status: "healthy"}
 	if reader == nil {
-		reader, _ = storage.Open(storage.OpenOptions{DataDir: opts.DataDir, Env: opts.Env})
+		reader, backendInfo = storage.Open(storage.OpenOptions{DataDir: opts.DataDir, Env: opts.Env})
+	} else {
+		backendInfo = reader.Backend()
 	}
 	gallery := opts.Media
 	if gallery == nil {
@@ -163,6 +171,17 @@ func New(opts Options) (*App, error) {
 		}
 	}
 	controlManager, controller := wireControlPlane(store, logger, opts)
+	authUsers := opts.AuthUsers
+	if authUsers == nil && storage.JSONCompatible(backendInfo.Type) {
+		// C3a-0：只在 reader 明确暴露 auth_keys.json 实际路径时装配写仓库。
+		// 外部注入 Storage 时不得从 opts.DataDir 猜 writer 路径，否则读写会静默分叉。
+		authKeysPath, _ := backendInfo.Details["auth_keys_path"].(string)
+		authKeysPath = strings.TrimSpace(authKeysPath)
+		if authKeysPath != "" {
+			writer := storage.NewJSONWriter(storage.JSONOptions{AuthKeysPath: authKeysPath})
+			authUsers = auth.NewAuthUserRepository(writer, reader, authKeysPath, registry, store.AuthKey)
+		}
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:       store,
 		Logger:       logger,
@@ -180,6 +199,7 @@ func New(opts Options) (*App, error) {
 		Media:        gallery,
 		Proxy:        proxyRegistry,
 		Control:      controlManager,
+		AuthUsers:    authUsers,
 		WebRoot:      opts.WebRoot,
 	})
 	return &App{
@@ -199,6 +219,7 @@ func New(opts Options) (*App, error) {
 		Media:           gallery,
 		Proxy:           proxyRegistry,
 		Control:         controlManager,
+		AuthUsers:       authUsers,
 		OwnerController: controller,
 		apiServer:       apiServer,
 		Server: &http.Server{
