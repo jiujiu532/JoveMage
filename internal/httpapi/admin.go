@@ -15,23 +15,35 @@ import (
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// 本文件实现管理台只读 HTTP API 切片（admin-only，Bearer，非 /v1 错误使用 detail envelope）。
-// 所有 handler 只读：不写入 accounts/auth_keys/channel_usage/config/任何 data/ 文件。
+// 本文件实现管理台 HTTP API 切片（admin-only，Bearer，非 /v1 错误使用 detail envelope）。
+// 除 handleAPISettingsPost（C1 Settings 写，经 control.Manager.WithWrite owner gate）
+// 外，其余 handler 只读：不写入 accounts/auth_keys/channel_usage/其他 data/ 文件。
 
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.handleAPISettingsGet(w, r)
+	case http.MethodPost:
+		s.handleAPISettingsPost(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
 	}
+}
+
+func (s *Server) handleAPISettingsGet(w http.ResponseWriter, r *http.Request) {
 	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
 	}
 	config := map[string]any{}
+	generation := uint64(0)
 	if s.Config != nil {
-		config = s.Config.Public()
+		config, generation = s.Config.PublicWithGeneration()
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"config": config})
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		"config":     config,
+		"generation": generation,
+	})
 }
 
 func (s *Server) handleAPIModelCatalog(w http.ResponseWriter, r *http.Request) {

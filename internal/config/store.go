@@ -7,6 +7,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/proxy"
@@ -40,13 +41,52 @@ const (
 // EnvLookup 与 os.LookupEnv 对齐：ok=true 表示环境变量存在（即使值为空白）。
 type EnvLookup func(key string) (value string, ok bool)
 
-// Store 是 Slice 0 的只读 ConfigStore：兼容 config.json、环境变量覆盖、
-// 未知字段保留和 secret-safe projection，不接管 Python 写入。
+// Store 是 ConfigStore：兼容 config.json、环境变量覆盖、未知字段保留和
+// secret-safe projection。默认保持只读；C1 提供受 owner gate 保护的 Settings
+// Update 写路径（internal/httpapi 负责 owner gate，本包负责 raw-safe merge/
+// normalize/generation/idempotency/原子写与 read-back）。
 type Store struct {
 	path    string
 	raw     map[string]any
 	env     EnvLookup
 	version string
+
+	// writeMu 串行化 Settings Update 写路径（generation/idempotency/落盘）。
+	writeMu sync.Mutex
+	// rawMu 保护 s.raw 字段的并发读写。写路径与 Public() 在 writeMu 内通过
+	// storeRaw/loadRaw 交换/读取 raw；其余公共 getter 用 loadRaw 捕获不可变快照。
+	// s.raw 一旦赋值就不再就地修改（总是整体替换），因此捕获引用后可安全读取。
+	rawMu sync.RWMutex
+	// settingsGen 是 settings 域的单调 generation（进程内）；expected_generation
+	// 冲突检查与 idempotency 记录都依赖它。重启后从 0 重新开始，不承诺跨重启
+	// 幂等；持久化 generation 属于后续 owner/snapshot 工作。
+	settingsGen uint64
+	// idempotency 记录 idempotency_key -> actor + canonical patch fingerprint +
+	// 上次结果，保证同 key 同 patch 不重复写；超过上限按 FIFO 淘汰。
+	idempotency map[string]settingsIdemRecord
+	idemOrder   []string
+	// loadedMtimeNs 是上次读取/写入 config.json 的 mtime，用于 reload 最新 raw。
+	loadedMtimeNs int64
+}
+
+// loadRaw 返回当前 raw 快照引用（RLock 捕获后释放；raw 不可变，安全）。
+func (s *Store) loadRaw() map[string]any {
+	if s == nil {
+		return nil
+	}
+	s.rawMu.RLock()
+	defer s.rawMu.RUnlock()
+	return s.raw
+}
+
+// storeRaw 原子替换 raw 引用（写锁）。
+func (s *Store) storeRaw(raw map[string]any) {
+	if s == nil {
+		return
+	}
+	s.rawMu.Lock()
+	s.raw = raw
+	s.rawMu.Unlock()
 }
 
 type LoadOptions struct {
@@ -82,6 +122,9 @@ func Load(opts LoadOptions) (*Store, error) {
 		raw:     raw,
 		env:     env,
 		version: strings.TrimSpace(opts.Version),
+	}
+	if info, err := os.Stat(path); err == nil {
+		store.loadedMtimeNs = info.ModTime().UnixNano()
 	}
 	if store.version == "" {
 		store.version = version.Read(version.Resolve(opts.VersionPath))
@@ -137,7 +180,7 @@ func (s *Store) AuthKey() string {
 	if value, ok := s.lookupEnv(AuthKeyEnv); ok {
 		return strings.TrimSpace(value)
 	}
-	return strings.TrimSpace(asString(s.raw["auth-key"]))
+	return strings.TrimSpace(asString(s.loadRaw()["auth-key"]))
 }
 
 func (s *Store) BaseURL() string {
@@ -147,7 +190,7 @@ func (s *Store) BaseURL() string {
 	if value := strings.TrimSpace(s.getenv(BaseURLEnv)); value != "" {
 		return strings.TrimRight(value, "/")
 	}
-	return strings.TrimRight(strings.TrimSpace(asString(s.raw["base_url"])), "/")
+	return strings.TrimRight(strings.TrimSpace(asString(s.loadRaw()["base_url"])), "/")
 }
 
 func (s *Store) ListenAddress() string {
@@ -175,7 +218,7 @@ func (s *Store) LogLevels() []string {
 	if s == nil {
 		return nil
 	}
-	raw, ok := s.raw["log_levels"].([]any)
+	raw, ok := s.loadRaw()["log_levels"].([]any)
 	if !ok {
 		return nil
 	}
@@ -200,7 +243,7 @@ func (s *Store) ConfiguredSolverURLs() []string {
 	if s == nil {
 		return []string{}
 	}
-	section := mapOf(s.raw["turnstile"])
+	section := mapOf(s.loadRaw()["turnstile"])
 	if section == nil {
 		return []string{}
 	}
@@ -225,7 +268,7 @@ func (s *Store) ChannelSection(channelID string) map[string]any {
 	if s == nil || id == "" {
 		return map[string]any{}
 	}
-	channels := mapOf(s.raw["channels"])
+	channels := mapOf(s.loadRaw()["channels"])
 	if channels == nil {
 		return map[string]any{}
 	}
@@ -260,7 +303,7 @@ func (s *Store) GoWriteEnabled(domain string) bool {
 	if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
 		return asBool(value, false)
 	}
-	section := mapOf(s.raw["go_migrate"])
+	section := mapOf(s.loadRaw()["go_migrate"])
 	if section == nil {
 		return false
 	}
@@ -298,7 +341,7 @@ func (s *Store) CurlBridgeToken() string {
 }
 
 func (s *Store) curlBridgeSection() map[string]any {
-	migration := mapOf(s.raw["go_migrate"])
+	migration := mapOf(s.loadRaw()["go_migrate"])
 	if migration == nil {
 		return map[string]any{}
 	}
@@ -322,7 +365,7 @@ func (s *Store) goMigrateBool(channelID, endpoint, envKey string) bool {
 			return asBool(value, false)
 		}
 	}
-	section := mapOf(s.raw["go_migrate"])
+	section := mapOf(s.loadRaw()["go_migrate"])
 	if section == nil {
 		return false
 	}
@@ -365,7 +408,7 @@ func (s *Store) ChannelValue(channelID, key string) (any, bool) {
 	if value, ok := section[field]; ok {
 		return value, true
 	}
-	if value, ok := s.raw[id+"_"+field]; ok {
+	if value, ok := s.loadRaw()[id+"_"+field]; ok {
 		return value, true
 	}
 	return nil, false
@@ -383,7 +426,7 @@ func (s *Store) Int(key string, fallback int) int {
 	if s == nil {
 		return fallback
 	}
-	return asInt(s.raw[key], fallback)
+	return asInt(s.loadRaw()[key], fallback)
 }
 
 // Bool 读取顶层布尔配置。
@@ -391,14 +434,14 @@ func (s *Store) Bool(key string, fallback bool) bool {
 	if s == nil {
 		return fallback
 	}
-	return asBool(s.raw[key], fallback)
+	return asBool(s.loadRaw()[key], fallback)
 }
 
 func (s *Store) ModelCatalog() map[string]any {
 	if s == nil {
 		return map[string]any{}
 	}
-	section := mapOf(s.raw["model_catalog"])
+	section := mapOf(s.loadRaw()["model_catalog"])
 	if section == nil {
 		return map[string]any{}
 	}
@@ -409,7 +452,7 @@ func (s *Store) ImageGeneration() map[string]any {
 	if s == nil {
 		return map[string]any{}
 	}
-	section := mapOf(s.raw["image_generation"])
+	section := mapOf(s.loadRaw()["image_generation"])
 	if section == nil {
 		return map[string]any{}
 	}
@@ -422,7 +465,7 @@ func (s *Store) ImageStorage() map[string]any {
 	if s == nil {
 		return map[string]any{}
 	}
-	section := mapOf(s.raw["image_storage"])
+	section := mapOf(s.loadRaw()["image_storage"])
 	if section == nil {
 		return map[string]any{}
 	}
@@ -457,6 +500,7 @@ func (s *Store) Save() error {
 }
 
 // SaveContext 与 Save 相同，但允许传入 ctx 以便在写入前/写入中响应取消。
+// 与 Settings Update 共用 writeMu，避免磁盘写入互相覆盖。
 func (s *Store) SaveContext(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("config: nil store cannot Save")
@@ -465,7 +509,15 @@ func (s *Store) SaveContext(ctx context.Context) error {
 	if path == "" {
 		return fmt.Errorf("config: store has no file path; cannot Save")
 	}
-	return jsonio.WriteJSON(ctx, path, s.raw, jsonio.WithBackup())
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := jsonio.WriteJSON(ctx, path, s.loadRaw(), jsonio.WithBackup()); err != nil {
+		return err
+	}
+	if info, err := os.Stat(path); err == nil {
+		s.loadedMtimeNs = info.ModTime().UnixNano()
+	}
+	return nil
 }
 
 // Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
@@ -473,17 +525,45 @@ func (s *Store) Raw() map[string]any {
 	if s == nil {
 		return map[string]any{}
 	}
-	return cloneMap(s.raw)
+	return cloneMap(s.loadRaw())
 }
 
 // Public 是管理端/测试用的 secret-safe projection：去掉 auth-key，敏感字段改 has_*，
 // 代理 URL 只保留掩码形式，未知嵌套敏感字段与代理凭据递归脱敏。
+// 读取前按 mtime reload 最新 raw（与 Python ConfigStore.get() 的 reload_if_changed 对齐），
+// 并与 Settings Update 共享 writeMu 保证一致性。
 func (s *Store) Public() map[string]any {
 	if s == nil {
 		return map[string]any{}
 	}
-	public := cloneMap(s.raw)
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.publicLocked()
+}
+
+// PublicWithGeneration 在同一个 writeMu 临界区内返回公开 config 与当前
+// settings generation，保证两者来自同一 reload 快照（HTTP GET /api/settings
+// 使用，避免 config 与 generation 分属两次锁导致的错位）。
+func (s *Store) PublicWithGeneration() (map[string]any, uint64) {
+	if s == nil {
+		return map[string]any{}, 0
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	return s.publicLocked(), s.settingsGen
+}
+
+// publicLocked 是 Public() 的锁内实现；调用方必须已持有 writeMu
+// （updateLocked/writeSettings 内部复用，避免重复加锁死锁）。
+func (s *Store) publicLocked() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	s.reloadIfChangedLocked()
+	public := cloneMap(s.loadRaw())
 	delete(public, "auth-key")
+	// 注入 Python ConfigStore.get() 的计算/默认字段（scalar + 渠道 flat + 分节归一化）。
+	s.publicSettingsDefaults(public)
 	public["turnstile"] = map[string]any{"solver_urls": s.ConfiguredSolverURLs()}
 	public["backup"] = publicBackup(mapOf(public["backup"]))
 	public["image_storage"] = publicImageStorage(mapOf(public["image_storage"]))
@@ -606,6 +686,12 @@ func promoteLegacyProxyRuntime(data map[string]any) map[string]any {
 	} else {
 		clearance["flaresolverr_url"] = ""
 	}
+	// install.sh 旧版顶层 clearance_refresh_interval 提升进 clearance.refresh_interval。
+	if raw, ok := next["clearance_refresh_interval"]; ok {
+		if interval := asInt(raw, 0); interval > 0 {
+			clearance["refresh_interval"] = maxInt(60, interval)
+		}
+	}
 	next["proxy_runtime"] = map[string]any{
 		"enabled":     true,
 		"egress_mode": "direct",
@@ -631,16 +717,12 @@ func normalizeSolverURLs(value any) []string {
 		return nil
 	}
 	out := make([]string, 0, len(raw))
-	seen := map[string]struct{}{}
 	for _, item := range raw {
 		url := strings.TrimRight(strings.TrimSpace(asString(item)), "/")
 		if url == "" {
 			continue
 		}
-		if _, ok := seen[url]; ok {
-			continue
-		}
-		seen[url] = struct{}{}
+		// 与 Python _normalize_solver_urls 对齐：不去重，保留原始顺序与重复项。
 		out = append(out, url)
 	}
 	return out
@@ -763,6 +845,11 @@ func sanitizePublicMap(value map[string]any) map[string]any {
 }
 
 func sanitizePublicValue(key string, value any) any {
+	if isKnownSafeSection(key) {
+		// 已知安全分节（如 image_error_messages）：内部键名可能命中敏感 token
+		// （token_invalid），但值是用户可读文案，不做敏感键红action；仍递归保持结构。
+		return sanitizeSafeValue(value)
+	}
 	if isSensitiveConfigKey(key) && !isPublicFlagKey(key) && !isEmptyPublicValue(value) {
 		switch typed := value.(type) {
 		case map[string]any:
@@ -789,6 +876,34 @@ func sanitizePublicValue(key string, value any) any {
 		out := make([]string, len(typed))
 		for i, item := range typed {
 			out[i] = proxy.MaskProxyCredentials(item)
+		}
+		return out
+	case string:
+		return proxy.MaskProxyCredentials(typed)
+	default:
+		return value
+	}
+}
+
+// isKnownSafeSection 判定已知安全分节：键名不参与敏感 token 匹配的脱敏，
+// 值按普通字符串/结构递归处理。目前只有 image_error_messages（用户可读文案）。
+func isKnownSafeSection(key string) bool {
+	lower := strings.ToLower(strings.TrimSpace(key))
+	return lower == "image_error_messages"
+}
+
+func sanitizeSafeValue(value any) any {
+	switch typed := value.(type) {
+	case map[string]any:
+		out := make(map[string]any, len(typed))
+		for key, item := range typed {
+			out[key] = sanitizeSafeValue(item)
+		}
+		return out
+	case []any:
+		out := make([]any, len(typed))
+		for i, item := range typed {
+			out[i] = sanitizeSafeValue(item)
 		}
 		return out
 	case string:

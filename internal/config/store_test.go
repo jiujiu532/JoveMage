@@ -593,8 +593,11 @@ func TestPublicKeepsUnmaskedProxyAndMissingSecrets(t *testing.T) {
 	if public["has_proxy"] != true {
 		t.Fatalf("has_proxy should reflect a configured proxy: %#v", public["has_proxy"])
 	}
-	if _, exists := public["has_fallback_proxy"]; exists {
-		t.Fatalf("has_fallback_proxy should be absent when fallback_proxy unset: %#v", public)
+	if public["fallback_proxy"] != "" {
+		t.Fatalf("fallback_proxy default should be empty string when unset: %#v", public["fallback_proxy"])
+	}
+	if public["has_fallback_proxy"] != false {
+		t.Fatalf("has_fallback_proxy should be false when fallback_proxy unset: %#v", public["has_fallback_proxy"])
 	}
 	channels := public["channels"].(map[string]any)
 	firefly := channels["firefly"].(map[string]any)
