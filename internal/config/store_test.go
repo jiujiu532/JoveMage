@@ -1,6 +1,7 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -435,7 +436,7 @@ func TestLoadRecoversFromBackup(t *testing.T) {
 	if store.AuthKey() != "backup-key" {
 		t.Fatalf("auth key = %q", store.AuthKey())
 	}
-	if store.Raw()["keep"].(float64) != 1 {
+	if got := asInt(store.Raw()["keep"], 0); got != 1 {
 		t.Fatalf("backup payload not loaded: %#v", store.Raw())
 	}
 }
@@ -610,5 +611,127 @@ func TestImageStorageGetterKeepsSecretOffPublicProjection(t *testing.T) {
 	public := store.Public()["image_storage"].(map[string]any)
 	if public["webdav_password"] != "" || public["has_webdav_password"] != true {
 		t.Fatalf("public projection must mask webdav_password: %#v", public)
+	}
+}
+
+func TestSaveWritesRawWithoutRedactionAndKeepsUnknownLegacy(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	body := `{
+		"auth-key": "super-secret",
+		"custom_future_flag": true,
+		"firefly_enabled": true,
+		"basic": {"proxy": "socks5://user:pass@host:1080", "base_url": "https://example/"},
+		"channels": {"chatgpt": {"access_token": "tok-live", "enabled": true}}
+	}`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(LoadOptions{Path: path, Version: "test", Env: envMap(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(); err != nil {
+		t.Fatal(err)
+	}
+	text, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 磁盘 raw 不脱敏：保留 token 与 proxy userinfo。
+	for _, sentinel := range []string{"super-secret", "tok-live", "user:pass"} {
+		if !strings.Contains(string(text), sentinel) {
+			t.Fatalf("raw on disk must keep secret %q: %s", sentinel, text)
+		}
+	}
+	if !strings.Contains(string(text), "custom_future_flag") {
+		t.Fatalf("unknown field lost: %s", text)
+	}
+	if !strings.Contains(string(text), "firefly_enabled") {
+		t.Fatalf("legacy flat key lost: %s", text)
+	}
+	if _, err := os.Stat(path + ".bak"); err != nil {
+		t.Fatalf("backup missing: %v", err)
+	}
+	// Save 后可重新 Load，round-trip 保持。
+	reloaded, err := Load(LoadOptions{Path: path, Version: "test", Env: envMap(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if reloaded.Raw()["custom_future_flag"] != true {
+		t.Fatal("unknown field not preserved after reload")
+	}
+	if reloaded.AuthKey() != "super-secret" {
+		t.Fatalf("auth key after reload = %q", reloaded.AuthKey())
+	}
+	// Public() 仍然脱敏。
+	public := reloaded.Public()
+	if _, exists := public["auth-key"]; exists {
+		t.Fatal("auth-key must stay out of Public()")
+	}
+	channels := public["channels"].(map[string]any)
+	chatgpt := channels["chatgpt"].(map[string]any)
+	if chatgpt["access_token"] != "[REDACTED]" {
+		t.Fatalf("chatgpt token leaked in Public(): %#v", chatgpt)
+	}
+}
+
+func TestSaveWithoutPathFails(t *testing.T) {
+	store, err := LoadFromMap(map[string]any{"auth-key": "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Save(); err == nil {
+		t.Fatal("Save on a pathless store must fail")
+	}
+}
+
+func TestSaveNilStoreFails(t *testing.T) {
+	var store *Store
+	if err := store.Save(); err == nil {
+		t.Fatal("Save on nil store must fail")
+	}
+}
+
+func TestSaveContextRespectsCancellationAndKeepsSaveCompatible(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"auth-key":"k","keep":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(LoadOptions{Path: path, Version: "test", Env: envMap(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if err := store.SaveContext(ctx); err == nil {
+		t.Fatal("SaveContext with cancelled ctx must fail")
+	}
+	if _, statErr := os.Stat(path + ".bak"); !os.IsNotExist(statErr) {
+		t.Fatal("cancelled SaveContext must not create backup")
+	}
+	// Save() 无 ctx 版本仍兼容可用。
+	if err := store.Save(); err != nil {
+		t.Fatalf("Save() must remain compatible: %v", err)
+	}
+	if _, statErr := os.Stat(path + ".bak"); statErr != nil {
+		t.Fatalf("Save() should write backup: %v", statErr)
+	}
+}
+
+func TestLoadPreservesBigIntegerPrecision(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.json")
+	if err := os.WriteFile(path, []byte(`{"auth-key":"k","custom_big":123456789012345678901234567890}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store, err := Load(LoadOptions{Path: path, Version: "test", Env: envMap(nil)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	num, ok := store.Raw()["custom_big"].(json.Number)
+	if !ok || string(num) != "123456789012345678901234567890" {
+		t.Fatalf("big int lost in config raw: %#v (%T)", store.Raw()["custom_big"], store.Raw()["custom_big"])
 	}
 }

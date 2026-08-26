@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 // JSONReader 兼容 Python JSONStorageBackend 的只读路径：
@@ -25,18 +27,32 @@ type JSONOptions struct {
 	UsagePath    string
 }
 
-func NewJSONReader(opts JSONOptions) *JSONReader {
+// resolvedPaths 是 JSONOptions 解析后的三个目标文件路径；Reader 与 Writer 共用，
+// 确保读写的文件一致。
+type resolvedPaths struct {
+	accounts string
+	authKeys string
+	usage    string
+}
+
+func resolveJSONPaths(opts JSONOptions) resolvedPaths {
 	dir := strings.TrimSpace(opts.DataDir)
 	if dir == "" {
 		dir = "data"
 	}
-	accounts := firstPath(opts.AccountsPath, filepath.Join(dir, "accounts.json"))
-	authKeys := firstPath(opts.AuthKeysPath, filepath.Join(dir, "auth_keys.json"))
-	usage := firstPath(opts.UsagePath, filepath.Join(dir, "channel_usage.json"))
+	return resolvedPaths{
+		accounts: firstPath(opts.AccountsPath, filepath.Join(dir, "accounts.json")),
+		authKeys: firstPath(opts.AuthKeysPath, filepath.Join(dir, "auth_keys.json")),
+		usage:    firstPath(opts.UsagePath, filepath.Join(dir, "channel_usage.json")),
+	}
+}
+
+func NewJSONReader(opts JSONOptions) *JSONReader {
+	paths := resolveJSONPaths(opts)
 	return &JSONReader{
-		accountsPath: accounts,
-		authKeysPath: authKeys,
-		usagePath:    usage,
+		accountsPath: paths.accounts,
+		authKeysPath: paths.authKeys,
+		usagePath:    paths.usage,
 	}
 }
 
@@ -113,7 +129,7 @@ func readJSON(path string, allowItemsObject bool) any {
 			continue
 		}
 		var payload any
-		if err := json.Unmarshal(raw, &payload); err != nil {
+		if err := jsonio.Unmarshal(raw, &payload); err != nil {
 			continue
 		}
 		switch typed := payload.(type) {
@@ -146,7 +162,7 @@ func cloneMap(value map[string]any) map[string]any {
 		return out
 	}
 	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+	if err := jsonio.Unmarshal(raw, &out); err != nil || out == nil {
 		return map[string]any{}
 	}
 	return out

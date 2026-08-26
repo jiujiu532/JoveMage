@@ -1,12 +1,14 @@
 package config
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/version"
 )
@@ -412,6 +414,29 @@ func (s *Store) ImageStorageMode() string {
 	}
 }
 
+// Save 把当前 raw 配置原样原子写回 config.json：不投影、不清密，保留 unknown
+// 与 legacy 字段，并生成 `.bak` 恢复副本。它只供 writer 切换流程使用，
+// 只读 API 不得调用；env 覆盖不会因此被持久化进文件。
+//
+// 注意：Load 会对 raw 做 promoteLegacySettings 提升（如 basic.proxy → proxy、
+// legacy clearance → proxy_runtime），因此 Save 写入的是"提升后的 raw"，并非
+// 磁盘文件的逐字节原样副本；所有原始字段都保留，legacy 平铺键不会丢失。
+func (s *Store) Save() error {
+	return s.SaveContext(context.Background())
+}
+
+// SaveContext 与 Save 相同，但允许传入 ctx 以便在写入前/写入中响应取消。
+func (s *Store) SaveContext(ctx context.Context) error {
+	if s == nil {
+		return fmt.Errorf("config: nil store cannot Save")
+	}
+	path := strings.TrimSpace(s.path)
+	if path == "" {
+		return fmt.Errorf("config: store has no file path; cannot Save")
+	}
+	return jsonio.WriteJSON(ctx, path, s.raw, jsonio.WithBackup())
+}
+
 // Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
 func (s *Store) Raw() map[string]any {
 	if s == nil {
@@ -474,7 +499,7 @@ func readJSONObject(path string) (map[string]any, error) {
 			continue
 		}
 		var payload any
-		if err := json.Unmarshal(raw, &payload); err != nil {
+		if err := jsonio.Unmarshal(raw, &payload); err != nil {
 			continue
 		}
 		object, ok := payload.(map[string]any)
@@ -877,7 +902,7 @@ func cloneMap(value map[string]any) map[string]any {
 		return out
 	}
 	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil {
+	if err := jsonio.Unmarshal(raw, &out); err != nil {
 		return map[string]any{}
 	}
 	return out

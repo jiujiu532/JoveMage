@@ -1,19 +1,18 @@
 package media
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
-	"strconv"
-	"sync/atomic"
-)
 
-var jsonSeq atomic.Uint64
+	"github.com/jiujiu532/jovemage/internal/jsonio"
+)
 
 // ReadJSONFile 读取 UTF-8 JSON；主文件损坏或缺失时回退到 `<path>.bak`。
 func ReadJSONFile(path string, dest any) error {
 	var last error
-	for _, candidate := range []string{path, backupPath(path)} {
+	for _, candidate := range []string{path, jsonio.BackupPath(path)} {
 		raw, err := os.ReadFile(candidate)
 		if err != nil {
 			last = err
@@ -32,6 +31,8 @@ func ReadJSONFile(path string, dest any) error {
 }
 
 // WriteJSONFile 经临时文件原子替换目标，并同步写入 `.bak` 恢复副本。
+// 序列化保持原有 JSON 格式（MarshalIndent + 默认 HTML 转义），低层原子替换
+// 委托给 jsonio，避免重复实现。
 func WriteJSONFile(path string, value any) error {
 	payload, err := json.MarshalIndent(value, "", "  ")
 	if err != nil {
@@ -41,31 +42,9 @@ func WriteJSONFile(path string, value any) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	if err := writeAtomic(path, payload); err != nil {
+	fileOpts := jsonio.WriteFileOptions{}
+	if err := jsonio.WriteFileAtomic(context.Background(), path, payload, fileOpts); err != nil {
 		return err
 	}
-	return writeAtomic(backupPath(path), payload)
-}
-
-func backupPath(path string) string {
-	return path + ".bak"
-}
-
-func writeAtomic(path string, payload []byte) error {
-	dir := filepath.Dir(path)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	tmp := filepath.Join(dir, "."+filepath.Base(path)+"."+strconv.FormatUint(jsonSeq.Add(1), 10)+".tmp")
-	if err := os.WriteFile(tmp, payload, 0o644); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(path)
-		if err2 := os.Rename(tmp, path); err2 != nil {
-			_ = os.Remove(tmp)
-			return err2
-		}
-	}
-	return nil
+	return jsonio.WriteFileAtomic(context.Background(), jsonio.BackupPath(path), payload, fileOpts)
 }

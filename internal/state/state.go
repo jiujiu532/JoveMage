@@ -1,0 +1,519 @@
+// Package state 提供 Phase B 的持久化/恢复公共底座：版本化快照 Envelope 与
+// 单 writer owner 状态机。
+//
+// Envelope 用于 snapshot 制品，不用于 live 数据文件 —— live 文件由
+// internal/jsonio 直接写裸 payload。WriterOwner 描述一个数据域在迁移期的
+// writer 归属：inactive → draining → active → rollback，切换 fail-closed，
+// 只有 active + go 才能写。
+package state
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
+)
+
+// SchemaVersion 是当前快照 envelope 的 schema 版本。
+const SchemaVersion = 1
+
+// 迁移期 writer 身份常量。
+const (
+	OwnerPython = "python"
+	OwnerGo     = "go"
+)
+
+// WriterState 是单个数据域的 writer owner 状态机。
+type WriterState string
+
+const (
+	StateInactive WriterState = "inactive"
+	StateDraining WriterState = "draining"
+	StateActive   WriterState = "active"
+	StateRollback WriterState = "rollback"
+)
+
+// Envelope 是版本化快照包装：payload 是业务数据，checksum 是对 payload 的
+// canonical 紧凑 JSON 的 SHA-256 hex 摘要，Verify 重新计算并比对。
+// 数字字段经 json.Number/UseNumber 保留 JSON 数字字面量，>2^53 大整数在
+// jsonio round-trip 后不丢精度；checksum 基于进程内 payload 的 encoding/json
+// 编码（map 键排序、json.Number 按字面量），同一表示下摘要稳定。跨 Go 类型
+// 表示（int 与 float64 等）的编码可能不同，但经 jsonio 读写 round-trip 的
+// payload 保持一致，因此 Verify 对持久化后的 Envelope 恒成立。
+type Envelope struct {
+	SchemaVersion int            `json:"schema_version"`
+	Generation    uint64         `json:"generation"`
+	UpdatedAt     string         `json:"updated_at"`
+	Checksum      string         `json:"checksum"`
+	Owner         string         `json:"owner"`
+	SnapshotID    string         `json:"snapshot_id"`
+	Payload       map[string]any `json:"payload"`
+}
+
+// NewEnvelope 构造 Envelope 并计算 payload checksum。payload 会做深拷贝，
+// 调用方后续修改原 map 不影响快照。
+func NewEnvelope(owner, snapshotID string, generation uint64, payload map[string]any) (*Envelope, error) {
+	owner = strings.TrimSpace(owner)
+	snapshotID = strings.TrimSpace(snapshotID)
+	if owner == "" {
+		return nil, errors.New("state: envelope owner is required")
+	}
+	if snapshotID == "" {
+		return nil, errors.New("state: envelope snapshot_id is required")
+	}
+	env := &Envelope{
+		SchemaVersion: SchemaVersion,
+		Generation:    generation,
+		UpdatedAt:     time.Now().UTC().Format(time.RFC3339),
+		Owner:         owner,
+		SnapshotID:    snapshotID,
+		Payload:       clonePayload(payload),
+	}
+	sum, err := jsonio.Checksum(env.Payload)
+	if err != nil {
+		return nil, fmt.Errorf("state: envelope checksum: %w", err)
+	}
+	env.Checksum = sum
+	return env, nil
+}
+
+// Verify 校验 schema 版本、必需字段与 payload checksum。
+func (e *Envelope) Verify() error {
+	if e == nil {
+		return errors.New("state: nil envelope")
+	}
+	if e.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("state: unsupported envelope schema_version %d", e.SchemaVersion)
+	}
+	if strings.TrimSpace(e.Owner) == "" {
+		return errors.New("state: envelope owner is empty")
+	}
+	if strings.TrimSpace(e.SnapshotID) == "" {
+		return errors.New("state: envelope snapshot_id is empty")
+	}
+	sum, err := jsonio.Checksum(e.Payload)
+	if err != nil {
+		return fmt.Errorf("state: envelope checksum recompute: %w", err)
+	}
+	if sum != e.Checksum {
+		return fmt.Errorf("state: envelope checksum mismatch for snapshot %q", e.SnapshotID)
+	}
+	return nil
+}
+
+// Clone 返回深拷贝的 Envelope，payload 独立。
+func (e *Envelope) Clone() *Envelope {
+	if e == nil {
+		return nil
+	}
+	out := *e
+	out.Payload = clonePayload(e.Payload)
+	return &out
+}
+
+func clonePayload(payload map[string]any) map[string]any {
+	if payload == nil {
+		return map[string]any{}
+	}
+	raw, err := json.Marshal(payload)
+	if err != nil {
+		out := make(map[string]any, len(payload))
+		for key, value := range payload {
+			out[key] = value
+		}
+		return out
+	}
+	var out map[string]any
+	if err := jsonio.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
+	return out
+}
+
+// WriterOwner 是单个数据域的单 writer lease。状态机固定为：
+//
+//	inactive --Drain--> draining --MarkSnapshot--> draining --Activate--> active
+//	          |                                  |                          |
+//	          +----------------------------------+---Rollback---> rollback --Reset--> inactive
+//
+// Activate 是 fail-closed 的：旧 writer 未停止（未 Drain）或快照未完成
+// （未 MarkSnapshot）时拒绝切换，状态保持不变。CanWrite 只在 active + go 为真。
+type WriterOwner struct {
+	mu           sync.Mutex
+	domain       string
+	state        WriterState
+	owner        string
+	oldStopped   bool
+	snapshotDone bool
+	snapshotID   string
+	generation   uint64
+	updatedAt    time.Time
+}
+
+// NewWriterOwner 创建 inactive 状态的 owner；迁移前归属 Python writer。
+func NewWriterOwner(domain string) *WriterOwner {
+	domain = strings.TrimSpace(domain)
+	if domain == "" {
+		domain = "default"
+	}
+	return &WriterOwner{
+		domain:    domain,
+		state:     StateInactive,
+		owner:     OwnerPython,
+		updatedAt: time.Now().UTC(),
+	}
+}
+
+func (o *WriterOwner) Domain() string {
+	if o == nil {
+		return ""
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.domain
+}
+
+func (o *WriterOwner) State() WriterState {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.state
+}
+
+func (o *WriterOwner) Owner() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.owner
+}
+
+func (o *WriterOwner) Generation() uint64 {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.generation
+}
+
+func (o *WriterOwner) SnapshotID() string {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.snapshotID
+}
+
+func (o *WriterOwner) UpdatedAt() time.Time {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.updatedAt
+}
+
+// Drain 停止旧 writer 并确认 bounded drain 完成。只能在 inactive 状态调用；
+// 成功后 oldStopped=true，表示旧 writer 已确认停止，这是 Activate 的前置条件。
+func (o *WriterOwner) Drain() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state != StateInactive {
+		return fmt.Errorf("state: %s drain requires inactive, current=%s", o.domain, o.state)
+	}
+	o.state = StateDraining
+	o.oldStopped = true
+	o.updatedAt = time.Now().UTC()
+	return nil
+}
+
+// MarkSnapshot 记录一次快照，推进 generation 作为该次切换的 fencing 标识。
+// 只能在 draining 状态调用；快照完成后 Activate 才被允许。
+func (o *WriterOwner) MarkSnapshot(snapshotID string) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state != StateDraining {
+		return fmt.Errorf("state: %s snapshot requires draining, current=%s", o.domain, o.state)
+	}
+	snapshotID = strings.TrimSpace(snapshotID)
+	if snapshotID == "" {
+		return errors.New("state: snapshot id is required")
+	}
+	o.snapshotID = snapshotID
+	o.snapshotDone = true
+	o.generation++
+	o.updatedAt = time.Now().UTC()
+	return nil
+}
+
+// Activate 启用 go writer。fail-closed：旧 writer 未停止或快照未完成时拒绝，
+// 状态保持不变。
+func (o *WriterOwner) Activate() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state != StateDraining {
+		return fmt.Errorf("state: %s activate requires draining, current=%s", o.domain, o.state)
+	}
+	if !o.oldStopped {
+		return errors.New("state: fail-closed: old writer has not stopped")
+	}
+	if !o.snapshotDone {
+		return errors.New("state: fail-closed: snapshot not completed")
+	}
+	o.state = StateActive
+	o.owner = OwnerGo
+	o.updatedAt = time.Now().UTC()
+	return nil
+}
+
+// CanWrite 报告 go writer 当前是否可写：只有 active + go 为真。
+func (o *WriterOwner) CanWrite() bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.state == StateActive && o.owner == OwnerGo
+}
+
+// CanWriteOwner 报告指定身份是否可写，供测试/审计使用。
+func (o *WriterOwner) CanWriteOwner(owner string) bool {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.state == StateActive && strings.TrimSpace(owner) == o.owner
+}
+
+// WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go）。
+type WriteDeniedError struct {
+	Domain string
+	State  WriterState
+	Owner  string
+}
+
+func (e *WriteDeniedError) Error() string {
+	return fmt.Sprintf("state: write denied for domain %q (state=%s owner=%s)", e.Domain, e.State, e.Owner)
+}
+
+// WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go，检查通过后
+// 执行 fn。fn 在锁内执行，因此并发 Rollback/Drain 会等待 fn 返回；若已处于
+// rollback/draining/inactive，则返回 *WriteDeniedError 且不执行 fn。
+// 注意：fn 内不得再调用本 owner 的加锁方法（如 CanWrite/Rollback/State），否则
+// 会死锁；fn 只应执行需要 owner 门控的写入动作。
+func (o *WriterOwner) WithWriteContext(ctx context.Context, fn func(context.Context) error) error {
+	if o == nil {
+		return errors.New("state: nil WriterOwner")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if o.state != StateActive || o.owner != OwnerGo {
+		return &WriteDeniedError{Domain: o.domain, State: o.state, Owner: o.owner}
+	}
+	return fn(ctx)
+}
+
+// WithWrite 是 WithWriteContext 的 context.Background() 便捷形式。
+func (o *WriterOwner) WithWrite(fn func() error) error {
+	return o.WithWriteContext(context.Background(), func(context.Context) error { return fn() })
+}
+
+// Rollback 禁用 go writer 并把域带回 rollback 状态；已有快照保持可读用于恢复。
+func (o *WriterOwner) Rollback() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch o.state {
+	case StateDraining, StateActive:
+		o.state = StateRollback
+		o.updatedAt = time.Now().UTC()
+		return nil
+	default:
+		return fmt.Errorf("state: %s rollback requires draining or active, current=%s", o.domain, o.state)
+	}
+}
+
+// Reset 在回滚窗口结束后把域重置为 inactive，允许重新切换；generation 不倒退。
+func (o *WriterOwner) Reset() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state != StateRollback {
+		return fmt.Errorf("state: %s reset requires rollback, current=%s", o.domain, o.state)
+	}
+	o.state = StateInactive
+	o.owner = OwnerPython
+	o.oldStopped = false
+	o.snapshotDone = false
+	o.snapshotID = ""
+	o.updatedAt = time.Now().UTC()
+	return nil
+}
+
+// Validate 检查 owner 状态机不变量。
+func (o *WriterOwner) Validate() error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	switch o.state {
+	case StateActive:
+		if !o.oldStopped || !o.snapshotDone {
+			return fmt.Errorf("state: %s active requires stopped+snapshot", o.domain)
+		}
+		if o.owner != OwnerGo {
+			return fmt.Errorf("state: %s active owner must be go, got %q", o.domain, o.owner)
+		}
+	case StateDraining:
+		if !o.oldStopped {
+			return fmt.Errorf("state: %s draining requires old writer stopped", o.domain)
+		}
+	}
+	return nil
+}
+
+// OwnerStatus 是 owner 的线程安全只读投影，用于观察与审计。
+type OwnerStatus struct {
+	Domain       string      `json:"domain"`
+	State        WriterState `json:"state"`
+	Owner        string      `json:"owner"`
+	Generation   uint64      `json:"generation"`
+	SnapshotID   string      `json:"snapshot_id"`
+	OldStopped   bool        `json:"old_stopped"`
+	SnapshotDone bool        `json:"snapshot_done"`
+	UpdatedAt    time.Time   `json:"updated_at"`
+}
+
+// Status 返回 owner 的只读投影。
+func (o *WriterOwner) Status() OwnerStatus {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return OwnerStatus{
+		Domain:       o.domain,
+		State:        o.state,
+		Owner:        o.owner,
+		Generation:   o.generation,
+		SnapshotID:   o.snapshotID,
+		OldStopped:   o.oldStopped,
+		SnapshotDone: o.snapshotDone,
+		UpdatedAt:    o.updatedAt,
+	}
+}
+
+// OwnerSnapshot 是 WriterOwner 的可持久化投影，用于进程重启后的恢复。
+type OwnerSnapshot struct {
+	SchemaVersion int         `json:"schema_version"`
+	Domain        string      `json:"domain"`
+	State         WriterState `json:"state"`
+	Owner         string      `json:"owner"`
+	Generation    uint64      `json:"generation"`
+	SnapshotID    string      `json:"snapshot_id"`
+	OldStopped    bool        `json:"old_stopped"`
+	SnapshotDone  bool        `json:"snapshot_done"`
+	UpdatedAt     time.Time   `json:"updated_at"`
+}
+
+// Snapshot 返回 owner 的可持久化投影。
+func (o *WriterOwner) Snapshot() OwnerSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return OwnerSnapshot{
+		SchemaVersion: SchemaVersion,
+		Domain:        o.domain,
+		State:         o.state,
+		Owner:         o.owner,
+		Generation:    o.generation,
+		SnapshotID:    o.snapshotID,
+		OldStopped:    o.oldStopped,
+		SnapshotDone:  o.snapshotDone,
+		UpdatedAt:     o.updatedAt,
+	}
+}
+
+// Save 把 owner 状态原子持久化到 path（含 `.bak` 恢复副本）。
+func (o *WriterOwner) Save(path string) error {
+	if o == nil {
+		return errors.New("state: nil WriterOwner cannot Save")
+	}
+	return jsonio.WriteJSON(context.Background(), path, o.Snapshot(), jsonio.WithBackup())
+}
+
+// Restore 从快照恢复 owner 状态。先严格校验状态不变量（ValidateOwnerSnapshot），
+// 并拒绝 generation 回退（snap.Generation 必须 >= 当前 generation）；校验通过后
+// 才整体替换当前状态。
+func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
+	if o == nil {
+		return errors.New("state: nil WriterOwner cannot Restore")
+	}
+	if err := ValidateOwnerSnapshot(snap); err != nil {
+		return err
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.domain != "" && o.domain != snap.Domain {
+		return fmt.Errorf("state: restore domain mismatch: existing %q != snapshot %q rejected", o.domain, snap.Domain)
+	}
+	if snap.Generation < o.generation {
+		return fmt.Errorf("state: %s generation rollback %d -> %d rejected", o.domain, o.generation, snap.Generation)
+	}
+	o.domain = snap.Domain
+	o.state = snap.State
+	o.owner = snap.Owner
+	o.generation = snap.Generation
+	o.snapshotID = snap.SnapshotID
+	o.oldStopped = snap.OldStopped
+	o.snapshotDone = snap.SnapshotDone
+	o.updatedAt = snap.UpdatedAt
+	return nil
+}
+
+// LoadOwner 从 path 读取 owner 快照并恢复为新的 WriterOwner；坏状态 fail-closed，
+// 不返回部分恢复的 owner。
+func LoadOwner(path string) (*WriterOwner, error) {
+	var snap OwnerSnapshot
+	if _, err := jsonio.ReadJSON(path, &snap); err != nil {
+		return nil, err
+	}
+	if err := ValidateOwnerSnapshot(snap); err != nil {
+		return nil, err
+	}
+	owner := &WriterOwner{
+		domain:       snap.Domain,
+		state:        snap.State,
+		owner:        snap.Owner,
+		generation:   snap.Generation,
+		snapshotID:   snap.SnapshotID,
+		oldStopped:   snap.OldStopped,
+		snapshotDone: snap.SnapshotDone,
+		updatedAt:    snap.UpdatedAt,
+	}
+	return owner, nil
+}
+
+// ValidateOwnerSnapshot 校验 owner 快照的状态不变量；非法状态返回错误，
+// 供 Restore / LoadOwner 在应用前 fail-closed。
+func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
+	if snap.SchemaVersion != SchemaVersion {
+		return fmt.Errorf("state: owner snapshot schema_version %d unsupported", snap.SchemaVersion)
+	}
+	if strings.TrimSpace(snap.Domain) == "" {
+		return errors.New("state: owner snapshot domain is required")
+	}
+	if snap.Owner != OwnerPython && snap.Owner != OwnerGo {
+		return fmt.Errorf("state: owner snapshot has unknown owner %q", snap.Owner)
+	}
+	switch snap.State {
+	case StateActive:
+		if !snap.OldStopped || !snap.SnapshotDone {
+			return errors.New("state: fail-closed: active snapshot requires stopped+snapshot")
+		}
+		if snap.Owner != OwnerGo {
+			return fmt.Errorf("state: fail-closed: active snapshot owner must be go, got %q", snap.Owner)
+		}
+	case StateDraining:
+		if !snap.OldStopped {
+			return errors.New("state: fail-closed: draining snapshot requires old writer stopped")
+		}
+	case StateInactive:
+		if snap.Owner != OwnerPython {
+			return fmt.Errorf("state: inactive snapshot owner must be python, got %q", snap.Owner)
+		}
+	case StateRollback:
+		// rollback 允许 owner 为 python（drain 中回滚）或 go（active 后回滚）。
+	default:
+		return fmt.Errorf("state: unknown owner state %q", snap.State)
+	}
+	return nil
+}
