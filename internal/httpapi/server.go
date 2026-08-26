@@ -51,6 +51,9 @@ type Server struct {
 	// AuthUsers 是 Phase C3a Auth Users 写仓库；nil 时写路径返回 503（非 JSON
 	// 后端为 storage_backend_unsupported，其余为 write_not_enabled）。
 	AuthUsers auth.AuthUsersRepository
+	// AccountGroups 是 Phase C3b Account Groups 写仓库；nil 时写路径返回 503
+	// （非 JSON 后端为 storage_backend_unsupported，其余为 write_not_enabled）。
+	AccountGroups accounts.AccountGroupRepository
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -58,24 +61,25 @@ type Server struct {
 }
 
 type Options struct {
-	Config       *config.Store
-	Logger       *observability.Logger
-	Calls        *observability.CallRecorder
-	Solver       *solver.Client
-	Storage      storage.Reader
-	Channels     *channels.Registry
-	ChatProvider channels.ChatProvider
-	Accounts     *accounts.Pool
-	Meter        channels.ChannelMeter
-	Circuit      *policy.CircuitBreaker
-	Budget       *policy.RateBudget
-	Ledger       *usage.Ledger
-	Proxy        *proxy.GroupRegistry
-	Tasks        *tasks.Manager
-	Media        *media.Gallery
-	Control      *control.Manager
-	AuthUsers    auth.AuthUsersRepository
-	WebRoot      string
+	Config        *config.Store
+	Logger        *observability.Logger
+	Calls         *observability.CallRecorder
+	Solver        *solver.Client
+	Storage       storage.Reader
+	Channels      *channels.Registry
+	ChatProvider  channels.ChatProvider
+	Accounts      *accounts.Pool
+	Meter         channels.ChannelMeter
+	Circuit       *policy.CircuitBreaker
+	Budget        *policy.RateBudget
+	Ledger        *usage.Ledger
+	Proxy         *proxy.GroupRegistry
+	Tasks         *tasks.Manager
+	Media         *media.Gallery
+	Control       *control.Manager
+	AuthUsers     auth.AuthUsersRepository
+	AccountGroups accounts.AccountGroupRepository
+	WebRoot       string
 }
 
 func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
@@ -129,24 +133,25 @@ func NewServer(opts Options) *Server {
 		taskManager = tasks.NewManager()
 	}
 	api := &Server{
-		Config:       opts.Config,
-		Logger:       logger,
-		Calls:        calls,
-		Solver:       solverClient,
-		Storage:      reader,
-		Channels:     registry,
-		ChatProvider: opts.ChatProvider,
-		Accounts:     opts.Accounts,
-		Meter:        opts.Meter,
-		Circuit:      opts.Circuit,
-		Budget:       opts.Budget,
-		Ledger:       opts.Ledger,
-		Proxy:        proxyRegistry,
-		Tasks:        taskManager,
-		Media:        opts.Media,
-		Control:      opts.Control,
-		AuthUsers:    opts.AuthUsers,
-		WebRoot:      strings.TrimSpace(opts.WebRoot),
+		Config:        opts.Config,
+		Logger:        logger,
+		Calls:         calls,
+		Solver:        solverClient,
+		Storage:       reader,
+		Channels:      registry,
+		ChatProvider:  opts.ChatProvider,
+		Accounts:      opts.Accounts,
+		Meter:         opts.Meter,
+		Circuit:       opts.Circuit,
+		Budget:        opts.Budget,
+		Ledger:        opts.Ledger,
+		Proxy:         proxyRegistry,
+		Tasks:         taskManager,
+		Media:         opts.Media,
+		Control:       opts.Control,
+		AuthUsers:     opts.AuthUsers,
+		AccountGroups: opts.AccountGroups,
+		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
 	api.mux = mux
@@ -164,6 +169,8 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/accounts", api.handleAPIAccounts)
 	mux.HandleFunc("/api/accounts/ids", api.handleAPIAccountIDs)
 	mux.HandleFunc("/api/account-groups", api.handleAPIAccountGroups)
+	mux.HandleFunc("/api/account-groups/{group_id}", api.handleAPIAccountGroupDelete)
+	mux.HandleFunc("/api/accounts/group", api.handleAPIAccountGroupBind)
 	mux.HandleFunc("/api/auth/users", api.handleAPIAuthUsers)
 	mux.HandleFunc("/api/auth/users/{key_id}", api.handleAPIAuthUsersByID)
 	mux.HandleFunc("/api/proxy", api.handleAPIProxy)

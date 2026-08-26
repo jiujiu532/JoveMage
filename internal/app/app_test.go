@@ -839,6 +839,191 @@ func TestNewJSONBackendWithoutPathLeavesAuthUsersNil(t *testing.T) {
 	}
 }
 
+func TestNewWiresAccountGroupsSharedWithHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainAccounts), "true")
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{
+		"auth-key": "local-dev-key",
+		"account_groups": [],
+		"proxy_groups": [{"id":"east","nodes":[{"id":"n1","url":"http://east:1080"}]}]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "accounts.json"), []byte(`[{"access_token":"tok-a","source_type":"web","group_id":""}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{
+		ConfigPath: configPath,
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AccountGroups == nil {
+		t.Fatal("JSON backend must assemble an account groups repository")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.AccountGroups != application.AccountGroups {
+		t.Fatal("httpapi server must receive the same account groups repository")
+	}
+	if application.apiServer.Proxy != application.Proxy {
+		t.Fatal("httpapi server must receive the same proxy registry")
+	}
+	if application.apiServer.Accounts != application.Accounts {
+		t.Fatal("httpapi server must receive the same account pool")
+	}
+	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer local-dev-key")
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	// Upsert 成功后仓库原地刷新共享 Proxy registry。
+	rec := do(http.MethodPost, "/api/account-groups", `{"id":"sales","name":"Sales","enabled":true}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("upsert = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, ok := application.Proxy.AccountGroup("sales"); !ok {
+		t.Fatal("upsert must refresh the shared proxy registry")
+	}
+	// Bind 成功后仓库按同 generation reconcile 共享 AccountPool。
+	rec = do(http.MethodPost, "/api/accounts/group", `{"access_tokens":["tok-a"],"group_id":"sales"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bind = %d body=%s", rec.Code, rec.Body.String())
+	}
+	// 两次写（upsert+bind）各推进一次 accounts 域 generation，bind 的 pool reconcile
+	// 使用 bind 时的 generation（2）；应用层能看到共享 pool 已 reconcile 到该 generation。
+	if got := application.Accounts.AppliedGeneration(); got != 2 {
+		t.Fatalf("shared pool applied generation = %d, want 2", got)
+	}
+	// 只读 GET 通过同一 registry 读到新 group。
+	rec = do(http.MethodGet, "/api/account-groups", "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("list = %d body=%s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestNewInjectedJSONStorageUsesReaderAccountsPath(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainAccounts), "true")
+	readerDir := t.TempDir()
+	wrongDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(readerDir, "accounts.json"), []byte(`[{"access_token":"tok-a","source_type":"web","group_id":""}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	reader := storage.NewJSONReader(storage.JSONOptions{DataDir: readerDir})
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    wrongDir,
+		Listen:     "127.0.0.1:0",
+		Storage:    reader,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AccountGroups == nil {
+		t.Fatal("injected JSON reader with explicit accounts path must assemble account groups repository")
+	}
+	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b-path", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/accounts/group", strings.NewReader(`{"access_tokens":["tok-a"],"group_id":""}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("bind status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(readerDir, "accounts.json")); err != nil {
+		t.Fatalf("reader accounts path was not written: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(wrongDir, "accounts.json")); !os.IsNotExist(err) {
+		t.Fatalf("writer must not use opts.DataDir when Storage was injected: %v", err)
+	}
+}
+
+func TestNewJSONBackendWithoutPathLeavesAccountGroupsNil(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Storage:    jsonPathlessReader{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AccountGroups != nil {
+		t.Fatal("JSON reader without accounts_path must fail closed")
+	}
+}
+
+func TestNewNonJSONBackendLeavesAccountGroupsNil(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv("STORAGE_BACKEND", "postgres")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.AccountGroups != nil {
+		t.Fatal("non-JSON backend must not assemble an account groups repository")
+	}
+}
+
+func TestNewAccountGroupsWriteFailClosedWhenNotWired(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	// pathless JSON：仓库 nil → 503 write_not_enabled（不 panic）。
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Storage:    jsonPathlessReader{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/account-groups", strings.NewReader(`{"id":"g","name":"G"}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("pathless JSON upsert status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("pathless JSON envelope = %s", rec.Body.String())
+	}
+	// non-JSON：仓库 nil → 503 storage_backend_unsupported（不 panic）。
+	t.Setenv("STORAGE_BACKEND", "postgres")
+	application, err = New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/account-groups", strings.NewReader(`{"id":"g","name":"G"}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("non-JSON upsert status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "storage_backend_unsupported") {
+		t.Fatalf("non-JSON envelope = %s", rec.Body.String())
+	}
+}
+
 func TestNewNonJSONBackendLeavesAuthUsersNil(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	t.Setenv("STORAGE_BACKEND", "postgres")

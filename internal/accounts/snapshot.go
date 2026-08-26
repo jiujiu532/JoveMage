@@ -3,6 +3,7 @@ package accounts
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"sort"
 	"strconv"
 	"strings"
@@ -453,6 +454,15 @@ func asInt(value any) int {
 			return 0
 		}
 		return int(typed)
+	case json.Number:
+		// accounts.json / config 经 jsonio.Unmarshal（UseNumber）解码后，数值是
+		// json.Number 而非 float64；配额合并/快照解析必须能读它，否则 durable
+		// 配额变化永远无法被 Reconcile 采纳。
+		parsed, err := typed.Float64()
+		if err != nil || parsed < 0 {
+			return 0
+		}
+		return int(parsed)
 	case string:
 		parsed, err := strconv.ParseFloat(strings.TrimSpace(typed), 64)
 		if err != nil || parsed < 0 {

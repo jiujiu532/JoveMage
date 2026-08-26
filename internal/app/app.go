@@ -63,6 +63,8 @@ type Options struct {
 	OwnerDir string
 	// AuthUsers 覆盖 Auth Users 写仓库；nil 时组合根在 JSON 后端自动装配。
 	AuthUsers auth.AuthUsersRepository
+	// AccountGroups 覆盖 Account Groups 写仓库；nil 时组合根在 JSON 后端自动装配。
+	AccountGroups accounts.AccountGroupRepository
 }
 
 type App struct {
@@ -88,7 +90,9 @@ type App struct {
 	OwnerController *control.Controller
 	// AuthUsers 是组合根装配的 Auth Users 写仓库；非 JSON 后端为 nil。
 	AuthUsers auth.AuthUsersRepository
-	Server    *http.Server
+	// AccountGroups 是组合根装配的 Account Groups 写仓库；非 JSON 后端为 nil。
+	AccountGroups accounts.AccountGroupRepository
+	Server        *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -182,25 +186,37 @@ func New(opts Options) (*App, error) {
 			authUsers = auth.NewAuthUserRepository(writer, reader, authKeysPath, registry, store.AuthKey)
 		}
 	}
+	accountGroups := opts.AccountGroups
+	if accountGroups == nil && storage.JSONCompatible(backendInfo.Type) {
+		// C3b-0：与 C3a 同源——只在 reader 明确暴露 accounts.json 实际路径时装配写仓库；
+		// 注入同一个 config.Store / proxy registry / account pool，写后原地刷新。
+		accountsPath, _ := backendInfo.Details["accounts_path"].(string)
+		accountsPath = strings.TrimSpace(accountsPath)
+		if accountsPath != "" {
+			writer := storage.NewJSONWriter(storage.JSONOptions{AccountsPath: accountsPath})
+			accountGroups = accounts.NewAccountGroupRepository(store, writer, accountsPath, proxyRegistry, accountPool)
+		}
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
-		Config:       store,
-		Logger:       logger,
-		Calls:        calls,
-		Solver:       solverClient,
-		Storage:      reader,
-		Channels:     registry,
-		ChatProvider: chatProvider,
-		Accounts:     accountPool,
-		Meter:        meter,
-		Circuit:      circuit,
-		Budget:       budget,
-		Ledger:       ledger,
-		Tasks:        taskManager,
-		Media:        gallery,
-		Proxy:        proxyRegistry,
-		Control:      controlManager,
-		AuthUsers:    authUsers,
-		WebRoot:      opts.WebRoot,
+		Config:        store,
+		Logger:        logger,
+		Calls:         calls,
+		Solver:        solverClient,
+		Storage:       reader,
+		Channels:      registry,
+		ChatProvider:  chatProvider,
+		Accounts:      accountPool,
+		Meter:         meter,
+		Circuit:       circuit,
+		Budget:        budget,
+		Ledger:        ledger,
+		Tasks:         taskManager,
+		Media:         gallery,
+		Proxy:         proxyRegistry,
+		Control:       controlManager,
+		AuthUsers:     authUsers,
+		AccountGroups: accountGroups,
+		WebRoot:       opts.WebRoot,
 	})
 	return &App{
 		Config:          store,
@@ -220,6 +236,7 @@ func New(opts Options) (*App, error) {
 		Proxy:           proxyRegistry,
 		Control:         controlManager,
 		AuthUsers:       authUsers,
+		AccountGroups:   accountGroups,
 		OwnerController: controller,
 		apiServer:       apiServer,
 		Server: &http.Server{

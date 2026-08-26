@@ -76,6 +76,17 @@ type Pool struct {
 	nextLease   uint64
 	inflight    map[string]int
 	closed      bool
+
+	// appliedGeneration 是最后一次成功 Reconcile 的 durable accounts 域 generation。
+	// 与 state.WriterOwner 的 owner snapshot generation 是两套独立计数，不混用。
+	appliedGeneration uint64
+	// unavailableErr 非 nil 时 pool 整体 fail-closed：不再选择账号，禁止继续使用
+	// 旧的（可能包含已删除凭据的）快照。通过 repository read-back + 同 generation
+	// 重试 Reconcile 恢复；恢复失败则保持 unavailable。
+	unavailableErr error
+	// tombstones 是 durable 存储已删除、但仍有 in-flight 的账号 identity 集合：
+	// 不再参与新 selection，允许现有 attempt 完成和 release，最后一次 release 清理。
+	tombstones map[string]struct{}
 }
 
 func NewPool(repo Repository, cfg PoolConfig) *Pool {
@@ -90,6 +101,7 @@ func NewPool(repo Repository, cfg PoolConfig) *Pool {
 		newID:       cfg.NewID,
 		leases:      map[uint64]string{},
 		inflight:    map[string]int{},
+		tombstones:  map[string]struct{}{},
 	}
 	if pool.concurrency <= 0 {
 		pool.concurrency = 1
@@ -174,6 +186,9 @@ func (p *Pool) Select(ctx context.Context, opts SelectOptions) (Reservation, err
 		if !waitDeadline.IsZero() && !time.Now().Before(waitDeadline) {
 			return Reservation{}, context.DeadlineExceeded
 		}
+		if p.unavailableErr != nil {
+			return Reservation{}, fmt.Errorf("accounts pool unavailable: %w", p.unavailableErr)
+		}
 
 		ready := p.readyLocked(opts)
 		if len(ready) == 0 {
@@ -231,6 +246,13 @@ func (p *Pool) Release(res Reservation) {
 	} else {
 		p.inflight[id] = current - 1
 	}
+	// tombstone 账号最后一次 release 后从仓库清理，允许现有 attempt 完成并结束。
+	if p.inflight[id] == 0 {
+		if _, tomb := p.tombstones[id]; tomb {
+			delete(p.tombstones, id)
+			p.repo.Remove(id)
+		}
+	}
 	p.cond.Broadcast()
 }
 
@@ -252,6 +274,157 @@ func (p *Pool) Close() {
 	p.cond.Broadcast()
 }
 
+// AppliedGeneration 返回最后一次成功 Reconcile 的 durable accounts 域 generation。
+func (p *Pool) AppliedGeneration() uint64 {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.appliedGeneration
+}
+
+// UnavailableErr 返回 pool 的 fail-closed 错误（nil 表示可用）。
+func (p *Pool) UnavailableErr() error {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.unavailableErr
+}
+
+// MarkUnavailable 使 pool 整体 fail-closed：不再选择账号，禁止继续使用旧的、
+// 可能包含已删除凭据的 snapshot。由 durable 写成功后 reconcile 失败时调用；
+// 通过 repository read-back + 同 generation 重试 Reconcile 恢复。
+func (p *Pool) MarkUnavailable(err error) {
+	if err == nil {
+		return
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.unavailableErr == nil {
+		p.unavailableErr = err
+	}
+	p.cond.Broadcast()
+}
+
+// Reconcile 用 durable read-back 的账号列表原地同步内存号池（不替换 pool 指针）：
+//   - 新账号插入并可参与选择；启用账号恢复可选资格（按新 raw 的 status/quota 重建）。
+//   - 已存在账号保留当前 in-flight/reservation/runtime outcome，只更新 durable 配置字段。
+//   - durable 已删除账号：in-flight=0 立即移除；否则保留 runtime slot 并标 tombstone，
+//     禁止新 selection，最后一次 Release/ApplyOutcome 后清理。
+//   - generation 落后于 appliedGeneration 时拒绝 stale apply；同 generation 允许
+//     幂等重放（committed-but-degraded 后的 read-back 重试路径）。
+//
+// 锁序固定为 accounts transaction mutex → config writeMu → storage read-back → 本方法
+// （pool 锁）。AttemptRunner/Select 不反向持有 repository mutex，不会死锁。
+func (p *Pool) Reconcile(ctx context.Context, items []map[string]any, generation uint64) error {
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	// unavailableErr 只影响 Select（fail-closed 不使用旧快照）；Reconcile 是恢复路径，
+	// 允许用 repository read-back + 同 generation 重试。成功后清除 unavailableErr。
+	if generation < p.appliedGeneration {
+		return fmt.Errorf("accounts pool stale reconcile: generation %d < applied %d", generation, p.appliedGeneration)
+	}
+	next := make(map[string]AccountSnapshot, len(items))
+	for _, raw := range items {
+		if raw == nil {
+			continue
+		}
+		snap, ok := SnapshotFromRaw(raw)
+		if !ok {
+			continue
+		}
+		if id := snap.Identity(); id != "" {
+			next[id] = snap
+		}
+	}
+	existing := make(map[string]AccountSnapshot, len(p.repo.List()))
+	for _, snap := range p.repo.List() {
+		existing[snap.Identity()] = snap
+	}
+	// 已从 durable 删除的账号：in-flight=0 立即移除，否则 tombstone（不再新选）。
+	for id := range existing {
+		if _, keep := next[id]; keep {
+			continue
+		}
+		if p.inflight[id] > 0 {
+			p.tombstones[id] = struct{}{}
+		} else {
+			p.repo.Remove(id)
+		}
+	}
+	// 新/更新条目：保留 in-flight 与 runtime outcome（通过 mergeReconciledSnapshot），
+	// 只更新 durable 配置字段；tombstone 账号不得以旧 identity 重新出现。
+	// 按 durable items 输入顺序插入（不能用 next map 迭代——Go map 顺序随机，
+	// 会让 MemoryRepository 的插入顺序非确定，进而破坏 Select 轮询的确定性）。
+	for _, raw := range items {
+		if raw == nil {
+			continue
+		}
+		snap, ok := SnapshotFromRaw(raw)
+		if !ok {
+			continue
+		}
+		id := snap.Identity()
+		if id == "" {
+			continue
+		}
+		if _, tomb := p.tombstones[id]; tomb {
+			continue
+		}
+		if prev, ok := existing[id]; ok {
+			snap = mergeReconciledSnapshot(prev, snap)
+		}
+		p.repo.Put(snap)
+	}
+	p.appliedGeneration = generation
+	p.unavailableErr = nil
+	p.cond.Broadcast()
+	return nil
+}
+
+// mergeReconciledSnapshot 合并 durable 配置字段与既有 runtime outcome：
+//   - status/quota/image_quota_unknown 只有在 durable 显式变化时才采纳 durable
+//     （管理端禁用/额度调整生效），否则保留既有 runtime 状态（429/额度触发的限流等
+//     未持久化 transition 不因无关的 bind/delete 丢失）。
+//   - LastRemoteChecked 取两者中更新的值。
+//   - Fields 以 durable raw 为准，同时保留既有 runtime-only 键
+//     （last_remote_check_event/result）。
+func mergeReconciledSnapshot(prev, durable AccountSnapshot) AccountSnapshot {
+	merged := durable
+	if asString(prev.Fields["status"]) != asString(durable.Fields["status"]) {
+		merged.Status = durable.Status
+	} else {
+		merged.Status = prev.Status
+	}
+	if asInt(prev.Fields["quota"]) != asInt(durable.Fields["quota"]) {
+		merged.Quota = durable.Quota
+	} else {
+		merged.Quota = prev.Quota
+	}
+	if asBool(prev.Fields["image_quota_unknown"]) != asBool(durable.Fields["image_quota_unknown"]) {
+		merged.ImageQuotaUnknown = durable.ImageQuotaUnknown
+	} else {
+		merged.ImageQuotaUnknown = prev.ImageQuotaUnknown
+	}
+	if prev.LastRemoteChecked.After(durable.LastRemoteChecked) {
+		merged.LastRemoteChecked = prev.LastRemoteChecked
+	}
+	if prev.Fields != nil {
+		if merged.Fields == nil {
+			merged.Fields = map[string]any{}
+		}
+		for key, value := range prev.Fields {
+			if _, present := merged.Fields[key]; !present {
+				merged.Fields[key] = value
+			}
+		}
+	}
+	return merged
+}
+
 func (p *Pool) waitLocked(every time.Duration) {
 	timer := time.AfterFunc(every, func() {
 		p.mu.Lock()
@@ -268,6 +441,9 @@ func (p *Pool) snapshotsLocked(filter Filter, attachInFlight bool) []AccountSnap
 	out := make([]AccountSnapshot, 0, len(items))
 	excluded := excludedSet(filter.ExcludeIDs)
 	for _, account := range items {
+		if _, tomb := p.tombstones[account.Identity()]; tomb {
+			continue
+		}
 		if !matchesFilter(account, filter) {
 			continue
 		}
@@ -318,6 +494,9 @@ func (p *Pool) selectionErrorLocked(filter Filter) error {
 	limited := 0
 	excluded := excludedSet(filter.ExcludeIDs)
 	for _, account := range p.repo.List() {
+		if _, tomb := p.tombstones[account.Identity()]; tomb {
+			continue
+		}
 		if !matchesFilter(account, filter) || excluded[account.Identity()] {
 			continue
 		}

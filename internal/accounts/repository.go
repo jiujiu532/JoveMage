@@ -12,6 +12,9 @@ type Repository interface {
 	List() []AccountSnapshot
 	Get(id string) (AccountSnapshot, bool)
 	Put(account AccountSnapshot)
+	// Remove 按 identity 删除一条快照；不存在时为无操作。供 Phase C3b 的原地
+	// generation-aware Reconcile 在账号从 durable 存储删除且无 in-flight 时清理。
+	Remove(id string)
 	Apply(id string, fn func(AccountSnapshot) AccountSnapshot) (AccountSnapshot, bool)
 }
 
@@ -51,6 +54,40 @@ func (r *MemoryRepository) Get(id string) (AccountSnapshot, bool) {
 		return AccountSnapshot{}, false
 	}
 	return account.clone(), true
+}
+
+// Remove 按 identity 删除一条快照；不存在时为无操作。供 Pool.Reconcile 清理已从
+// durable 存储删除的账号。
+func (r *MemoryRepository) Remove(id string) {
+	if strings.TrimSpace(id) == "" {
+		return
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	key, ok := r.lookupKeyLocked(id)
+	if !ok {
+		return
+	}
+	delete(r.accounts, key)
+	for i, existing := range r.order {
+		if existing == key {
+			r.order = append(r.order[:i], r.order[i+1:]...)
+			break
+		}
+	}
+}
+
+func (r *MemoryRepository) lookupKeyLocked(id string) (string, bool) {
+	key := strings.TrimSpace(id)
+	if _, ok := r.accounts[key]; ok {
+		return key, true
+	}
+	for _, account := range r.accounts {
+		if account.AccessToken == key || account.ID == key {
+			return account.Identity(), true
+		}
+	}
+	return "", false
 }
 
 func (r *MemoryRepository) Put(account AccountSnapshot) {

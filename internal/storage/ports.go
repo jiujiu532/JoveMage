@@ -182,3 +182,23 @@ func ProjectRecords(items []map[string]any) []map[string]any {
 	}
 	return out
 }
+
+// AdminProjectAccounts 是 admin-only account edit 投影：先 ProjectRecords 全量递归
+// 脱敏（refresh/id token、cookie、nested credential 全部 [REDACTED]），再只恢复顶层
+// access_token（管理台列表/编辑需要它定位账号，且它本来就是 admin 可见的）。
+// 供 GET /api/accounts 与账号写响应 item/items 使用；禁止把 access_token 之外的
+// credential 恢复或扩散到日志/错误/audit。
+func AdminProjectAccounts(items []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		projected := ProjectRecord(item)
+		if token := asString(item["access_token"]); token != "" {
+			projected["access_token"] = token
+		}
+		out = append(out, projected)
+	}
+	return out
+}

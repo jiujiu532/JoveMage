@@ -175,17 +175,22 @@ func truthy(value any) bool {
 	}
 }
 
+// handleAPIAccountGroups 兼容 Python GET/HEAD /api/account-groups（列表）与
+// POST /api/account-groups（C3b upsert，见 admin_accountgroups.go）。
 func (s *Server) handleAPIAccountGroups(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
+			protocol.WriteError(w, r, err.Status, err.Detail)
+			return
+		}
+		payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+	case http.MethodPost:
+		s.handleAPIAccountGroupUpsert(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
-		return
-	}
-	payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
 // filterAccounts 对齐 Python api/accounts.py _filter_accounts。
@@ -296,6 +301,8 @@ func parseAccountPage(query map[string][]string) (page, pageSize int) {
 }
 
 // accountGroupsPayload 对齐 Python api/accounts.py _account_group_payload。
+// account_groups / proxy_groups 使用 config.Store 的最新 raw 读取（mtime reload），
+// 避免外部配置变更后编辑面陈旧；account_count 由调用方传入的 accounts 计算。
 func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[string]any {
 	counts := map[string]int{}
 	for _, account := range accounts {
@@ -307,7 +314,7 @@ func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[stri
 		}
 	}
 	groups := make([]map[string]any, 0)
-	for _, raw := range configDictList(cfg, "account_groups") {
+	for _, raw := range cfg.AccountGroups() {
 		groupID := slugID(raw["id"])
 		if groupID == "" {
 			continue
@@ -327,27 +334,14 @@ func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[stri
 			"account_count":  counts[groupID],
 		})
 	}
+	proxyGroups := cfg.ProxyGroups()
+	if proxyGroups == nil {
+		proxyGroups = []map[string]any{}
+	}
 	return map[string]any{
 		"groups":       groups,
-		"proxy_groups": configDictList(cfg, "proxy_groups"),
+		"proxy_groups": proxyGroups,
 	}
-}
-
-func configDictList(cfg *config.Store, key string) []map[string]any {
-	if cfg == nil {
-		return nil
-	}
-	raw, ok := cfg.Raw()[key].([]any)
-	if !ok {
-		return nil
-	}
-	out := make([]map[string]any, 0, len(raw))
-	for _, item := range raw {
-		if object, ok := item.(map[string]any); ok && object != nil {
-			out = append(out, object)
-		}
-	}
-	return out
 }
 
 func accountGroupProxyReference(proxy, proxyGroupID any) string {
