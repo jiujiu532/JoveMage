@@ -63,8 +63,12 @@ type Options struct {
 	OwnerDir string
 	// AuthUsers 覆盖 Auth Users 写仓库；nil 时组合根在 JSON 后端自动装配。
 	AuthUsers auth.AuthUsersRepository
-	// AccountGroups 覆盖 Account Groups 写仓库；nil 时组合根在 JSON 后端自动装配。
+	// AccountGroups / AccountRepository 必须成对注入；只注入一侧时组合根保持另一侧 nil，
+	// 禁止再自动创建第二个 AccountsDomain 形成 generation/idempotency split-brain。
 	AccountGroups accounts.AccountGroupRepository
+	// AccountRepository 覆盖 Accounts 写仓库；nil 时组合根仅在两者均未注入且 JSON
+	// 后端路径可证明同源时自动装配共享 domain。
+	AccountRepository accounts.AccountRepository
 }
 
 type App struct {
@@ -92,7 +96,9 @@ type App struct {
 	AuthUsers auth.AuthUsersRepository
 	// AccountGroups 是组合根装配的 Account Groups 写仓库；非 JSON 后端为 nil。
 	AccountGroups accounts.AccountGroupRepository
-	Server        *http.Server
+	// AccountRepository 是组合根装配的 Accounts 写仓库；非 JSON 后端为 nil。
+	AccountRepository accounts.AccountRepository
+	Server            *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -187,14 +193,21 @@ func New(opts Options) (*App, error) {
 		}
 	}
 	accountGroups := opts.AccountGroups
-	if accountGroups == nil && storage.JSONCompatible(backendInfo.Type) {
-		// C3b-0：与 C3a 同源——只在 reader 明确暴露 accounts.json 实际路径时装配写仓库；
-		// 注入同一个 config.Store / proxy registry / account pool，写后原地刷新。
+	accountsRepo := opts.AccountRepository
+	if storage.JSONCompatible(backendInfo.Type) {
+		// C3b-0/C3c-0：只在 reader 明确暴露 accounts.json 实际路径时装配写仓库；
+		// 与 C3a 同源——注入同一个 config.Store / proxy registry / account pool，
+		// 写后原地刷新。C3b 与 C3c 共享唯一 AccountsDomain（transaction mutex /
+		// generation / idempotency / unavailable 状态）。外部注入 Storage 时不得从
+		// opts.DataDir 猜 writer 路径，否则读写会静默分叉。
 		accountsPath, _ := backendInfo.Details["accounts_path"].(string)
 		accountsPath = strings.TrimSpace(accountsPath)
-		if accountsPath != "" {
+		if accountsPath != "" && accountGroups == nil && accountsRepo == nil {
 			writer := storage.NewJSONWriter(storage.JSONOptions{AccountsPath: accountsPath})
-			accountGroups = accounts.NewAccountGroupRepository(store, writer, accountsPath, proxyRegistry, accountPool)
+			domain := accounts.NewAccountsDomain(store, writer, accountsPath, proxyRegistry, accountPool)
+			domain.SetChannelRegistry(registry)
+			accountGroups = accounts.FromAccountDomain(domain)
+			accountsRepo = accounts.NewAccountsRepository(domain)
 		}
 	}
 	apiServer := httpapi.NewServer(httpapi.Options{
@@ -216,29 +229,31 @@ func New(opts Options) (*App, error) {
 		Control:       controlManager,
 		AuthUsers:     authUsers,
 		AccountGroups: accountGroups,
+		AccountsRepo:  accountsRepo,
 		WebRoot:       opts.WebRoot,
 	})
 	return &App{
-		Config:          store,
-		Logger:          logger,
-		Calls:           calls,
-		Solver:          solverClient,
-		Storage:         reader,
-		Channels:        registry,
-		Accounts:        accountPool,
-		Tasks:           taskManager,
-		ChatProvider:    chatProvider,
-		Meter:           meter,
-		Circuit:         circuit,
-		Budget:          budget,
-		Ledger:          ledger,
-		Media:           gallery,
-		Proxy:           proxyRegistry,
-		Control:         controlManager,
-		AuthUsers:       authUsers,
-		AccountGroups:   accountGroups,
-		OwnerController: controller,
-		apiServer:       apiServer,
+		Config:            store,
+		Logger:            logger,
+		Calls:             calls,
+		Solver:            solverClient,
+		Storage:           reader,
+		Channels:          registry,
+		Accounts:          accountPool,
+		Tasks:             taskManager,
+		ChatProvider:      chatProvider,
+		Meter:             meter,
+		Circuit:           circuit,
+		Budget:            budget,
+		Ledger:            ledger,
+		Media:             gallery,
+		Proxy:             proxyRegistry,
+		Control:           controlManager,
+		AuthUsers:         authUsers,
+		AccountGroups:     accountGroups,
+		AccountRepository: accountsRepo,
+		OwnerController:   controller,
+		apiServer:         apiServer,
 		Server: &http.Server{
 			Addr:              listen,
 			Handler:           apiServer.Handler(),

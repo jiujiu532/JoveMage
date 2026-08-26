@@ -73,13 +73,25 @@ func (s *Server) handleAPIStorageInfo(w http.ResponseWriter, r *http.Request) {
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, info.Payload())
 }
 
-// handleAPIAccounts 兼容 Python GET /api/accounts：分页 + keyword/status/group_id/source_type 筛选。
-// 返回的 items 经过递归 secret 投影，access_token / cookie 等凭据以 [REDACTED] 呈现。
+// handleAPIAccounts 兼容 Python /api/accounts：GET/HEAD 分页列表（admin projection，
+// 仅顶层 access_token raw），POST create/import，DELETE 同步批量删除。
 func (s *Server) handleAPIAccounts(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.handleAPIAccountsList(w, r)
+	case http.MethodPost:
+		s.handleAPIAccountCreate(w, r)
+	case http.MethodDelete:
+		s.handleAPIAccountDelete(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
 	}
+}
+
+// handleAPIAccountsList 兼容 Python GET /api/accounts：分页 + keyword/status/group_id/source_type 筛选。
+// 返回的 items 使用 AdminProjectAccounts：递归 secret 投影后只恢复顶层 access_token
+// （Vue 需要它建立逐账号 token 映射），cookie / refresh/id token 等其余凭据 [REDACTED]。
+func (s *Server) handleAPIAccountsList(w http.ResponseWriter, r *http.Request) {
 	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
@@ -97,7 +109,7 @@ func (s *Server) handleAPIAccounts(w http.ResponseWriter, r *http.Request) {
 		end = len(filtered)
 	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
-		"items":     storage.ProjectRecords(filtered[start:end]),
+		"items":     storage.AdminProjectAccounts(filtered[start:end]),
 		"total":     len(filtered),
 		"all_total": len(all),
 		"page":      page,

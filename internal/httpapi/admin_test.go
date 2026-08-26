@@ -130,8 +130,9 @@ func TestAdminRoutesHEADAndMethodNotAllowed(t *testing.T) {
 		t.Run(path+"_post_405", func(t *testing.T) {
 			// /api/settings 已支持 POST（C1 Settings 写），/api/auth/users 已支持
 			// POST（C3a Auth Users create），/api/account-groups 已支持 POST（C3b
-			// Account Groups upsert）；其余只读路由应 405。
-			if path == "/api/settings" || path == "/api/auth/users" || path == "/api/account-groups" {
+			// Account Groups upsert），/api/accounts 已支持 POST（C3c create）；
+			// 其余只读路由应 405。
+			if path == "/api/settings" || path == "/api/auth/users" || path == "/api/account-groups" || path == "/api/accounts" {
 				t.Skip("POST is supported")
 			}
 			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
@@ -296,15 +297,15 @@ func TestAdminAccountsProjectionAndFiltering(t *testing.T) {
 		return payload
 	}
 
-	// 默认全部 + secret 投影
+	// 默认全部 + admin projection：只恢复顶层 access_token，其余 credential 递归脱敏
 	all := getAccounts("")
 	if all["total"] != float64(4) || all["all_total"] != float64(4) {
 		t.Fatalf("total = %#v", all)
 	}
 	items := all["items"].([]any)
 	first := items[0].(map[string]any)
-	if first["access_token"] != "[REDACTED]" {
-		t.Fatalf("access_token leaked: %#v", first)
+	if first["access_token"] != "sk-secret-a" {
+		t.Fatalf("admin projection must restore top-level access_token: %#v", first)
 	}
 	if first["proxy"] != "http://[REDACTED]@127.0.0.1:8080" {
 		t.Fatalf("proxy with credentials leaked: %#v", first)

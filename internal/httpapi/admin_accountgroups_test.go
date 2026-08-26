@@ -300,7 +300,7 @@ func TestAccountGroupsBindSuccess(t *testing.T) {
 		t.Fatalf("updated = %#v", payload["updated"])
 	}
 	errors, _ := payload["errors"].([]any)
-	if len(errors) != 1 || !strings.HasPrefix(errors[0].(string), "tok-mi") {
+	if len(errors) != 1 || !strings.HasPrefix(errors[0].(string), "token:") || strings.Contains(errors[0].(string), "tok-mi") {
 		t.Fatalf("errors = %#v", errors)
 	}
 	if payload["group_id"] != "sales" {

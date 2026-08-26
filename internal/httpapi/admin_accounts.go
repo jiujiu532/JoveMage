@@ -1,0 +1,775 @@
+package httpapi
+
+// 本文件实现 Phase C3c Accounts 域 HTTP 写 handler：
+// POST /api/accounts（create/import）、POST /api/accounts/update（patch）、
+// POST /api/accounts/batch-update（status 批量，仅 as_task=false）、
+// DELETE /api/accounts（批量删除，仅 as_task=false）。
+//
+// 与 C3b Account Groups 写一致：
+//   - 统一 owner gate（control.Manager.WithWrite(control.DomainAccounts, ...)），
+//     Control 未装配 / owner 未 active+go / flag 关闭时返回 503 write_not_enabled；
+//     Accounts 仓库未装配且存储后端非 JSON 时返回 503 storage_backend_unsupported。
+//   - 先 RequireAdmin，再解析/校验 body（malformed JSON 即使 flag 关闭也返回 400），
+//     再调用唯一 domain service。
+//   - 错误映射为非 /v1 的 {"detail": {...}} envelope。
+//   - `as_task=true`（batch-update / delete）→ 501 task_owner_python：异步任务路径仍由
+//     Python owner 提供，Go 不创建任务。
+//
+// 响应冻结（Vue/Python 兼容）：
+//   - create：      {added,skipped,items,refreshed,errors,refresh_deferred?,...meta}
+//   - update：      {item,items,...meta}
+//   - batch-update：{updated,errors,items,...meta}
+//   - delete：      {removed,items(空),...meta}
+//   - meta：        generation / current_generation / previous_generation / idempotent /
+//     degraded
+//
+// 安全约束：
+//   - items/item 使用 storage.AdminProjectAccounts：暴露顶层 access_token（admin 可见，
+//     供列表/编辑定位账号），refresh/id token、cookie 等其余 credential 递归
+//     [REDACTED]。
+//   - batch 缺失 token 错误只返回 credential-free opaque identity，最多 50 条。
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net/http"
+	"net/url"
+	"strings"
+
+	"github.com/jiujiu532/jovemage/internal/accounts"
+	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/proxy"
+	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/storage"
+)
+
+// handleAPIAccountCreate 处理 POST /api/accounts（create/import）。
+func (s *Server) handleAPIAccountCreate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
+	if err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	actor := accounts.Actor{ID: ""}
+	if identity != nil {
+		actor.ID = identity.ID
+	}
+	input, meta, parseErr := parseAccountCreateBody(r)
+	if parseErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
+		return
+	}
+	if err := s.validateAccountCreateItems(input.Accounts); err != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+		return
+	}
+	if !s.accountsWriteReady(w, r) {
+		return
+	}
+	var result accounts.AccountResult
+	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+		var innerErr error
+		result, innerErr = s.AccountsRepo.Create(ctx, input, meta, actor)
+		return innerErr
+	})
+	if gateErr != nil {
+		s.handleAccountsGateError(w, r, gateErr)
+		return
+	}
+	payload := map[string]any{
+		"added":     result.Added,
+		"skipped":   result.Skipped,
+		"items":     result.Items,
+		"refreshed": result.Refreshed,
+		"errors":    stringSliceOrEmpty(result.Errors),
+	}
+	if result.RefreshDeferred {
+		payload["refresh_deferred"] = true
+	}
+	addAccountsMeta(payload, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+// handleAPIAccountUpdate 处理 POST /api/accounts/update（patch 显式字段）。
+func (s *Server) handleAPIAccountUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
+	if err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	actor := accounts.Actor{ID: ""}
+	if identity != nil {
+		actor.ID = identity.ID
+	}
+	input, meta, parseErr := parseAccountUpdateBody(r)
+	if parseErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
+		return
+	}
+	if err := s.validateAccountUpdateInput(input); err != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+		return
+	}
+	if !s.accountsWriteReady(w, r) {
+		return
+	}
+	var result accounts.AccountResult
+	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+		var innerErr error
+		result, innerErr = s.AccountsRepo.Update(ctx, input, meta, actor)
+		return innerErr
+	})
+	if gateErr != nil {
+		s.handleAccountsGateError(w, r, gateErr)
+		return
+	}
+	payload := map[string]any{
+		"item":  result.Item,
+		"items": result.Items,
+	}
+	addAccountsMeta(payload, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+// handleAPIAccountBatchUpdate 处理 POST /api/accounts/batch-update。as_task=true 返回
+// 501 task_owner_python（异步任务路径仍由 Python owner 提供），不创建 Go task。
+func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
+	if err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	actor := accounts.Actor{ID: ""}
+	if identity != nil {
+		actor.ID = identity.ID
+	}
+	input, meta, asTask, parseErr := parseAccountBatchUpdateBody(r)
+	if parseErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
+		return
+	}
+	if asTask {
+		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
+			"异步任务路径仍由 Python owner 提供；Go C3 不创建任务", nil)
+		return
+	}
+	if !s.accountsWriteReady(w, r) {
+		return
+	}
+	var result accounts.AccountResult
+	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+		var innerErr error
+		result, innerErr = s.AccountsRepo.BatchUpdate(ctx, input, meta, actor)
+		return innerErr
+	})
+	if gateErr != nil {
+		s.handleAccountsGateError(w, r, gateErr)
+		return
+	}
+	payload := map[string]any{
+		"updated": result.Updated,
+		"errors":  stringSliceOrEmpty(result.Errors),
+		"items":   result.Items,
+	}
+	addAccountsMeta(payload, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+// handleAPIAccountDelete 处理 DELETE /api/accounts（同步批量删除）。as_task=true 返回
+// 501 task_owner_python，不创建 Go task。items 与 Python 同步路径一致恒为空列表。
+func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodDelete {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
+	if err != nil {
+		protocol.WriteError(w, r, err.Status, err.Detail)
+		return
+	}
+	actor := accounts.Actor{ID: ""}
+	if identity != nil {
+		actor.ID = identity.ID
+	}
+	input, meta, asTask, parseErr := parseAccountDeleteBody(r)
+	if parseErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
+		return
+	}
+	if asTask {
+		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
+			"异步任务路径仍由 Python owner 提供；Go C3 不创建任务", nil)
+		return
+	}
+	if !s.accountsWriteReady(w, r) {
+		return
+	}
+	var result accounts.AccountResult
+	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+		var innerErr error
+		result, innerErr = s.AccountsRepo.Delete(ctx, input, meta, actor)
+		return innerErr
+	})
+	if gateErr != nil {
+		s.handleAccountsGateError(w, r, gateErr)
+		return
+	}
+	payload := map[string]any{
+		"removed": result.Removed,
+		"items":   result.Items,
+	}
+	addAccountsMeta(payload, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+// accountsWriteReady 校验写入口可用的 owner/backend 前提；不满足时写出错误并返回 false。
+func (s *Server) accountsWriteReady(w http.ResponseWriter, r *http.Request) bool {
+	if s.Control == nil || s.Control.Owner(control.DomainAccounts) == nil {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+			"Accounts 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+		return false
+	}
+	if s.AccountsRepo == nil {
+		if s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
+			s.writeAccountsError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
+				"Accounts 写入仅支持 JSON 存储后端", nil)
+			return false
+		}
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+			"Accounts 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+		return false
+	}
+	return true
+}
+
+// validateAccountUpdateInput 校验 update 的 source_type/status/group_id/proxy 引用
+// （PRD §C3c）：source type 必须能归属 channel registry，status 只允许项目已有枚举，
+// group/proxy 命名引用必须存在。quota 在 DTO 层严格解析，并在此拒绝负数。
+func (s *Server) validateAccountUpdateInput(input accounts.AccountUpdateInput) error {
+	if input.SourceType != nil {
+		if !s.knownChannelForSource(*input.SourceType) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("未知 source_type：%s", *input.SourceType)}
+		}
+	}
+	if input.Status != nil {
+		if !accounts.IsKnownStatus(*input.Status) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("未知 status：%s", *input.Status)}
+		}
+	}
+	if input.Quota != nil && *input.Quota < 0 {
+		return &accounts.ValidationError{Message: "quota 必须是非负整数"}
+	}
+	if input.GroupID != nil {
+		gid := strings.TrimSpace(*input.GroupID)
+		if gid != "" && !s.accountGroupExists(gid) {
+			return &accounts.ValidationError{Message: "account group not found"}
+		}
+	}
+	if input.Proxy != nil {
+		if err := s.validateAccountProxy(*input.Proxy); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// validateAccountCreateItems 校验 create/import 的 accounts 条目：source_type 必须
+// 能归属 channel registry，status 只允许已知枚举，group/proxy 命名引用必须存在。
+// token 条目（source_type 缺省 web）恒有效。
+func (s *Server) validateAccountCreateItems(items []map[string]any) error {
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		if source := cleanString(item["source_type"]); source != "" && !s.knownChannelForSource(source) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("未知 source_type：%s", source)}
+		}
+		if status := cleanString(item["status"]); status != "" && !accounts.IsKnownStatus(status) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("未知 status：%s", status)}
+		}
+		if gid := cleanString(item["group_id"]); gid != "" && !s.accountGroupExists(gid) {
+			return &accounts.ValidationError{Message: "account group not found"}
+		}
+		if value, ok := item["proxy"]; ok && value != nil {
+			if _, ok := value.(string); !ok {
+				return &accounts.ValidationError{Message: "proxy 必须是字符串"}
+			}
+		}
+		if value, ok := item["cookie"]; ok && value != nil {
+			if _, ok := value.(string); !ok {
+				return &accounts.ValidationError{Message: "cookie 必须是字符串"}
+			}
+		}
+		if value, ok := item["quota"]; ok && value != nil {
+			quota, valid := strictNonNegativeAccountQuota(value)
+			if !valid {
+				return &accounts.ValidationError{Message: "quota 必须是非负整数"}
+			}
+			item["quota"] = quota
+		}
+		if ref := cleanString(item["proxy"]); ref != "" && !strings.Contains(ref, "[REDACTED]") {
+			if err := s.validateAccountProxy(ref); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
+}
+
+func strictNonNegativeAccountQuota(value any) (int, bool) {
+	var parsed int64
+	switch typed := value.(type) {
+	case int:
+		if typed < 0 {
+			return 0, false
+		}
+		return typed, true
+	case int64:
+		parsed = typed
+	case json.Number:
+		var err error
+		parsed, err = typed.Int64()
+		if err != nil {
+			return 0, false
+		}
+	case float64:
+		if typed < 0 || math.Trunc(typed) != typed || typed > float64(math.MaxInt) {
+			return 0, false
+		}
+		return int(typed), true
+	default:
+		return 0, false
+	}
+	if parsed < 0 || uint64(parsed) > uint64(math.MaxInt) {
+		return 0, false
+	}
+	return int(parsed), true
+}
+
+// knownChannelForSource 报告 source_type 归一化后能否归属 channel registry
+// （PRD：source type 必须能归属 channel registry，未知渠道整体 400）。
+func (s *Server) knownChannelForSource(source string) bool {
+	channelID := accounts.ChannelIDOf(accounts.NormalizeSourceType(source), "")
+	_, ok := s.registry().Get(channelID)
+	return ok
+}
+
+// accountGroupExists 报告 account group 是否存在（读取 config 最新 account_groups）。
+func (s *Server) accountGroupExists(id string) bool {
+	if s.Config == nil {
+		return true
+	}
+	want := proxy.SlugID(id)
+	for _, group := range s.Config.AccountGroups() {
+		if proxy.SlugID(cleanString(group["id"])) == want {
+			return true
+		}
+	}
+	return false
+}
+
+// validateAccountProxy 校验 proxy 引用：profile:/group: 命名引用必须存在；masked
+// 值交给仓库 round-trip 处理；direct proxy 经 proxy.NormalizeProxyURL 规范化。
+func (s *Server) validateAccountProxy(ref string) error {
+	value := strings.TrimSpace(ref)
+	if value == "" || strings.EqualFold(value, "global") {
+		return nil
+	}
+	// masked 值：精确相等→保留 raw；修改 host/scheme/port→仓库返回
+	// masked_value_requires_full_replacement，此处不拦截。
+	if value == "[REDACTED]" || strings.Contains(value, "[REDACTED]@") ||
+		strings.Contains(value, "***") || strings.Contains(value, "…") || strings.HasSuffix(value, "...") {
+		return nil
+	}
+	lower := strings.ToLower(value)
+	if strings.HasPrefix(lower, "profile:") {
+		id := proxy.SlugID(proxy.StripPrefix(value, "profile:"))
+		if id == "" {
+			return &accounts.ValidationError{Message: "proxy profile reference 缺少 id"}
+		}
+		if !s.proxyProfileExists(id) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("proxy profile %q 不存在", id)}
+		}
+		return nil
+	}
+	if strings.HasPrefix(lower, "group:") {
+		id := proxy.SlugID(proxy.StripPrefix(value, "group:"))
+		if id == "" {
+			return &accounts.ValidationError{Message: "proxy group reference 缺少 id"}
+		}
+		if !s.proxyGroupExists(id) {
+			return &accounts.ValidationError{Message: fmt.Sprintf("proxy group %q 不存在", id)}
+		}
+		return nil
+	}
+	normalized := proxy.NormalizeProxyURL(value)
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed.Scheme == "" || parsed.Host == "" {
+		return &accounts.ValidationError{Message: "无效的 proxy 地址"}
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5h":
+		return nil
+	default:
+		return &accounts.ValidationError{Message: "无效的 proxy 地址"}
+	}
+}
+
+// proxyProfileExists 报告命名 proxy profile 是否存在（对齐 C3b proxyProfileExists）。
+func (s *Server) proxyProfileExists(id string) bool {
+	if s.Config == nil {
+		return true
+	}
+	for _, item := range proxy.ConfigList(s.Config.Raw()["proxy_profiles"]) {
+		if proxy.SlugID(cleanString(item["id"])) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// proxyGroupExists 报告命名 proxy group 是否存在（对齐 C3b proxyGroupExists）。
+func (s *Server) proxyGroupExists(id string) bool {
+	if s.Config == nil {
+		return true
+	}
+	for _, item := range proxy.ConfigList(s.Config.Raw()["proxy_groups"]) {
+		if proxy.SlugID(cleanString(item["id"])) == id {
+			return true
+		}
+	}
+	return false
+}
+
+// handleAccountsGateError 处理 control.WithWrite 返回的错误。
+func (s *Server) handleAccountsGateError(w http.ResponseWriter, r *http.Request, gateErr error) {
+	var denied *state.WriteDeniedError
+	if errors.As(gateErr, &denied) {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+			"Accounts 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+		return
+	}
+	if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "cancelled", "Accounts 写入已取消", nil)
+		return
+	}
+	s.writeAccountsUpdateError(w, r, gateErr)
+}
+
+// writeAccountsUpdateError 把 AccountRepository 写返回的错误映射为 HTTP 语义。
+func (s *Server) writeAccountsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	var generation *accounts.GenerationConflictError
+	if errors.As(err, &generation) {
+		s.writeAccountsError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)
+		return
+	}
+	var idemConflict *accounts.IdempotencyConflictError
+	if errors.As(err, &idemConflict) {
+		s.writeAccountsError(w, r, http.StatusConflict, "idempotency_conflict", idemConflict.Error(), nil)
+		return
+	}
+	var notFound *accounts.NotFoundError
+	if errors.As(err, &notFound) {
+		s.writeAccountsError(w, r, http.StatusNotFound, "not_found", notFound.Message, nil)
+		return
+	}
+	var validation *accounts.ValidationError
+	if errors.As(err, &validation) {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "validation_error", validation.Message, nil)
+		return
+	}
+	var unavailable *accounts.UnavailableError
+	if errors.As(err, &unavailable) {
+		// 不向客户端回显内部错误：其中可能包含文件系统绝对路径或凭据相关上下文。
+		if s.Logger != nil {
+			s.Logger.Error(map[string]any{"event": "accounts_unavailable", "error": unavailable.Error()})
+		}
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "accounts_unavailable", "Accounts 写入暂不可用：存储恢复失败", nil)
+		return
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "cancelled", "Accounts 写入已取消", nil)
+		return
+	}
+	// 500 不回显内部错误/绝对路径，仅记录日志供诊断。
+	if s.Logger != nil {
+		s.Logger.Error(map[string]any{"event": "accounts_write_failed", "error": err.Error()})
+	}
+	s.writeAccountsError(w, r, http.StatusInternalServerError, "accounts_write_failed", "Accounts 写入失败，请稍后重试", nil)
+}
+
+// writeAccountsError 输出非 /v1 的 {"detail": {...}} 错误体（对齐 Account Groups 写错误）。
+func (s *Server) writeAccountsError(w http.ResponseWriter, r *http.Request, status int, code, message string, generation *uint64) {
+	detail := map[string]any{
+		"error": message,
+		"code":  code,
+	}
+	if generation != nil {
+		detail["generation"] = *generation
+		detail["current_generation"] = *generation
+	}
+	protocol.WriteJSONFor(w, r.Method, status, map[string]any{"detail": detail})
+}
+
+// addAccountsMeta 把域 generation/idempotency/degraded 元信息合并进写响应。
+func addAccountsMeta(payload map[string]any, result accounts.AccountResult) {
+	payload["generation"] = result.Generation
+	payload["current_generation"] = result.CurrentGeneration
+	payload["previous_generation"] = result.PreviousGeneration
+	payload["idempotent"] = result.Idempotent
+	payload["degraded"] = result.Degraded
+}
+
+// readAccountDomainWriteBody 读取并解析 DomainAccounts 写请求体（jsonio.Unmarshal
+// 保留大数），同时解析 expected_generation / idempotency_key 控制元信息。
+func readAccountDomainWriteBody(r *http.Request, out *map[string]any) (accounts.WriteMeta, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		return accounts.WriteMeta{}, fmt.Errorf("读取请求体失败：%v", err)
+	}
+	if len(strings.TrimSpace(string(body))) == 0 {
+		return accounts.WriteMeta{}, fmt.Errorf("请求体不能为空")
+	}
+	var raw map[string]any
+	if err := jsonio.Unmarshal(body, &raw); err != nil {
+		return accounts.WriteMeta{}, fmt.Errorf("请求体必须是 JSON 对象：%v", err)
+	}
+	if raw == nil {
+		return accounts.WriteMeta{}, fmt.Errorf("请求体必须是 JSON 对象")
+	}
+	*out = raw
+	return accountDomainWriteMetaFrom(raw)
+}
+
+// parseAccountCreateBody 解析 POST /api/accounts 请求体
+// （对齐 Python AccountCreateRequest：tokens/accounts/refresh/return_items）。
+func parseAccountCreateBody(r *http.Request) (accounts.AccountCreateInput, accounts.WriteMeta, error) {
+	var raw map[string]any
+	meta, err := readAccountDomainWriteBody(r, &raw)
+	if err != nil {
+		return accounts.AccountCreateInput{}, meta, err
+	}
+	tokens, err := strictStringSliceField(raw, "tokens")
+	if err != nil {
+		return accounts.AccountCreateInput{}, meta, err
+	}
+	rawAccounts, err := strictObjectSliceField(raw, "accounts")
+	if err != nil {
+		return accounts.AccountCreateInput{}, meta, err
+	}
+	refresh, err := strictBoolField(raw, "refresh", true)
+	if err != nil {
+		return accounts.AccountCreateInput{}, meta, err
+	}
+	returnItems, err := strictBoolField(raw, "return_items", true)
+	if err != nil {
+		return accounts.AccountCreateInput{}, meta, err
+	}
+	return accounts.AccountCreateInput{
+		Tokens:      tokens,
+		Accounts:    rawAccounts,
+		Refresh:     refresh,
+		ReturnItems: returnItems,
+	}, meta, nil
+}
+
+// parseAccountUpdateBody 解析 POST /api/accounts/update 请求体。指针字段区分「未传」
+// 与显式 null（null 视为未传，对齐 Python 的 `if value is not None`）。
+func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accounts.WriteMeta, error) {
+	var raw map[string]any
+	meta, err := readAccountDomainWriteBody(r, &raw)
+	if err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	token, err := strictStringField(raw, "access_token")
+	if err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	input := accounts.AccountUpdateInput{AccessToken: token}
+	if input.Type, err = optionalStringField(raw, "type"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.SourceType, err = optionalStringField(raw, "source_type"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.Status, err = optionalStringField(raw, "status"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.Proxy, err = optionalStringField(raw, "proxy"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.GroupID, err = optionalStringField(raw, "group_id"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.Cookie, err = optionalStringField(raw, "cookie"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if value, ok := raw["quota"]; ok && value != nil {
+		quota, err := strictIntField(raw, "quota")
+		if err != nil {
+			return accounts.AccountUpdateInput{}, meta, err
+		}
+		input.Quota = &quota
+	}
+	return input, meta, nil
+}
+
+// parseAccountBatchUpdateBody 解析 POST /api/accounts/batch-update 请求体。
+// 返回 asTask 供 handler 在 gate 前拒绝；action 严格限制为 enable|disable|reset。
+func parseAccountBatchUpdateBody(r *http.Request) (accounts.AccountBatchUpdateInput, accounts.WriteMeta, bool, error) {
+	var raw map[string]any
+	meta, err := readAccountDomainWriteBody(r, &raw)
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	tokens, err := strictStringSliceField(raw, "access_tokens")
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	status, err := strictStringField(raw, "status")
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	action, err := strictStringField(raw, "action")
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	if action != "" && action != "enable" && action != "disable" && action != "reset" {
+		return accounts.AccountBatchUpdateInput{}, meta, false, fmt.Errorf("action 必须是 enable|disable|reset")
+	}
+	asTask, err := strictBoolField(raw, "as_task", false)
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	return accounts.AccountBatchUpdateInput{
+		AccessTokens: tokens,
+		Status:       status,
+		Action:       action,
+	}, meta, asTask, nil
+}
+
+// parseAccountDeleteBody 解析 DELETE /api/accounts 请求体（可空 body）。
+// 返回 asTask 供 handler 在 gate 前拒绝。
+func parseAccountDeleteBody(r *http.Request) (accounts.AccountDeleteInput, accounts.WriteMeta, bool, error) {
+	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		return accounts.AccountDeleteInput{}, accounts.WriteMeta{}, false, fmt.Errorf("读取请求体失败：%v", err)
+	}
+	var raw map[string]any
+	if len(strings.TrimSpace(string(body))) > 0 {
+		if err := jsonio.Unmarshal(body, &raw); err != nil || raw == nil {
+			return accounts.AccountDeleteInput{}, accounts.WriteMeta{}, false, fmt.Errorf("请求体必须是 JSON 对象")
+		}
+	}
+	meta, err := accountDomainWriteMetaFrom(raw)
+	if err != nil {
+		return accounts.AccountDeleteInput{}, meta, false, err
+	}
+	tokens, err := strictStringSliceField(raw, "tokens")
+	if err != nil {
+		return accounts.AccountDeleteInput{}, meta, false, err
+	}
+	asTask, err := strictBoolField(raw, "as_task", false)
+	if err != nil {
+		return accounts.AccountDeleteInput{}, meta, false, err
+	}
+	return accounts.AccountDeleteInput{Tokens: tokens}, meta, asTask, nil
+}
+
+// optionalStringField 解析可选字符串字段：缺失/null 返回 nil；存在但类型非 string
+// 时返回 400 契约错误。返回的 *string 指向 trim 后的副本。
+func optionalStringField(raw map[string]any, field string) (*string, error) {
+	value, ok := raw[field]
+	if !ok || value == nil {
+		return nil, nil
+	}
+	text, isString := value.(string)
+	if !isString {
+		return nil, fmt.Errorf("%s 必须是字符串", field)
+	}
+	trimmed := strings.TrimSpace(text)
+	return &trimmed, nil
+}
+
+// strictObjectSliceField 解析可选对象数组字段：缺失/null 返回 nil；存在但类型非数组、
+// 或含非 object 元素时返回 400 契约错误。
+func strictObjectSliceField(raw map[string]any, field string) ([]map[string]any, error) {
+	value, ok := raw[field]
+	if !ok || value == nil {
+		return nil, nil
+	}
+	list, isList := value.([]any)
+	if !isList {
+		return nil, fmt.Errorf("%s 必须是对象数组", field)
+	}
+	out := make([]map[string]any, 0, len(list))
+	for index, item := range list {
+		object, isObject := item.(map[string]any)
+		if !isObject || object == nil {
+			return nil, fmt.Errorf("%s[%d] 必须是对象", field, index)
+		}
+		out = append(out, object)
+	}
+	return out, nil
+}
+
+// strictIntField 解析整数字段：值必须是 json.Number/float/int 的整数值；布尔、字符串、
+// 小数、null 返回 400 契约错误（对齐 Pydantic 严格 int 校验，不做隐式强转）。
+func strictIntField(raw map[string]any, field string) (int, error) {
+	value, ok := raw[field]
+	if !ok || value == nil {
+		return 0, fmt.Errorf("%s 必须是整数", field)
+	}
+	switch typed := value.(type) {
+	case json.Number:
+		number, err := typed.Int64()
+		if err != nil {
+			return 0, fmt.Errorf("%s 必须是整数", field)
+		}
+		return int(number), nil
+	case int:
+		return typed, nil
+	case int64:
+		return int(typed), nil
+	case float64:
+		if typed != math.Trunc(typed) {
+			return 0, fmt.Errorf("%s 必须是整数", field)
+		}
+		return int(typed), nil
+	case float32:
+		value64 := float64(typed)
+		if value64 != math.Trunc(value64) {
+			return 0, fmt.Errorf("%s 必须是整数", field)
+		}
+		return int(value64), nil
+	default:
+		return 0, fmt.Errorf("%s 必须是整数", field)
+	}
+}
+
+// stringSliceOrEmpty 把 nil 切片归一化为空数组，保证 JSON 输出为 [] 而非 null。
+func stringSliceOrEmpty(values []string) []string {
+	if values == nil {
+		return []string{}
+	}
+	return values
+}

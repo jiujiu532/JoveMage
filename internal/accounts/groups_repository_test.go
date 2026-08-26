@@ -62,7 +62,7 @@ func TestAccountGroupBindUpdatesAccountsAndReconcilesPool(t *testing.T) {
 	if result.Updated != 1 {
 		t.Fatalf("updated = %d", result.Updated)
 	}
-	if len(result.Errors) != 1 || !strings.HasPrefix(result.Errors[0], "tok-mi") {
+	if len(result.Errors) != 1 || result.Errors[0] != opaqueAccountID("tok-missing")+" not found" {
 		t.Fatalf("errors = %#v", result.Errors)
 	}
 	if result.Generation != 1 || result.CurrentGeneration != 1 || result.PreviousGeneration != 0 {

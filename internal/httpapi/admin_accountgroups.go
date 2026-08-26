@@ -359,32 +359,19 @@ func parseAccountGroupDeleteMeta(r *http.Request) (accounts.WriteMeta, error) {
 	if err := jsonio.Unmarshal(body, &raw); err != nil || raw == nil {
 		return accounts.WriteMeta{}, fmt.Errorf("请求体必须是 JSON 对象：%v", err)
 	}
-	return accountGroupWriteMetaFrom(raw)
+	return accountDomainWriteMetaFrom(raw)
 }
 
 // readAccountGroupWriteBody 读取并解析 account groups 写请求体（jsonio.Unmarshal
 // 保留大数），同时解析 expected_generation / idempotency_key 控制元信息。
 func readAccountGroupWriteBody(r *http.Request, out *map[string]any) (accounts.WriteMeta, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
-	if err != nil {
-		return accounts.WriteMeta{}, fmt.Errorf("读取请求体失败：%v", err)
-	}
-	if len(strings.TrimSpace(string(body))) == 0 {
-		return accounts.WriteMeta{}, fmt.Errorf("请求体不能为空")
-	}
-	var raw map[string]any
-	if err := jsonio.Unmarshal(body, &raw); err != nil {
-		return accounts.WriteMeta{}, fmt.Errorf("请求体必须是 JSON 对象：%v", err)
-	}
-	if raw == nil {
-		return accounts.WriteMeta{}, fmt.Errorf("请求体必须是 JSON 对象")
-	}
-	*out = raw
-	return accountGroupWriteMetaFrom(raw)
+	return readAccountDomainWriteBody(r, out)
 }
 
-// accountGroupWriteMetaFrom 从 body 中提取写控制元信息（不写入任何文件）。
-func accountGroupWriteMetaFrom(raw map[string]any) (accounts.WriteMeta, error) {
+// accountDomainWriteMetaFrom 从 body 中提取写控制元信息（不写入任何文件）。
+// C3b Account Groups 与 C3c Accounts 共用同一套 expected_generation/idempotency_key
+// 控制元信息（都属 DomainAccounts 域）。
+func accountDomainWriteMetaFrom(raw map[string]any) (accounts.WriteMeta, error) {
 	meta := accounts.WriteMeta{}
 	if genValue, ok := raw["expected_generation"]; ok {
 		gen, err := parseUint64(genValue)

@@ -54,6 +54,10 @@ type Server struct {
 	// AccountGroups 是 Phase C3b Account Groups 写仓库；nil 时写路径返回 503
 	// （非 JSON 后端为 storage_backend_unsupported，其余为 write_not_enabled）。
 	AccountGroups accounts.AccountGroupRepository
+	// AccountsRepo 是 Phase C3c Accounts 写仓库；nil 时写路径返回 503（非 JSON 后端为
+	// storage_backend_unsupported，其余为 write_not_enabled）。与 Accounts（*Pool）不同：
+	// Accounts 是运行期账号池指针，AccountsRepo 是管理写端口。
+	AccountsRepo accounts.AccountRepository
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -79,6 +83,7 @@ type Options struct {
 	Control       *control.Manager
 	AuthUsers     auth.AuthUsersRepository
 	AccountGroups accounts.AccountGroupRepository
+	AccountsRepo  accounts.AccountRepository
 	WebRoot       string
 }
 
@@ -151,6 +156,7 @@ func NewServer(opts Options) *Server {
 		Control:       opts.Control,
 		AuthUsers:     opts.AuthUsers,
 		AccountGroups: opts.AccountGroups,
+		AccountsRepo:  opts.AccountsRepo,
 		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
@@ -168,6 +174,8 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/storage/info", api.handleAPIStorageInfo)
 	mux.HandleFunc("/api/accounts", api.handleAPIAccounts)
 	mux.HandleFunc("/api/accounts/ids", api.handleAPIAccountIDs)
+	mux.HandleFunc("/api/accounts/update", api.handleAPIAccountUpdate)
+	mux.HandleFunc("/api/accounts/batch-update", api.handleAPIAccountBatchUpdate)
 	mux.HandleFunc("/api/account-groups", api.handleAPIAccountGroups)
 	mux.HandleFunc("/api/account-groups/{group_id}", api.handleAPIAccountGroupDelete)
 	mux.HandleFunc("/api/accounts/group", api.handleAPIAccountGroupBind)

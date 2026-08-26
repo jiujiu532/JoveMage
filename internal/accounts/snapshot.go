@@ -214,6 +214,18 @@ func IsDeadStatus(status string) bool {
 	}
 }
 
+// IsKnownStatus 报告 status 是否为项目已知的账号状态枚举（Python/Vue 兼容）。
+// Vue 只发送 正常/限流/异常/禁用，Go 号池还兼容 active/invalid/disabled/deleted。
+// PRD §C3c 要求 update 的 status 只允许项目已有枚举，禁止把任意字面量静默落盘。
+func IsKnownStatus(value string) bool {
+	switch NormalizeStatus(value) {
+	case StatusNormal, StatusLimited, StatusAbnormal, StatusDisabled,
+		StatusActive, StatusInvalid, StatusDisabledEN, StatusDeleted:
+		return true
+	}
+	return false
+}
+
 // IsBypassSourceType 非默认号池（Firefly 等旁路渠道）。空 Filter 必须排除它们。
 func IsBypassSourceType(sourceType, channelID string) bool {
 	id := ChannelIDOf(sourceType, channelID)
