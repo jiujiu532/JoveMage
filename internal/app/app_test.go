@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -13,6 +14,8 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
@@ -370,5 +373,217 @@ func TestNewLeavesChatShadowDisabledWithoutProviderOrCredentials(t *testing.T) {
 	}
 	if !strings.Contains(rec.Body.String(), "shadow is unavailable") {
 		t.Fatalf("enabled shadow envelope = %s", rec.Body.String())
+	}
+}
+
+// staticControlFlags 是 C0 测试用的 flag provider。
+type staticControlFlags map[string]bool
+
+func (f staticControlFlags) DomainEnabled(domain string) bool {
+	return f[domain]
+}
+
+func TestNewWiresDefaultControlPlaneReadOnly(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		DataDir:    t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Control == nil || application.OwnerController == nil {
+		t.Fatal("control plane must be wired by the composition root")
+	}
+	domains := application.Control.Domains()
+	if len(domains) != len(control.DefaultDomains) {
+		t.Fatalf("domains = %v, want %v", domains, control.DefaultDomains)
+	}
+	report := application.Control.Status()
+	if len(report.Domains) != len(control.DefaultDomains) {
+		t.Fatalf("status domains = %d, want %d", len(report.Domains), len(control.DefaultDomains))
+	}
+	for _, ds := range report.Domains {
+		if ds.State != state.StateInactive || ds.Owner != state.OwnerPython {
+			t.Fatalf("%s = state %s owner %q, want inactive/python", ds.Domain, ds.State, ds.Owner)
+		}
+		if ds.CanWrite {
+			t.Fatalf("%s must be read-only by default", ds.Domain)
+		}
+	}
+}
+
+func TestNewLoadsOwnerStateFromDataDir(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainSettings), "true")
+	dataDir := t.TempDir()
+	ownerDir := filepath.Join(dataDir, "go_migrate", "owners")
+	source := control.NewManager([]string{control.DomainSettings}, staticControlFlags{control.DomainSettings: true})
+	if err := control.NewController(source, nil).Switch(control.DomainSettings, "snap-restart", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	source.SetDir(ownerDir)
+	if err := source.Save(control.DomainSettings); err != nil {
+		t.Fatal(err)
+	}
+
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status := application.Control.DomainStatus(control.DomainSettings)
+	if status.State != state.StateActive || status.Owner != state.OwnerGo || !status.CanWrite {
+		t.Fatalf("owner state from default data dir = %s/%s canWrite=%v", status.State, status.Owner, status.CanWrite)
+	}
+	if application.Control.Dir() != ownerDir {
+		t.Fatalf("owner dir = %q, want %q", application.Control.Dir(), ownerDir)
+	}
+}
+
+func TestNewInjectsSameControlInstanceIntoHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	flags := staticControlFlags{control.DomainSettings: true}
+	injected := control.NewManager(control.DefaultDomains, flags)
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Control:    injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Control != injected {
+		t.Fatal("injected control manager was replaced")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.Control != injected {
+		t.Fatal("httpapi server must receive the same control instance")
+	}
+}
+
+func TestNewControlOwnerRejectsWriteUnlessActiveAndFlag(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	flags := staticControlFlags{control.DomainSettings: true}
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Control:    control.NewManager(control.DefaultDomains, flags),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	write := func() error {
+		return application.Control.WithWrite(control.DomainSettings, context.Background(), func(context.Context) error {
+			ran = true
+			return nil
+		})
+	}
+	if err := write(); err == nil {
+		t.Fatal("inactive owner must reject writes")
+	}
+	if ran {
+		t.Fatal("callback must not run when denied")
+	}
+	var denied *state.WriteDeniedError
+	if err := write(); !errors.As(err, &denied) {
+		t.Fatalf("expected *state.WriteDeniedError, got %T: %v", err, err)
+	}
+
+	// active+go（flag 开）：可写。
+	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c0", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if !application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("active+go with flag on must be writable")
+	}
+	if err := write(); err != nil {
+		t.Fatalf("active write failed: %v", err)
+	}
+	if !ran {
+		t.Fatal("callback must run when owner active+go with flag on")
+	}
+
+	// rollback：拒写。
+	if err := application.OwnerController.Rollback(control.DomainSettings, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("rolled-back owner must not be writable")
+	}
+	ran = false
+	if err := write(); err == nil {
+		t.Fatal("rollback owner must reject writes")
+	}
+	if ran {
+		t.Fatal("callback must not run after rollback")
+	}
+
+	// active+go 但 flag 关：仍拒写（双门控）。
+	if err := application.OwnerController.Reset(control.DomainSettings, "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	flags[control.DomainSettings] = false
+	if application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("flag-off active owner must not be writable")
+	}
+	ran = false
+	if err := write(); err == nil {
+		t.Fatal("flag-off active owner must reject writes")
+	}
+	if ran {
+		t.Fatal("callback must not run when flag off")
+	}
+}
+
+func TestNewOwnerDirBadStateFailClosed(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, control.DomainSettings+".json"), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		OwnerDir:   dir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := application.Control.DomainStatus(control.DomainSettings)
+	if ds.State != state.StateInactive || ds.Owner != state.OwnerPython || ds.CanWrite {
+		t.Fatalf("corrupt owner must stay inactive/python read-only, got %s/%s canWrite=%v", ds.State, ds.Owner, ds.CanWrite)
+	}
+	if ds.Degraded == "" {
+		t.Fatal("corrupt owner must be observable via degraded status")
+	}
+}
+
+func TestNewDoesNotCreateOwnerStateFilesByDefault(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Control == nil {
+		t.Fatal("control plane must be wired")
+	}
+	if _, statErr := os.Stat(filepath.Join(dataDir, "go_migrate", "owners")); !os.IsNotExist(statErr) {
+		t.Fatal("default startup must not create the owner state directory")
 	}
 }

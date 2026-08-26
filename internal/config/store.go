@@ -28,6 +28,10 @@ const (
 	CurlBridgeEndpointEnv  = "CHATGPT2API_CURL_BRIDGE_ENDPOINT"
 	CurlBridgeTokenEnv     = "CHATGPT2API_CURL_BRIDGE_TOKEN"
 
+	// GoWriteEnvPrefix 是 Phase C 控制面域 Go 写入 feature flag 的环境变量前缀。
+	// 完整变量形如 CHATGPT2API_GO_WRITE_SETTINGS / CHATGPT2API_GO_WRITE_AUTH_USERS。
+	GoWriteEnvPrefix = "CHATGPT2API_GO_WRITE_"
+
 	DefaultListen     = "127.0.0.1:8000"
 	DefaultSolverURL  = "http://127.0.0.1:5072"
 	DefaultConfigFile = "config.json"
@@ -242,6 +246,33 @@ func (s *Store) GoChatCompletionsEnabled() bool {
 
 func (s *Store) GoMessagesEnabled() bool {
 	return s.goMigrateBool("chatgpt", "messages", GoMessagesEnv)
+}
+
+// GoWriteEnabled 读取 Phase C 控制面域的 Go 写入 feature flag，默认关闭。
+// 优先级：环境变量 CHATGPT2API_GO_WRITE_<DOMAIN>（存在且非空时覆盖）> config.json
+// 的 go_migrate.<domain>.enabled。owner 状态机 active+go 与 flag 同时满足时
+// control.Manager.CanWrite 才为真，保证默认保持 Python owner 只读行为。
+func (s *Store) GoWriteEnabled(domain string) bool {
+	if s == nil {
+		return false
+	}
+	envKey := GoWriteEnvPrefix + strings.ToUpper(strings.NewReplacer("-", "_").Replace(strings.TrimSpace(domain)))
+	if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
+		return asBool(value, false)
+	}
+	section := mapOf(s.raw["go_migrate"])
+	if section == nil {
+		return false
+	}
+	entry := mapOf(section[strings.ToLower(strings.TrimSpace(domain))])
+	if entry == nil {
+		return false
+	}
+	value, ok := entry["enabled"]
+	if !ok {
+		return false
+	}
+	return asBool(value, false)
 }
 
 // CurlBridgeEndpoint/CurlBridgeToken 读取临时 curl_cffi helper 边界。

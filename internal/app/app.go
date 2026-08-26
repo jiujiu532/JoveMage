@@ -17,6 +17,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
@@ -47,6 +48,14 @@ type Options struct {
 	Budget       *policy.RateBudget
 	Ledger       *usage.Ledger
 	Media        *media.Gallery
+	// Control 是 Phase C0 控制面 owner 管理器；nil 时组合根创建默认只读管理器。
+	// 所有域默认 inactive/python + flag 关闭，保持既有只读与 Python 生产 owner 行为。
+	Control *control.Manager
+	// ControlAudit 是 owner 生命周期审计钩子；nil 时写运行时 info 日志。
+	ControlAudit control.AuditFunc
+	// OwnerDir 覆盖 owner 状态持久化目录；默认 <DataDir>/go_migrate/owners。
+	// 为空时使用该默认目录；owner 状态文件仍仅在显式 Save 时写入。
+	OwnerDir string
 }
 
 type App struct {
@@ -64,7 +73,14 @@ type App struct {
 	Budget       *policy.RateBudget
 	Ledger       *usage.Ledger
 	Media        *media.Gallery
-	Server       *http.Server
+	// Control 是 Phase C0 控制面 owner 管理器；OwnerController 是内部/运维控制器，
+	// 不面向普通用户，HTTP server 不暴露 owner 管理 API。
+	Control         *control.Manager
+	OwnerController *control.Controller
+	Server          *http.Server
+
+	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
+	apiServer *httpapi.Server
 }
 
 func New(opts Options) (*App, error) {
@@ -133,7 +149,8 @@ func New(opts Options) (*App, error) {
 			}))
 		}
 	}
-	handler := httpapi.NewWithOptions(httpapi.Options{
+	controlManager, controller := wireControlPlane(store, logger, opts)
+	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:       store,
 		Logger:       logger,
 		Calls:        calls,
@@ -148,29 +165,93 @@ func New(opts Options) (*App, error) {
 		Ledger:       ledger,
 		Tasks:        taskManager,
 		Media:        gallery,
+		Control:      controlManager,
 		WebRoot:      opts.WebRoot,
 	})
 	return &App{
-		Config:       store,
-		Logger:       logger,
-		Calls:        calls,
-		Solver:       solverClient,
-		Storage:      reader,
-		Channels:     registry,
-		Accounts:     accountPool,
-		Tasks:        taskManager,
-		ChatProvider: chatProvider,
-		Meter:        meter,
-		Circuit:      circuit,
-		Budget:       budget,
-		Ledger:       ledger,
-		Media:        gallery,
+		Config:          store,
+		Logger:          logger,
+		Calls:           calls,
+		Solver:          solverClient,
+		Storage:         reader,
+		Channels:        registry,
+		Accounts:        accountPool,
+		Tasks:           taskManager,
+		ChatProvider:    chatProvider,
+		Meter:           meter,
+		Circuit:         circuit,
+		Budget:          budget,
+		Ledger:          ledger,
+		Media:           gallery,
+		Control:         controlManager,
+		OwnerController: controller,
+		apiServer:       apiServer,
 		Server: &http.Server{
 			Addr:              listen,
-			Handler:           handler,
+			Handler:           apiServer.Handler(),
 			ReadHeaderTimeout: 10 * time.Second,
 		},
 	}, nil
+}
+
+// wireControlPlane 装配 Phase C0 控制面：创建唯一 control.Manager（含全部域的
+// WriterOwner 与 feature flag），加载 owner 状态持久化目录（坏状态 fail-closed，
+// 该域留在 inactive 并记录 degraded），并返回审计钩子已接线的内部控制器。
+// 默认所有域 inactive/python + flag 关闭，不改变只读与 Python 生产 owner 行为。
+func wireControlPlane(store *config.Store, logger *observability.Logger, opts Options) (*control.Manager, *control.Controller) {
+	ctrl := opts.Control
+	if ctrl == nil {
+		ctrl = control.NewManager(control.DefaultDomains, configControlFlags{store: store})
+		ownerDir := strings.TrimSpace(opts.OwnerDir)
+		if ownerDir == "" {
+			ownerDir = strings.TrimSpace(opts.DataDir)
+			if ownerDir != "" {
+				ownerDir = filepath.Join(ownerDir, "go_migrate", "owners")
+			}
+		}
+		if ownerDir != "" {
+			ctrl.SetDir(ownerDir)
+			if err := ctrl.LoadDir(ownerDir); err != nil {
+				logger.Warning(map[string]any{
+					"event":  "control_owner_load_degraded",
+					"dir":    ownerDir,
+					"reason": err.Error(),
+				})
+			}
+		}
+	}
+	audit := opts.ControlAudit
+	if audit == nil {
+		audit = func(ev control.AuditEvent) {
+			logger.Info(map[string]any{
+				"event":             ev.Event,
+				"domain":            ev.Domain,
+				"action":            ev.Action,
+				"actor":             ev.Actor,
+				"state":             ev.State,
+				"owner":             ev.Owner,
+				"generation":        ev.Generation,
+				"snapshot_id":       ev.SnapshotID,
+				"rollback_deadline": ev.RollbackDeadline,
+				"result":            ev.Result,
+				"error":             ev.Error,
+			})
+		}
+	}
+	return ctrl, control.NewController(ctrl, audit)
+}
+
+// configControlFlags 把 config.Store 的 go_migrate.<domain>.enabled 解析为
+// control.FlagProvider；未配置的域默认关闭。
+type configControlFlags struct {
+	store *config.Store
+}
+
+func (f configControlFlags) DomainEnabled(domain string) bool {
+	if f.store == nil {
+		return false
+	}
+	return f.store.GoWriteEnabled(domain)
 }
 
 // openMediaGallery 从 data 目录装配只读媒体核心：JSONCatalog 兼容旧 image_index.json、

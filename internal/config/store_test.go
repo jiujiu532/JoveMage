@@ -332,6 +332,51 @@ func TestGoMigrateFlagsDefaultOffAndEnvOverride(t *testing.T) {
 	}
 }
 
+func TestGoWriteEnabledDefaultsOffAndConfigEnvOverride(t *testing.T) {
+	t.Parallel()
+	off, err := LoadFromMap(map[string]any{"auth-key": "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, domain := range []string{"settings", "proxy", "accounts", "auth_users", "gallery", "logs", "usage"} {
+		if off.GoWriteEnabled(domain) {
+			t.Fatalf("domain %q flag must default off", domain)
+		}
+	}
+
+	on, err := LoadFromMap(map[string]any{
+		"auth-key": "k",
+		"go_migrate": map[string]any{
+			"settings":   map[string]any{"enabled": true},
+			"proxy":      map[string]any{"enabled": false},
+			"auth_users": map[string]any{"enabled": true},
+		},
+	}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !on.GoWriteEnabled("settings") || !on.GoWriteEnabled("auth_users") {
+		t.Fatal("nested go_migrate.<domain>.enabled not applied")
+	}
+	if on.GoWriteEnabled("proxy") || on.GoWriteEnabled("usage") {
+		t.Fatal("disabled/missing domain flags must stay off")
+	}
+
+	envOn, err := LoadFromMap(map[string]any{"auth-key": "k"}, envMap(map[string]string{
+		GoWriteEnvPrefix + "SETTINGS": "true",
+		GoWriteEnvPrefix + "USAGE":    "1",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !envOn.GoWriteEnabled("settings") || !envOn.GoWriteEnabled("usage") {
+		t.Fatal("env override must enable domains")
+	}
+	if envOn.GoWriteEnabled("proxy") {
+		t.Fatal("unset env domain must stay off")
+	}
+}
+
 func TestCurlBridgeConfigAndEnvOverride(t *testing.T) {
 	t.Parallel()
 	store, err := LoadFromMap(map[string]any{

@@ -11,6 +11,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
@@ -42,8 +43,15 @@ type Server struct {
 	// Tasks 是进程内任务状态；只读管理 API 不触发任务执行或持久化。
 	Tasks *tasks.Manager
 	// Media 是只读 Gallery 核心；nil 时 `/api/images` 返回空 Gallery。
-	Media   *media.Gallery
+	Media *media.Gallery
+	// Control 是 Phase C0 控制面 owner 管理器；C1~C5 写 handler 用它做统一写入
+	// gate，但本 slice 不暴露 owner 管理 API，也不改变现有只读行为。nil 表示
+	// 控制面未装配。
+	Control *control.Manager
+	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
+
+	mux *http.ServeMux
 }
 
 type Options struct {
@@ -62,6 +70,7 @@ type Options struct {
 	Proxy        *proxy.GroupRegistry
 	Tasks        *tasks.Manager
 	Media        *media.Gallery
+	Control      *control.Manager
 	WebRoot      string
 }
 
@@ -76,6 +85,12 @@ func New(cfg *config.Store, logger *observability.Logger, calls *observability.C
 }
 
 func NewWithOptions(opts Options) http.Handler {
+	return NewServer(opts).Handler()
+}
+
+// NewServer 构造并返回 *Server，供组合根持有同一实例（含 Control）再注入
+// handler；测试可读取字段验证同实例装配。
+func NewServer(opts Options) *Server {
 	logger := opts.Logger
 	if logger == nil {
 		logger = observability.NewLogger(nil)
@@ -120,9 +135,11 @@ func NewWithOptions(opts Options) http.Handler {
 		Proxy:        proxyRegistry,
 		Tasks:        taskManager,
 		Media:        opts.Media,
+		Control:      opts.Control,
 		WebRoot:      strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
+	api.mux = mux
 	mux.HandleFunc("/health", api.handleHealth)
 	mux.HandleFunc("/version", api.handleVersion)
 	mux.HandleFunc("/auth/status", api.handleAuthStatus)
@@ -158,7 +175,20 @@ func NewWithOptions(opts Options) http.Handler {
 	if api.WebRoot != "" {
 		mux.Handle("/", api.staticHandler())
 	}
-	return withMiddleware(mux, logger)
+	return api
+}
+
+// Handler 返回带公共 middleware（CORS、request/trace id、请求日志）的完整
+// handler。组合根用它与 Control 字段装配 http.Server。
+func (s *Server) Handler() http.Handler {
+	if s == nil || s.mux == nil {
+		return http.NewServeMux()
+	}
+	logger := s.Logger
+	if logger == nil {
+		logger = observability.NewLogger(nil)
+	}
+	return withMiddleware(s.mux, logger)
 }
 
 func withMiddleware(next http.Handler, logger *observability.Logger) http.Handler {
