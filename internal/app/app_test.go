@@ -15,6 +15,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/transport"
@@ -585,5 +586,164 @@ func TestNewDoesNotCreateOwnerStateFilesByDefault(t *testing.T) {
 	}
 	if _, statErr := os.Stat(filepath.Join(dataDir, "go_migrate", "owners")); !os.IsNotExist(statErr) {
 		t.Fatal("default startup must not create the owner state directory")
+	}
+}
+
+func TestNewWiresProxyRegistryLoadedFromConfig(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(`{
+		"auth-key": "local-dev-key",
+		"proxy_profiles": [{"id": "office", "proxy": "http://user:pass@office:8080"}],
+		"proxy_groups": [{"id": "east", "nodes": [{"id": "n1", "url": "http://east:1080"}]}],
+		"account_groups": [{"id": "sales", "proxy": "group:east"}],
+		"proxy": "http://default:9090",
+		"fallback_proxy": "group:east",
+		"proxy_runtime": {"enabled": true, "egress_mode": "single_proxy", "proxy_url": "http://runtime:7000"}
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{
+		ConfigPath: configPath,
+		Listen:     "127.0.0.1:0",
+		DataDir:    t.TempDir(),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Proxy == nil {
+		t.Fatal("proxy registry must be wired")
+	}
+	if got := application.Proxy.DefaultReference(); got != "http://default:9090" {
+		t.Fatalf("default ref = %q", got)
+	}
+	if got := application.Proxy.FallbackReference(); got != "group:east" {
+		t.Fatalf("fallback ref = %q", got)
+	}
+	profiles := application.Proxy.NamedProfiles()
+	if len(profiles) != 1 || profiles[0].ID != "office" || !strings.Contains(profiles[0].Proxy, "user:pass") {
+		t.Fatalf("profiles = %#v", profiles)
+	}
+	groups := application.Proxy.Groups()
+	if len(groups) != 1 || groups[0].ID != "east" || len(groups[0].Nodes) != 1 {
+		t.Fatalf("groups = %#v", groups)
+	}
+	runtime := application.Proxy.Runtime()
+	if !runtime.Enabled || runtime.EgressMode != proxy.EgressModeSingleProxy {
+		t.Fatalf("runtime = %+v", runtime)
+	}
+
+	// /api/proxy 读到同一 registry 的脱敏投影。
+	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/proxy = %d %s", rec.Code, rec.Body.String())
+	}
+	text := rec.Body.String()
+	if strings.Contains(text, "user:pass") {
+		t.Fatalf("/api/proxy leaked raw secret: %s", text)
+	}
+	if !strings.Contains(text, "[REDACTED]@") {
+		t.Fatalf("/api/proxy expected masked urls: %s", text)
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["fallback_ref"] != "group:east" {
+		t.Fatalf("fallback_ref projection = %#v", payload["fallback_ref"])
+	}
+	if payload["default_ref"] == "" {
+		t.Fatalf("default_ref projection missing: %s", text)
+	}
+}
+
+func TestNewInjectsSameProxyRegistryIntoHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	injected := proxy.NewGroupRegistry()
+	if _, err := injected.UpsertNamedProfile(proxy.NamedProfile{ID: "office", Proxy: "http://office:8080"}); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Proxy:      injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Proxy != injected {
+		t.Fatal("injected proxy registry was replaced")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.Proxy != injected {
+		t.Fatal("httpapi server must receive the same proxy registry instance")
+	}
+}
+
+func TestNewProxyRegistryDefaultFlagOffAndNoSideEffects(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := filepath.Join(t.TempDir(), "data")
+	configPath := filepath.Join(t.TempDir(), "config.json")
+	if err := os.WriteFile(configPath, []byte(`{
+		"auth-key": "local-dev-key",
+		"proxy_profiles": [{"id": "office", "proxy": "http://office:8080"}]
+	}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{
+		ConfigPath: configPath,
+		Listen:     "127.0.0.1:0",
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 默认 flag 关闭：proxy 域 owner 不允许 Go 写入。
+	if application.Control.CanWrite(control.DomainProxy) {
+		t.Fatal("proxy domain must be read-only by default")
+	}
+	ds := application.Control.DomainStatus(control.DomainProxy)
+	if ds.FlagEnabled || ds.CanWrite {
+		t.Fatalf("proxy domain status = %+v", ds)
+	}
+
+	// 装载不写盘：config.json 内容/目录不变化，data 目录不被创建。
+	after, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.EqualFold(string(before), string(after)) {
+		t.Fatal("proxy config loading must not modify config.json")
+	}
+	if _, statErr := os.Stat(dataDir); !os.IsNotExist(statErr) {
+		t.Fatal("proxy config loading must not create the data directory")
+	}
+
+	// registry 已装载且可通过只读 API 观察。
+	req := httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("/api/proxy/profiles = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Profiles []map[string]any `json:"profiles"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Profiles) != 1 || payload.Profiles[0]["id"] != "office" {
+		t.Fatalf("profiles = %#v", payload.Profiles)
 	}
 }

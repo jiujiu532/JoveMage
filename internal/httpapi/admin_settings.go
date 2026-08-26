@@ -80,6 +80,7 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 		s.writeSettingsUpdateError(w, r, gateErr)
 		return
 	}
+	s.reloadProxyRegistry()
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
 }
 

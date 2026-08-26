@@ -53,9 +53,12 @@ func (n Node) IsEnabled() bool {
 }
 
 type NamedProfile struct {
-	ID       string
-	Name     string
-	Proxy    string
+	ID    string
+	Name  string
+	Proxy string
+	// NoProxy 与 Python ProxyProfileRequest.no_proxy 对齐：该 profile 直连跳过代理的
+	// 域名列表，仅作配置保留与编辑回显，不参与本进程解析。
+	NoProxy  string
 	Enabled  *bool
 	Disabled bool
 	Notes    string

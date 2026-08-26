@@ -114,6 +114,11 @@ func NewServer(opts Options) *Server {
 	proxyRegistry := opts.Proxy
 	if proxyRegistry == nil {
 		proxyRegistry = proxy.NewGroupRegistry()
+		if opts.Config != nil {
+			// 组合根未显式注入注册表时，从 raw config 装载，保证 /api/proxy 聚合
+			// 与 runtime 投影从启动起就与配置同源；后续写入在同一实例中刷新。
+			proxyRegistry = proxy.LoadGroupRegistry(opts.Config.Raw())
+		}
 	}
 	taskManager := opts.Tasks
 	if taskManager == nil {
@@ -157,7 +162,9 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/auth/users", api.handleAPIAuthUsers)
 	mux.HandleFunc("/api/proxy", api.handleAPIProxy)
 	mux.HandleFunc("/api/proxy/profiles", api.handleAPIProxyProfiles)
+	mux.HandleFunc("/api/proxy/profiles/{profile_id}", api.handleAPIProxyProfileDelete)
 	mux.HandleFunc("/api/proxy/groups", api.handleAPIProxyGroups)
+	mux.HandleFunc("/api/proxy/groups/{group_id}", api.handleAPIProxyGroupDelete)
 	mux.HandleFunc("/api/proxy/runtime", api.handleAPIProxyRuntime)
 	mux.HandleFunc("/api/tasks", api.handleAPITasks)
 	mux.HandleFunc("/api/tasks/{id}", api.handleAPITaskByID)

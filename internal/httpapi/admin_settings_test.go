@@ -178,6 +178,35 @@ func TestSettingsPostSuccessfulWriteWithOwnerActive(t *testing.T) {
 	}
 }
 
+func TestSettingsPostProxyPatchRefreshesRegistry(t *testing.T) {
+	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
+	ctrl := control.NewController(mgr, nil)
+	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth","proxy":"http://old:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://old-runtime:8080"}}`, mgr)
+
+	rec := settingsPost(t, handler, "test-auth", `{"proxy":"http://alice:new-secret@new:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://bob:runtime-secret@runtime:8080"}}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("settings write status = %d %s", rec.Code, rec.Body.String())
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	proxyRec := httptest.NewRecorder()
+	handler.ServeHTTP(proxyRec, req)
+	if proxyRec.Code != http.StatusOK {
+		t.Fatalf("proxy runtime status = %d %s", proxyRec.Code, proxyRec.Body.String())
+	}
+	body := proxyRec.Body.String()
+	if strings.Contains(body, "new-secret") || strings.Contains(body, "runtime-secret") {
+		t.Fatalf("runtime projection leaked secret: %s", body)
+	}
+	if !strings.Contains(body, "runtime:8080") || !strings.Contains(body, "[REDACTED]@") {
+		t.Fatalf("runtime projection was not refreshed/masked: %s", body)
+	}
+}
+
 func TestSettingsPostFlatAndPatchWrapperDTO(t *testing.T) {
 	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
 	ctrl := control.NewController(mgr, nil)

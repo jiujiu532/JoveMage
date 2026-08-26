@@ -31,6 +31,29 @@ func proxyReadHandler(t *testing.T, registry *proxy.GroupRegistry, keys []map[st
 	})
 }
 
+// proxyReadHandlerRaw 用给定 raw config（可含 proxy_profiles / proxy_groups 等
+// 键）构造 handler，供 C2 admin 编辑读取（raw URL 回显）合同测试。registry 为 nil
+// 时组合根会从 raw config 自动装载注册表，保证 /api/proxy 聚合仍脱敏。
+func proxyReadHandlerRaw(t *testing.T, raw map[string]any, registry *proxy.GroupRegistry, keys []map[string]any) http.Handler {
+	t.Helper()
+	cfg := map[string]any{"auth-key": "test-auth"}
+	for key, value := range raw {
+		cfg[key] = value
+	}
+	store, err := config.LoadFromMap(cfg, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVersion("0.9.1")
+	return NewWithOptions(Options{
+		Config:  store,
+		Logger:  observability.NewLogger(nil),
+		Calls:   observability.NewCallRecorder(),
+		Storage: storage.Memory{AuthKeys: keys},
+		Proxy:   registry,
+	})
+}
+
 func populatedProxyRegistry(t *testing.T) *proxy.GroupRegistry {
 	t.Helper()
 	reg := proxy.NewGroupRegistry()
@@ -364,15 +387,29 @@ func TestAPIProxySubEndpointsHEADNoBody(t *testing.T) {
 	}
 }
 
-func TestAPIProxySubEndpointsMethodNotAllowed(t *testing.T) {
+func TestAPIProxySubEndpointsRouteMethods(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
-	for _, path := range proxySubEndpointPaths {
-		req := httptest.NewRequest(http.MethodPost, path, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
-		rec := httptest.NewRecorder()
-		handler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusMethodNotAllowed {
-			t.Fatalf("%s post status = %d %s", path, rec.Code, rec.Body.String())
+
+	// runtime 是纯只读端点：POST 仍 405。
+	req := httptest.NewRequest(http.MethodPost, "/api/proxy/runtime", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("runtime post status = %d %s", rec.Code, rec.Body.String())
+	}
+
+	// profiles/groups 集合：POST 已升级为 owner-gated 写入口，不再 405；
+	// 其余未注册方法（PUT/PATCH/DELETE）仍 405。
+	for _, path := range []string{"/api/proxy/profiles", "/api/proxy/groups"} {
+		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
+			req := httptest.NewRequest(method, path, nil)
+			req.Header.Set("Authorization", "Bearer test-auth")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusMethodNotAllowed {
+				t.Fatalf("%s %s status = %d %s", method, path, rec.Code, rec.Body.String())
+			}
 		}
 	}
 }
@@ -418,8 +455,25 @@ func TestAPIProxyAggregateCoexistsWithSubEndpoints(t *testing.T) {
 	}
 }
 
-func TestAPIProxyProfilesReturnsPublicProjectionAndRedacts(t *testing.T) {
-	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
+// rawProxyProfileFixture 是 C2 admin 编辑读取用的 raw config proxy_profiles fixture，
+// 其中 proxy URL 含 userinfo，用于验证「编辑读取允许回显 raw URL」合同。
+func rawProxyProfileFixture() []any {
+	return []any{
+		map[string]any{
+			"id":       "office",
+			"name":     "Office",
+			"proxy":    "socks5://bob:hunter2@127.0.0.1:1080",
+			"no_proxy": "127.0.0.1,localhost",
+			"enabled":  true,
+			"notes":    "main",
+		},
+	}
+}
+
+func TestAPIProxyProfilesRawEditRead(t *testing.T) {
+	handler := proxyReadHandlerRaw(t, map[string]any{"proxy_profiles": rawProxyProfileFixture()}, nil, nil)
+
+	// admin → 200，返回 raw config 的 proxy URL（含 userinfo，供 Vue 回显/编辑）。
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
 	req.Header.Set("Authorization", "Bearer test-auth")
 	rec := httptest.NewRecorder()
@@ -427,38 +481,55 @@ func TestAPIProxyProfilesReturnsPublicProjectionAndRedacts(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
-	body := rec.Body.Bytes()
-	text := string(body)
-	for _, secret := range proxyReadSecrets {
-		if strings.Contains(text, secret) {
-			t.Fatalf("profiles leaked %q: %s", secret, text)
-		}
-	}
 	var payload struct {
 		Profiles []map[string]any `json:"profiles"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	if len(payload.Profiles) != 1 {
 		t.Fatalf("profiles = %#v", payload.Profiles)
 	}
 	profile := payload.Profiles[0]
-	if profile["id"] != "office" || profile["name"] != "office" || profile["has_proxy"] != true {
-		t.Fatalf("profile projection = %#v", profile)
+	if profile["id"] != "office" || profile["name"] != "Office" {
+		t.Fatalf("profile edit-read = %#v", profile)
 	}
-	masked, _ := profile["masked_url"].(string)
-	if masked == "" || strings.Contains(masked, "hunter2") {
-		t.Fatalf("profile masked_url = %q", masked)
+	// 编辑读取必须回传原始 proxy 字段（含 userinfo），否则 Vue 无法回显。
+	if proxyURL := profile["proxy"]; proxyURL != "socks5://bob:hunter2@127.0.0.1:1080" {
+		t.Fatalf("profile raw proxy = %#v", profile["proxy"])
 	}
-	// 不得回传原始 proxy 字段（含 userinfo）
-	if _, ok := profile["proxy"]; ok {
-		t.Fatalf("profiles must not expose raw proxy field: %#v", profile)
+	if profile["no_proxy"] != "127.0.0.1,localhost" || profile["enabled"] != true || profile["notes"] != "main" {
+		t.Fatalf("profile edit-read fields = %#v", profile)
+	}
+	// 编辑读取不是 public 投影：不应出现 masked_url 占位。
+	if _, ok := profile["masked_url"]; ok {
+		t.Fatalf("profile edit-read must not contain masked_url: %#v", profile)
 	}
 }
 
-func TestAPIProxyGroupsReturnsPublicProjectionAndRedacts(t *testing.T) {
-	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
+func TestAPIProxyGroupsRawEditRead(t *testing.T) {
+	handler := proxyReadHandlerRaw(t, map[string]any{
+		"proxy_groups": []any{
+			map[string]any{
+				"id":                        "east",
+				"name":                      "East",
+				"strategy":                  "round_robin",
+				"rotation_interval_minutes": float64(10),
+				"enabled":                   true,
+				"nodes": []any{
+					map[string]any{
+						"id":                      "n1",
+						"name":                    "n1",
+						"url":                     "http://alice:s3cret@10.0.0.8:8080",
+						"enabled":                 true,
+						"image_concurrency_limit": float64(3),
+					},
+				},
+			},
+		},
+	}, nil, nil)
+
+	// admin → 200，返回 raw config 的 node url（含 userinfo）。
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/groups", nil)
 	req.Header.Set("Authorization", "Bearer test-auth")
 	rec := httptest.NewRecorder()
@@ -466,41 +537,169 @@ func TestAPIProxyGroupsReturnsPublicProjectionAndRedacts(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
 	}
-	body := rec.Body.Bytes()
-	text := string(body)
-	for _, secret := range proxyReadSecrets {
-		if strings.Contains(text, secret) {
-			t.Fatalf("groups leaked %q: %s", secret, text)
-		}
-	}
 	var payload struct {
 		Groups []map[string]any `json:"groups"`
 	}
-	if err := json.Unmarshal(body, &payload); err != nil {
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
 	if len(payload.Groups) != 1 {
 		t.Fatalf("groups = %#v", payload.Groups)
 	}
 	group := payload.Groups[0]
-	if group["id"] != "east" || group["strategy"] != "request_random" || group["enabled"] != true {
-		t.Fatalf("group projection = %#v", group)
+	if group["id"] != "east" || group["strategy"] != "round_robin" || group["enabled"] != true {
+		t.Fatalf("group edit-read = %#v", group)
 	}
 	nodes, _ := group["nodes"].([]any)
 	if len(nodes) != 1 {
 		t.Fatalf("nodes = %#v", group["nodes"])
 	}
 	node := nodes[0].(map[string]any)
-	if node["id"] != "n1" || node["has_url"] != true {
-		t.Fatalf("node projection = %#v", node)
+	// 编辑读取必须回传原始 node url（含 userinfo）。
+	if url := node["url"]; url != "http://alice:s3cret@10.0.0.8:8080" {
+		t.Fatalf("node raw url = %#v", node["url"])
 	}
-	masked, _ := node["masked_url"].(string)
-	if masked == "" || strings.Contains(masked, "s3cret") {
-		t.Fatalf("node masked_url = %q", masked)
+	if node["id"] != "n1" || node["image_concurrency_limit"] != float64(3) {
+		t.Fatalf("node edit-read fields = %#v", node)
 	}
-	// 不得回传原始 node url 字段（含 userinfo）
-	if _, ok := node["url"]; ok {
-		t.Fatalf("groups must not expose raw node url field: %#v", node)
+	if _, ok := node["masked_url"]; ok {
+		t.Fatalf("node edit-read must not contain masked_url: %#v", node)
+	}
+}
+
+func TestAPIProxyRawEditReadRequiresAdmin(t *testing.T) {
+	raw := map[string]any{"proxy_profiles": rawProxyProfileFixture()}
+
+	// 未认证 → 401 FastAPI detail envelope
+	handler := proxyReadHandlerRaw(t, raw, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauth status = %d %s", rec.Code, rec.Body.String())
+	}
+	var fastapi map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &fastapi); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := fastapi["detail"]; !ok {
+		t.Fatalf("non-v1 envelope = %#v", fastapi)
+	}
+
+	// x-api-key 不能替代 Bearer
+	req = httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
+	req.Header.Set("x-api-key", "test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("x-api-key must not authenticate, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	// 普通 user 密钥 → 403 admin-only
+	keys := []map[string]any{{
+		"id":       "user-1",
+		"name":     "Studio",
+		"role":     "user",
+		"key_hash": auth.HashKey("sk-user-live"),
+		"enabled":  true,
+	}}
+	handler = proxyReadHandlerRaw(t, raw, nil, keys)
+	req = httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
+	req.Header.Set("Authorization", "Bearer sk-user-live")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestAPIProxyRawEditReadHEADNoBody(t *testing.T) {
+	handler := proxyReadHandlerRaw(t, map[string]any{
+		"proxy_profiles": rawProxyProfileFixture(),
+		"proxy_groups": []any{
+			map[string]any{
+				"id":   "east",
+				"name": "East",
+				"nodes": []any{
+					map[string]any{"id": "n1", "name": "n1", "url": "http://alice:s3cret@10.0.0.8:8080", "enabled": true},
+				},
+			},
+		},
+	}, nil, nil)
+	for _, path := range []string{"/api/proxy/profiles", "/api/proxy/groups"} {
+		req := httptest.NewRequest(http.MethodHead, path, nil)
+		req.Header.Set("Authorization", "Bearer test-auth")
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("%s head status = %d %s", path, rec.Code, rec.Body.String())
+		}
+		if rec.Body.Len() != 0 {
+			t.Fatalf("%s HEAD must not write body, got %q", path, rec.Body.String())
+		}
+		if !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
+			t.Fatalf("%s head content-type = %q", path, rec.Header().Get("Content-Type"))
+		}
+	}
+}
+
+func TestAPIProxyAggregateRedactsWhileEditReadExposesRaw(t *testing.T) {
+	handler := proxyReadHandlerRaw(t, map[string]any{
+		"proxy_profiles": rawProxyProfileFixture(),
+		"proxy_groups": []any{
+			map[string]any{
+				"id":   "east",
+				"name": "East",
+				"nodes": []any{
+					map[string]any{"id": "n1", "name": "n1", "url": "http://alice:s3cret@10.0.0.8:8080", "enabled": true},
+				},
+			},
+		},
+	}, nil, nil)
+
+	// 聚合 /api/proxy 仍必须脱敏：不得泄漏 userinfo 明文。
+	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("aggregate status = %d %s", rec.Code, rec.Body.String())
+	}
+	text := rec.Body.String()
+	for _, secret := range []string{"hunter2", "s3cret", "bob:", "alice:"} {
+		if strings.Contains(text, secret) {
+			t.Fatalf("aggregate leaked %q while edit-read exposes raw: %s", secret, text)
+		}
+	}
+	if !strings.Contains(text, "[REDACTED]@") {
+		t.Fatalf("aggregate expected masked urls, got %s", text)
+	}
+
+	// 编辑读取 profiles 仍允许回显原始 proxy URL（含 userinfo）。
+	req = httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("profiles status = %d %s", rec.Code, rec.Body.String())
+	}
+	if !strings.Contains(rec.Body.String(), "hunter2") {
+		t.Fatalf("profiles edit-read must expose raw proxy url: %s", rec.Body.String())
+	}
+
+	// runtime 仍脱敏：不得回传 raw proxy_url / cookie / solver url 明文。
+	req = httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("runtime status = %d %s", rec.Code, rec.Body.String())
+	}
+	runtimeText := rec.Body.String()
+	for _, secret := range []string{"hunter2", "s3cret"} {
+		if strings.Contains(runtimeText, secret) {
+			t.Fatalf("runtime leaked %q: %s", secret, runtimeText)
+		}
 	}
 }
 

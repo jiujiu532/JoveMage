@@ -25,6 +25,7 @@ type GroupRegistry struct {
 	profiles      map[string]NamedProfile
 	accountGroups map[string]AccountGroup
 	defaultRef    string
+	fallbackRef   string
 	runtime       RuntimeSettings
 }
 
@@ -38,6 +39,24 @@ func NewGroupRegistry() *GroupRegistry {
 			ResetSessionStatusCodes: []int{403},
 		},
 	}
+}
+
+// ReloadFromConfig 在不替换注册表指针的前提下，用 raw config 的归一化结果整体刷新状态。
+// 组合根、resolver 或后续 lease/runtime consumer 可长期持有同一 *GroupRegistry；proxy
+// 写成功后必须调用本方法，而非创建并发布第二个 registry 实例。
+func (r *GroupRegistry) ReloadFromConfig(raw map[string]any) {
+	if r == nil {
+		return
+	}
+	loaded := RegistryFromConfig(raw)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.groups = loaded.groups
+	r.profiles = loaded.profiles
+	r.accountGroups = loaded.accountGroups
+	r.defaultRef = loaded.defaultRef
+	r.fallbackRef = loaded.fallbackRef
+	r.runtime = loaded.runtime
 }
 
 func (r *GroupRegistry) UpsertGroup(group Group) (Group, error) {
@@ -126,6 +145,21 @@ func (r *GroupRegistry) CreateNamedProfile(profile NamedProfile) (NamedProfile, 
 	return normalized, nil
 }
 
+// DeleteNamedProfile 删除命名 profile；不存在时返回 ErrProfileNotFound。
+func (r *GroupRegistry) DeleteNamedProfile(id string) error {
+	id = slugID(stripPrefix(id, "profile:"))
+	if id == "" {
+		return ErrProfileIDRequired
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if _, ok := r.profiles[id]; !ok {
+		return ErrProfileNotFound
+	}
+	delete(r.profiles, id)
+	return nil
+}
+
 func (r *GroupRegistry) NamedProfile(id string) (NamedProfile, bool) {
 	id = slugID(stripPrefix(id, "profile:"))
 	r.mu.RLock()
@@ -184,6 +218,19 @@ func (r *GroupRegistry) DefaultReference() string {
 	return r.defaultRef
 }
 
+// SetFallbackReference 保存 fallback_proxy 引用；内部保留原始值，公共投影统一脱敏。
+func (r *GroupRegistry) SetFallbackReference(value string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.fallbackRef = strings.TrimSpace(value)
+}
+
+func (r *GroupRegistry) FallbackReference() string {
+	r.mu.RLock()
+	defer r.mu.RUnlock()
+	return r.fallbackRef
+}
+
 func (r *GroupRegistry) SetRuntime(runtime RuntimeSettings) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -209,6 +256,7 @@ func (r *GroupRegistry) Snapshot() RegistrySnapshot {
 		Groups:        r.Groups(),
 		NamedProfiles: r.NamedProfiles(),
 		DefaultRef:    r.DefaultReference(),
+		FallbackRef:   r.FallbackReference(),
 		Runtime:       r.Runtime(),
 		AccountGroups: r.accountGroupList(),
 	}
@@ -252,6 +300,7 @@ type RegistrySnapshot struct {
 	NamedProfiles []NamedProfile
 	AccountGroups []AccountGroup
 	DefaultRef    string
+	FallbackRef   string
 	Runtime       RuntimeSettings
 }
 
@@ -302,6 +351,7 @@ type PublicRegistrySnapshot struct {
 	NamedProfiles []PublicNamedProfile  `json:"named_profiles"`
 	AccountGroups []PublicAccountGroup  `json:"account_groups"`
 	DefaultRef    string                `json:"default_ref"`
+	FallbackRef   string                `json:"fallback_ref"`
 	Runtime       PublicRuntimeSettings `json:"runtime"`
 }
 
@@ -323,6 +373,7 @@ func (s RegistrySnapshot) Public() PublicRegistrySnapshot {
 		NamedProfiles: profiles,
 		AccountGroups: accountGroups,
 		DefaultRef:    maskReference(s.DefaultRef),
+		FallbackRef:   maskReference(s.FallbackRef),
 		Runtime:       s.Runtime.Public(),
 	}
 }
@@ -395,14 +446,22 @@ func normalizeGroup(group Group) (Group, error) {
 	}
 	nodes := make([]Node, 0, len(group.Nodes))
 	seen := map[string]int{}
+	used := map[string]struct{}{}
 	for index, node := range group.Nodes {
 		normalized := normalizeNode(node, index)
-		if existing, ok := seen[normalized.ID]; ok {
-			normalized.ID = normalized.ID + "-" + itoa(existing+2)
-			seen[normalized.ID] = 0
-			seen[nodeID(node, index)] = existing + 1
-		} else {
-			seen[normalized.ID] = 0
+		baseID := normalized.ID
+		for {
+			count := seen[baseID]
+			if count > 0 {
+				normalized.ID = baseID + "-" + itoa(count+1)
+			} else {
+				normalized.ID = baseID
+			}
+			seen[baseID] = count + 1
+			if _, exists := used[normalized.ID]; !exists {
+				used[normalized.ID] = struct{}{}
+				break
+			}
 		}
 		nodes = append(nodes, normalized)
 	}
@@ -462,6 +521,7 @@ func normalizeNamedProfile(profile NamedProfile) (NamedProfile, error) {
 		ID:       id,
 		Name:     name,
 		Proxy:    NormalizeProxyURL(strings.TrimSpace(profile.Proxy)),
+		NoProxy:  strings.TrimSpace(profile.NoProxy),
 		Enabled:  flag,
 		Disabled: off,
 		Notes:    strings.TrimSpace(profile.Notes),

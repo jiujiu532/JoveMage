@@ -65,6 +65,12 @@ type Store struct {
 	// 上次结果，保证同 key 同 patch 不重复写；超过上限按 FIFO 淘汰。
 	idempotency map[string]settingsIdemRecord
 	idemOrder   []string
+	// proxyGen 是 proxy 域的单调 generation（进程内），与 settingsGen 独立，
+	// 供 proxy profiles/groups 写路径做 expected_generation 冲突检查与 idempotency。
+	proxyGen uint64
+	// proxyIdem 记录 proxy 域 idempotency_key 绑定（actor + fingerprint + 结果）。
+	proxyIdem      map[string]proxyIdemRecord
+	proxyIdemOrder []string
 	// loadedMtimeNs 是上次读取/写入 config.json 的 mtime，用于 reload 最新 raw。
 	loadedMtimeNs int64
 }

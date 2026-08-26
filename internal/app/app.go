@@ -22,6 +22,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
@@ -48,6 +49,9 @@ type Options struct {
 	Budget       *policy.RateBudget
 	Ledger       *usage.Ledger
 	Media        *media.Gallery
+	// Proxy 是内存代理注册表；nil 时组合根从 config.json raw 装载唯一实例。
+	// C2 读写 handler 与 selector/lease 共享同一 registry；本 slice 不实现写入。
+	Proxy *proxy.GroupRegistry
 	// Control 是 Phase C0 控制面 owner 管理器；nil 时组合根创建默认只读管理器。
 	// 所有域默认 inactive/python + flag 关闭，保持既有只读与 Python 生产 owner 行为。
 	Control *control.Manager
@@ -73,6 +77,8 @@ type App struct {
 	Budget       *policy.RateBudget
 	Ledger       *usage.Ledger
 	Media        *media.Gallery
+	// Proxy 是组合根装载/注入的代理注册表；HTTP server 持有同一实例。
+	Proxy *proxy.GroupRegistry
 	// Control 是 Phase C0 控制面 owner 管理器；OwnerController 是内部/运维控制器，
 	// 不面向普通用户，HTTP server 不暴露 owner 管理 API。
 	Control         *control.Manager
@@ -110,6 +116,13 @@ func New(opts Options) (*App, error) {
 	gallery := opts.Media
 	if gallery == nil {
 		gallery = openMediaGallery(store, opts.DataDir)
+	}
+	proxyRegistry := opts.Proxy
+	if proxyRegistry == nil {
+		// C2-0：从 config.json raw 装载唯一 GroupRegistry（proxy_profiles /
+		// proxy_groups / account_groups / proxy / fallback_proxy / proxy_runtime）。
+		// 纯内存只读，不写 data/config、不建目录、不触网。
+		proxyRegistry = proxy.LoadGroupRegistry(store.Raw())
 	}
 	accountPool := opts.Accounts
 	if accountPool == nil {
@@ -165,6 +178,7 @@ func New(opts Options) (*App, error) {
 		Ledger:       ledger,
 		Tasks:        taskManager,
 		Media:        gallery,
+		Proxy:        proxyRegistry,
 		Control:      controlManager,
 		WebRoot:      opts.WebRoot,
 	})
@@ -183,6 +197,7 @@ func New(opts Options) (*App, error) {
 		Budget:          budget,
 		Ledger:          ledger,
 		Media:           gallery,
+		Proxy:           proxyRegistry,
 		Control:         controlManager,
 		OwnerController: controller,
 		apiServer:       apiServer,
