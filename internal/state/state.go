@@ -314,6 +314,11 @@ func (o *WriterOwner) WithWrite(fn func() error) error {
 	return o.WithWriteContext(context.Background(), func(context.Context) error { return fn() })
 }
 
+// saveWriteHook 是测试用的写入钩子：Save 在持有 owner 锁、即将把快照落盘前调用。
+// 并发测试用它卡住 Save 的临界区，验证 Rollback/Activate 不会与落盘交错，从而
+// 不会把"已回滚的 active+go"或"未激活的 draining"错误持久化。
+var saveWriteHook = func() {}
+
 // Rollback 禁用 go writer 并把域带回 rollback 状态；已有快照保持可读用于恢复。
 func (o *WriterOwner) Rollback() error {
 	o.mu.Lock()
@@ -405,10 +410,8 @@ type OwnerSnapshot struct {
 	UpdatedAt     time.Time   `json:"updated_at"`
 }
 
-// Snapshot 返回 owner 的可持久化投影。
-func (o *WriterOwner) Snapshot() OwnerSnapshot {
-	o.mu.Lock()
-	defer o.mu.Unlock()
+// snapshotLocked 返回 owner 的可持久化投影；调用方必须持有 o.mu。
+func (o *WriterOwner) snapshotLocked() OwnerSnapshot {
 	return OwnerSnapshot{
 		SchemaVersion: SchemaVersion,
 		Domain:        o.domain,
@@ -422,17 +425,37 @@ func (o *WriterOwner) Snapshot() OwnerSnapshot {
 	}
 }
 
+// Snapshot 返回 owner 的可持久化投影。
+func (o *WriterOwner) Snapshot() OwnerSnapshot {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.snapshotLocked()
+}
+
 // Save 把 owner 状态原子持久化到 path（含 `.bak` 恢复副本）。
+//
+// 快照捕获、序列化与落盘都在持有 o.mu 的同一临界区内完成：并发 Rollback /
+// Activate / Reset / WithWrite 会等待 Save 完成，反过来 Save 也绝不会把某个
+// 仅短暂存在、随后已被回滚的状态（例如已经 Rollback 的 active+go，或尚未
+// Activate 的 draining）持久化到磁盘。代价是落盘期间短暂持有 owner 锁；Save
+// 是控制面低频操作，安全性优先于避免锁内小文件 I/O。
 func (o *WriterOwner) Save(path string) error {
 	if o == nil {
 		return errors.New("state: nil WriterOwner cannot Save")
 	}
-	return jsonio.WriteJSON(context.Background(), path, o.Snapshot(), jsonio.WithBackup())
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	snap := o.snapshotLocked()
+	saveWriteHook() // 测试接缝：仍持有 owner 锁，避免与 Rollback/Activate 交错
+	return jsonio.WriteJSON(context.Background(), path, snap, jsonio.WithBackup())
 }
 
 // Restore 从快照恢复 owner 状态。先严格校验状态不变量（ValidateOwnerSnapshot），
 // 并拒绝 generation 回退（snap.Generation 必须 >= 当前 generation）；校验通过后
-// 才整体替换当前状态。
+// 才整体替换当前状态。同 generation 只允许"完全一致的幂等恢复"——任何把状态/owner
+// 在同一个 generation 内倒退（例如用 active 覆盖已 rollback 的 owner，或用
+// inactive 覆盖 active）的恢复都 fail-closed，必须走新的 drain→snapshot→activate
+// 或 reset 周期，防止不换 generation 就改写 writer 归属。
 func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	if o == nil {
 		return errors.New("state: nil WriterOwner cannot Restore")
@@ -448,6 +471,10 @@ func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	if snap.Generation < o.generation {
 		return fmt.Errorf("state: %s generation rollback %d -> %d rejected", o.domain, o.generation, snap.Generation)
 	}
+	if snap.Generation == o.generation && !sameOwnerSemantics(snap, o.snapshotLocked()) {
+		return fmt.Errorf("state: %s same-generation restore %s/%s gen %d -> %s/%s gen %d rejected (fail-closed); reset or a new drain/snapshot cycle is required",
+			o.domain, o.state, o.owner, o.generation, snap.State, snap.Owner, snap.Generation)
+	}
 	o.domain = snap.Domain
 	o.state = snap.State
 	o.owner = snap.Owner
@@ -457,6 +484,17 @@ func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	o.snapshotDone = snap.SnapshotDone
 	o.updatedAt = snap.UpdatedAt
 	return nil
+}
+
+// sameOwnerSemantics 比较两个 owner 快照的语义字段（忽略 UpdatedAt 与
+// SchemaVersion），用于判断同 generation 恢复是否只是幂等恢复。
+func sameOwnerSemantics(a, b OwnerSnapshot) bool {
+	return a.State == b.State &&
+		a.Owner == b.Owner &&
+		a.Generation == b.Generation &&
+		a.SnapshotID == b.SnapshotID &&
+		a.OldStopped == b.OldStopped &&
+		a.SnapshotDone == b.SnapshotDone
 }
 
 // LoadOwner 从 path 读取 owner 快照并恢复为新的 WriterOwner；坏状态 fail-closed，
@@ -483,7 +521,9 @@ func LoadOwner(path string) (*WriterOwner, error) {
 }
 
 // ValidateOwnerSnapshot 校验 owner 快照的状态不变量；非法状态返回错误，
-// 供 Restore / LoadOwner 在应用前 fail-closed。
+// 供 Restore / LoadOwner 在应用前 fail-closed。除基本形状外，还拒绝不可达的
+// owner/state 组合（draining+go、inactive+snapshot_done、active gen 0 等），
+// 保证只有状态机实际可到达的配置能恢复。
 func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
 	if snap.SchemaVersion != SchemaVersion {
 		return fmt.Errorf("state: owner snapshot schema_version %d unsupported", snap.SchemaVersion)
@@ -494,6 +534,14 @@ func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
 	if snap.Owner != OwnerPython && snap.Owner != OwnerGo {
 		return fmt.Errorf("state: owner snapshot has unknown owner %q", snap.Owner)
 	}
+	// MarkSnapshot 同时置 snapshotDone 与 snapshotID，Reset 同时清两者；因此
+	// snapshotDone 与 snapshot_id 必须保持一致。
+	if snap.SnapshotDone && strings.TrimSpace(snap.SnapshotID) == "" {
+		return errors.New("state: fail-closed: snapshot_done requires snapshot_id")
+	}
+	if !snap.SnapshotDone && strings.TrimSpace(snap.SnapshotID) != "" {
+		return errors.New("state: fail-closed: snapshot_id set but snapshot_done false")
+	}
 	switch snap.State {
 	case StateActive:
 		if !snap.OldStopped || !snap.SnapshotDone {
@@ -502,16 +550,30 @@ func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
 		if snap.Owner != OwnerGo {
 			return fmt.Errorf("state: fail-closed: active snapshot owner must be go, got %q", snap.Owner)
 		}
+		if snap.Generation == 0 {
+			return errors.New("state: fail-closed: active snapshot requires generation >= 1")
+		}
 	case StateDraining:
 		if !snap.OldStopped {
 			return errors.New("state: fail-closed: draining snapshot requires old writer stopped")
+		}
+		// Drain 不改变 owner（仍为 python）；draining+go 是状态机不可达组合。
+		if snap.Owner != OwnerPython {
+			return fmt.Errorf("state: fail-closed: draining snapshot owner must be python, got %q", snap.Owner)
 		}
 	case StateInactive:
 		if snap.Owner != OwnerPython {
 			return fmt.Errorf("state: inactive snapshot owner must be python, got %q", snap.Owner)
 		}
+		if snap.SnapshotDone {
+			return errors.New("state: fail-closed: inactive snapshot must not be snapshot_done")
+		}
 	case StateRollback:
-		// rollback 允许 owner 为 python（drain 中回滚）或 go（active 后回滚）。
+		// rollback 允许 owner 为 python（drain 中回滚）或 go（active 后回滚），
+		// 但两条可达路径都要求旧 writer 已停止。
+		if !snap.OldStopped {
+			return errors.New("state: fail-closed: rollback snapshot requires old writer stopped")
+		}
 	default:
 		return fmt.Errorf("state: unknown owner state %q", snap.State)
 	}

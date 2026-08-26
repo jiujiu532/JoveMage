@@ -386,3 +386,221 @@ func TestWriteBackupFailureReturnsTypedBackupError(t *testing.T) {
 	}
 	assertNoTmp(t, dir)
 }
+
+func TestReplaceFileWindowsFallbackPreservesOldOnDoubleFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data.json")
+	tmp := filepath.Join(dir, ".data.json.tmp")
+	if err := os.WriteFile(target, []byte("old-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("new-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldFallback := windowsReplaceFallback
+	windowsReplaceFallback = true
+	defer func() { windowsReplaceFallback = oldFallback }()
+	oldRename := renameFile
+	defer func() { renameFile = oldRename }()
+	renameFile = func(src, dst string) error {
+		if src == tmp && dst == target {
+			return errors.New("simulated rename failure")
+		}
+		return os.Rename(src, dst)
+	}
+	err := replaceFile(tmp, target)
+	if err == nil {
+		t.Fatal("expected replaceFile error")
+	}
+	// 二次 rename 都失败时，旧主文件必须从 aside 恢复，不能被删除。
+	raw, readErr := os.ReadFile(target)
+	if readErr != nil {
+		t.Fatalf("target must still exist after double failure: %v", readErr)
+	}
+	if string(raw) != "old-content" {
+		t.Fatalf("target content = %q, want old-content", raw)
+	}
+	// tmp 保留新数据，aside 已被移回 target，不留残余。
+	if _, statErr := os.Stat(tmp); statErr != nil {
+		t.Fatalf("tmp must be preserved: %v", statErr)
+	}
+	aside := filepath.Join(dir, ".data.json.old")
+	if _, statErr := os.Stat(aside); !os.IsNotExist(statErr) {
+		t.Fatalf("aside must be restored away, stat err = %v", statErr)
+	}
+}
+
+func TestReplaceFileWindowsFallbackKeepsAsideOnRestoreFailure(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data.json")
+	tmp := filepath.Join(dir, ".data.json.tmp")
+	if err := os.WriteFile(target, []byte("old-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("new-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldFallback := windowsReplaceFallback
+	windowsReplaceFallback = true
+	defer func() { windowsReplaceFallback = oldFallback }()
+	aside := filepath.Join(dir, ".data.json.old")
+	oldRename := renameFile
+	defer func() { renameFile = oldRename }()
+	renameFile = func(src, dst string) error {
+		switch {
+		case src == tmp && dst == target:
+			return errors.New("simulated rename failure")
+		case src == aside && dst == target:
+			return errors.New("simulated restore failure")
+		default:
+			return os.Rename(src, dst)
+		}
+	}
+	err := replaceFile(tmp, target)
+	if err == nil {
+		t.Fatal("expected replaceFile error")
+	}
+	// 恢复失败时旧文件保留在 aside（可人工恢复），错误信息给出 aside 路径。
+	raw, readErr := os.ReadFile(aside)
+	if readErr != nil {
+		t.Fatalf("aside must preserve old file: %v", readErr)
+	}
+	if string(raw) != "old-content" {
+		t.Fatalf("aside content = %q, want old-content", raw)
+	}
+	if _, statErr := os.Stat(target); !os.IsNotExist(statErr) {
+		t.Fatalf("target should be absent after failed restore, stat err = %v", statErr)
+	}
+	if !strings.Contains(err.Error(), aside) {
+		t.Fatalf("error must mention aside path for recovery: %v", err)
+	}
+}
+
+func TestReplaceFileWindowsFallbackSucceedsViaAside(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data.json")
+	tmp := filepath.Join(dir, ".data.json.tmp")
+	if err := os.WriteFile(target, []byte("old-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("new-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldFallback := windowsReplaceFallback
+	windowsReplaceFallback = true
+	defer func() { windowsReplaceFallback = oldFallback }()
+	calls := 0
+	oldRename := renameFile
+	defer func() { renameFile = oldRename }()
+	renameFile = func(src, dst string) error {
+		calls++
+		if calls == 1 && src == tmp && dst == target {
+			return errors.New("simulated initial rename failure")
+		}
+		return os.Rename(src, dst)
+	}
+	if err := replaceFile(tmp, target); err != nil {
+		t.Fatalf("replaceFile should succeed after move-aside: %v", err)
+	}
+	raw, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "new-content" {
+		t.Fatalf("target content = %q, want new-content", raw)
+	}
+	if _, statErr := os.Stat(tmp); !os.IsNotExist(statErr) {
+		t.Fatalf("tmp should be consumed by rename, stat err = %v", statErr)
+	}
+	aside := filepath.Join(dir, ".data.json.old")
+	if _, statErr := os.Stat(aside); !os.IsNotExist(statErr) {
+		t.Fatalf("aside must be removed after success, stat err = %v", statErr)
+	}
+}
+
+func TestReplaceFileWindowsFallbackLeavesDirectoryTargetUntouched(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "data.json")
+	tmp := filepath.Join(dir, ".data.json.tmp")
+	if err := os.Mkdir(target, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte("new-content"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	oldFallback := windowsReplaceFallback
+	windowsReplaceFallback = true
+	defer func() { windowsReplaceFallback = oldFallback }()
+	err := replaceFile(tmp, target)
+	if err == nil {
+		t.Fatal("replacing a directory target must fail")
+	}
+	info, statErr := os.Stat(target)
+	if statErr != nil || !info.IsDir() {
+		t.Fatalf("directory target must be left untouched: %v", statErr)
+	}
+}
+
+func TestReadRejectsTrailingData(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.json")
+	body := `{"a":1} garbage`
+	if err := os.WriteFile(path, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	var got map[string]any
+	if _, err := ReadJSON(path, &got); err == nil {
+		t.Fatal("trailing data after JSON value must be rejected")
+	}
+	// 主文件 trailing 损坏时回退 .bak。
+	if err := os.WriteFile(BackupPath(path), []byte(`{"from":"bak"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, err := ReadJSON(path, &got)
+	if err != nil {
+		t.Fatalf("valid .bak should be used when primary has trailing data: %v", err)
+	}
+	if !status.Recovered || got["from"] != "bak" {
+		t.Fatalf("status=%#v got=%#v", status, got)
+	}
+}
+
+func TestUnmarshalRejectsTrailingData(t *testing.T) {
+	t.Parallel()
+	var out map[string]any
+	if err := Unmarshal([]byte(`{"a":1} {}`), &out); err == nil {
+		t.Fatal("Unmarshal must reject trailing data")
+	}
+	if err := Unmarshal([]byte(`{"a":1}`), &out); err != nil {
+		t.Fatalf("valid JSON should decode: %v", err)
+	}
+}
+
+func TestIsReadNotExistDistinguishesMissingFromCorrupt(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	// 两者都缺失：视为不存在。
+	missing := filepath.Join(dir, "missing.json")
+	var out map[string]any
+	_, err := ReadJSON(missing, &out)
+	if !IsReadNotExist(err) {
+		t.Fatalf("both missing must be IsReadNotExist, got %v", err)
+	}
+	// 主文件存在但损坏、无 .bak：必须视为损坏而非不存在。
+	corrupt := filepath.Join(dir, "corrupt.json")
+	if err := os.WriteFile(corrupt, []byte("{bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadJSON(corrupt, &out); IsReadNotExist(err) {
+		t.Fatal("corrupt primary must not be treated as not-exist")
+	}
+	// 主文件缺失、.bak 损坏：主+备份都不可用，必须视为损坏而非不存在。
+	partial := filepath.Join(dir, "partial.json")
+	if err := os.WriteFile(BackupPath(partial), []byte("[also bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ReadJSON(partial, &out); IsReadNotExist(err) {
+		t.Fatal("corrupt backup with missing primary must not be treated as not-exist")
+	}
+}

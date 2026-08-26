@@ -2,49 +2,24 @@ package media
 
 import (
 	"context"
-	"encoding/json"
-	"os"
-	"path/filepath"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 // ReadJSONFile 读取 UTF-8 JSON；主文件损坏或缺失时回退到 `<path>.bak`。
+// 数字字段经 jsonio UseNumber 解码为 json.Number，保留 >2^53 大整数精度。
+// 主文件与 .bak 都不可用时返回 *jsonio.ReadError；调用方应通过
+// jsonio.IsReadNotExist(err) 区分"首次初始化（可返回空）"与"数据损坏（fail-closed）"。
 func ReadJSONFile(path string, dest any) error {
-	var last error
-	for _, candidate := range []string{path, jsonio.BackupPath(path)} {
-		raw, err := os.ReadFile(candidate)
-		if err != nil {
-			last = err
-			continue
-		}
-		if err := json.Unmarshal(raw, dest); err != nil {
-			last = err
-			continue
-		}
-		return nil
-	}
-	if last == nil {
-		return os.ErrNotExist
-	}
-	return last
+	_, err := jsonio.ReadJSON(path, dest)
+	return err
 }
 
-// WriteJSONFile 经临时文件原子替换目标，并同步写入 `.bak` 恢复副本。
-// 序列化保持原有 JSON 格式（MarshalIndent + 默认 HTML 转义），低层原子替换
-// 委托给 jsonio，避免重复实现。
+// WriteJSONFile 经 jsonio.WriteJSON 原子替换主文件并同步写 `.bak` 恢复副本。
+// 同一 path 的写入由 jsonio 按路径串行化，主文件与 `.bak` 始终来自同一次写入，
+// 不存在两个 writer 交叉写一半的窗口。序列化保持媒体既有格式：两个空格缩进 +
+// 默认 HTML 转义（与 json.MarshalIndent 行为一致）。
 func WriteJSONFile(path string, value any) error {
-	payload, err := json.MarshalIndent(value, "", "  ")
-	if err != nil {
-		return err
-	}
-	payload = append(payload, '\n')
-	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
-		return err
-	}
-	fileOpts := jsonio.WriteFileOptions{}
-	if err := jsonio.WriteFileAtomic(context.Background(), path, payload, fileOpts); err != nil {
-		return err
-	}
-	return jsonio.WriteFileAtomic(context.Background(), jsonio.BackupPath(path), payload, fileOpts)
+	return jsonio.WriteJSON(context.Background(), path, value,
+		jsonio.WithBackup(), jsonio.WithEscapeHTML(true))
 }

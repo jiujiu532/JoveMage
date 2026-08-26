@@ -7,6 +7,9 @@ import (
 )
 
 // Reader 是 Slice 1 的只读存储端口。实现不得写入 accounts / auth_keys / channel_usage。
+// 实现（如 JSONReader）经 jsonio UseNumber 解码，返回的 map[string]any 中所有
+// JSON 数值字段类型为 json.Number；调用方应避免假定 float64/int，优先用
+// json.Number 保留 >2^53 大整数精度，或通过 json.Number 的 Float64/Int64 显式转换。
 type Reader interface {
 	LoadAccounts() []map[string]any
 	LoadAuthKeys() []map[string]any

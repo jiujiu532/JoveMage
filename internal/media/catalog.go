@@ -2,11 +2,12 @@ package media
 
 import (
 	"encoding/json"
-	"os"
 	"path"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 // Catalog 是媒体元数据端口。本切片的 JSON 实现只在调用方传入的 temp 路径上读写，
@@ -123,7 +124,7 @@ func (c *JSONCatalog) load() error {
 	var payload map[string]any
 	err := ReadJSONFile(c.path, &payload)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if jsonio.IsReadNotExist(err) {
 			return nil
 		}
 		return err
@@ -324,7 +325,7 @@ func cloneMap(value map[string]any) map[string]any {
 		return out
 	}
 	var out map[string]any
-	if err := json.Unmarshal(raw, &out); err != nil || out == nil {
+	if err := jsonio.Unmarshal(raw, &out); err != nil || out == nil {
 		return map[string]any{}
 	}
 	return out

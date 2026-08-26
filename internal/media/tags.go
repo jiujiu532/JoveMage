@@ -1,10 +1,11 @@
 package media
 
 import (
-	"os"
 	"sort"
 	"strings"
 	"sync"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 type TagStore interface {
@@ -229,7 +230,7 @@ func (s *JSONTagStore) load() error {
 	var payload map[string]any
 	err := ReadJSONFile(s.path, &payload)
 	if err != nil {
-		if os.IsNotExist(err) {
+		if jsonio.IsReadNotExist(err) {
 			return nil
 		}
 		return err

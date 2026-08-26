@@ -9,8 +9,11 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"sync"
 	"testing"
 	"time"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 func TestNormalizeRelativePathRejectsTraversal(t *testing.T) {
@@ -164,6 +167,52 @@ func TestJSONCatalogReadsLegacyIndexAndUnknownFields(t *testing.T) {
 	}
 	if _, err := os.Stat(path + ".bak"); err != nil {
 		t.Fatalf("expected backup: %v", err)
+	}
+}
+
+func TestJSONCatalogRoundTripPreservesUnknownBigIntegers(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "image_index.json")
+	big := "123456789012345678901234567890"
+	mustWrite(t, path, `{"items":{"2026/08/24/a.png":{"rel":"2026/08/24/a.png","name":"a.png","size":1,"unknown_big":`+big+`}}}`)
+
+	catalog, err := OpenJSONCatalog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	item, ok := catalog.Get("2026/08/24/a.png")
+	if !ok {
+		t.Fatal("missing item")
+	}
+	number, ok := item.Extra["unknown_big"].(json.Number)
+	if !ok || string(number) != big {
+		t.Fatalf("unknown big integer lost on load: %#v (%T)", item.Extra["unknown_big"], item.Extra["unknown_big"])
+	}
+
+	// Upsert 触发 metadata clone + JSON 持久化，未知字段必须保持原始数字字面量。
+	if err := catalog.Upsert(item); err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Contains(raw, []byte(big)) {
+		t.Fatalf("persisted catalog changed unknown big integer: %s", raw)
+	}
+
+	reloaded, err := OpenJSONCatalog(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	reloadedItem, ok := reloaded.Get("2026/08/24/a.png")
+	if !ok {
+		t.Fatal("reloaded item missing")
+	}
+	reloadedNumber, ok := reloadedItem.Extra["unknown_big"].(json.Number)
+	if !ok || string(reloadedNumber) != big {
+		t.Fatalf("unknown big integer lost on reload: %#v (%T)", reloadedItem.Extra["unknown_big"], reloadedItem.Extra["unknown_big"])
 	}
 }
 
@@ -387,6 +436,105 @@ func TestRetentionDryRun(t *testing.T) {
 	cleanup := PlanCleanupToTarget(items, 10, 120, true)
 	if !cleanup.DryRun || cleanup.Removed != 2 || !cleanup.Done {
 		t.Fatalf("cleanup = %+v", cleanup)
+	}
+}
+
+func TestJSONFileReadUsesNumberPreservesBigIntegersAndHTMLFormat(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.json")
+	big := "123456789012345678901234567890"
+	payload := map[string]any{
+		"big":  json.Number(big),
+		"ts":   json.Number("1700000000"),
+		"html": "<b>&amp;</b>",
+	}
+	if err := WriteJSONFile(path, payload); err != nil {
+		t.Fatal(err)
+	}
+	// 格式兼容：两个空格缩进 + 默认 HTML 转义（与 json.MarshalIndent 一致）。
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes.Contains(raw, []byte(`<`)) {
+		t.Fatalf("media JSON must HTML-escape, got literal <: %s", raw)
+	}
+	if !bytes.Contains(raw, []byte(`\u003c`)) {
+		t.Fatalf("media JSON must use \\u003c escape: %s", raw)
+	}
+	var got map[string]any
+	if err := ReadJSONFile(path, &got); err != nil {
+		t.Fatal(err)
+	}
+	num, ok := got["big"].(json.Number)
+	if !ok || string(num) != big {
+		t.Fatalf("big integer lost precision: %#v (%T)", got["big"], got["big"])
+	}
+	if got["html"] != "<b>&amp;</b>" {
+		t.Fatalf("html round trip = %#v", got["html"])
+	}
+}
+
+func TestJSONFileSamePathConcurrentWritesSerialized(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "index.json")
+	const goroutines = 8
+	var wg sync.WaitGroup
+	errs := make(chan error, goroutines)
+	for i := 0; i < goroutines; i++ {
+		wg.Add(1)
+		go func(n int) {
+			defer wg.Done()
+			errs <- WriteJSONFile(path, map[string]any{
+				"writer": n,
+				"data":   strings.Repeat("x", 10+n),
+			})
+		}(i)
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		if err != nil {
+			t.Fatalf("concurrent WriteJSONFile failed: %v", err)
+		}
+	}
+	// 主文件与 .bak 必须是同一个完整版本，不允许两个 writer 交叉写一半。
+	var primary, backup map[string]any
+	if err := ReadJSONFile(path, &primary); err != nil {
+		t.Fatal(err)
+	}
+	if err := ReadJSONFile(jsonio.BackupPath(path), &backup); err != nil {
+		t.Fatal(err)
+	}
+	if primary["writer"] != backup["writer"] || primary["data"] != backup["data"] {
+		t.Fatalf("primary and backup diverged: %#v vs %#v", primary, backup)
+	}
+	// 不遗留 tmp。
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, entry := range entries {
+		if strings.HasSuffix(entry.Name(), ".tmp") {
+			t.Fatalf("leftover tmp file: %s", entry.Name())
+		}
+	}
+}
+
+func TestJSONFileCorruptBackupFailsClosed(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	path := filepath.Join(dir, "data.json")
+	mustWrite(t, path+".bak", `{corrupt`)
+	var out map[string]any
+	err := ReadJSONFile(path, &out)
+	if err == nil {
+		t.Fatal("corrupt backup with missing primary must fail")
+	}
+	if jsonio.IsReadNotExist(err) {
+		t.Fatal("corrupt backup must not be treated as not-exist")
 	}
 }
 

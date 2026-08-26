@@ -567,3 +567,278 @@ func TestOwnerRestoreDomainMismatchFailsClosed(t *testing.T) {
 		t.Fatalf("same-domain restore should succeed: %v", err)
 	}
 }
+
+func TestValidateOwnerSnapshotRejectsUnreachableCombos(t *testing.T) {
+	t.Parallel()
+	cases := []struct {
+		name string
+		snap OwnerSnapshot
+	}{
+		{
+			name: "draining with go owner",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateDraining, Owner: OwnerGo, OldStopped: true},
+		},
+		{
+			name: "inactive snapshot_done",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateInactive, Owner: OwnerPython, SnapshotDone: true, SnapshotID: "s"},
+		},
+		{
+			name: "active generation zero",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateActive, Owner: OwnerGo, OldStopped: true, SnapshotDone: true},
+		},
+		{
+			name: "snapshot_done without id",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateDraining, Owner: OwnerPython, OldStopped: true, SnapshotDone: true},
+		},
+		{
+			name: "snapshot_id without done",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateDraining, Owner: OwnerPython, OldStopped: true, SnapshotID: "s"},
+		},
+		{
+			name: "rollback without stopped",
+			snap: OwnerSnapshot{SchemaVersion: SchemaVersion, Domain: "x", State: StateRollback, Owner: OwnerGo},
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := ValidateOwnerSnapshot(tc.snap); err == nil {
+				t.Fatalf("ValidateOwnerSnapshot(%q) must fail", tc.name)
+			}
+		})
+	}
+}
+
+func TestRestoreSameGenerationDangerousStateRejected(t *testing.T) {
+	t.Parallel()
+
+	// active 覆盖已 rollback 的 owner（同 generation）：撤销回滚，危险。
+	rollbackOwner := NewWriterOwner("accounts")
+	_ = rollbackOwner.Drain()
+	_ = rollbackOwner.MarkSnapshot("snap-1")
+	_ = rollbackOwner.Activate()
+	_ = rollbackOwner.Rollback()
+	if rollbackOwner.Generation() != 1 || rollbackOwner.State() != StateRollback {
+		t.Fatalf("precondition: state=%s gen=%d", rollbackOwner.State(), rollbackOwner.Generation())
+	}
+	preRollback := OwnerSnapshot{
+		SchemaVersion: SchemaVersion,
+		Domain:        "accounts",
+		State:         StateActive,
+		Owner:         OwnerGo,
+		Generation:    1,
+		SnapshotID:    "snap-1",
+		OldStopped:    true,
+		SnapshotDone:  true,
+	}
+	if err := rollbackOwner.Restore(preRollback); err == nil {
+		t.Fatal("same-generation restore of active over rollback must fail closed")
+	}
+	if rollbackOwner.State() != StateRollback || rollbackOwner.CanWrite() {
+		t.Fatalf("owner must stay rolled back: %s canWrite=%v", rollbackOwner.State(), rollbackOwner.CanWrite())
+	}
+
+	// inactive 覆盖 active（同 generation）：关停正在写入的 owner，危险。
+	activeOwner := NewWriterOwner("accounts")
+	_ = activeOwner.Drain()
+	_ = activeOwner.MarkSnapshot("snap-2")
+	_ = activeOwner.Activate()
+	if activeOwner.Generation() != 1 || activeOwner.State() != StateActive {
+		t.Fatalf("precondition: state=%s gen=%d", activeOwner.State(), activeOwner.Generation())
+	}
+	inactiveSnap := OwnerSnapshot{
+		SchemaVersion: SchemaVersion,
+		Domain:        "accounts",
+		State:         StateInactive,
+		Owner:         OwnerPython,
+		Generation:    1,
+	}
+	if err := activeOwner.Restore(inactiveSnap); err == nil {
+		t.Fatal("same-generation restore of inactive over active must fail closed")
+	}
+	if activeOwner.State() != StateActive || !activeOwner.CanWrite() {
+		t.Fatalf("owner must stay active: %s canWrite=%v", activeOwner.State(), activeOwner.CanWrite())
+	}
+
+	// draining 覆盖 active（同 generation）：回退激活，危险。
+	drainingSnap := OwnerSnapshot{
+		SchemaVersion: SchemaVersion,
+		Domain:        "accounts",
+		State:         StateDraining,
+		Owner:         OwnerPython,
+		Generation:    1,
+		OldStopped:    true,
+		SnapshotDone:  true,
+		SnapshotID:    "snap-2",
+	}
+	if err := activeOwner.Restore(drainingSnap); err == nil {
+		t.Fatal("same-generation restore of draining over active must fail closed")
+	}
+	if activeOwner.State() != StateActive || !activeOwner.CanWrite() {
+		t.Fatalf("owner must stay active after rejected draining restore: %s canWrite=%v", activeOwner.State(), activeOwner.CanWrite())
+	}
+
+	// 更高 generation 的恢复仍是合法路径（新的决策周期），不受此限制。
+	newerActive := OwnerSnapshot{
+		SchemaVersion: SchemaVersion,
+		Domain:        "accounts",
+		State:         StateActive,
+		Owner:         OwnerGo,
+		Generation:    3,
+		SnapshotID:    "snap-3",
+		OldStopped:    true,
+		SnapshotDone:  true,
+	}
+	if err := activeOwner.Restore(newerActive); err != nil {
+		t.Fatalf("higher-generation restore must still succeed: %v", err)
+	}
+	if activeOwner.Generation() != 3 || !activeOwner.CanWrite() {
+		t.Fatalf("owner should adopt newer active snapshot: gen=%d canWrite=%v", activeOwner.Generation(), activeOwner.CanWrite())
+	}
+}
+
+func TestSaveDoesNotPersistRolledBackActiveSnapshot(t *testing.T) {
+	owner := NewWriterOwner("accounts")
+	if err := owner.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.MarkSnapshot("snap-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	if !owner.CanWrite() {
+		t.Fatal("precondition: owner must be active+go")
+	}
+	path := filepath.Join(t.TempDir(), "owner.json")
+
+	inSave := make(chan struct{})
+	release := make(chan struct{})
+	oldHook := saveWriteHook
+	saveWriteHook = func() {
+		close(inSave)
+		<-release
+	}
+	defer func() { saveWriteHook = oldHook }()
+
+	saveDone := make(chan error, 1)
+	go func() { saveDone <- owner.Save(path) }()
+	<-inSave // Save 已持 owner 锁，即将落盘
+
+	rollbackDone := make(chan error, 1)
+	go func() { rollbackDone <- owner.Rollback() }()
+
+	select {
+	case err := <-rollbackDone:
+		t.Fatalf("rollback must wait for in-flight save, returned early: %v", err)
+	default:
+	}
+
+	close(release)
+	if err := <-saveDone; err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	if err := <-rollbackDone; err != nil {
+		t.Fatalf("rollback failed: %v", err)
+	}
+	if owner.State() != StateRollback || owner.CanWrite() {
+		t.Fatalf("owner should be rolled back: %s canWrite=%v", owner.State(), owner.CanWrite())
+	}
+	// 落盘内容反映 Save 持锁时刻的真实状态（active+go），Rollback 在 Save 之后生效；
+	// Save 绝不可能写出"已回滚后的 active+go"。
+	loaded, err := LoadOwner(path)
+	if err != nil {
+		t.Fatalf("persisted snapshot must be loadable: %v", err)
+	}
+	if loaded.State() != StateActive || loaded.Owner() != OwnerGo || !loaded.CanWrite() {
+		t.Fatalf("persisted snapshot = %s/%s canWrite=%v, want active+go", loaded.State(), loaded.Owner(), loaded.CanWrite())
+	}
+}
+
+func TestSaveAfterRollbackPersistsRollbackState(t *testing.T) {
+	owner := NewWriterOwner("accounts")
+	if err := owner.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.MarkSnapshot("snap-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Rollback(); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "owner.json")
+	if err := owner.Save(path); err != nil {
+		t.Fatalf("save after rollback: %v", err)
+	}
+	loaded, err := LoadOwner(path)
+	if err != nil {
+		t.Fatalf("persisted rollback snapshot must be loadable: %v", err)
+	}
+	if loaded.State() != StateRollback {
+		t.Fatalf("persisted state = %s, want rollback", loaded.State())
+	}
+	if loaded.CanWrite() {
+		t.Fatal("rolled-back owner must not be writable after restore")
+	}
+}
+
+func TestSaveConcurrentActivatePersistsConsistentState(t *testing.T) {
+	owner := NewWriterOwner("accounts")
+	if err := owner.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.MarkSnapshot("snap-1"); err != nil {
+		t.Fatal(err)
+	}
+	if owner.State() != StateDraining {
+		t.Fatalf("precondition: state = %s", owner.State())
+	}
+	path := filepath.Join(t.TempDir(), "owner.json")
+
+	inSave := make(chan struct{})
+	release := make(chan struct{})
+	oldHook := saveWriteHook
+	saveWriteHook = func() {
+		close(inSave)
+		<-release
+	}
+	defer func() { saveWriteHook = oldHook }()
+
+	saveDone := make(chan error, 1)
+	go func() { saveDone <- owner.Save(path) }()
+	<-inSave // Save 已持锁，即将落盘
+
+	activateDone := make(chan error, 1)
+	go func() { activateDone <- owner.Activate() }()
+
+	select {
+	case err := <-activateDone:
+		t.Fatalf("activate must wait for in-flight save, returned early: %v", err)
+	default:
+	}
+
+	close(release)
+	if err := <-saveDone; err != nil {
+		t.Fatalf("save failed: %v", err)
+	}
+	if err := <-activateDone; err != nil {
+		t.Fatalf("activate failed: %v", err)
+	}
+	if owner.State() != StateActive || !owner.CanWrite() {
+		t.Fatalf("owner should be active after save: %s canWrite=%v", owner.State(), owner.CanWrite())
+	}
+	// 落盘内容是 draining（Save 持锁时刻的真实状态），不是激活后的 active。
+	loaded, err := LoadOwner(path)
+	if err != nil {
+		t.Fatalf("persisted snapshot must be loadable: %v", err)
+	}
+	if loaded.State() != StateDraining || loaded.Owner() != OwnerPython {
+		t.Fatalf("persisted snapshot = %s/%s, want draining/python", loaded.State(), loaded.Owner())
+	}
+	if loaded.SnapshotID() != "snap-1" || !loaded.Status().SnapshotDone {
+		t.Fatalf("persisted draining snapshot must keep snapshot record: %+v", loaded.Status())
+	}
+}

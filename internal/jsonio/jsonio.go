@@ -37,6 +37,15 @@ const (
 var (
 	writeSeq  atomic.Uint64
 	pathLocks sync.Map // map[string]*sync.Mutex，WriteJSON 按路径互斥
+
+	// renameFile / removeFile 是 os.Rename / os.Remove 的间接层，供故障注入测试
+	// 在 replaceFile 的 Windows 回退路径上模拟 rename 失败。
+	renameFile = os.Rename
+	removeFile = os.Remove
+	// windowsReplaceFallback 控制 replaceFile 的"先移开旧文件再替换"回退。仅
+	// Windows 默认开启（rename-over-existing 可能因目标被短暂占用失败）；测试可
+	// 显式开启以在任何平台验证故障注入。
+	windowsReplaceFallback = runtime.GOOS == "windows"
 )
 
 // BackupPath 返回 `<path>.bak` 恢复副本路径。
@@ -48,10 +57,11 @@ func BackupPath(path string) string {
 type WriteOption func(*writeOptions)
 
 type writeOptions struct {
-	indent string
-	perm   os.FileMode
-	backup bool
-	sync   bool
+	indent     string
+	perm       os.FileMode
+	backup     bool
+	sync       bool
+	escapeHTML bool
 }
 
 // WithIndent 设置 JSON 缩进，默认两个空格。
@@ -74,6 +84,14 @@ func WithPerm(perm os.FileMode) WriteOption {
 	return func(o *writeOptions) { o.perm = perm }
 }
 
+// WithEscapeHTML 控制 JSON 字符串中的 HTML 字符（<、>、& 等）是否转义。默认
+// 不转义（与 Python write_json_file 的 HTML 不转义对齐）；需要兼容 Go
+// json.MarshalIndent 默认转义的调用方（如 internal/media 的媒体索引）显式传入
+// true，保持既有文件格式不漂移。
+func WithEscapeHTML(escape bool) WriteOption {
+	return func(o *writeOptions) { o.escapeHTML = escape }
+}
+
 // WriteJSON 把 value 序列化为 UTF-8、HTML 不转义、带缩进的 JSON，并通过同目录
 // 临时文件 + 原子替换写入 path；成功后可选的写一份 `.bak` 恢复副本。
 // 同一 path 的写入在进程内按路径互斥，避免主文件与 `.bak` 交叉。
@@ -90,7 +108,7 @@ func WriteJSON(ctx context.Context, path string, value any, options ...WriteOpti
 	for _, opt := range options {
 		opt(&opts)
 	}
-	payload, err := marshal(value, opts.indent)
+	payload, err := marshal(value, opts.indent, opts.escapeHTML)
 	if err != nil {
 		return fmt.Errorf("jsonio: encode %s: %w", path, err)
 	}
@@ -129,7 +147,8 @@ type WriteFileOptions struct {
 }
 
 // WriteFileAtomic 把 payload 通过同目录临时文件原子替换 path。写入失败会清理
-// 临时文件；Windows 上 rename 因目标被占用而失败时做一次 remove + retry。
+// 临时文件；Windows 上 rename 因目标被短暂占用而失败时，replaceFile 会先把旧
+// 文件移开再替换，保证失败不丢失旧文件。
 // 注意：WriteFileAtomic 不参与 WriteJSON 的按路径互斥，直接并发调用同一 path
 // 的调用方需自行加锁。
 func WriteFileAtomic(ctx context.Context, path string, payload []byte, opts WriteFileOptions) error {
@@ -188,23 +207,43 @@ func (e *ReplaceError) Error() string {
 func (e *ReplaceError) Unwrap() error { return e.Err }
 
 // replaceFile 优先直接 rename（Unix 上为原子替换）。Windows 上 rename 可能因
-// 目标文件被占用而失败：先尽力删除目标再重试一次，避免在新文件未就绪时删除
-// 旧文件；若删除也失败则保留旧文件并报错。
+// 目标文件被短暂占用（AV/读取器/索引器）而失败：此时绝不能先删除唯一旧目标，
+// 而是先把旧文件移到一个 aside 路径（内容保留），再把临时文件 rename 到目标；
+// 若第二次 rename 仍失败，则把 aside 移回目标恢复旧主文件。这样任何失败路径
+// 都不会丢失旧文件。目标为目录时不走该回退（目录是配置错误，不应被文件替换）。
 func replaceFile(tmp, target string) error {
-	renameErr := os.Rename(tmp, target)
+	renameErr := renameFile(tmp, target)
 	if renameErr == nil {
 		return nil
 	}
-	if runtime.GOOS == "windows" {
-		if os.Remove(target) == nil {
-			if err := os.Rename(tmp, target); err == nil {
-				return nil
-			} else {
-				renameErr = err
-			}
-		}
+	if !windowsReplaceFallback {
+		return &ReplaceError{Temp: tmp, Target: target, Err: renameErr}
 	}
-	return &ReplaceError{Temp: tmp, Target: target, Err: renameErr}
+	if info, statErr := os.Lstat(target); statErr == nil && info.IsDir() {
+		// 目标为目录：保持原状，不做移开-替换，避免用文件覆盖目录。
+		return &ReplaceError{Temp: tmp, Target: target, Err: renameErr}
+	}
+	aside := filepath.Join(filepath.Dir(target), "."+filepath.Base(target)+".old")
+	// 清理上次崩溃遗留的 stale aside；失败时 rename(target, aside) 会因目标已存在
+	// 而失败，此时保持 target 原状（fail-closed）。
+	_ = removeFile(aside)
+	if moveErr := renameFile(target, aside); moveErr != nil {
+		// 连旧文件都无法移开：什么都不删，target 保持原状。
+		return &ReplaceError{Temp: tmp, Target: target, Err: renameErr}
+	}
+	if retryErr := renameFile(tmp, target); retryErr != nil {
+		if restoreErr := renameFile(aside, target); restoreErr != nil {
+			// 极罕见：两侧都失败。旧文件保留在 aside，错误信息给出 aside 路径以便
+			// 人工恢复；tmp 仍持有新数据，调用方决定是否清理。
+			return &ReplaceError{Temp: tmp, Target: target, Err: fmt.Errorf(
+				"replace %s -> %s failed (%v) and restoring old file %s -> %s failed (%v); old file kept at %s",
+				tmp, target, retryErr, aside, target, restoreErr, aside)}
+		}
+		return &ReplaceError{Temp: tmp, Target: target, Err: retryErr}
+	}
+	// 成功替换：移除 aside。失败只留下孤立 aside，不丢新主文件。
+	_ = removeFile(aside)
+	return nil
 }
 
 func lockPath(path string) func() {
@@ -214,10 +253,10 @@ func lockPath(path string) func() {
 	return mu.Unlock
 }
 
-func marshal(value any, indent string) ([]byte, error) {
+func marshal(value any, indent string, escapeHTML bool) ([]byte, error) {
 	var buf bytes.Buffer
 	enc := json.NewEncoder(&buf)
-	enc.SetEscapeHTML(false)
+	enc.SetEscapeHTML(escapeHTML)
 	enc.SetIndent("", indent)
 	if err := enc.Encode(value); err != nil {
 		return nil, err
@@ -317,6 +356,22 @@ func (e *ReadError) Error() string {
 
 // Unwrap 允许 errors.Is(err, os.ErrNotExist) 判断主文件缺失。
 func (e *ReadError) Unwrap() error { return e.PrimaryErr }
+
+// IsReadNotExist 报告 err 是否表示主文件与 `.bak` 都不存在（数据域尚未写入过），
+// 而非其中一个存在但损坏。调用方用于区分"首次初始化可返回空数据"与"数据损坏
+// 必须 fail-closed"。非 *ReadError 的 error 直接按 errors.Is(err, os.ErrNotExist)
+// 判断。
+func IsReadNotExist(err error) bool {
+	if err == nil {
+		return false
+	}
+	var readErr *ReadError
+	if !errors.As(err, &readErr) {
+		return errors.Is(err, os.ErrNotExist)
+	}
+	return errors.Is(readErr.PrimaryErr, os.ErrNotExist) &&
+		errors.Is(readErr.BackupErr, os.ErrNotExist)
+}
 
 // ReadJSON 读取 UTF-8 JSON 到 dest。主文件缺失/损坏/为目录时回退 `<path>.bak`；
 // 两者都不可用时返回 *ReadError，此时 dest 的内容不可依赖，调用方必须丢弃。
