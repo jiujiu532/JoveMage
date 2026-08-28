@@ -25,6 +25,21 @@ type usageHTTPFlags map[string]bool
 
 func (f usageHTTPFlags) DomainEnabled(domain string) bool { return f[domain] }
 
+// usageJSONPathlessReader 是 JSON backend 但未暴露 channel_usage_path 的只读 reader 桩，
+// 用于验证「路径未装配 → 503 write_not_enabled」分支（区别于非 JSON backend 的
+// storage_backend_unsupported）。
+type usageJSONPathlessReader struct{}
+
+func (usageJSONPathlessReader) LoadAccounts() []map[string]any     { return nil }
+func (usageJSONPathlessReader) LoadAuthKeys() []map[string]any     { return nil }
+func (usageJSONPathlessReader) LoadChannelUsage() []map[string]any { return nil }
+func (usageJSONPathlessReader) QueryChannelUsage(storage.UsageQuery) []map[string]any {
+	return nil
+}
+func (usageJSONPathlessReader) Backend() storage.BackendInfo {
+	return storage.BackendInfo{Type: storage.BackendJSON, OK: true, Status: "healthy"}
+}
+
 // usageWriteHTTPFixture 构造 /api/usage/append 与 /api/usage/retention 的 httptest
 // fixture。active=true 时切换 usage owner 到 active+go 且 flag 开启；否则保持
 // inactive/python。initial 非空时先写入 channel_usage.json 与 `.bak`。
@@ -260,7 +275,7 @@ func TestUsageWriteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
 		t.Fatalf("generation advanced on rejected write: %d", got)
 	}
 
-	// UsageRepo nil（路径未装配）→ 503 write_not_enabled，不 panic。
+	// UsageRepo nil（路径未装配，JSON backend）→ 503 write_not_enabled，不 panic。
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -270,12 +285,24 @@ func TestUsageWriteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	nilRepoHandler := NewServer(Options{
-		Config: store, Storage: storage.Memory{}, Control: mgr,
+		Config: store, Storage: usageJSONPathlessReader{}, Control: mgr,
 	}).Handler()
 	rec = doUsageRequest(t, nilRepoHandler, http.MethodPost, "/api/usage/append",
 		`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "test-admin")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
 		t.Fatalf("nil repo status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// 非 JSON backend（仓库 nil）→ 503 storage_backend_unsupported，不连库。
+	nonJSONHandler := NewServer(Options{
+		Config:  store,
+		Storage: storage.Unsupported{Kind: storage.BackendPostgres},
+		Control: mgr,
+	}).Handler()
+	rec = doUsageRequest(t, nonJSONHandler, http.MethodPost, "/api/usage/append",
+		`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "test-admin")
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "storage_backend_unsupported") {
+		t.Fatalf("non-JSON backend status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -316,17 +343,18 @@ func TestUsageAppendGenerationAndIdempotencyConflict(t *testing.T) {
 	}
 }
 
-// TestUsageWriteResponseHasNoSecret 验证响应不携带 raw credential（note/extra 脱敏）。
+// TestUsageWriteResponseHasNoSecret 验证响应不携带 raw credential（note/extra/cost 脱敏）。
 func TestUsageWriteResponseHasNoSecret(t *testing.T) {
 	handler, _, _ := usageWriteHTTPFixture(t, true, "")
-	// note 含 Bearer 裸 token；extra 的敏感键值与字符串值都含凭证。
+	// note 含 Bearer 裸 token；extra 的敏感键值与字符串值都含凭证；cost 的
+	// access_token/password 也必须被 SanitizeValue 脱敏后才落盘与回显。
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
-		`{"id":"sec-1","trace_id":"tr-sec","channel":"c","account_id":"acc","action":"chat","result":"success","note":"Bearer sk-live-secret-token-abcdefghijklm","extra":{"access_token":"sk-live-secret-token-abcdefghijklm","raw":"Bearer another-secret-token-abcdefghijklm"}}`, "test-admin")
+		`{"id":"sec-1","trace_id":"tr-sec","channel":"c","account_id":"acc","action":"chat","result":"success","note":"Bearer sk-live-secret-token-abcdefghijklm","cost":{"credits":1,"access_token":"sk-live-secret-token-abcdefghijklm","password":"super-secret-pw"},"extra":{"access_token":"sk-live-secret-token-abcdefghijklm","raw":"Bearer another-secret-token-abcdefghijklm"}}`, "test-admin")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if strings.Contains(body, "sk-live-secret-token") || strings.Contains(body, "another-secret-token") {
+	if strings.Contains(body, "sk-live-secret-token") || strings.Contains(body, "another-secret-token") || strings.Contains(body, "super-secret") {
 		t.Fatalf("response leaked secret: %s", body)
 	}
 	// 泛型 500：错误文本经脱敏，不回显内部信息。

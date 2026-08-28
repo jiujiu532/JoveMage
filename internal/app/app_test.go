@@ -22,6 +22,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 	"github.com/jiujiu532/jovemage/internal/transport"
+	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
 func TestNewServesHealthWithoutPython(t *testing.T) {
@@ -1698,4 +1699,129 @@ type logsRepoStub struct{}
 func (*logsRepoStub) Generation() uint64 { return 0 }
 func (*logsRepoStub) Delete(context.Context, []string, logs.WriteMeta, logs.Actor) (logs.DeleteResult, error) {
 	return logs.DeleteResult{}, nil
+}
+
+// usageRepoStub 是 C5c usage 写域的显式注入桩。
+type usageRepoStub struct{}
+
+func (*usageRepoStub) Generation() uint64 { return 0 }
+func (*usageRepoStub) Append(context.Context, usage.Entry, usage.WriteMeta, usage.Actor) (usage.AppendResult, error) {
+	return usage.AppendResult{}, nil
+}
+func (*usageRepoStub) RunRetention(context.Context, int, usage.WriteMeta, usage.Actor) (usage.RetentionResult, error) {
+	return usage.RetentionResult{}, nil
+}
+func (*usageRepoStub) Query(context.Context, storage.UsageQuery) ([]map[string]any, error) {
+	return []map[string]any{}, nil
+}
+
+// TestNewWiresUsageRepoSharedWithHTTPServer 验证组合根按 JSON reader 暴露的
+// channel_usage_path 装配 C5c UsageDomain，并把同一 repository 注入 HTTP server；
+// 默认 owner inactive/python 时 append 被拒且不写文件，切换 active+go（flag 开）后
+// append 真实命中 channel_usage.json。
+func TestNewWiresUsageRepoSharedWithHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainUsage), "true")
+	dataDir := t.TempDir()
+	usagePath := filepath.Join(dataDir, "channel_usage.json")
+	application, err := New(Options{ConfigPath: t.TempDir() + "/missing.json", DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.UsageRepo == nil {
+		t.Fatal("JSON backend must assemble a usage repository")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.UsageRepo != application.UsageRepo {
+		t.Fatal("httpapi server must receive the same usage repository")
+	}
+	// 默认 owner inactive/python：append 被拒且不创建文件。
+	req := httptest.NewRequest(http.MethodPost, "/api/usage/append",
+		strings.NewReader(`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if _, statErr := os.Stat(usagePath); !os.IsNotExist(statErr) {
+		t.Fatal("rejected append created channel_usage.json")
+	}
+	// 切换 active+go（flag 已开）后 append 真实命中 channel_usage.json。
+	if err := application.OwnerController.Switch(control.DomainUsage, "snap-c5c-app", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/usage/append",
+		strings.NewReader(`{"id":"app-1","trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active append status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(usagePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"id": "app-1"`) {
+		t.Fatalf("channel_usage.json after append = %q", raw)
+	}
+	if _, err := os.Stat(usagePath + ".bak"); err != nil {
+		t.Fatalf("expected backup: %v", err)
+	}
+}
+
+// TestNewUsageRepoInjectionAndDefaultNoSideEffects 验证显式注入 UsageRepo 被保留并共享，
+// 且默认启动不创建/修改 channel_usage.json。
+func TestNewUsageRepoInjectionAndDefaultNoSideEffects(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	injected := &usageRepoStub{}
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		UsageRepo:  injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.UsageRepo != injected || application.apiServer.UsageRepo != injected {
+		t.Fatal("explicit UsageRepo must be preserved and shared")
+	}
+
+	// 默认启动不创建 channel_usage.json 或 data 目录。
+	dataDir := t.TempDir()
+	application, err = New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "channel_usage.json")); !os.IsNotExist(err) {
+		t.Fatalf("startup created channel_usage.json: %v", err)
+	}
+}
+
+// TestNewJSONBackendWithoutPathLeavesUsageRepoNil 验证 JSON reader 未暴露
+// channel_usage_path 时组合根不装配 UsageRepo（写路由 fail-closed 503），避免读写
+// 静默分叉。
+func TestNewJSONBackendWithoutPathLeavesUsageRepoNil(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Storage:    &jsonPathlessReader{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.UsageRepo != nil {
+		t.Fatal("reader without channel_usage_path must leave UsageRepo nil")
+	}
+	if application.apiServer.UsageRepo != nil {
+		t.Fatal("http server must receive nil UsageRepo when not assembled")
+	}
 }

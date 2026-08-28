@@ -14,6 +14,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
@@ -91,7 +92,9 @@ func (s *Server) handleAPIUsageRetention(w http.ResponseWriter, r *http.Request)
 }
 
 // usageWriteReady 只判断装配/后端能力；active+go 与 feature flag 判断由 UsageDomain
-// 内部唯一 WithWrite 调用完成，防止 HTTP 与 domain 双重获取 owner permit。
+// 内部唯一 WithWrite 调用完成，防止 HTTP 与 domain 双重获取 owner permit。仓库未装配时
+// 区分后端：非 JSON backend 返回 503 storage_backend_unsupported（不连库），JSON
+// backend 缺路径返回 503 write_not_enabled。
 func (s *Server) usageWriteReady(w http.ResponseWriter, r *http.Request) bool {
 	if s == nil || s.Control == nil || s.Control.Owner(control.DomainUsage) == nil {
 		s.writeUsageError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
@@ -100,6 +103,11 @@ func (s *Server) usageWriteReady(w http.ResponseWriter, r *http.Request) bool {
 	}
 	if s.UsageRepo != nil {
 		return true
+	}
+	if s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
+		s.writeUsageError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
+			"usage 写入仅支持 JSON 存储后端", nil)
+		return false
 	}
 	s.writeUsageError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
 		"usage 写入未启用：channel_usage.json 路径未装配", nil)

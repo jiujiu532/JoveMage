@@ -133,6 +133,48 @@ func TestAppendPersistsNormalizedEntryAndPreservesUnknownFields(t *testing.T) {
 // jsonNumberString 是 json.Number 的字符串形态（UseNumber 解码后保留大整数）。
 type jsonNumberString = string
 
+// TestAppendCostRawSanitized 验证 cost.Raw 中 token/cookie/password/secret 类键在
+// Normalize 时被脱敏，既不落库也不回显到 append 响应（对齐 domain 文档“cost 与
+// note/extra 一样在 Normalize 时 redact/sanitize”的约束）。
+func TestAppendCostRawSanitized(t *testing.T) {
+	t.Parallel()
+	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	entry := makeEntry("sec-cost", "chat", "success", 100)
+	entry.Cost = Cost{Raw: map[string]any{
+		"credits":      float64(1),
+		"quota":        float64(2),
+		"access_token": "sk-live-secret-token-abcdefghijklm",
+		"password":     "super-secret-pw",
+		"secret":       "opaque-secret-value",
+	}}
+	result, err := domain.Append(context.Background(), entry, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	cost := result.Item["cost"].(map[string]any)
+	if text := asString(cost["access_token"]); strings.Contains(text, "sk-live-secret-token") {
+		t.Fatalf("cost.access_token leaked in response: %q", text)
+	}
+	if text := asString(cost["password"]); strings.Contains(text, "super-secret") {
+		t.Fatalf("cost.password leaked in response: %q", text)
+	}
+	if text := asString(cost["secret"]); strings.Contains(text, "opaque-secret") {
+		t.Fatalf("cost.secret leaked in response: %q", text)
+	}
+	// 合法数值字段保留。
+	if usageFloat(cost["credits"]) != 1 || usageFloat(cost["quota"]) != 2 {
+		t.Fatalf("cost numeric fields altered: %+v", cost)
+	}
+	// 磁盘上同样已脱敏。
+	items := mustReadUsageItems(t, path)
+	persisted := items[0]["cost"].(map[string]any)
+	rawJSON, _ := json.Marshal(persisted)
+	rawText := string(rawJSON)
+	if strings.Contains(rawText, "sk-live-secret-token") || strings.Contains(rawText, "super-secret") || strings.Contains(rawText, "opaque-secret") {
+		t.Fatalf("cost credential persisted on disk: %s", rawText)
+	}
+}
+
 // TestAppendValidationRejectedBeforeOwnerGate 验证非法条目在 owner 门控之前返回
 // validation error（即使 owner 未激活也返回 400 语义），且不写文件。
 func TestAppendValidationRejectedBeforeOwnerGate(t *testing.T) {
