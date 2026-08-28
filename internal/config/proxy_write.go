@@ -159,6 +159,9 @@ func (s *Store) ProxyGroups() []map[string]any {
 
 // proxyUpsertLocked 在写锁内执行 upsert（profile/group 共用）。
 func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, createOnly bool, kind, fp string, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
+	if err := s.unavailableErrorLocked(); err != nil {
+		return ProxyUpdateResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return ProxyUpdateResult{}, err
 	}
@@ -231,6 +234,9 @@ func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
+	if err := s.unavailableErrorLocked(); err != nil {
+		return ProxyUpdateResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return ProxyUpdateResult{}, err
 	}
@@ -297,7 +303,10 @@ func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts
 
 // writeProxyFile 执行 proxy 域原子写（含 `.bak`）并 read-back/checksum 校验，
 // 成功后提交内存 raw 与 proxyGen。主文件替换成功但 `.bak` 失败时返回 degraded
-// 结果（BackupError 语义）。read-back/checksum 失败时用写前快照回写主文件。
+// 结果（BackupError 语义）。写失败（非 BackupError）与 read-back/checksum 失败
+// 用写前快照恢复（独立有界 context，恢复失败则永久 fail-closed）；BackupError
+// 后 read-back/checksum 失败**不得**用旧 snapshot 覆盖已提交 primary，保留现状并
+// fail-closed。
 func (s *Store) writeProxyFile(ctx context.Context, nextData map[string]any, prevGen uint64, kind, itemID string) (ProxyUpdateResult, error) {
 	path := strings.TrimSpace(s.path)
 	if path == "" {
@@ -308,31 +317,41 @@ func (s *Store) writeProxyFile(ctx context.Context, nextData map[string]any, pre
 	}
 	prevRaw := s.loadRaw()
 	degraded := false
-	err := jsonio.WriteJSON(ctx, path, nextData, jsonio.WithBackup())
+	err := s.writeConfigFile(ctx, path, nextData)
 	if err != nil {
 		var backupErr *jsonio.BackupError
 		if errors.As(err, &backupErr) {
 			degraded = true
 		} else {
-			return ProxyUpdateResult{}, err
+			restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+			return ProxyUpdateResult{}, fmt.Errorf("config: proxy write failed: %w (restore: %v)", err, restoreErr)
 		}
+	}
+	failAfterCommit := func(message string, cause error) (ProxyUpdateResult, error) {
+		if degraded {
+			// BackupError 表示 primary 已经替换；此时不能再用旧 snapshot 覆盖
+			// primary。无法 read-back/checksum 证明提交内容时保留现状并持久
+			// fail-closed，等待人工/运维恢复，而不是伪造一次回滚成功。
+			s.unavailableErr = fmt.Errorf("%s: %w", message, cause)
+			return ProxyUpdateResult{}, &ConfigUnavailableError{Err: s.unavailableErr}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		return ProxyUpdateResult{}, fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
 	}
 	readback, readErr := readSettingsPrimary(path)
 	if readErr != nil {
-		restoreErr := restoreSettingsFile(ctx, path, prevRaw)
-		return ProxyUpdateResult{}, fmt.Errorf("config: proxy read-back failed after write: %w (restore: %v)", readErr, restoreErr)
+		return failAfterCommit("config: proxy read-back failed after write", readErr)
 	}
 	candChecksum, err := jsonio.Checksum(nextData)
 	if err != nil {
-		return ProxyUpdateResult{}, fmt.Errorf("config: proxy checksum encode: %w", err)
+		return failAfterCommit("config: proxy checksum encode", err)
 	}
 	readChecksum, err := jsonio.Checksum(readback)
 	if err != nil {
-		return ProxyUpdateResult{}, fmt.Errorf("config: proxy read-back checksum encode: %w", err)
+		return failAfterCommit("config: proxy read-back checksum encode", err)
 	}
 	if candChecksum != readChecksum {
-		restoreErr := restoreSettingsFile(ctx, path, prevRaw)
-		return ProxyUpdateResult{}, fmt.Errorf("config: proxy read-back checksum mismatch: primary changed unexpectedly (restore: %v)", restoreErr)
+		return failAfterCommit("config: proxy read-back checksum mismatch: primary changed unexpectedly", errors.New("checksum mismatch"))
 	}
 	s.storeRaw(readback)
 	s.proxyGen = prevGen + 1

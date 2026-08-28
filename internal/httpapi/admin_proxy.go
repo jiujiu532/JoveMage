@@ -208,6 +208,12 @@ func (s *Server) writeProxyUpdateError(w http.ResponseWriter, r *http.Request, e
 		s.writeProxyError(w, r, http.StatusBadRequest, "validation_error", proxyValidation.Error(), nil)
 		return
 	}
+	var unavailable *config.ConfigUnavailableError
+	if errors.As(err, &unavailable) {
+		s.writeProxyError(w, r, http.StatusServiceUnavailable, "proxy_unavailable",
+			"Proxy 写入暂不可用：存储恢复失败或状态不可验证", nil)
+		return
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		s.writeProxyError(w, r, http.StatusServiceUnavailable, "cancelled", "Proxy 写入已取消", nil)
 		return

@@ -358,3 +358,35 @@ func TestProxyWriteMalformedBody(t *testing.T) {
 		}
 	}
 }
+
+// TestProxyWriteFailsClosedAfterRestoreFailure 是回归测试：写失败且恢复也失败后
+// Store 必须持久 fail-closed —— 触发写失败的请求按普通失败处理（500），后续 Proxy
+// 写一律 503 proxy_unavailable。
+func TestProxyWriteFailsClosedAfterRestoreFailure(t *testing.T) {
+	mgr := activeProxyManager(t)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+
+	// 把 config.json 换成同名目录：主写与恢复写都失败 → Store 持久 fail-closed。
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"id":"office","proxy":"http://x:8080","enabled":true}`)
+	if first.Code != http.StatusInternalServerError {
+		t.Fatalf("first status = %d body=%s", first.Code, first.Body.String())
+	}
+	second := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"id":"office","proxy":"http://y:8080","enabled":true}`)
+	if second.Code != http.StatusServiceUnavailable {
+		t.Fatalf("subsequent status = %d body=%s", second.Code, second.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := payload["detail"].(map[string]any)
+	if detail["code"] != "proxy_unavailable" {
+		t.Fatalf("code = %#v body=%s", detail["code"], second.Body.String())
+	}
+}

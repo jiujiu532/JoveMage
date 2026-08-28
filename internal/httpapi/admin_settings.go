@@ -102,6 +102,12 @@ func (s *Server) writeSettingsUpdateError(w http.ResponseWriter, r *http.Request
 		s.writeSettingsError(w, r, http.StatusBadRequest, "validation_error", validation.Error(), nil)
 		return
 	}
+	var unavailable *config.ConfigUnavailableError
+	if errors.As(err, &unavailable) {
+		s.writeSettingsError(w, r, http.StatusServiceUnavailable, "settings_unavailable",
+			"Settings 写入暂不可用：存储恢复失败或状态不可验证", nil)
+		return
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		s.writeSettingsError(w, r, http.StatusServiceUnavailable, "cancelled", "Settings 写入已取消", nil)
 		return

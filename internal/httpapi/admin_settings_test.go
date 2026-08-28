@@ -443,6 +443,43 @@ func TestSettingsPost500DoesNotEchoPath(t *testing.T) {
 	}
 }
 
+// TestSettingsPostFailsClosedAfterRestoreFailure 是回归测试：写失败且恢复也失败后
+// Store 必须持久 fail-closed —— 触发写失败的请求按普通失败处理（500，不回显路径），
+// 后续 Settings 写一律 503 settings_unavailable。
+func TestSettingsPostFailsClosedAfterRestoreFailure(t *testing.T) {
+	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
+	ctrl := control.NewController(mgr, nil)
+	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+
+	// 把 config.json 换成同名目录：主写与恢复写都失败 → Store 持久 fail-closed。
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(path, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	first := settingsPost(t, handler, "test-auth", `{"base_url":"http://new"}`)
+	if first.Code != http.StatusInternalServerError {
+		t.Fatalf("first status = %d body=%s", first.Code, first.Body.String())
+	}
+	// Store 已 fail-closed：后续写 → 503 settings_unavailable。
+	second := settingsPost(t, handler, "test-auth", `{"base_url":"http://other"}`)
+	if second.Code != http.StatusServiceUnavailable {
+		t.Fatalf("subsequent status = %d body=%s", second.Code, second.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(second.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	detail, _ := payload["detail"].(map[string]any)
+	if detail["code"] != "settings_unavailable" {
+		t.Fatalf("code = %#v body=%s", detail["code"], second.Body.String())
+	}
+}
+
 func mustLoadFromMap(t *testing.T, raw map[string]any) *config.Store {
 	t.Helper()
 	store, err := config.LoadFromMap(raw, nil)

@@ -163,6 +163,9 @@ func (s *Store) Update(ctx context.Context, req SettingsUpdateRequest, actor str
 }
 
 func (s *Store) updateLocked(ctx context.Context, req SettingsUpdateRequest, actor string) (SettingsUpdateResult, error) {
+	if err := s.unavailableErrorLocked(); err != nil {
+		return SettingsUpdateResult{}, err
+	}
 	if err := ctx.Err(); err != nil {
 		return SettingsUpdateResult{}, err
 	}
@@ -313,8 +316,11 @@ func (s *Store) mergeSettingsPatch(current, patch map[string]any) (map[string]an
 // 内存 raw 与 generation。主文件替换成功但 `.bak` 失败时返回 degraded 结果
 // （BackupError 语义），不伪装为完全成功。
 //
-// read-back/checksum 失败时用写前快照（prevRaw）回写主文件，避免「磁盘新、
-// 内存旧」的偏离；若回写也失败则把恢复错误一并报告。
+// 写失败（非 BackupError）与 read-back/checksum 失败用写前快照（prevRaw）恢复主文件，
+// 避免「磁盘新、内存旧」的偏离；恢复使用独立的有界 context（请求取消不打断恢复），
+// 恢复失败则 Store 永久 fail-closed。BackupError 表示 primary 已提交，此时 read-back/
+// checksum 失败**不得**再用旧 snapshot 覆盖 primary：保留已提交 primary 并 fail-closed，
+// 等待人工/运维恢复，而不是伪造一次回滚成功。
 func (s *Store) writeSettings(ctx context.Context, nextData map[string]any, prevGen uint64, patch map[string]any) (SettingsUpdateResult, error) {
 	path := strings.TrimSpace(s.path)
 	if path == "" {
@@ -325,31 +331,41 @@ func (s *Store) writeSettings(ctx context.Context, nextData map[string]any, prev
 	}
 	prevRaw := s.loadRaw()
 	degraded := false
-	err := jsonio.WriteJSON(ctx, path, nextData, jsonio.WithBackup())
+	err := s.writeConfigFile(ctx, path, nextData)
 	if err != nil {
 		var backupErr *jsonio.BackupError
 		if errors.As(err, &backupErr) {
 			degraded = true
 		} else {
-			return SettingsUpdateResult{}, err
+			restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+			return SettingsUpdateResult{}, fmt.Errorf("config: settings write failed: %w (restore: %v)", err, restoreErr)
 		}
+	}
+	failAfterCommit := func(message string, cause error) (SettingsUpdateResult, error) {
+		if degraded {
+			// BackupError 表示 primary 已经替换；此时不能再用旧 snapshot 覆盖
+			// primary。无法 read-back/checksum 证明提交内容时保留现状并持久
+			// fail-closed，等待人工/运维恢复，而不是伪造一次回滚成功。
+			s.unavailableErr = fmt.Errorf("%s: %w", message, cause)
+			return SettingsUpdateResult{}, &ConfigUnavailableError{Err: s.unavailableErr}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		return SettingsUpdateResult{}, fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
 	}
 	readback, readErr := readSettingsPrimary(path)
 	if readErr != nil {
-		restoreErr := restoreSettingsFile(ctx, path, prevRaw)
-		return SettingsUpdateResult{}, fmt.Errorf("config: settings read-back failed after write: %w (restore: %v)", readErr, restoreErr)
+		return failAfterCommit("config: settings read-back failed after write", readErr)
 	}
 	candChecksum, err := jsonio.Checksum(nextData)
 	if err != nil {
-		return SettingsUpdateResult{}, fmt.Errorf("config: settings checksum encode: %w", err)
+		return failAfterCommit("config: settings checksum encode", err)
 	}
 	readChecksum, err := jsonio.Checksum(readback)
 	if err != nil {
-		return SettingsUpdateResult{}, fmt.Errorf("config: settings read-back checksum encode: %w", err)
+		return failAfterCommit("config: settings read-back checksum encode", err)
 	}
 	if candChecksum != readChecksum {
-		restoreErr := restoreSettingsFile(ctx, path, prevRaw)
-		return SettingsUpdateResult{}, fmt.Errorf("config: settings read-back checksum mismatch: primary changed unexpectedly (restore: %v)", restoreErr)
+		return failAfterCommit("config: settings read-back checksum mismatch: primary changed unexpectedly", errors.New("checksum mismatch"))
 	}
 	s.storeRaw(readback)
 	s.settingsGen = prevGen + 1
@@ -367,14 +383,6 @@ func (s *Store) writeSettings(ctx context.Context, nextData map[string]any, prev
 		ApplyMode:          applyMode,
 		Degraded:           degraded,
 	}, nil
-}
-
-// restoreSettingsFile 用写前快照回写主文件，用于 read-back/checksum 失败时的恢复。
-func restoreSettingsFile(ctx context.Context, path string, prevRaw map[string]any) error {
-	if prevRaw == nil {
-		return errors.New("config: no previous snapshot to restore")
-	}
-	return jsonio.WriteJSON(ctx, path, prevRaw, jsonio.WithBackup())
 }
 
 // settingsFingerprint 计算 idempotency 绑定的 canonical fingerprint：

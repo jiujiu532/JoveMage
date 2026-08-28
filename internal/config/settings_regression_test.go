@@ -117,7 +117,7 @@ func TestRestoreSettingsFileRestoresPreviousContent(t *testing.T) {
 	if err := jsonio.WriteJSON(context.Background(), path, map[string]any{"auth-key": "k", "base_url": "http://evil"}, jsonio.WithBackup()); err != nil {
 		t.Fatal(err)
 	}
-	if err := restoreSettingsFile(context.Background(), path, prev); err != nil {
+	if err := store.restoreConfigFileLocked(path, prev); err != nil {
 		t.Fatal(err)
 	}
 	raw, err := readSettingsPrimary(path)
@@ -130,6 +130,12 @@ func TestRestoreSettingsFileRestoresPreviousContent(t *testing.T) {
 	// 内存 raw 仍为旧值（writeSettings 失败路径不提交 readback）。
 	if store.BaseURL() != "http://old" {
 		t.Fatalf("memory base_url after restore = %q", store.BaseURL())
+	}
+	// 恢复成功未 fail-closed：后续写可用。
+	if _, err := store.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
+		"base_url": "http://after",
+	}}, "admin"); err != nil {
+		t.Fatalf("store must remain writable after successful restore: %v", err)
 	}
 }
 

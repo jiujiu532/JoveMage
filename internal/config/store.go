@@ -3,11 +3,13 @@ package config
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/proxy"
@@ -38,8 +40,29 @@ const (
 	DefaultConfigFile = "config.json"
 )
 
+// configRestoreTimeout 保证请求取消后仍有一个有界窗口恢复已经被替换的主文件。
+// Settings/Proxy 写路径在 read-back/checksum 失败时用它（独立于请求 context）
+// 恢复写前快照，避免请求取消中断恢复；恢复失败则 Store 永久 fail-closed。
+const configRestoreTimeout = 5 * time.Second
+
 // EnvLookup 与 os.LookupEnv 对齐：ok=true 表示环境变量存在（即使值为空白）。
 type EnvLookup func(key string) (value string, ok bool)
+
+// ConfigUnavailableError 表示 config Store 持久化损坏/恢复失败后永久 fail-closed：
+// Settings/Proxy 写路径与 Save 一律拒绝，直到进程重启重建 Store。与 Accounts/Gallery/
+// Logs 域一致，用 typed error 让 HTTP 层映射 503（而不落入通用 500）。
+type ConfigUnavailableError struct {
+	Err error
+}
+
+func (e *ConfigUnavailableError) Error() string {
+	if e == nil || e.Err == nil {
+		return "config: store is unavailable"
+	}
+	return "config: store is unavailable: " + e.Err.Error()
+}
+
+func (e *ConfigUnavailableError) Unwrap() error { return e.Err }
 
 // Store 是 ConfigStore：兼容 config.json、环境变量覆盖、未知字段保留和
 // secret-safe projection。默认保持只读；C1 提供受 owner gate 保护的 Settings
@@ -73,6 +96,14 @@ type Store struct {
 	proxyIdemOrder []string
 	// loadedMtimeNs 是上次读取/写入 config.json 的 mtime，用于 reload 最新 raw。
 	loadedMtimeNs int64
+	// unavailableErr 是持久化损坏/恢复失败后的永久 fail-closed 标记：一旦置位，
+	// Settings/Proxy 写路径与 Save 一律拒绝，直到进程重启重建 Store。只在 writeMu
+	// 内读写。
+	unavailableErr error
+	// writeFn 是 config.json 原子写的故障注入钩子（仅测试使用）；非 nil 时替代默认
+	// jsonio.WriteJSON 的 primary + `.bak` 写路径，用于模拟 read-back/checksum/restore
+	// 失败。生产路径保持 nil。
+	writeFn func(ctx context.Context, path string, value map[string]any) error
 }
 
 // loadRaw 返回当前 raw 快照引用（RLock 捕获后释放；raw 不可变，安全）。
@@ -506,7 +537,8 @@ func (s *Store) Save() error {
 }
 
 // SaveContext 与 Save 相同，但允许传入 ctx 以便在写入前/写入中响应取消。
-// 与 Settings Update 共用 writeMu，避免磁盘写入互相覆盖。
+// 与 Settings Update 共用 writeMu，避免磁盘写入互相覆盖。Store 处于 fail-closed
+// （unavailable）时拒绝，避免把不可验证/损坏状态当作正常 raw 重写。
 func (s *Store) SaveContext(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("config: nil store cannot Save")
@@ -517,13 +549,53 @@ func (s *Store) SaveContext(ctx context.Context) error {
 	}
 	s.writeMu.Lock()
 	defer s.writeMu.Unlock()
-	if err := jsonio.WriteJSON(ctx, path, s.loadRaw(), jsonio.WithBackup()); err != nil {
+	if err := s.unavailableErrorLocked(); err != nil {
+		return err
+	}
+	if err := s.writeConfigFile(ctx, path, s.loadRaw()); err != nil {
 		return err
 	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}
 	return nil
+}
+
+// writeConfigFile 是 config.json 的低层原子写边界：writeFn 非 nil 时使用注入的写函数
+// （测试故障注入），否则走 jsonio.WriteJSON 的 primary + `.bak` 原子写。恢复路径与
+// 普通写路径共用同一低层边界，保证测试注入对两者一致生效。
+func (s *Store) writeConfigFile(ctx context.Context, path string, value map[string]any) error {
+	if s.writeFn != nil {
+		return s.writeFn(ctx, path, value)
+	}
+	return jsonio.WriteJSON(ctx, path, value, jsonio.WithBackup())
+}
+
+// restoreConfigFileLocked 使用独立的有界 context 恢复写前快照：不透传请求 context，
+// 保证请求取消不会打断恢复。恢复失败会把 Store 持久标记为 unavailable，后续
+// Settings/Proxy 写全部 fail-closed。调用方必须已持有 writeMu。
+func (s *Store) restoreConfigFileLocked(path string, prevRaw map[string]any) error {
+	if prevRaw == nil {
+		err := errors.New("config: no previous snapshot to restore")
+		s.unavailableErr = fmt.Errorf("config snapshot restore failed: %w", err)
+		return err
+	}
+	restoreCtx, cancel := context.WithTimeout(context.Background(), configRestoreTimeout)
+	defer cancel()
+	err := s.writeConfigFile(restoreCtx, path, prevRaw)
+	if err != nil {
+		s.unavailableErr = fmt.Errorf("config snapshot restore failed: %w", err)
+	}
+	return err
+}
+
+// unavailableErrorLocked 返回 fail-closed 错误；未置位时返回 nil。调用方必须已持有
+// writeMu。
+func (s *Store) unavailableErrorLocked() error {
+	if s == nil || s.unavailableErr == nil {
+		return nil
+	}
+	return &ConfigUnavailableError{Err: s.unavailableErr}
 }
 
 // Raw 返回内部配置副本，保留未知字段；调用方不得假设它已脱敏。
