@@ -249,6 +249,10 @@ func New(opts Options) (*App, error) {
 			galleryTags = domain
 		}
 	}
+	logsPath := filepath.Join(strings.TrimSpace(opts.DataDir), "logs.jsonl")
+	if strings.TrimSpace(opts.DataDir) == "" {
+		logsPath = filepath.Join("data", "logs.jsonl")
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:        store,
 		Logger:        logger,
@@ -270,7 +274,7 @@ func New(opts Options) (*App, error) {
 		AccountGroups: accountGroups,
 		AccountsRepo:  accountsRepo,
 		GalleryTags:   galleryTags,
-		LogsPath:      filepath.Join(strings.TrimSpace(opts.DataDir), "logs.jsonl"),
+		LogsPath:      logsPath,
 		WebRoot:       opts.WebRoot,
 	})
 	return &App{
