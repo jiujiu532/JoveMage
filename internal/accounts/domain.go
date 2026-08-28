@@ -40,8 +40,10 @@ const (
 	accountRestoreTimeout = 5 * time.Second
 	// accountGroupsTxnSuffix 是 C3b 双文件事务的 durable intent marker；marker 只含
 	// 操作元数据/校验和，不含 accounts/config 原始内容或任何凭据。
-	accountGroupsTxnSuffix = ".account-groups.txn"
-	accountGroupsTxnSchema = 1
+	accountGroupsTxnSuffix   = ".account-groups.txn"
+	accountGroupsTxnSchema   = 1
+	accountsGenerationSuffix = ".generation.json"
+	accountsGenerationSchema = 1
 )
 
 // CommitMeta 是 accounts 域写结果中的 generation/idempotency/degraded 元信息，
@@ -105,6 +107,12 @@ type accountGroupsTxnMarker struct {
 	CreatedAt     string `json:"created_at"`
 }
 
+type accountsGenerationMarker struct {
+	SchemaVersion int    `json:"schema_version"`
+	Generation    uint64 `json:"generation"`
+	Checksum      string `json:"checksum"`
+}
+
 // NewAccountsDomain 构造共享 Accounts 事务域。accountsPath 来自 storage.Writer.Paths()
 // 的 accounts 路径（与 reader 同源）；configStore 复用唯一 Config Store 的 writeMu/原子
 // 边界；registry/pool 为共享 pointer，写后原地刷新。渠道 registry 缺省使用内建表，
@@ -122,6 +130,11 @@ func NewAccountsDomain(configStore *config.Store, writer storage.Writer, account
 	if err := inspectAccountGroupsTxnMarker(accountsPath); err != nil {
 		d.unavailableErr = err
 	}
+	if generation, err := loadAccountsGeneration(accountsPath); err != nil {
+		d.unavailableErr = err
+	} else {
+		d.gen = generation
+	}
 	return d
 }
 
@@ -131,6 +144,66 @@ func accountGroupsTxnPath(accountsPath string) string {
 		return ""
 	}
 	return path + accountGroupsTxnSuffix
+}
+
+func accountsGenerationPath(accountsPath string) string {
+	path := strings.TrimSpace(accountsPath)
+	if path == "" {
+		return ""
+	}
+	return path + accountsGenerationSuffix
+}
+
+func loadAccountsGeneration(accountsPath string) (uint64, error) {
+	path := accountsGenerationPath(accountsPath)
+	if path == "" {
+		return 0, nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return 0, nil
+	}
+	if err != nil {
+		return 0, errors.New("accounts generation marker unreadable")
+	}
+	var marker accountsGenerationMarker
+	if err := jsonio.Unmarshal(raw, &marker); err != nil || marker.SchemaVersion != accountsGenerationSchema || marker.Checksum == "" {
+		return 0, errors.New("accounts generation marker invalid")
+	}
+	items, _, readErr := readAccountsSnapshot(accountsPath)
+	if readErr != nil {
+		return 0, errors.New("accounts generation checksum mismatch")
+	}
+	checksum, err := jsonio.Checksum(items)
+	if err != nil || checksum != marker.Checksum {
+		return 0, errors.New("accounts generation checksum mismatch")
+	}
+	return marker.Generation, nil
+}
+
+func persistAccountsGeneration(accountsPath string, generation uint64, items []map[string]any) error {
+	path := accountsGenerationPath(accountsPath)
+	if path == "" {
+		return nil
+	}
+	checksum, err := jsonio.Checksum(items)
+	if err != nil {
+		return err
+	}
+	marker := accountsGenerationMarker{SchemaVersion: accountsGenerationSchema, Generation: generation, Checksum: checksum}
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
 }
 
 func inspectAccountGroupsTxnMarker(accountsPath string) error {
@@ -230,6 +303,21 @@ func (d *AccountsDomain) commitSideEffectsLocked(ctx context.Context, prevGen ui
 		if d.reconcilePoolAfterCommit(readback, gen) {
 			meta.Degraded = true
 			rec.Degraded = true
+		}
+	}
+	if d.accountsPath != "" {
+		generationItems := readback
+		if generationItems == nil {
+			if items, _, err := readAccountsSnapshot(d.accountsPath); err == nil {
+				generationItems = items
+			} else {
+				d.failClosedLocked(fmt.Errorf("accounts generation checksum snapshot failed: %w", err))
+				return meta, &UnavailableError{Err: err}
+			}
+		}
+		if err := persistAccountsGeneration(d.accountsPath, gen, generationItems); err != nil {
+			d.failClosedLocked(fmt.Errorf("accounts generation marker persist failed: %w", err))
+			return meta, &UnavailableError{Err: err}
 		}
 	}
 	// idempotency 记录只保存脱敏/标量字段（不保存 Items/Group/Groups/ProxyGroups）。

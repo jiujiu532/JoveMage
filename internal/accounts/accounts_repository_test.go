@@ -415,6 +415,28 @@ func TestAccountsUpdateNotFoundAndNoChanges(t *testing.T) {
 	}
 }
 
+func TestAccountsGenerationMarkerRestoresAcrossRestartAndDetectsExternalRewrite(t *testing.T) {
+	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	domain, _, repo, _, _, _, _ := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
+
+	result, err := repo.Create(context.Background(), AccountCreateInput{Tokens: []string{"tok-a"}}, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil || result.Generation != 1 {
+		t.Fatalf("create = %#v, err=%v", result, err)
+	}
+	accountsPath := domain.accountsPath
+	fresh := NewAccountsDomain(domain.configStore, domain.writer, accountsPath, nil, nil)
+	if fresh.Generation() != 1 {
+		t.Fatalf("generation after restart = %d, want 1", fresh.Generation())
+	}
+	if err := os.WriteFile(accountsPath, []byte(`[{"access_token":"external"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	stale := NewAccountsDomain(domain.configStore, domain.writer, accountsPath, nil, nil)
+	if stale.unavailableErr == nil {
+		t.Fatal("external rewrite must invalidate persisted generation checksum")
+	}
+}
+
 func TestAccountsDeleteSyncReturnsEmptyItems(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	_, _, repo, _, _, pool, dir := newSharedDomainRepo(t, `{"auth-key":"k"}`, []map[string]any{
