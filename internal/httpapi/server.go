@@ -61,6 +61,8 @@ type Server struct {
 	// GalleryTags 是 Phase C4 image_tags.json 写端口；它内部获取唯一 DomainGallery
 	// owner permit，HTTP handler 不得再次调用 Control.WithWrite。
 	GalleryTags media.GalleryTagRepository
+	// LogsPath 是 logs.jsonl 的明确只读路径。空值时 /api/logs 仅使用内存 CallRecorder。
+	LogsPath string
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -88,6 +90,7 @@ type Options struct {
 	AccountGroups accounts.AccountGroupRepository
 	AccountsRepo  accounts.AccountRepository
 	GalleryTags   media.GalleryTagRepository
+	LogsPath      string
 	WebRoot       string
 }
 
@@ -162,6 +165,7 @@ func NewServer(opts Options) *Server {
 		AccountGroups: opts.AccountGroups,
 		AccountsRepo:  opts.AccountsRepo,
 		GalleryTags:   opts.GalleryTags,
+		LogsPath:      strings.TrimSpace(opts.LogsPath),
 		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()

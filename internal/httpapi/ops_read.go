@@ -173,6 +173,12 @@ func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	query := r.URL.Query()
+	if s != nil && strings.TrimSpace(s.LogsPath) != "" {
+		if raw, present := storage.ReadJSONLLogs(s.LogsPath); present {
+			writeJSONLLogsPage(w, r, raw, query)
+			return
+		}
+	}
 	offset, limit := parseListPage(query, opsLogsDefaultLimit, opsLogsMaxLimit)
 
 	calls := newestFirstCallInfos(s.calls().Snapshot())
@@ -228,7 +234,163 @@ func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// matchesCallLog 应用 /api/logs 的查询筛选。account 对齐 Python 的 account_email，
+func writeJSONLLogsPage(w http.ResponseWriter, r *http.Request, raw []map[string]any, query url.Values) {
+	ordered := newestFirstLogMaps(raw)
+	filtered := make([]map[string]any, 0, len(ordered))
+	facets := map[string]map[string]int{"statuses": {}, "endpoints": {}, "models": {}, "accounts": {}}
+	stats := map[string]int{"total": 0, "success": 0, "failed": 0, "limited": 0, "image": 0}
+	for _, item := range ordered {
+		if !matchesJSONLog(item, query) {
+			continue
+		}
+		filtered = append(filtered, projectJSONLog(item))
+		accumulateJSONLogStats(item, facets, stats)
+	}
+	stats["total"] = len(filtered)
+	offset, limit := parseListPage(query, opsLogsDefaultLimit, opsLogsMaxLimit)
+	start := offset
+	if start > len(filtered) {
+		start = len(filtered)
+	}
+	end := start + limit
+	if end > len(filtered) {
+		end = len(filtered)
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		"items": filtered[start:end], "total": len(filtered), "limit": limit, "offset": offset,
+		"has_more": end < len(filtered), "facets_scope": "window", "stats_scope": "window", "total_scope": "window",
+		"facets": map[string]any{"statuses": facets["statuses"], "endpoints": facets["endpoints"], "models": facets["models"], "accounts": facets["accounts"]},
+		"stats":  map[string]any{"total": stats["total"], "success": stats["success"], "failed": stats["failed"], "limited": stats["limited"], "image": stats["image"]},
+	})
+}
+
+func newestFirstLogMaps(items []map[string]any) []map[string]any {
+	out := make([]map[string]any, 0, len(items))
+	for i := len(items) - 1; i >= 0; i-- {
+		out = append(out, items[i])
+	}
+	return out
+}
+
+func logDetail(item map[string]any) map[string]any {
+	if detail, ok := item["detail"].(map[string]any); ok {
+		return detail
+	}
+	return map[string]any{}
+}
+
+func logText(item map[string]any, key string) string {
+	value, _ := logDetail(item)[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func logString(item map[string]any, key string) string {
+	value, _ := item[key].(string)
+	return strings.TrimSpace(value)
+}
+
+func logStatus(item map[string]any) string {
+	status := strings.ToLower(logText(item, "status"))
+	errorCode := strings.ToLower(logText(item, "error_code"))
+	failureCode := strings.ToLower(logText(item, "failure_code"))
+	if isLogLimited(status, errorCode, failureCode) {
+		return "limited"
+	}
+	if status == "success" {
+		return "success"
+	}
+	if status == "text_review" && errorCode == "" && failureCode == "" {
+		return "unknown"
+	}
+	if status != "" || logText(item, "error") != "" || errorCode != "" || failureCode != "" {
+		return "failed"
+	}
+	return "unknown"
+}
+
+func isLogLimited(values ...string) bool {
+	for _, value := range values {
+		if value == "429" || strings.Contains(value, "rate_limit") || strings.Contains(value, "quota") || strings.Contains(value, "limited") || strings.Contains(value, "限流") {
+			return true
+		}
+	}
+	return false
+}
+
+func matchesJSONLog(item map[string]any, query url.Values) bool {
+	if value := strings.TrimSpace(query.Get("type")); value != "" && logString(item, "type") != value {
+		return false
+	}
+	day := logString(item, "time")
+	if len(day) > 10 {
+		day = day[:10]
+	}
+	if value := strings.TrimSpace(query.Get("start_date")); value != "" && day < value {
+		return false
+	}
+	if value := strings.TrimSpace(query.Get("end_date")); value != "" && day > value {
+		return false
+	}
+	if value := strings.ToLower(strings.TrimSpace(query.Get("status"))); value != "" && logStatus(item) != value {
+		return false
+	}
+	if value := strings.TrimSpace(query.Get("endpoint")); value != "" && logText(item, "endpoint") != value {
+		return false
+	}
+	if value := strings.TrimSpace(query.Get("model")); value != "" && logText(item, "model") != value {
+		return false
+	}
+	if value := strings.TrimSpace(query.Get("account")); value != "" && logText(item, "account_email") != value {
+		return false
+	}
+	if value := strings.TrimSpace(query.Get("conversation_id")); value != "" && logText(item, "conversation_id") != value {
+		return false
+	}
+	if value := strings.ToLower(strings.TrimSpace(query.Get("search"))); value != "" {
+		haystack := strings.ToLower(logString(item, "id") + " " + logString(item, "time") + " " + logString(item, "type") + " " + logString(item, "summary"))
+		for _, key := range []string{"endpoint", "model", "status", "key_id", "key_name", "account_email", "conversation_id", "request_text", "request_text_full", "error", "error_code", "reason", "stage"} {
+			haystack += " " + logText(item, key)
+		}
+		if !strings.Contains(haystack, value) {
+			return false
+		}
+	}
+	return true
+}
+
+func projectJSONLog(item map[string]any) map[string]any {
+	if projected, ok := observability.SanitizeValue(item).(map[string]any); ok {
+		return projected
+	}
+	return map[string]any{}
+}
+
+func accumulateJSONLogStats(item map[string]any, facets map[string]map[string]int, stats map[string]int) {
+	status := logStatus(item)
+	facets["statuses"][status]++
+	if endpoint := logText(item, "endpoint"); endpoint != "" {
+		facets["endpoints"][endpoint]++
+	}
+	if model := logText(item, "model"); model != "" {
+		facets["models"][model]++
+	}
+	if account := logText(item, "account_email"); account != "" {
+		facets["accounts"][account]++
+	}
+	switch status {
+	case "success":
+		stats["success"]++
+	case "failed":
+		stats["failed"]++
+	case "limited":
+		stats["limited"]++
+	}
+	endpoint, model := strings.ToLower(logText(item, "endpoint")), strings.ToLower(logText(item, "model"))
+	if strings.Contains(endpoint, "/images/") || (strings.Contains(endpoint, "/v1/chat") && strings.Contains(model, "image")) {
+		stats["image"]++
+	}
+}
+
 // 但内存 CallInfo 只含非敏感 IdentityID，因此匹配 key_id/identity_id 投影。
 func matchesCallLog(call observability.CallInfo, query url.Values) bool {
 	if typeFilter := strings.TrimSpace(query.Get("type")); typeFilter != "" && typeFilter != "call" {

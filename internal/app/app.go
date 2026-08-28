@@ -270,6 +270,7 @@ func New(opts Options) (*App, error) {
 		AccountGroups: accountGroups,
 		AccountsRepo:  accountsRepo,
 		GalleryTags:   galleryTags,
+		LogsPath:      filepath.Join(strings.TrimSpace(opts.DataDir), "logs.jsonl"),
 		WebRoot:       opts.WebRoot,
 	})
 	return &App{
