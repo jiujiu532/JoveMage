@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"mime"
 	"net/http"
+	"net/url"
 	"os"
 	"path"
 	"reflect"
@@ -71,6 +72,13 @@ func (h *MediaReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		protocol.WriteError(w, r, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
+	// r.URL.Path 是解码后的路径：`a%2fb.png` 会被解码成嵌套路径 `a/b.png`，`%5c`
+	// 在 Windows 上同样会变成路径分隔符。必须在进入前缀剥离/规范化之前按原始转义
+	// 形式整体拒绝，避免静态 handler 意外服务解码后的嵌套文件或绕过前缀边界。
+	if hasEncodedSeparator(r.URL) {
+		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
+		return
+	}
 	rel, ok := stripURLPrefix(r.URL.Path, h.Prefix)
 	if !ok || strings.TrimSpace(rel) == "" {
 		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
@@ -129,6 +137,27 @@ func (h *MediaReadHandler) detail() string {
 	return "image not found"
 }
 
+// mediaImageHandler 返回挂载到 `/images/` 的公开原图静态 handler。
+// Gallery 未接线或本地 blob root 不可用时 Blob 为 nil/typed-nil，返回 fail-safe 404；
+// 本 handler 只读，不写 catalog/tags/thumbnail，也不生成任何文件。
+func (s *Server) mediaImageHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Server.Media 与只读 /api/images 一样按请求取得，避免组合根后续替换同一
+		// Server 的 Gallery 时 static mux 继续持有陈旧 BlobStore。
+		NewMediaReadHandler(s.media().Blobs, "/images/").ServeHTTP(w, r)
+	})
+}
+
+// mediaThumbnailHandler 返回挂载到 `/image-thumbnails/` 的公开缩略图静态 handler。
+// 通过 WithSuffix(".png") 只服务已存在的 `<thumbnail-root>/<rel>.png`；缩略图缓存
+// 未装配（webdav/缺 root/重叠）时返回 fail-safe 404，绝不按需生成或修改原图。
+func (s *Server) mediaThumbnailHandler() http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// 与原图路由相同，按请求读取当前 Gallery，保持与只读 API 的装配语义一致。
+		NewMediaReadHandler(s.media().Thumbnails, "/image-thumbnails/").WithSuffix(".png").ServeHTTP(w, r)
+	})
+}
+
 // fileOpener 是 LocalBlobStore.Open 的窄接口，用于流式读取。
 type fileOpener interface {
 	Open(rel string) (*os.File, error)
@@ -153,6 +182,18 @@ func isNilInterface(v any) bool {
 	default:
 		return false
 	}
+}
+
+// hasEncodedSeparator 检测请求 URL 的原始转义路径是否含编码的 `/`（%2f）或
+// 反斜杠 `\`（%5c）。EscapedPath 优先返回客户端原始 RawPath，因此能区分
+// `a%2fb.png`（应拒绝）与 `a%252fb.png`（字面量 `%2f` 文件名，不解码为分隔符）。
+// 返回 true 时调用方按 fail-closed 拒绝请求。
+func hasEncodedSeparator(u *url.URL) bool {
+	if u == nil {
+		return false
+	}
+	lower := strings.ToLower(u.EscapedPath())
+	return strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c")
 }
 
 // stripURLPrefix 从 urlPath 中剥离已规范化的前缀，返回剩余相对路径。

@@ -15,6 +15,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -290,6 +291,129 @@ func TestNewWiresMediaGalleryFromDataDir(t *testing.T) {
 	}
 }
 
+// TestNewWiresGalleryTagsSharedWithHTTPServer 验证组合根只从 Gallery 自身暴露的
+// JSONCatalog/JSONTagStore 同源 path 装配 C4 writer，并把同一 repository 注入 HTTP。
+func TestNewWiresGalleryTagsSharedWithHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainGallery), "true")
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"auth-key":"local-dev-key"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dataDir, "image_index.json"), []byte(`{"items":{"2026/08/a.png":{"rel":"2026/08/a.png","local":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	tagsPath := filepath.Join(dataDir, "image_tags.json")
+	if err := os.WriteFile(tagsPath, []byte("{}\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{ConfigPath: configPath, DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.GalleryTags == nil {
+		t.Fatal("JSON Gallery must assemble GalleryTags")
+	}
+	if application.apiServer.GalleryTags != application.GalleryTags {
+		t.Fatal("HTTP server must receive the exact same GalleryTags repository")
+	}
+	if err := application.OwnerController.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/images/tags", strings.NewReader(`{"path":"2026/08/a.png","tags":["studio"]}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("set tags=%d %s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if payload["generation"] != float64(1) {
+		t.Fatalf("generation=%#v", payload)
+	}
+	raw, err := os.ReadFile(tagsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), `"2026/08/a.png"`) || !strings.Contains(string(raw), `"studio"`) {
+		t.Fatalf("wrong tags path written: %s", raw)
+	}
+}
+
+func TestNewGalleryTagsInjectionAndNonJSONGalleryFailClosed(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	injected := &galleryRepoStub{}
+	application, err := New(Options{
+		ConfigPath:  t.TempDir() + "/missing.json",
+		Listen:      "127.0.0.1:0",
+		Media:       &media.Gallery{Catalog: media.NewMemoryCatalog(), Tags: media.NewMemoryTagStore()},
+		GalleryTags: injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.GalleryTags != injected || application.apiServer.GalleryTags != injected {
+		t.Fatal("explicit GalleryTags repository must be preserved and shared")
+	}
+
+	dataDir := t.TempDir()
+	application, err = New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+		Media:      &media.Gallery{Catalog: media.NewMemoryCatalog(), Tags: media.NewMemoryTagStore()},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.GalleryTags != nil || application.apiServer.GalleryTags != nil {
+		t.Fatal("non-JSON Gallery must not guess a writer path from DataDir")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "image_tags.json")); !os.IsNotExist(err) {
+		t.Fatalf("composition root created guessed image_tags.json: %v", err)
+	}
+}
+
+func TestNewGalleryTagsDefaultOwnerRejectsWithoutCreatingFile(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dataDir, "image_index.json"), []byte(`{"items":{"2026/08/a.png":{"rel":"2026/08/a.png","local":true}}}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{ConfigPath: t.TempDir() + "/missing.json", DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	tagsPath := filepath.Join(dataDir, "image_tags.json")
+	if _, err := os.Stat(tagsPath); !os.IsNotExist(err) {
+		t.Fatalf("startup created image_tags.json: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/api/images/tags", strings.NewReader(`{"path":"2026/08/a.png","tags":["x"]}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("default owner=%d %s", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(tagsPath); !os.IsNotExist(err) {
+		t.Fatalf("rejected write created image_tags.json: %v", err)
+	}
+}
+
+type galleryRepoStub struct{}
+
+func (*galleryRepoStub) Generation() uint64 { return 0 }
+func (*galleryRepoStub) SetTags(context.Context, string, []string, media.GalleryWriteMeta, media.GalleryActor) (media.GalleryTagResult, error) {
+	return media.GalleryTagResult{}, nil
+}
+func (*galleryRepoStub) DeleteTag(context.Context, string, media.GalleryWriteMeta, media.GalleryActor) (media.GalleryTagResult, error) {
+	return media.GalleryTagResult{}, nil
+}
+
 func TestOpenMediaGallerySkipsWebDAVOnlyMode(t *testing.T) {
 	store, err := config.LoadFromMap(map[string]any{
 		"auth-key": "test-admin",
@@ -306,9 +430,16 @@ func TestOpenMediaGallerySkipsWebDAVOnlyMode(t *testing.T) {
 	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	thumbDir := filepath.Join(dataDir, "image_thumbnails")
+	if err := os.MkdirAll(thumbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
 	gallery := openMediaGallery(store, dataDir)
 	if gallery.Blobs != nil {
 		t.Fatal("webdav-only mode must not wire a local blob store")
+	}
+	if gallery.Thumbnails != nil {
+		t.Fatal("webdav-only mode must not wire a thumbnail store")
 	}
 	if gallery.Catalog == nil || gallery.Tags == nil {
 		t.Fatal("catalog/tags should still be wired in webdav mode")
@@ -331,6 +462,259 @@ func TestOpenMediaGalleryDoesNotCreateImagesDir(t *testing.T) {
 	// catalog/tags 是空存储（缺文件时 OpenJSON* 返回空而非错误），blob 必须保持 nil。
 	if gallery.Catalog == nil || gallery.Tags == nil {
 		t.Fatal("catalog/tags should be wired as empty stores even when files are missing")
+	}
+}
+
+func TestOpenMediaGalleryDoesNotCreateThumbnailsDir(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(t.TempDir(), "data")
+	imagesDir := filepath.Join(dataDir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gallery := openMediaGallery(store, dataDir)
+	if gallery.Blobs == nil {
+		t.Fatal("existing images dir should wire a blob store")
+	}
+	if gallery.Thumbnails != nil {
+		t.Fatal("missing thumbnails dir must not wire a thumbnail store")
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "image_thumbnails")); err == nil {
+		t.Fatal("openMediaGallery must not create the image_thumbnails dir")
+	}
+}
+
+func TestOpenMediaGalleryWiresThumbnailsFromExistingDir(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	imagesDir := filepath.Join(dataDir, "images")
+	if err := os.MkdirAll(filepath.Join(imagesDir, "2026", "08"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	thumbDir := filepath.Join(dataDir, "image_thumbnails")
+	if err := os.MkdirAll(filepath.Join(thumbDir, "2026", "08"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gallery := openMediaGallery(store, dataDir)
+	if gallery.Blobs == nil {
+		t.Fatal("existing images dir should wire a blob store")
+	}
+	if gallery.Thumbnails == nil {
+		t.Fatal("existing thumbnails dir should wire a thumbnail store")
+	}
+	if media.RootsOverlap(gallery.Blobs.Root(), gallery.Thumbnails.Root()) {
+		t.Fatalf("blob root %q and thumbnail root %q must not overlap", gallery.Blobs.Root(), gallery.Thumbnails.Root())
+	}
+}
+
+func TestOpenMediaGallerySkipsThumbnailsWithoutBlobRoot(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	thumbDir := filepath.Join(dataDir, "image_thumbnails")
+	if err := os.MkdirAll(thumbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gallery := openMediaGallery(store, dataDir)
+	if gallery.Blobs != nil {
+		t.Fatal("missing images dir must not wire a blob store")
+	}
+	if gallery.Thumbnails != nil {
+		t.Fatal("thumbnail store must not be wired without a local blob root")
+	}
+}
+
+func TestOpenMediaGallerySkipsThumbnailsWhenRootsOverlap(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	// image_thumbnails 是 images 的子目录 → 与 blob root 重叠，必须拒绝装配。
+	imagesDir := filepath.Join(dataDir, "images")
+	if err := os.MkdirAll(imagesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	thumbDir := filepath.Join(imagesDir, "image_thumbnails")
+	if err := os.MkdirAll(thumbDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	gallery := openMediaGallery(store, dataDir)
+	if gallery.Blobs == nil {
+		t.Fatal("existing images dir should wire a blob store")
+	}
+	if gallery.Thumbnails != nil {
+		t.Fatal("overlapping thumbnail root must not be wired")
+	}
+}
+
+func TestOpenMediaGallerySkipsThumbnailsWhenSymlinkResolvesUnderImages(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dataDir := t.TempDir()
+	imagesDir := filepath.Join(dataDir, "images")
+	if err := os.MkdirAll(filepath.Join(imagesDir, "thumb-cache"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	thumbDir := filepath.Join(dataDir, "image_thumbnails")
+	if err := os.Symlink(filepath.Join(imagesDir, "thumb-cache"), thumbDir); err != nil {
+		// Windows 可能未启用创建 symlink/junction 所需的权限；不以宿主权限失败
+		// 代替功能失败。支持时此用例覆盖符号链接与 junction 的规范 root 保护。
+		t.Skipf("symlink unavailable on this host: %v", err)
+	}
+
+	gallery := openMediaGallery(store, dataDir)
+	if gallery.Blobs == nil {
+		t.Fatal("existing images dir should wire a blob store")
+	}
+	if gallery.Thumbnails != nil {
+		t.Fatal("thumbnail symlink resolving inside images must not be wired")
+	}
+}
+
+func TestSamePathDirResolvesSymlinkAlias(t *testing.T) {
+	base := t.TempDir()
+	realDir := filepath.Join(base, "real")
+	if err := os.MkdirAll(realDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "link")
+	if err := os.Symlink(realDir, linkDir); err != nil {
+		// Windows 可能未启用创建 symlink/junction 所需的权限；不以宿主权限失败
+		// 代替功能失败。支持时此用例覆盖 EvalSymlinks 对符号链接别名的规范化。
+		t.Skipf("symlink unavailable on this host: %v", err)
+	}
+
+	// 互为别名的两个目录（一个经符号链接访问）应被识别为同一目录。
+	if !samePathDir(filepath.Join(linkDir, "a.json"), filepath.Join(realDir, "b.json")) {
+		t.Fatalf("samePathDir should recognize symlink alias: %q vs %q",
+			filepath.Join(linkDir, "a.json"), filepath.Join(realDir, "b.json"))
+	}
+	// 两个同真实目录路径也成立（EvalSymlinks 幂等）。
+	if !samePathDir(filepath.Join(realDir, "a.json"), filepath.Join(realDir, "b.json")) {
+		t.Fatal("samePathDir should match identical real dirs")
+	}
+	// 真正不同的目录仍返回 false（fail-closed 不误判）。
+	other := filepath.Join(base, "other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if samePathDir(filepath.Join(linkDir, "a.json"), filepath.Join(other, "c.json")) {
+		t.Fatal("samePathDir incorrectly matched distinct directories")
+	}
+}
+
+func TestSamePathDirFailClosedOnMissingDir(t *testing.T) {
+	base := t.TempDir()
+	missing := filepath.Join(base, "does-not-exist")
+	// 目录不存在时 EvalSymlinks 失败，按 fail-closed 视为不同目录。
+	if samePathDir(filepath.Join(missing, "a.json"), filepath.Join(missing, "b.json")) {
+		t.Fatal("samePathDir should fail-closed when directory is missing")
+	}
+	if samePathDir(filepath.Join(missing, "a.json"), filepath.Join(t.TempDir(), "b.json")) {
+		t.Fatal("samePathDir should fail-closed when one directory is missing")
+	}
+}
+
+func TestNewWiresMediaStaticRoutes(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	imagesDir := filepath.Join(dataDir, "images")
+	if err := os.MkdirAll(filepath.Join(imagesDir, "2026", "08"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(imagesDir, "2026", "08", "a.png"), []byte("hello"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	thumbDir := filepath.Join(dataDir, "image_thumbnails")
+	if err := os.MkdirAll(filepath.Join(thumbDir, "2026", "08"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(thumbDir, "2026", "08", "a.png.png"), []byte("thumb"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 公开原图 GET：无需鉴权，直接返回 data/images 下字节。
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/a.png", nil)
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "hello" {
+		t.Fatalf("public image = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if ctype := rec.Header().Get("Content-Type"); ctype != "image/png" {
+		t.Fatalf("public image content-type = %q", ctype)
+	}
+	if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+		t.Fatalf("public image cors origin = %q", origin)
+	}
+
+	// 公开缩略图 GET：只服务已存在 `<rel>.png`，映射 `<rel>` → `<rel>.png`。
+	req = httptest.NewRequest(http.MethodGet, "/image-thumbnails/2026/08/a.png", nil)
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "thumb" {
+		t.Fatalf("public thumbnail = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// HEAD 无 body。
+	req = httptest.NewRequest(http.MethodHead, "/images/2026/08/a.png", nil)
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("public image HEAD = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// 缺失缩略图缓存 → 404，不生成、不修改任何文件。
+	req = httptest.NewRequest(http.MethodGet, "/image-thumbnails/2026/08/missing.png", nil)
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("missing thumbnail = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(thumbDir, "2026", "08", "missing.png.png")); err == nil {
+		t.Fatal("missing thumbnail GET must not create a cache file")
+	}
+}
+
+func TestNewMediaStaticRoutesFailSafeWhenUnwired(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// 未装配 media（无 images / image_thumbnails 目录）时公开静态路由 404 而非 500。
+	for _, path := range []string{"/images/x.png", "/image-thumbnails/x.png"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d body=%q", path, rec.Code, rec.Body.String())
+		}
+		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+			t.Fatalf("%s cors origin = %q", path, origin)
+		}
 	}
 }
 

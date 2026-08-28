@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"fmt"
 	"path"
 	"sort"
 	"strings"
@@ -98,9 +99,36 @@ func OpenJSONCatalog(path string) (*JSONCatalog, error) {
 	return c, nil
 }
 
-func (c *JSONCatalog) Get(rel string) (MediaMetadata, bool) { return c.mem.Get(rel) }
+// Path 返回此 catalog 绑定的 image_index.json 路径；组合根只以此路径装配写域，
+// 不得从外部 DataDir 猜测。
+func (c *JSONCatalog) Path() string { return c.path }
 
-func (c *JSONCatalog) All() []MediaMetadata { return c.mem.All() }
+func (c *JSONCatalog) Get(rel string) (MediaMetadata, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mem.Get(rel)
+}
+
+func (c *JSONCatalog) All() []MediaMetadata {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.mem.All()
+}
+
+// ReloadStrict 从主/备文件建立新的 catalog snapshot，并要求根 `items` 和每个 item
+// 都合法。GalleryDomain 写授权使用严格模式；普通只读 Gallery 继续使用宽容 Reload，
+// 单个坏 item 只被跳过，不因 legacy 脏行使整个列表不可用。
+func (c *JSONCatalog) ReloadStrict() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loadLocked(true)
+}
+
+func (c *JSONCatalog) Reload() error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.loadLocked(false)
+}
 
 func (c *JSONCatalog) Upsert(item MediaMetadata) error {
 	c.mu.Lock()
@@ -121,28 +149,55 @@ func (c *JSONCatalog) Delete(rel string) error {
 }
 
 func (c *JSONCatalog) load() error {
+	return c.loadLocked(false)
+}
+
+// loadLocked 建立完整新快照，避免 reload 后保留已删除的旧 catalog item；strict=true
+// 时任一坏 item 都拒绝 publish，供 GalleryDomain 写授权 fail-closed。
+func (c *JSONCatalog) loadLocked(strict bool) error {
 	var payload map[string]any
 	err := ReadJSONFile(c.path, &payload)
 	if err != nil {
 		if jsonio.IsReadNotExist(err) {
+			if strict {
+				return fmt.Errorf("media catalog is not configured")
+			}
+			c.mem = NewMemoryCatalog()
 			return nil
 		}
 		return err
 	}
-	rawItems, _ := payload["items"].(map[string]any)
+	next := NewMemoryCatalog()
+	rawItems, ok := payload["items"].(map[string]any)
+	if !ok {
+		if strict {
+			return fmt.Errorf("media catalog items must be an object")
+		}
+		rawItems = map[string]any{}
+	}
 	for rel, value := range rawItems {
 		object, ok := value.(map[string]any)
 		if !ok || object == nil {
+			if strict {
+				return fmt.Errorf("media catalog item %q must be an object", rel)
+			}
 			continue
 		}
 		item, err := metadataFromRaw(rel, object)
 		if err != nil {
+			if strict {
+				return fmt.Errorf("media catalog item %q is invalid: %w", rel, err)
+			}
 			continue
 		}
-		if err := c.mem.Upsert(item); err != nil {
+		if err := next.Upsert(item); err != nil {
+			if strict {
+				return fmt.Errorf("media catalog item %q cannot be loaded: %w", rel, err)
+			}
 			continue
 		}
 	}
+	c.mem = next
 	return nil
 }
 
@@ -192,6 +247,12 @@ func prepareMetadata(item MediaMetadata) (string, MediaMetadata, error) {
 
 func metadataFromRaw(rel string, raw map[string]any) (MediaMetadata, error) {
 	itemRel := firstNonEmpty(asString(raw["rel"]), asString(raw["path"]), rel)
+	local := asBoolDefault(raw["local"], true)
+	webdav := asBool(raw["webdav"])
+	storage := strings.ToLower(strings.TrimSpace(asString(raw["storage"])))
+	if _, explicitLocal := raw["local"]; !explicitLocal && (webdav || storage == "webdav") {
+		local = false
+	}
 	item := MediaMetadata{
 		Rel:          itemRel,
 		Path:         firstNonEmpty(asString(raw["path"]), itemRel),
@@ -207,7 +268,7 @@ func metadataFromRaw(rel string, raw map[string]any) (MediaMetadata, error) {
 		Expired:      asBool(raw["expired"]),
 		Tags:         asStringSlice(raw["tags"]),
 		Storage:      asString(raw["storage"]),
-		Local:        asBoolDefault(raw["local"], true),
+		Local:        local,
 		WebDAV:       asBool(raw["webdav"]),
 		RemoteURL:    asString(raw["remote_url"]),
 		ChannelID:    asString(raw["channel_id"]),

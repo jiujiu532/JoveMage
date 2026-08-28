@@ -51,6 +51,9 @@ type Gallery struct {
 	Catalog Catalog
 	Tags    TagStore
 	Blobs   BlobStore
+	// Thumbnails 是独立缩略图缓存根上的 BlobStore（磁盘名 `<rel>.png`）。
+	// 只读静态装配只服务已存在文件，不生成/删除/修改；与 Blobs root 重叠时不得装配。
+	Thumbnails BlobStore
 }
 
 func (g Gallery) List(query ListQuery) GalleryResponse {

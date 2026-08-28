@@ -141,6 +141,24 @@ func (s *MemoryTagStore) All() map[string][]string {
 	return out
 }
 
+// ReplaceAll 以完整快照替换内存标签。GalleryDomain 在原子写/read-back 成功后用它
+// 同步只读 Gallery cache；该方法不触及磁盘，避免再开一条 writer 路径。
+func (s *MemoryTagStore) ReplaceAll(tags map[string][]string) {
+	next := make(map[string][]string, len(tags))
+	for rel, values := range tags {
+		normalized, err := NormalizeRelativePath(rel)
+		if err != nil {
+			continue
+		}
+		if cleaned := NormalizeTags(values); len(cleaned) > 0 {
+			next[normalized] = cleaned
+		}
+	}
+	s.mu.Lock()
+	s.data = next
+	s.mu.Unlock()
+}
+
 // JSONTagStore 兼容旧 image_tags.json map[rel][]tag。
 type JSONTagStore struct {
 	path string
@@ -156,11 +174,41 @@ func OpenJSONTagStore(path string) (*JSONTagStore, error) {
 	return s, nil
 }
 
-func (s *JSONTagStore) Get(rel string) []string { return s.mem.Get(rel) }
+// Path 返回此 store 绑定的 image_tags.json 路径；组合根只以此路径装配写域，
+// 不得从外部 DataDir 猜测。
+func (s *JSONTagStore) Path() string { return s.path }
 
-func (s *JSONTagStore) List() []string { return s.mem.List() }
+func (s *JSONTagStore) Get(rel string) []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mem.Get(rel)
+}
 
-func (s *JSONTagStore) All() map[string][]string { return s.mem.All() }
+func (s *JSONTagStore) List() []string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mem.List()
+}
+
+func (s *JSONTagStore) All() map[string][]string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.mem.All()
+}
+
+// ReplaceAll 只更新读 cache；实际 image_tags.json 写入必须由 GalleryDomain 唯一完成。
+func (s *JSONTagStore) ReplaceAll(tags map[string][]string) {
+	s.mu.Lock()
+	s.mem.ReplaceAll(tags)
+	s.mu.Unlock()
+}
+
+// Reload 从主/备文件建立新快照。读取失败时保留既有 cache，供调用方决定是否 fail-closed。
+func (s *JSONTagStore) Reload() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.loadLocked()
+}
 
 func (s *JSONTagStore) Set(rel string, tags []string) ([]string, error) {
 	s.mu.Lock()
@@ -227,23 +275,32 @@ func (s *JSONTagStore) DeleteTag(tag string) (int, error) {
 }
 
 func (s *JSONTagStore) load() error {
+	return s.loadLocked()
+}
+
+// loadLocked 替换完整 cache，不能把外部删除的 tag 残留在内存；调用方已持有 s.mu
+// 或仍处于构造阶段。
+func (s *JSONTagStore) loadLocked() error {
 	var payload map[string]any
 	err := ReadJSONFile(s.path, &payload)
 	if err != nil {
 		if jsonio.IsReadNotExist(err) {
+			s.mem = NewMemoryTagStore()
 			return nil
 		}
 		return err
 	}
+	next := NewMemoryTagStore()
 	for rel, value := range payload {
 		normalized, err := NormalizeRelativePath(rel)
 		if err != nil {
 			continue
 		}
-		if _, err := s.mem.Set(normalized, asStringSlice(value)); err != nil {
+		if _, err := next.Set(normalized, asStringSlice(value)); err != nil {
 			continue
 		}
 	}
+	s.mem = next
 	return nil
 }
 

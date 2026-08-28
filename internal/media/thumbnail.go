@@ -45,7 +45,7 @@ func NewFileThumbnailProvider(blob BlobStore, root string, maker ThumbnailMaker)
 		return nil, err
 	}
 	if blobRoot := strings.TrimSpace(blob.Root()); blobRoot != "" {
-		if overlappingRoots(blobRoot, absRoot) {
+		if RootsOverlap(blobRoot, absRoot) {
 			return nil, errors.New("thumbnail root must be independent from blob root")
 		}
 	}
@@ -109,7 +109,9 @@ func (p *FileThumbnailProvider) Delete(rel string) error {
 	return nil
 }
 
-func overlappingRoots(a, b string) bool {
+// RootsOverlap 判断两个目录 root 是否相同或互为包含关系；任何一方解析失败返回 false。
+// 用于装配期拒绝"缩略图缓存根与原图根重叠"这类不安全配置。
+func RootsOverlap(a, b string) bool {
 	left, err1 := filepath.Abs(a)
 	right, err2 := filepath.Abs(b)
 	if err1 != nil || err2 != nil {

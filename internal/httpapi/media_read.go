@@ -104,19 +104,22 @@ func galleryQueryInt(raw string, fallback, max int) int {
 	return value
 }
 
-// handleMediaImageTags 是只读标签列表：GET/HEAD `/api/images/tags`，需要管理员权限。
-// 返回 `{"tags": [...]}`，与 Python `api/system.py::list_image_tags` 对齐；未接线
-// TagStore 时返回空列表，不因媒体核心缺失而 500。
+// handleMediaImageTags 兼容 Python `/api/images/tags`：GET/HEAD 返回标签列表，POST
+// 以 set 语义更新单张本地 catalog 图片的标签。POST 写入委托 GalleryDomain；handler
+// 绝不自行获取 owner permit 或直接写 image_tags.json。
 func (s *Server) handleMediaImageTags(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
+			protocol.WriteError(w, r, err.Status, err.Detail)
+			return
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"tags": s.mediaTags()})
+	case http.MethodPost:
+		s.handleMediaImageTagsSet(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
-		return
-	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"tags": s.mediaTags()})
 }
 
 // handleMediaImageStorage 是只读存储统计：GET/HEAD `/api/images/storage`，需要管理员权限。

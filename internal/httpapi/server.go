@@ -58,6 +58,9 @@ type Server struct {
 	// storage_backend_unsupported，其余为 write_not_enabled）。与 Accounts（*Pool）不同：
 	// Accounts 是运行期账号池指针，AccountsRepo 是管理写端口。
 	AccountsRepo accounts.AccountRepository
+	// GalleryTags 是 Phase C4 image_tags.json 写端口；它内部获取唯一 DomainGallery
+	// owner permit，HTTP handler 不得再次调用 Control.WithWrite。
+	GalleryTags media.GalleryTagRepository
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -84,6 +87,7 @@ type Options struct {
 	AuthUsers     auth.AuthUsersRepository
 	AccountGroups accounts.AccountGroupRepository
 	AccountsRepo  accounts.AccountRepository
+	GalleryTags   media.GalleryTagRepository
 	WebRoot       string
 }
 
@@ -157,6 +161,7 @@ func NewServer(opts Options) *Server {
 		AuthUsers:     opts.AuthUsers,
 		AccountGroups: opts.AccountGroups,
 		AccountsRepo:  opts.AccountsRepo,
+		GalleryTags:   opts.GalleryTags,
 		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
@@ -191,7 +196,12 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/tasks/{id}", api.handleAPITaskByID)
 	mux.HandleFunc("/api/images", api.handleMediaGallery)
 	mux.HandleFunc("/api/images/tags", api.handleMediaImageTags)
+	mux.HandleFunc("/api/images/tags/{tag}", api.handleMediaImageTagByName)
 	mux.HandleFunc("/api/images/storage", api.handleMediaImageStorage)
+	// 公开原图/缩略图静态只读路由：无鉴权，复用 MediaReadHandler 的路径安全与
+	// Range/HEAD/CORS 语义；Blob 未接线（webdav/缺 root）时 fail-safe 404。
+	mux.Handle("/images/", api.mediaImageHandler())
+	mux.Handle("/image-thumbnails/", api.mediaThumbnailHandler())
 	mux.HandleFunc("/api/runtime-logs", api.handleAPIRuntimeLogs)
 	mux.HandleFunc("/api/logs", api.handleAPILogs)
 	mux.HandleFunc("/api/monitor/realtime", api.handleAPIMonitorRealtime)
@@ -224,6 +234,11 @@ func withMiddleware(next http.Handler, logger *observability.Logger) http.Handle
 		w.Header().Set("Access-Control-Allow-Origin", "*")
 		w.Header().Set("Access-Control-Allow-Methods", "*")
 		w.Header().Set("Access-Control-Allow-Headers", "*")
+		if strings.HasPrefix(r.URL.Path, "/images/") || strings.HasPrefix(r.URL.Path, "/image-thumbnails/") {
+			// Static media is a public read-only surface; keep its preflight contract
+			// narrower than the management API's wildcard method policy.
+			w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
+		}
 		if r.Method == http.MethodOptions {
 			w.WriteHeader(http.StatusNoContent)
 			return

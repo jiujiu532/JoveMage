@@ -69,6 +69,9 @@ type Options struct {
 	// AccountRepository 覆盖 Accounts 写仓库；nil 时组合根仅在两者均未注入且 JSON
 	// 后端路径可证明同源时自动装配共享 domain。
 	AccountRepository accounts.AccountRepository
+	// GalleryTags 覆盖 Gallery tags 写端口；nil 时组合根仅在 Media 暴露同源
+	// JSONCatalog/JSONTagStore 路径时自动装配，禁止从 DataDir 猜 writer path。
+	GalleryTags media.GalleryTagRepository
 }
 
 type App struct {
@@ -98,7 +101,9 @@ type App struct {
 	AccountGroups accounts.AccountGroupRepository
 	// AccountRepository 是组合根装配的 Accounts 写仓库；非 JSON 后端为 nil。
 	AccountRepository accounts.AccountRepository
-	Server            *http.Server
+	// GalleryTags 是组合根装配的 C4 tags 写域；nil 时 Gallery 写路由 fail-closed。
+	GalleryTags media.GalleryTagRepository
+	Server      *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -210,6 +215,40 @@ func New(opts Options) (*App, error) {
 			accountsRepo = accounts.NewAccountsRepository(domain)
 		}
 	}
+	galleryTags := opts.GalleryTags
+	if galleryTags == nil && gallery != nil {
+		// C4：只在 Gallery 自身暴露同源 JSON reader path 时装配唯一写域；外部注入
+		// Memory/WebDAV/自定义 reader 时不得从 opts.DataDir 猜测 image_tags.json。
+		catalog, catalogOK := gallery.Catalog.(*media.JSONCatalog)
+		tags, tagsOK := gallery.Tags.(*media.JSONTagStore)
+		if catalogOK && tagsOK && strings.TrimSpace(tags.Path()) != "" &&
+			strings.TrimSpace(catalog.Path()) != "" && samePathDir(catalog.Path(), tags.Path()) {
+			domain := media.NewGalleryDomain(controlManager, tags.Path(), catalog)
+			domain.SetReadTagStore(tags)
+			// C4 审计：只投影脱敏标量（actor/trace/request、opaque fingerprint、
+			// snapshot checksum、generation/count/degraded/result），不写 raw rel/tag、
+			// 绝对路径、请求体或 credential。
+			domain.SetAuditFunc(func(ev media.GalleryAuditEvent) {
+				logger.Info(map[string]any{
+					"event":               "gallery_audit",
+					"domain":              ev.Domain,
+					"action":              ev.Action,
+					"actor":               ev.Actor,
+					"fingerprint":         ev.Fingerprint,
+					"count":               ev.Count,
+					"generation":          ev.Generation,
+					"current_generation":  ev.CurrentGeneration,
+					"previous_generation": ev.PreviousGeneration,
+					"snapshot_id":         ev.SnapshotID,
+					"request_id":          ev.RequestID,
+					"trace_id":            ev.TraceID,
+					"degraded":            ev.Degraded,
+					"result":              ev.Result,
+				})
+			})
+			galleryTags = domain
+		}
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:        store,
 		Logger:        logger,
@@ -230,6 +269,7 @@ func New(opts Options) (*App, error) {
 		AuthUsers:     authUsers,
 		AccountGroups: accountGroups,
 		AccountsRepo:  accountsRepo,
+		GalleryTags:   galleryTags,
 		WebRoot:       opts.WebRoot,
 	})
 	return &App{
@@ -252,6 +292,7 @@ func New(opts Options) (*App, error) {
 		AuthUsers:         authUsers,
 		AccountGroups:     accountGroups,
 		AccountRepository: accountsRepo,
+		GalleryTags:       galleryTags,
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{
@@ -323,9 +364,12 @@ func (f configControlFlags) DomainEnabled(domain string) bool {
 }
 
 // openMediaGallery 从 data 目录装配只读媒体核心：JSONCatalog 兼容旧 image_index.json、
-// JSONTagStore 兼容 image_tags.json、LocalBlobStore 指向 data/images。
+// JSONTagStore 兼容 image_tags.json、LocalBlobStore 指向 data/images、缩略图缓存
+// LocalBlobStore 指向 data/image_thumbnails（磁盘名 `<rel>.png`）。
 // 只读切片不写 data/ 任何文件：catalog/tags 仅在文件已存在时读取，本地 blob 仅在
-// data/images 目录已存在且 image_storage 模式允许本地存储时挂载。
+// data/images 目录已存在且 image_storage 模式允许本地存储时挂载；缩略图缓存仅在
+// data/image_thumbnails 已存在、且与原图 root 不重叠时挂载。任何 root 缺失、模式为
+// webdav 或 root 来源重叠都保持未挂载（公开静态请求 fail-safe 404），不创建目录。
 func openMediaGallery(store *config.Store, dataDir string) *media.Gallery {
 	dir := strings.TrimSpace(dataDir)
 	if dir == "" {
@@ -345,8 +389,60 @@ func openMediaGallery(store *config.Store, dataDir string) *media.Gallery {
 				gallery.Blobs = blobs
 			}
 		}
+		// 缩略图缓存必须独立于原图 root：无本地原图 root 时视为 fail-closed 不挂载；
+		// root 重叠或目录缺失时同样不挂载，避免公开 GET 读写错位。
+		if gallery.Blobs != nil {
+			thumbDir := filepath.Join(dir, "image_thumbnails")
+			if info, err := os.Stat(thumbDir); err == nil && info.IsDir() {
+				// NewLocalBlobStore 会把既存的符号链接/junction 解析到规范 root。
+				// 必须比较两个规范 root，不能拿原图 root 与未解析的 thumbDir
+				// 文本路径比较，否则 junction 指向 images 子目录时会绕过重叠拒绝。
+				if thumbs, err := media.NewLocalBlobStore(thumbDir); err == nil {
+					if !media.RootsOverlap(gallery.Blobs.Root(), thumbs.Root()) {
+						gallery.Thumbnails = thumbs
+					}
+				}
+			}
+		}
 	}
 	return gallery
+}
+
+func samePathDir(a, b string) bool {
+	left, err := canonicalDir(filepath.Dir(a))
+	if err != nil {
+		return false
+	}
+	right, err := canonicalDir(filepath.Dir(b))
+	if err != nil {
+		return false
+	}
+	return left == right
+}
+
+// canonicalDir 返回目录的绝对、去符号链接的规范路径。EvalSymlinks 解析既存的
+// 符号链接/junction，使互为别名（例如 `data` 是指向真实目录的 junction）的两个
+// 目录能被识别为同一目录；Windows 下比较不区分大小写。任一步骤失败（路径不存在、
+// 权限不足、不是目录）都返回错误，调用方按 fail-closed 处理（视为不同目录）。
+func canonicalDir(dir string) (string, error) {
+	abs, err := filepath.Abs(dir)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		return "", err
+	}
+	resolved, err = filepath.Abs(resolved)
+	if err != nil {
+		return "", err
+	}
+	resolved = filepath.Clean(resolved)
+	if filepath.Separator == '\\' {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
 }
 
 // useLocalImages 决定本地 data/images 是否作为只读 blob 来源：image_storage 未启用或

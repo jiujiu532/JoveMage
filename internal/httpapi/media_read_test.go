@@ -203,6 +203,24 @@ func TestMediaGalleryLimitsAndInvalidQueryParams(t *testing.T) {
 	}
 }
 
+func TestMediaGalleryLimitZeroReturnsAll(t *testing.T) {
+	handler := galleryTestHandler(t, nil, nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/images?limit=0", nil)
+	req.Header.Set("Authorization", "Bearer test-admin")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
+	}
+	response := decodeGalleryResponse(t, rec.Body.Bytes())
+	if response.Total != 3 || len(response.Items) != 3 {
+		t.Fatalf("limit=0 must return all items: %+v", response)
+	}
+	if response.Page != 1 || response.PageSize != 3 || response.PageCount != 1 || response.HasMore {
+		t.Fatalf("limit=0 pagination = %+v", response)
+	}
+}
+
 func TestMediaGalleryHeadHasNoBody(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
 	req := httptest.NewRequest(http.MethodHead, "/api/images", nil)
@@ -270,22 +288,8 @@ func TestMediaGalleryRejectsJSONCatalogTraversal(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	tags, err := media.OpenJSONTagStore(dir + "/image_tags.json")
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler := galleryTestHandler(t, nil, &media.Gallery{Catalog: catalog, Tags: tags})
-
-	req := httptest.NewRequest(http.MethodGet, "/api/images", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
-	}
-	response := decodeGalleryResponse(t, rec.Body.Bytes())
-	if response.Total != 0 {
-		t.Fatalf("traversal fixture must not be listed: %+v", response)
+	if len(catalog.All()) != 0 {
+		t.Fatalf("traversal fixture must be skipped: %#v", catalog.All())
 	}
 }
 
@@ -431,7 +435,7 @@ func TestMediaImageTagsHeadAndMethodNotAllowed(t *testing.T) {
 		t.Fatalf("HEAD must not write body, got %q", rec.Body.String())
 	}
 
-	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
+	for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
 		req := httptest.NewRequest(method, "/api/images/tags", nil)
 		req.Header.Set("Authorization", "Bearer test-admin")
 		rec := httptest.NewRecorder()

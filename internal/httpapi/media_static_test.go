@@ -72,7 +72,31 @@ func TestMediaReadHandlerHEADHasNoBody(t *testing.T) {
 	}
 }
 
-func TestMediaReadHandlerRangeRequest(t *testing.T) {
+func TestMediaReadHandlerIfModifiedSinceReturnsNotModified(t *testing.T) {
+	images, _ := newTestMediaStore(t)
+	h := NewMediaReadHandler(images, "/images/")
+	first := httptest.NewRecorder()
+	h.ServeHTTP(first, httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil))
+	if first.Code != http.StatusOK {
+		t.Fatalf("initial status = %d", first.Code)
+	}
+	lastModified := first.Header().Get("Last-Modified")
+	if lastModified == "" {
+		t.Fatal("initial response missing Last-Modified")
+	}
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	req.Header.Set("If-Modified-Since", lastModified)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotModified || rec.Body.Len() != 0 {
+		t.Fatalf("conditional response = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if rec.Header().Get("Access-Control-Allow-Origin") != "*" {
+		t.Fatalf("conditional cors = %q", rec.Header().Get("Access-Control-Allow-Origin"))
+	}
+}
+
+func TestMediaReadHandlerRange(t *testing.T) {
 	images, _ := newTestMediaStore(t)
 	h := NewMediaReadHandler(images, "/images/")
 	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
@@ -135,6 +159,45 @@ func TestMediaReadHandlerRejectsNestedTraversalViaDirectURL(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestMediaReadHandlerRejectsEncodedSeparators 验证编码的 `/`（%2f）与反斜杠
+// （%5c）在 RawPath/EscapedPath 中被整体拒绝：`nested%2Ffile.png` 解码后会变成
+// 嵌套路径 `nested/file.png`，若不按原始转义形式拦截，就会意外服务解码后的
+// 嵌套文件。未编码的正常嵌套路径仍然可用。
+func TestMediaReadHandlerRejectsEncodedSeparators(t *testing.T) {
+	images, _ := newTestMediaStore(t)
+	// 如果编码分隔符被当作路径分隔符解码，这里会命中一个真实存在的嵌套文件。
+	if err := images.Save("2026/08/24/nested/file.png", []byte("nested-bytes")); err != nil {
+		t.Fatal(err)
+	}
+	h := NewMediaReadHandler(images, "/images/")
+
+	invalid := []string{
+		"/images/2026/08/24/nested%2Ffile.png",
+		"/images/2026/08/24/nested%5Cfile.png",
+		"/images%2F2026/08/24/a.png",   // 编码前缀也会改变路由归属
+		"/images/2026%5C08%5C24/a.png", // 编码反斜杠被解码成多级嵌套
+	}
+	for _, raw := range invalid {
+		req := httptest.NewRequest(http.MethodGet, raw, nil)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("path %q: status = %d body=%q (encoded separator must be rejected)", raw, rec.Code, rec.Body.String())
+		}
+		if body := strings.TrimSpace(rec.Body.String()); body != `{"detail":"image not found"}` {
+			t.Fatalf("path %q: detail envelope = %q", raw, body)
+		}
+	}
+
+	// 未编码的正常嵌套路径不受影响。
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/nested/file.png", nil)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "nested-bytes" {
+		t.Fatalf("plain nested path: status=%d body=%q", rec.Code, rec.Body.String())
 	}
 }
 
@@ -397,4 +460,150 @@ type statFailingStore struct {
 
 func (s *statFailingStore) Stat(rel string) (os.FileInfo, error) {
 	return nil, media.ErrNotFound
+}
+
+// TestServerMountsMediaStaticRoutes 验证 Server 装配后把 /images/ 与
+// /image-thumbnails/ 挂到 MediaReadHandler：公开 GET 无需鉴权、返回原图与已存在
+// 缩略图字节并带 CORS。
+func TestServerMountsMediaStaticRoutes(t *testing.T) {
+	images, thumbs := newTestMediaStore(t)
+	server := NewServer(Options{
+		Media: &media.Gallery{Blobs: images, Thumbnails: thumbs},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "fake-png-bytes" {
+		t.Fatalf("public image = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+		t.Fatalf("public image cors origin = %q", origin)
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/image-thumbnails/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "fake-thumb-png" {
+		t.Fatalf("public thumbnail = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// HEAD 无 body。
+	req = httptest.NewRequest(http.MethodHead, "/images/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.Len() != 0 {
+		t.Fatalf("public image HEAD = %d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestServerMediaStaticUsesCurrentGallery 验证公开 static handler 与 `/api/images` 一样，
+// 在每次请求读取当前 Server.Media，而不是在 NewServer 时捕获陈旧 BlobStore。
+func TestServerMediaStaticUsesCurrentGallery(t *testing.T) {
+	server := NewServer(Options{})
+	images, _ := newTestMediaStore(t)
+	server.Media = &media.Gallery{Blobs: images}
+
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "fake-png-bytes" {
+		t.Fatalf("dynamic gallery image = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	server.Media = &media.Gallery{}
+	req = httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("removed gallery image = %d body=%q", rec.Code, rec.Body.String())
+	}
+}
+
+// TestServerMediaStaticRangeAndMethodNotAllowed 验证经 Server mux 的 Range 与
+// 405 仍由 MediaReadHandler/http.ServeContent 保持。
+func TestServerMediaStaticRangeAndMethodNotAllowed(t *testing.T) {
+	images, _ := newTestMediaStore(t)
+	server := NewServer(Options{
+		Media: &media.Gallery{Blobs: images},
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	req.Header.Set("Range", "bytes=0-3")
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusPartialContent || rec.Body.String() != "fake" {
+		t.Fatalf("range = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/images/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+		t.Fatalf("405 cors origin = %q", origin)
+	}
+
+	// OPTIONS 经 Server middleware 返回 204 并带 CORS。
+	req = httptest.NewRequest(http.MethodOptions, "/images/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNoContent {
+		t.Fatalf("OPTIONS = %d body=%q", rec.Code, rec.Body.String())
+	}
+	if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+		t.Fatalf("OPTIONS cors origin = %q", origin)
+	}
+}
+
+// TestServerMediaStaticFailSafeWhenUnwired 验证未装配媒体（nil/typed-nil Blob）
+// 时公开静态路由返回 404，而不是落到 SPA fallback 或 panic。
+func TestServerMediaStaticFailSafeWhenUnwired(t *testing.T) {
+	server := NewServer(Options{})
+	for _, path := range []string{"/images/x.png", "/image-thumbnails/x.png"} {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		rec := httptest.NewRecorder()
+		server.Handler().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("%s = %d body=%q", path, rec.Code, rec.Body.String())
+		}
+		if body := strings.TrimSpace(rec.Body.String()); body != `{"detail":"image not found"}` {
+			t.Fatalf("%s detail envelope = %q", path, body)
+		}
+		if origin := rec.Header().Get("Access-Control-Allow-Origin"); origin != "*" {
+			t.Fatalf("%s cors origin = %q", path, origin)
+		}
+	}
+}
+
+// TestServerMediaStaticDoesNotHitSPAFallback 验证挂载了 WebRoot（SPA fallback）
+// 时 /images/ 仍由媒体静态 handler 处理，不返回 index.html。
+func TestServerMediaStaticDoesNotHitSPAFallback(t *testing.T) {
+	images, _ := newTestMediaStore(t)
+	webRoot := t.TempDir()
+	if err := os.WriteFile(filepath.Join(webRoot, "index.html"), []byte("spa"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	server := NewServer(Options{
+		Media:   &media.Gallery{Blobs: images},
+		WebRoot: webRoot,
+	})
+
+	req := httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	rec := httptest.NewRecorder()
+	server.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || rec.Body.String() != "fake-png-bytes" {
+		t.Fatalf("public image via server = %d body=%q", rec.Code, rec.Body.String())
+	}
+
+	// 未挂载媒体时静态路径 404，不得回退到 SPA index.html。
+	empty := NewServer(Options{WebRoot: webRoot})
+	req = httptest.NewRequest(http.MethodGet, "/images/2026/08/24/a.png", nil)
+	rec = httptest.NewRecorder()
+	empty.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusNotFound {
+		t.Fatalf("unwired image = %d body=%q", rec.Code, rec.Body.String())
+	}
 }
