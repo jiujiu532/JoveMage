@@ -507,6 +507,53 @@ func TestManagerWithWriteFileProcessLockCrossInstanceSerializes(t *testing.T) {
 	}
 }
 
+// TestManagerWithWriteResourceSerializesSharedConfig 验证不同逻辑域使用同一
+// resource key 时，即使 domain lock 不同，closure 仍不会并发执行。
+func TestManagerWithWriteResourceSerializesSharedConfig(t *testing.T) {
+	dir := t.TempDir()
+	flags := staticFlags{DomainSettings: true, DomainProxy: true}
+	newManager := func(domain string) *Manager {
+		mgr := NewManager([]string{DomainSettings, DomainProxy}, flags)
+		mgr.SetProcessLock(NewFileProcessLock(dir))
+		if err := NewController(mgr, nil).Switch(domain, "snap-shared", "op"); err != nil {
+			t.Fatal(err)
+		}
+		return mgr
+	}
+	mgrA := newManager(DomainSettings)
+	mgrB := newManager(DomainProxy)
+	resource := filepath.Join(t.TempDir(), "config.json")
+	var mu sync.Mutex
+	active, maxActive := 0, 0
+	var wg sync.WaitGroup
+	wg.Add(2)
+	run := func(m *Manager, domain string) {
+		defer wg.Done()
+		err := m.WithWriteResource(domain, resource, context.Background(), func(context.Context) error {
+			mu.Lock()
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			mu.Unlock()
+			time.Sleep(25 * time.Millisecond)
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return nil
+		})
+		if err != nil {
+			t.Errorf("WithWriteResource(%s) failed: %v", domain, err)
+		}
+	}
+	go run(mgrA, DomainSettings)
+	go run(mgrB, DomainProxy)
+	wg.Wait()
+	if maxActive != 1 {
+		t.Fatalf("shared resource closures overlapped: maxActive=%d, want 1", maxActive)
+	}
+}
+
 // TestManagerStatusProjectsProcessLock 验证 DomainStatus/Report 投影跨进程锁提供者
 // 标签（permissive|file|custom），不含路径。
 func TestManagerStatusProjectsProcessLock(t *testing.T) {
