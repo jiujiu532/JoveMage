@@ -1865,6 +1865,104 @@ func TestNewJSONBackendWithoutPathLeavesUsageRepoNil(t *testing.T) {
 	}
 }
 
+// appLeaseClock 是 app 级租约测试的固定时钟（相对真实 now 足够久远，保证加载即过期）。
+type appLeaseClock struct{ now time.Time }
+
+func (c *appLeaseClock) Now() time.Time { return c.now }
+
+// TestNewExpiredLeaseOnRestartFailClosedAndRenewalRestores 端到端验证 C6.1 租约 gate：
+// 重启加载过期租约的 active+go owner 时 CanWrite 为假、HTTP 写仍映射 503 write_not_enabled；
+// 显式 RenewLease 恢复写权且数据域 generation 不变，HTTP 写恢复 200。
+func TestNewExpiredLeaseOnRestartFailClosedAndRenewalRestores(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainSettings), "true")
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"auth-key":"local-dev-key","base_url":"http://old"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	// 用久远时钟 + TTL 构造 active+go 快照，保存到默认 owner 目录；真实 now 加载时
+	// lease_expires_at 早已过期，属合法 fail-closed 重启状态。
+	ownerDir := filepath.Join(dataDir, "go_migrate", "owners")
+	clock := &appLeaseClock{now: time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)}
+	owner := state.NewWriterOwner(control.DomainSettings)
+	owner.SetLeaseTTL(time.Hour)
+	owner.SetNow(clock.Now)
+	if err := owner.Drain(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.MarkSnapshot("snap-lease-app"); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	if err := owner.Save(filepath.Join(ownerDir, control.DomainSettings+".json")); err != nil {
+		t.Fatal(err)
+	}
+	// C6.1：生产组合根安装 FileStopProof；需有有效停止证明 marker，租约才是唯一否决项。
+	writeStopProofMarker(t, dataDir, control.DomainSettings)
+
+	application, err := New(Options{ConfigPath: configPath, DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ds := application.Control.DomainStatus(control.DomainSettings)
+	if ds.State != state.StateActive || ds.Owner != state.OwnerGo {
+		t.Fatalf("restored owner = %s/%s", ds.State, ds.Owner)
+	}
+	if ds.CanWrite || !ds.LeaseExpired {
+		t.Fatalf("expired lease on restart must fail-closed deny write: canWrite=%v expired=%v", ds.CanWrite, ds.LeaseExpired)
+	}
+	if application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("manager CanWrite must deny on expired restart lease")
+	}
+
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer local-dev-key")
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+	rec := do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("expired lease write status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "http://new") {
+		t.Fatal("expired lease write must not modify config.json")
+	}
+
+	// 显式续期：恢复写权但数据域 generation 不变，HTTP 写恢复 200。
+	gen := ds.Generation
+	if err := application.OwnerController.RenewLease(control.DomainSettings, "operator"); err != nil {
+		t.Fatalf("renew lease on restarted app failed: %v", err)
+	}
+	ds = application.Control.DomainStatus(control.DomainSettings)
+	if !ds.CanWrite || ds.LeaseExpired {
+		t.Fatalf("renewal must restore write right: canWrite=%v expired=%v", ds.CanWrite, ds.LeaseExpired)
+	}
+	if ds.Generation != gen {
+		t.Fatalf("renewal must not advance generation: %d -> %d", gen, ds.Generation)
+	}
+	rec = do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("post-renewal write status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err = os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "http://new") {
+		t.Fatalf("post-renewal write must modify config.json: %s", raw)
+	}
+}
+
 // TestNewProductionInstallsFileStopProof 验证生产组合根（opts.Control 为 nil）必须
 // 安装 *control.FileStopProof，默认目录为 <DataDir>/go_migrate/python_stopped，且
 // 安装不创建目录/文件；注入 opts.Control 时组合根不改动其停止证明。

@@ -35,6 +35,11 @@ const (
 	// 完整变量形如 CHATGPT2API_GO_WRITE_SETTINGS / CHATGPT2API_GO_WRITE_AUTH_USERS。
 	GoWriteEnvPrefix = "CHATGPT2API_GO_WRITE_"
 
+	// GoLeaseEnvKey 是 Phase C owner 写权租约有效时长（秒）的环境变量。
+	// 覆盖 config.json 的 go_migrate.lease_ttl_seconds；未配置时由
+	// control.DefaultLeaseTTL 提供默认值。
+	GoLeaseEnvKey = "CHATGPT2API_GO_LEASE_TTL_SECONDS"
+
 	DefaultListen     = "127.0.0.1:8000"
 	DefaultSolverURL  = "http://127.0.0.1:5072"
 	DefaultConfigFile = "config.json"
@@ -353,6 +358,25 @@ func (s *Store) GoWriteEnabled(domain string) bool {
 		return false
 	}
 	return asBool(value, false)
+}
+
+// GoLeaseTTLSeconds 读取 Phase C owner 写权租约有效时长（秒），默认 0（未配置时由
+// control.DefaultLeaseTTL 提供默认值）。优先级：环境变量
+// CHATGPT2API_GO_LEASE_TTL_SECONDS（存在且非空时覆盖）> config.json 的
+// go_migrate.lease_ttl_seconds。配置为 0 或缺失时由组合根使用默认 TTL，保持既有
+// flag-off / Python owner 只读行为不变。
+func (s *Store) GoLeaseTTLSeconds() int64 {
+	if s == nil {
+		return 0
+	}
+	if value, ok := s.lookupEnv(GoLeaseEnvKey); ok && strings.TrimSpace(value) != "" {
+		return int64(asInt(value, 0))
+	}
+	migration := mapOf(s.loadRaw()["go_migrate"])
+	if migration == nil {
+		return 0
+	}
+	return int64(asInt(migration["lease_ttl_seconds"], 0))
 }
 
 // CurlBridgeEndpoint/CurlBridgeToken 读取临时 curl_cffi helper 边界。

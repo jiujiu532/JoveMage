@@ -69,6 +69,9 @@ type Options struct {
 	// StopProofDir 覆盖停止证明 marker 目录；默认 <DataDir>/go_migrate/python_stopped
 	//（DataDir 为空时为 data/go_migrate/python_stopped）。仅在组合根创建 Manager 时生效。
 	StopProofDir string
+	// LeaseTTL 覆盖各域 owner 写权租约有效时长；<=0 时回退 go_migrate.lease_ttl_seconds
+	// 配置 / control.DefaultLeaseTTL。仅在组合根创建 Manager 时生效。
+	LeaseTTL time.Duration
 	// AuthUsers 覆盖 Auth Users 写仓库；nil 时组合根在 JSON 后端自动装配。
 	AuthUsers auth.AuthUsersRepository
 	// AccountGroups / AccountRepository 必须成对注入；只注入一侧时组合根保持另一侧 nil，
@@ -405,14 +408,21 @@ func New(opts Options) (*App, error) {
 // 默认所有域 inactive/python + flag 关闭，不改变只读与 Python 生产 owner 行为。
 //
 // C6.1：组合根自建 Control 时同时安装跨进程停止证明提供者（opts.StopProof 或
-// 默认 FileStopProof），使 CanWrite/WithWrite 成为 owner + flag + 停止证明三道门。
-// Python 停机钩子（后续 C6）在 Python 为某域停机后写入
+// 默认 FileStopProof），使 CanWrite/WithWrite 成为 owner + flag + 停止证明 +
+// 写权租约四道门。Python 停机钩子（后续 C6）在 Python 为某域停机后写入
 // <stop-proof-dir>/<domain>.json；缺失/损坏/过期时 Go 写入一律 fail-closed，
 // 避免与仍运行的 Python 双写。注入 opts.Control 的调用方自行配置停止证明。
 func wireControlPlane(store *config.Store, logger *observability.Logger, opts Options) (*control.Manager, *control.Controller) {
 	ctrl := opts.Control
 	if ctrl == nil {
 		ctrl = control.NewManager(control.DefaultDomains, configControlFlags{store: store})
+		// 写权租约 TTL：CLI（opts.LeaseTTL）> go_migrate.lease_ttl_seconds 配置 > 默认。
+		// 未配置时保持 control.DefaultLeaseTTL；flag-off / Python owner 行为不变。
+		if opts.LeaseTTL > 0 {
+			ctrl.SetLeaseTTL(opts.LeaseTTL)
+		} else if ttl := store.GoLeaseTTLSeconds(); ttl > 0 {
+			ctrl.SetLeaseTTL(time.Duration(ttl) * time.Second)
+		}
 		ownerDir := strings.TrimSpace(opts.OwnerDir)
 		if ownerDir == "" {
 			ownerDir = strings.TrimSpace(opts.DataDir)

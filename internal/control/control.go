@@ -8,11 +8,16 @@
 // owner 状态文件仅在运维显式 Save 时写入。坏状态（owner 文件损坏/校验失败）时
 // 该域留在 inactive 并记录 degraded，绝不因为坏状态而获得写权限（fail-closed）。
 //
-// C6.1 起，CanWrite/WithWrite 还受跨进程停止证明 gate 约束（见 stop_proof.go）：
-// 安装了 StopProof 提供者时，owner 必须 active+go、该域 flag 开启、且存在有效未
-// 过期的停止证明（Python 已为该域停机），三者缺一即拒写。nil StopProof 提供者表示
-// permissive（跳过停止证明检查），仅测试/兼容路径使用；生产组合根必须安装
-// FileStopProof。
+// C6.1 起，CanWrite/WithWrite 还受跨进程停止证明 gate 与写权租约约束（见
+// stop_proof.go）：安装了 StopProof 提供者时，owner 必须 active+go、该域 flag 开启、
+// 存在有效未过期的停止证明（Python 已为该域停机）、且 owner 写权租约未过期，四者
+// 缺一即拒写。nil StopProof 提供者表示 permissive（跳过停止证明检查），仅测试/兼容
+// 路径使用；生产组合根必须安装 FileStopProof。
+//
+// 写权租约（owner lease）是 active+go 的运行时所有权闸门：Activate 时建立
+// （now + leaseTTL），过期后 CanWrite/WithWrite 一律 fail-closed，必须由运维通过
+// Controller.RenewLease 显式续期恢复，绝不自动续租或重启后自动延长。租约过期与
+// 停止证明/flag/owner 状态互不替代：任何一道不满足都拒写。
 package control
 
 import (
@@ -54,6 +59,12 @@ var DefaultDomains = []string{
 // DefaultRollbackWindow 是激活后默认回滚窗口长度。
 const DefaultRollbackWindow = 24 * time.Hour
 
+// DefaultLeaseTTL 是 active+go owner 写权租约的默认有效时长。租约过期后写权
+// fail-closed，需显式 Controller.RenewLease 续期。生产组合根可经
+// go_migrate.lease_ttl_seconds / CHATGPT2API_GO_LEASE_TTL_SECONDS 覆盖；
+// 配置保持 flag-off 与 Python owner 行为不变（flag 关/python owner 本就拒写）。
+const DefaultLeaseTTL = 5 * time.Minute
+
 // FlagProvider 解析每个域的 Go 写入 feature flag；nil 安全（返回 false）。
 // 默认所有域 flag 关闭，即使 owner 状态机处于 active+go，CanWrite 仍为 false。
 type FlagProvider interface {
@@ -72,6 +83,7 @@ type AuditEvent struct {
 	Generation       uint64            `json:"generation"`
 	SnapshotID       string            `json:"snapshot_id"`
 	RollbackDeadline time.Time         `json:"rollback_deadline,omitempty"`
+	LeaseExpiresAt   time.Time         `json:"lease_expires_at,omitempty"`
 	Result           string            `json:"result"`
 	Error            string            `json:"error,omitempty"`
 	Timestamp        time.Time         `json:"timestamp"`
@@ -91,19 +103,28 @@ type Manager struct {
 	dir            string
 	rollbackWindow time.Duration
 	degraded       map[string]error
+	// leaseTTL 是各域 active+go 写权租约的有效时长（默认 DefaultLeaseTTL）。
+	// SetLeaseTTL 修改后立即应用到所有已注册 owner；<=0 表示不启用租约。
+	leaseTTL time.Duration
+	// now 是可注入时钟（测试用）；nil 时用 time.Now。SetClock 会传播到所有 owner，
+	// 使 fake-clock 能统一推进租约过期边界。
+	now func() time.Time
 	// stopProof 是跨进程停止证明提供者；nil 表示 permissive（跳过停止证明检查，
 	// 仅测试/兼容路径）。生产组合根必须通过 SetStopProof 安装 FileStopProof。
 	stopProof StopProof
 }
 
 // NewManager 按 domains 创建每域默认 inactive/python owner。flags 可为 nil
-// （所有域 flag 关闭，保持只读）。
+// （所有域 flag 关闭，保持只读）。每个 owner 默认应用 DefaultLeaseTTL 写权租约
+// （可在创建后经 SetLeaseTTL 覆盖）。
 func NewManager(domains []string, flags FlagProvider) *Manager {
 	m := &Manager{
 		owners:         map[string]*state.WriterOwner{},
 		flags:          flags,
 		rollbackWindow: DefaultRollbackWindow,
 		degraded:       map[string]error{},
+		leaseTTL:       DefaultLeaseTTL,
+		now:            time.Now,
 	}
 	for _, domain := range domains {
 		domain = strings.TrimSpace(domain)
@@ -111,7 +132,10 @@ func NewManager(domains []string, flags FlagProvider) *Manager {
 			continue
 		}
 		if _, exists := m.owners[domain]; !exists {
-			m.owners[domain] = state.NewWriterOwner(domain)
+			owner := state.NewWriterOwner(domain)
+			owner.SetLeaseTTL(m.leaseTTL)
+			owner.SetNow(m.now)
+			m.owners[domain] = owner
 		}
 	}
 	return m
@@ -163,16 +187,62 @@ func (m *Manager) SetStopProof(p StopProof) {
 	m.stopProof = p
 }
 
+// LeaseTTL 返回各域 active+go 写权租约的有效时长。
+func (m *Manager) LeaseTTL() time.Duration {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.leaseTTL
+}
+
+// SetLeaseTTL 设置各域写权租约有效时长并应用到所有已注册 owner。ttl<=0 表示不启用
+// 租约。只改变租约 TTL，绝不触碰任何 owner 的 leaseExpiresAt（不借改 TTL 隐式续租）。
+func (m *Manager) SetLeaseTTL(ttl time.Duration) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	m.leaseTTL = ttl
+	for _, owner := range m.owners {
+		owner.SetLeaseTTL(ttl)
+	}
+}
+
+// SetClock 注入时钟并传播到所有已注册 owner；now 为 nil 时恢复默认 time.Now。
+// 测试用它统一推进租约过期边界。
+func (m *Manager) SetClock(now func() time.Time) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if now == nil {
+		now = time.Now
+	}
+	m.now = now
+	for _, owner := range m.owners {
+		owner.SetNow(now)
+	}
+}
+
+// Now 返回管理器当前时钟；未注入时为 time.Now。
+func (m *Manager) Now() func() time.Time {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	if m.now == nil {
+		return time.Now
+	}
+	return m.now
+}
+
 // CanWrite 是 C1~C5 写 handler 的统一写入 gate：owner 必须 active+go、该域 flag
-// 开启，且（安装了停止证明提供者时）该域存在有效未过期的跨进程停止证明。任一条件
-// 不满足即拒写，保持默认只读。nil StopProof 提供者 permissive（跳过停止证明检查）。
+// 开启、（安装了停止证明提供者时）该域存在有效未过期的跨进程停止证明、且 owner 写权
+// 租约未过期。任一条件不满足即拒写，保持默认只读。nil StopProof 提供者 permissive
+// （跳过停止证明检查）。
 func (m *Manager) CanWrite(domain string) bool {
 	return m.writeGateReason(domain) == ""
 }
 
 // writeGateReason 返回阻止写入的原因；空串表示 gate 全部通过（flag + stop proof +
-// owner active+go）。按序检查 flag、停止证明、owner；owner 状态快照非权威，权威
-// 检查在 state.WriterOwner.WithWriteContext 内原子完成。
+// owner active+go + 写权租约未过期）。按序检查 flag、停止证明、owner；owner 状态与
+// 租约快照非权威，权威检查在 state.WriterOwner.WithWriteContext 内原子完成。
 func (m *Manager) writeGateReason(domain string) string {
 	owner := m.Owner(domain)
 	if owner == nil {
@@ -185,6 +255,9 @@ func (m *Manager) writeGateReason(domain string) string {
 		return "stop proof " + string(result.Status)
 	}
 	if !owner.CanWrite() {
+		if owner.LeaseExpired() {
+			return "owner lease expired"
+		}
 		return "owner not active+go"
 	}
 	return ""
@@ -208,11 +281,11 @@ func (m *Manager) stopProofLabel(domain string) StopProofStatus {
 	return provider.Check(domain).Status
 }
 
-// WithWrite 在 owner 锁内执行 fn，但仅当该域 flag 开启、owner 为 active+go 且停止
-// 证明有效时执行。未满足条件时返回 *state.WriteDeniedError（Reason 说明具体原因）
-// 且不执行 fn；这是 C1~C5 写入口的公共 owner gate。flag 与停止证明检查在 owner 锁
-// 外（均为低频配置/文件级检查），owner 状态检查由 state.WriterOwner.WithWriteContext
-// 在锁内原子完成。
+// WithWrite 在 owner 锁内执行 fn，但仅当该域 flag 开启、owner 为 active+go、停止
+// 证明有效且写权租约未过期时执行。未满足条件时返回 *state.WriteDeniedError
+// （Reason 说明具体原因）且不执行 fn；这是 C1~C5 写入口的公共 owner gate。flag 与
+// 停止证明检查在 owner 锁外（均为低频配置/文件级检查），owner 状态与租约检查由
+// state.WriterOwner.WithWriteContext 在锁内原子完成。
 func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.Context) error) error {
 	owner := m.Owner(domain)
 	if owner == nil {
@@ -337,6 +410,9 @@ func (m *Manager) LoadDir(dir string) error {
 			}
 			continue
 		}
+		// 加载只应用管理器时钟；持久化的租约 TTL/leaseExpiresAt 保持原样，过期租约
+		// 加载后仍 fail-closed，不做任何自动续租。
+		m.adoptOwner(owner)
 		m.replaceOwner(domain, owner)
 		m.clearDegraded(domain)
 	}
@@ -360,8 +436,18 @@ func (m *Manager) replaceOwner(domain string, owner *state.WriterOwner) {
 	m.owners[domain] = owner
 }
 
+// adoptOwner 把新装载/新创建的 owner 纳入管理器的时钟。注意：加载路径只应用时钟，
+// 不重写持久化的租约 TTL 与 leaseExpiresAt——重启加载过期租约必须 fail-closed，
+// 绝不因重应用 TTL 或时钟而隐式续租。
+func (m *Manager) adoptOwner(owner *state.WriterOwner) {
+	owner.SetNow(m.Now())
+}
+
 func (m *Manager) resetOwner(domain string) {
-	m.replaceOwner(domain, state.NewWriterOwner(domain))
+	owner := state.NewWriterOwner(domain)
+	owner.SetLeaseTTL(m.LeaseTTL())
+	m.adoptOwner(owner)
+	m.replaceOwner(domain, owner)
 }
 
 func (m *Manager) setDegraded(domain string, err error) {
@@ -381,8 +467,8 @@ func (m *Manager) clearDegraded(domain string) {
 }
 
 // DomainStatus 是单个域 owner 的只读投影。CanWrite 与 Manager.CanWrite 一致
-// （含停止证明 gate）；StopProof 是该域停止证明校验状态（permissive 表示未安装
-// 提供者）。
+// （含停止证明与写权租约 gate）；StopProof 是该域停止证明校验状态（permissive 表示
+// 未安装提供者）。LeaseExpired 反映 owner 写权租约是否已过期（fail-closed 观察点）。
 type DomainStatus struct {
 	Domain           string            `json:"domain"`
 	State            state.WriterState `json:"state"`
@@ -395,6 +481,9 @@ type DomainStatus struct {
 	CanWrite         bool              `json:"can_write"`
 	StopProof        StopProofStatus   `json:"stop_proof"`
 	RollbackDeadline time.Time         `json:"rollback_deadline,omitempty"`
+	LeaseTTLSeconds  int64             `json:"lease_ttl_seconds,omitempty"`
+	LeaseExpiresAt   time.Time         `json:"lease_expires_at,omitempty"`
+	LeaseExpired     bool              `json:"lease_expired,omitempty"`
 	Degraded         string            `json:"degraded,omitempty"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -452,17 +541,20 @@ type domainStatusInput struct {
 func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackWindow time.Duration, stopProof StopProofStatus, canWrite bool) DomainStatus {
 	st := owner.Status()
 	ds := DomainStatus{
-		Domain:       st.Domain,
-		State:        st.State,
-		Owner:        st.Owner,
-		Generation:   st.Generation,
-		SnapshotID:   st.SnapshotID,
-		OldStopped:   st.OldStopped,
-		SnapshotDone: st.SnapshotDone,
-		FlagEnabled:  flag,
-		StopProof:    stopProof,
-		CanWrite:     canWrite,
-		UpdatedAt:    st.UpdatedAt,
+		Domain:          st.Domain,
+		State:           st.State,
+		Owner:           st.Owner,
+		Generation:      st.Generation,
+		SnapshotID:      st.SnapshotID,
+		OldStopped:      st.OldStopped,
+		SnapshotDone:    st.SnapshotDone,
+		FlagEnabled:     flag,
+		StopProof:       stopProof,
+		CanWrite:        canWrite,
+		LeaseTTLSeconds: st.LeaseTTLSeconds,
+		LeaseExpiresAt:  st.LeaseExpiresAt,
+		LeaseExpired:    st.LeaseExpired,
+		UpdatedAt:       st.UpdatedAt,
 	}
 	if ds.State == state.StateActive && rollbackWindow > 0 {
 		ds.RollbackDeadline = st.UpdatedAt.Add(rollbackWindow)
@@ -565,6 +657,20 @@ func (c *Controller) Reset(domain, actor string) error {
 	return err
 }
 
+// RenewLease 显式续期该域 active+go 写权租约（内部/运维 API，不面向普通用户）。
+// 只更新 owner lease 并发出脱敏审计，不推进任何数据域 generation，也不移动状态机
+// updatedAt/回滚窗口。非 active+go 返回错误；重启加载的过期租约必须经它显式续期，
+// 绝无自动续租路径。
+func (c *Controller) RenewLease(domain, actor string) error {
+	owner, err := c.owner(domain)
+	if err != nil {
+		return err
+	}
+	err = owner.RenewLease()
+	c.auditEvent(domain, "renew_lease", actor, owner, err)
+	return err
+}
+
 // Save 持久化该域 owner 状态。
 func (c *Controller) Save(domain string) error {
 	if c == nil || c.mgr == nil {
@@ -591,15 +697,16 @@ func (c *Controller) auditEvent(domain, action, actor string, owner *state.Write
 	}
 	st := owner.Status()
 	ev := AuditEvent{
-		Event:      "control_owner_audit",
-		Domain:     domain,
-		Action:     action,
-		Actor:      actor,
-		State:      st.State,
-		Owner:      st.Owner,
-		Generation: st.Generation,
-		SnapshotID: st.SnapshotID,
-		Timestamp:  c.now().UTC(),
+		Event:          "control_owner_audit",
+		Domain:         domain,
+		Action:         action,
+		Actor:          actor,
+		State:          st.State,
+		Owner:          st.Owner,
+		Generation:     st.Generation,
+		SnapshotID:     st.SnapshotID,
+		LeaseExpiresAt: st.LeaseExpiresAt,
+		Timestamp:      c.now().UTC(),
 	}
 	if st.State == state.StateActive && c.mgr.RollbackWindow() > 0 {
 		ev.RollbackDeadline = st.UpdatedAt.Add(c.mgr.RollbackWindow())

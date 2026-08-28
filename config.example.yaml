@@ -203,6 +203,12 @@ go_migrate:
   stop_proof:
     # 仅文档说明：停止证明目录与 TTL 由 marker 文件自身携带，本段无独立运行开关。
     marker_dir: "<data-dir>/go_migrate/python_stopped"
+  # C6.1 owner 写权租约（lease）有效时长（秒）。active+go 后 Go 写入必须在租约窗口内
+  # 持续由运维续期（Control RenewLease）；租约过期即 fail-closed 拒写，重启加载过期
+  # 租约也拒写且不自动续租。默认 300（5 分钟），可用环境变量
+  # CHATGPT2API_GO_LEASE_TTL_SECONDS 覆盖；未配置时保持 control.DefaultLeaseTTL。
+  # flag 关闭或 owner 非 active+go 时租约不改变既有只读行为。
+  lease_ttl_seconds: 300
   transport:
     curl_cffi:
       # 仅在明确配置 endpoint 时创建 ChatGPT bridge provider。

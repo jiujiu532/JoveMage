@@ -135,14 +135,21 @@ func clonePayload(payload map[string]any) map[string]any {
 	return out
 }
 
-// WriterOwner 是单个数据域的单 writer lease。状态机固定为：
+// WriterOwner 是单个数据域的单 writer owner。状态机固定为：
 //
 //	inactive --Drain--> draining --MarkSnapshot--> draining --Activate--> active
 //	          |                                  |                          |
 //	          +----------------------------------+---Rollback---> rollback --Reset--> inactive
 //
 // Activate 是 fail-closed 的：旧 writer 未停止（未 Drain）或快照未完成
-// （未 MarkSnapshot）时拒绝切换，状态保持不变。CanWrite 只在 active + go 为真。
+// （未 MarkSnapshot）时拒绝切换，状态保持不变。CanWrite 只在 active + go 且
+// 写权租约未过期时为真（C6.1）。
+//
+// 写权租约（lease）是 active+go 的运行时所有权闸门：Activate 时建立
+// （now + leaseTTL），RenewLease 显式续期。租约过期后 CanWrite/WithWrite 一律
+// fail-closed，必须由运维通过 Controller.RenewLease 显式恢复，绝不在重启加载时
+// 自动续租。leaseTTL<=0 表示不启用租约（state 层默认；control.Manager 在创建/
+// 加载 owner 时按配置应用默认 TTL）。
 type WriterOwner struct {
 	mu           sync.Mutex
 	domain       string
@@ -153,20 +160,32 @@ type WriterOwner struct {
 	snapshotID   string
 	generation   uint64
 	updatedAt    time.Time
+	// leaseTTL 是 active+go 写权租约的有效时长；<=0 表示不启用租约。
+	leaseTTL time.Duration
+	// leaseExpiresAt 是租约的绝对过期时刻（UTC）。inactive/draining/rollback 下恒为
+	// 零；active+go 下为最近一次 Activate/RenewLease 设置的 now+TTL。过期后写权
+	// fail-closed，需显式 RenewLease 恢复。
+	leaseExpiresAt time.Time
+	// now 是可注入时钟（测试用）；nil 时用 time.Now。所有状态机时间戳与租约判断
+	// 都经过它，使 fake-clock 测试能统一推进时间。
+	now func() time.Time
 }
 
 // NewWriterOwner 创建 inactive 状态的 owner；迁移前归属 Python writer。
+// 默认不启用写权租约（leaseTTL=0）；control.Manager 在创建/加载时按配置应用 TTL。
 func NewWriterOwner(domain string) *WriterOwner {
 	domain = strings.TrimSpace(domain)
 	if domain == "" {
 		domain = "default"
 	}
-	return &WriterOwner{
-		domain:    domain,
-		state:     StateInactive,
-		owner:     OwnerPython,
-		updatedAt: time.Now().UTC(),
+	o := &WriterOwner{
+		domain: domain,
+		state:  StateInactive,
+		owner:  OwnerPython,
+		now:    time.Now,
 	}
+	o.updatedAt = o.now().UTC()
+	return o
 }
 
 func (o *WriterOwner) Domain() string {
@@ -208,6 +227,76 @@ func (o *WriterOwner) UpdatedAt() time.Time {
 	return o.updatedAt
 }
 
+// SetNow 注入时钟；now 为 nil 时恢复默认 time.Now。测试用它推进租约过期边界。
+func (o *WriterOwner) SetNow(now func() time.Time) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if now == nil {
+		now = time.Now
+	}
+	o.now = now
+}
+
+// SetLeaseTTL 设置该 owner 的写权租约有效时长。ttl<=0 表示不启用租约（写权不受
+// 租约限制）。控制面在创建/加载 owner 时按配置应用；不影响已存在的 leaseExpiresAt
+// （绝不借改 TTL 隐式续租）。
+func (o *WriterOwner) SetLeaseTTL(ttl time.Duration) {
+	if o == nil {
+		return
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if ttl < 0 {
+		ttl = 0
+	}
+	o.leaseTTL = ttl
+}
+
+// LeaseTTL 返回写权租约有效时长。
+func (o *WriterOwner) LeaseTTL() time.Duration {
+	if o == nil {
+		return 0
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.leaseTTL
+}
+
+// LeaseExpiresAt 返回租约绝对过期时刻；未建立租约或非 active 状态为零值。
+func (o *WriterOwner) LeaseExpiresAt() time.Time {
+	if o == nil {
+		return time.Time{}
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.leaseExpiresAt
+}
+
+// LeaseExpired 报告写权租约是否已过期（仅 active+go 且 leaseTTL>0 时有意义）。
+// 边界语义：now 到达或超过 leaseExpiresAt 即视为过期（fail-closed）。
+func (o *WriterOwner) LeaseExpired() bool {
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.leaseExpiredLocked(o.now())
+}
+
+// leaseExpiredLocked 报告租约是否已过期；调用方必须持有 o.mu。
+func (o *WriterOwner) leaseExpiredLocked(now time.Time) bool {
+	if o.leaseTTL <= 0 {
+		return false
+	}
+	if o.leaseExpiresAt.IsZero() {
+		return false
+	}
+	return !now.Before(o.leaseExpiresAt)
+}
+
 // Drain 停止旧 writer 并确认 bounded drain 完成。只能在 inactive 状态调用；
 // 成功后 oldStopped=true，表示旧 writer 已确认停止，这是 Activate 的前置条件。
 func (o *WriterOwner) Drain() error {
@@ -218,7 +307,8 @@ func (o *WriterOwner) Drain() error {
 	}
 	o.state = StateDraining
 	o.oldStopped = true
-	o.updatedAt = time.Now().UTC()
+	o.leaseExpiresAt = time.Time{} // 离开 inactive 时清除租约（仅 active 有意义）
+	o.updatedAt = o.now().UTC()
 	return nil
 }
 
@@ -237,12 +327,13 @@ func (o *WriterOwner) MarkSnapshot(snapshotID string) error {
 	o.snapshotID = snapshotID
 	o.snapshotDone = true
 	o.generation++
-	o.updatedAt = time.Now().UTC()
+	o.updatedAt = o.now().UTC()
 	return nil
 }
 
 // Activate 启用 go writer。fail-closed：旧 writer 未停止或快照未完成时拒绝，
-// 状态保持不变。
+// 状态保持不变。成功时若启用租约（leaseTTL>0）则建立写权租约（now+TTL）；
+// 之后租约过期写权自动 fail-closed，需显式 RenewLease。
 func (o *WriterOwner) Activate() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -257,32 +348,38 @@ func (o *WriterOwner) Activate() error {
 	}
 	o.state = StateActive
 	o.owner = OwnerGo
-	o.updatedAt = time.Now().UTC()
+	if o.leaseTTL > 0 {
+		o.leaseExpiresAt = o.now().UTC().Add(o.leaseTTL)
+	} else {
+		o.leaseExpiresAt = time.Time{}
+	}
+	o.updatedAt = o.now().UTC()
 	return nil
 }
 
-// CanWrite 报告 go writer 当前是否可写：只有 active + go 为真。
+// CanWrite 报告 go writer 当前是否可写：只有 active + go 且写权租约未过期为真。
 func (o *WriterOwner) CanWrite() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.state == StateActive && o.owner == OwnerGo
+	return o.state == StateActive && o.owner == OwnerGo && !o.leaseExpiredLocked(o.now())
 }
 
 // CanWriteOwner 报告指定身份是否可写，供测试/审计使用。
 func (o *WriterOwner) CanWriteOwner(owner string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.state == StateActive && strings.TrimSpace(owner) == o.owner
+	return o.state == StateActive && strings.TrimSpace(owner) == o.owner && !o.leaseExpiredLocked(o.now())
 }
 
-// WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go，或跨进程停止
-// 证明缺失/损坏/过期）。Reason 说明具体拒写原因，仅诊断用途，不改变 typed envelope。
+// WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go、写权租约过期，
+// 或跨进程停止证明缺失/损坏/过期）。Reason 说明具体拒写原因，仅诊断用途，不改变
+// typed envelope。
 type WriteDeniedError struct {
 	Domain string
 	State  WriterState
 	Owner  string
-	// Reason 说明拒写原因（如 feature flag 关闭、owner 未激活、停止证明缺失/
-	// 过期/损坏）。
+	// Reason 说明拒写原因（如 feature flag 关闭、owner 未激活、写权租约过期、停止证明
+	// 缺失/过期/损坏）。
 	Reason string
 }
 
@@ -294,9 +391,11 @@ func (e *WriteDeniedError) Error() string {
 	return base
 }
 
-// WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go，检查通过后
-// 执行 fn。fn 在锁内执行，因此并发 Rollback/Drain 会等待 fn 返回；若已处于
-// rollback/draining/inactive，则返回 *WriteDeniedError 且不执行 fn。
+// WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go 与写权租约，
+// 检查通过后执行 fn。fn 在锁内执行，因此并发 Rollback/Drain 会等待 fn 返回；若
+// 已处于 rollback/draining/inactive 或租约已过期，则返回 *WriteDeniedError 且不执行
+// fn。租约过期的 Reason 说明"owner lease expired"，与 HTTP 503 write_not_enabled
+// envelope 兼容。
 // 注意：fn 内不得再调用本 owner 的加锁方法（如 CanWrite/Rollback/State），否则
 // 会死锁；fn 只应执行需要 owner 门控的写入动作。
 func (o *WriterOwner) WithWriteContext(ctx context.Context, fn func(context.Context) error) error {
@@ -314,12 +413,35 @@ func (o *WriterOwner) WithWriteContext(ctx context.Context, fn func(context.Cont
 	if o.state != StateActive || o.owner != OwnerGo {
 		return &WriteDeniedError{Domain: o.domain, State: o.state, Owner: o.owner}
 	}
+	if o.leaseExpiredLocked(o.now()) {
+		return &WriteDeniedError{Domain: o.domain, State: o.state, Owner: o.owner, Reason: "owner lease expired"}
+	}
 	return fn(ctx)
 }
 
 // WithWrite 是 WithWriteContext 的 context.Background() 便捷形式。
 func (o *WriterOwner) WithWrite(fn func() error) error {
 	return o.WithWriteContext(context.Background(), func(context.Context) error { return fn() })
+}
+
+// RenewLease 显式续期 active+go 写权租约。只更新 leaseExpiresAt，不改变
+// state/owner/generation/snapshot，也不移动 updatedAt（回滚窗口与状态机时间不受
+// 续期影响）。非 active+go 返回错误；leaseTTL<=0（未启用租约）时为空操作。
+// 绝不在重启/加载路径自动调用：过期租约必须由运维显式续期才能恢复写权。
+func (o *WriterOwner) RenewLease() error {
+	if o == nil {
+		return errors.New("state: nil WriterOwner cannot renew lease")
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if o.state != StateActive || o.owner != OwnerGo {
+		return fmt.Errorf("state: %s renew lease requires active+go, current=%s/%s", o.domain, o.state, o.owner)
+	}
+	if o.leaseTTL <= 0 {
+		return nil
+	}
+	o.leaseExpiresAt = o.now().UTC().Add(o.leaseTTL)
+	return nil
 }
 
 // saveWriteHook 是测试用的写入钩子：Save 在持有 owner 锁、即将把快照落盘前调用。
@@ -334,7 +456,8 @@ func (o *WriterOwner) Rollback() error {
 	switch o.state {
 	case StateDraining, StateActive:
 		o.state = StateRollback
-		o.updatedAt = time.Now().UTC()
+		o.leaseExpiresAt = time.Time{} // 离开 active 即清除租约
+		o.updatedAt = o.now().UTC()
 		return nil
 	default:
 		return fmt.Errorf("state: %s rollback requires draining or active, current=%s", o.domain, o.state)
@@ -353,7 +476,8 @@ func (o *WriterOwner) Reset() error {
 	o.oldStopped = false
 	o.snapshotDone = false
 	o.snapshotID = ""
-	o.updatedAt = time.Now().UTC()
+	o.leaseExpiresAt = time.Time{}
+	o.updatedAt = o.now().UTC()
 	return nil
 }
 
@@ -379,14 +503,17 @@ func (o *WriterOwner) Validate() error {
 
 // OwnerStatus 是 owner 的线程安全只读投影，用于观察与审计。
 type OwnerStatus struct {
-	Domain       string      `json:"domain"`
-	State        WriterState `json:"state"`
-	Owner        string      `json:"owner"`
-	Generation   uint64      `json:"generation"`
-	SnapshotID   string      `json:"snapshot_id"`
-	OldStopped   bool        `json:"old_stopped"`
-	SnapshotDone bool        `json:"snapshot_done"`
-	UpdatedAt    time.Time   `json:"updated_at"`
+	Domain          string      `json:"domain"`
+	State           WriterState `json:"state"`
+	Owner           string      `json:"owner"`
+	Generation      uint64      `json:"generation"`
+	SnapshotID      string      `json:"snapshot_id"`
+	OldStopped      bool        `json:"old_stopped"`
+	SnapshotDone    bool        `json:"snapshot_done"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	LeaseTTLSeconds int64       `json:"lease_ttl_seconds,omitempty"`
+	LeaseExpiresAt  time.Time   `json:"lease_expires_at,omitempty"`
+	LeaseExpired    bool        `json:"lease_expired,omitempty"`
 }
 
 // Status 返回 owner 的只读投影。
@@ -394,42 +521,49 @@ func (o *WriterOwner) Status() OwnerStatus {
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	return OwnerStatus{
-		Domain:       o.domain,
-		State:        o.state,
-		Owner:        o.owner,
-		Generation:   o.generation,
-		SnapshotID:   o.snapshotID,
-		OldStopped:   o.oldStopped,
-		SnapshotDone: o.snapshotDone,
-		UpdatedAt:    o.updatedAt,
+		Domain:          o.domain,
+		State:           o.state,
+		Owner:           o.owner,
+		Generation:      o.generation,
+		SnapshotID:      o.snapshotID,
+		OldStopped:      o.oldStopped,
+		SnapshotDone:    o.snapshotDone,
+		UpdatedAt:       o.updatedAt,
+		LeaseTTLSeconds: int64(o.leaseTTL / time.Second),
+		LeaseExpiresAt:  o.leaseExpiresAt,
+		LeaseExpired:    o.leaseExpiredLocked(o.now()),
 	}
 }
 
 // OwnerSnapshot 是 WriterOwner 的可持久化投影，用于进程重启后的恢复。
 type OwnerSnapshot struct {
-	SchemaVersion int         `json:"schema_version"`
-	Domain        string      `json:"domain"`
-	State         WriterState `json:"state"`
-	Owner         string      `json:"owner"`
-	Generation    uint64      `json:"generation"`
-	SnapshotID    string      `json:"snapshot_id"`
-	OldStopped    bool        `json:"old_stopped"`
-	SnapshotDone  bool        `json:"snapshot_done"`
-	UpdatedAt     time.Time   `json:"updated_at"`
+	SchemaVersion   int         `json:"schema_version"`
+	Domain          string      `json:"domain"`
+	State           WriterState `json:"state"`
+	Owner           string      `json:"owner"`
+	Generation      uint64      `json:"generation"`
+	SnapshotID      string      `json:"snapshot_id"`
+	OldStopped      bool        `json:"old_stopped"`
+	SnapshotDone    bool        `json:"snapshot_done"`
+	UpdatedAt       time.Time   `json:"updated_at"`
+	LeaseTTLSeconds int64       `json:"lease_ttl_seconds,omitempty"`
+	LeaseExpiresAt  time.Time   `json:"lease_expires_at,omitempty"`
 }
 
 // snapshotLocked 返回 owner 的可持久化投影；调用方必须持有 o.mu。
 func (o *WriterOwner) snapshotLocked() OwnerSnapshot {
 	return OwnerSnapshot{
-		SchemaVersion: SchemaVersion,
-		Domain:        o.domain,
-		State:         o.state,
-		Owner:         o.owner,
-		Generation:    o.generation,
-		SnapshotID:    o.snapshotID,
-		OldStopped:    o.oldStopped,
-		SnapshotDone:  o.snapshotDone,
-		UpdatedAt:     o.updatedAt,
+		SchemaVersion:   SchemaVersion,
+		Domain:          o.domain,
+		State:           o.state,
+		Owner:           o.owner,
+		Generation:      o.generation,
+		SnapshotID:      o.snapshotID,
+		OldStopped:      o.oldStopped,
+		SnapshotDone:    o.snapshotDone,
+		UpdatedAt:       o.updatedAt,
+		LeaseTTLSeconds: int64(o.leaseTTL / time.Second),
+		LeaseExpiresAt:  o.leaseExpiresAt,
 	}
 }
 
@@ -491,6 +625,8 @@ func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	o.oldStopped = snap.OldStopped
 	o.snapshotDone = snap.SnapshotDone
 	o.updatedAt = snap.UpdatedAt
+	o.leaseTTL = time.Duration(snap.LeaseTTLSeconds) * time.Second
+	o.leaseExpiresAt = snap.LeaseExpiresAt
 	return nil
 }
 
@@ -516,14 +652,17 @@ func LoadOwner(path string) (*WriterOwner, error) {
 		return nil, err
 	}
 	owner := &WriterOwner{
-		domain:       snap.Domain,
-		state:        snap.State,
-		owner:        snap.Owner,
-		generation:   snap.Generation,
-		snapshotID:   snap.SnapshotID,
-		oldStopped:   snap.OldStopped,
-		snapshotDone: snap.SnapshotDone,
-		updatedAt:    snap.UpdatedAt,
+		domain:         snap.Domain,
+		state:          snap.State,
+		owner:          snap.Owner,
+		generation:     snap.Generation,
+		snapshotID:     snap.SnapshotID,
+		oldStopped:     snap.OldStopped,
+		snapshotDone:   snap.SnapshotDone,
+		updatedAt:      snap.UpdatedAt,
+		leaseTTL:       time.Duration(snap.LeaseTTLSeconds) * time.Second,
+		leaseExpiresAt: snap.LeaseExpiresAt,
+		now:            time.Now,
 	}
 	return owner, nil
 }
@@ -561,6 +700,11 @@ func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
 		if snap.Generation == 0 {
 			return errors.New("state: fail-closed: active snapshot requires generation >= 1")
 		}
+		// 启用租约的 active owner 必须有已建立的 lease_expires_at（Activate/RenewLease
+		// 设置）。已过期的租约是合法的 fail-closed 重启状态，不在此拒绝，也不自动续租。
+		if snap.LeaseTTLSeconds > 0 && snap.LeaseExpiresAt.IsZero() {
+			return errors.New("state: fail-closed: active snapshot with lease ttl requires lease_expires_at")
+		}
 	case StateDraining:
 		if !snap.OldStopped {
 			return errors.New("state: fail-closed: draining snapshot requires old writer stopped")
@@ -584,6 +728,11 @@ func ValidateOwnerSnapshot(snap OwnerSnapshot) error {
 		}
 	default:
 		return fmt.Errorf("state: unknown owner state %q", snap.State)
+	}
+	// 租约只在 active 状态有意义：Drain/Rollback/Reset 都会清除 lease_expires_at，
+	// 因此非 active 快照携带非零过期时刻是不一致状态。
+	if snap.State != StateActive && !snap.LeaseExpiresAt.IsZero() {
+		return errors.New("state: fail-closed: non-active snapshot must not carry lease_expires_at")
 	}
 	return nil
 }
