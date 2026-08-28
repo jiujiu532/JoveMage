@@ -76,6 +76,10 @@ type Options struct {
 	// LogsRepo 覆盖 C5b Logs 管理删除写端口；nil 时组合根按 logs.jsonl 派生路径
 	// 自动装配 LogsDomain（只读 reader 与写域同源）。
 	LogsRepo logs.LogRepository
+	// UsageRepo 覆盖 C5c Usage 管理写/查询端口；nil 时组合根仅在 JSON 后端 reader
+	// 明确暴露 channel_usage_path 时自动装配 UsageDomain（禁止从 DataDir 猜 writer
+	// path，否则读写会静默分叉）。非 JSON 后端保持 nil，写路由 fail-closed 503。
+	UsageRepo usage.UsageRepository
 }
 
 type App struct {
@@ -109,6 +113,9 @@ type App struct {
 	GalleryTags media.GalleryTagRepository
 	// LogsRepo 是组合根装配的 C5b Logs 管理删除写域；nil 时 /api/logs/delete 返回 503。
 	LogsRepo logs.LogRepository
+	// UsageRepo 是组合根装配的 C5c Usage 管理写/查询域；nil 时
+	// /api/usage/append 与 /api/usage/retention 返回 503。
+	UsageRepo usage.UsageRepository
 	Server   *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
@@ -289,6 +296,39 @@ func New(opts Options) (*App, error) {
 		})
 		logsRepo = domain
 	}
+	usageRepo := opts.UsageRepo
+	if usageRepo == nil && storage.JSONCompatible(backendInfo.Type) {
+		// C5c：只在 reader 明确暴露 channel_usage.json 实际路径时装配写域；外部注入
+		// Storage 时不得从 opts.DataDir 猜 writer 路径，否则读写会静默分叉。非 JSON
+		// 后端（sqlite/postgres/git/memory 等）保持 nil，写路由 fail-closed 503。
+		usagePath, _ := backendInfo.Details["channel_usage_path"].(string)
+		usagePath = strings.TrimSpace(usagePath)
+		if usagePath != "" {
+			domain := usage.NewUsageDomain(controlManager, usagePath)
+			// C5c 审计：只投影脱敏标量（actor/trace/request、opaque fingerprint、
+			// snapshot checksum、generation/count/degraded/result），不写 raw item、
+			// 绝对路径、请求体或 credential。
+			domain.SetAuditFunc(func(ev usage.AuditEvent) {
+				logger.Info(map[string]any{
+					"event":               "usage_audit",
+					"domain":              ev.Domain,
+					"action":              ev.Action,
+					"actor":               ev.Actor,
+					"fingerprint":         ev.Fingerprint,
+					"count":               ev.Count,
+					"generation":          ev.Generation,
+					"current_generation":  ev.CurrentGeneration,
+					"previous_generation": ev.PreviousGeneration,
+					"snapshot_id":         ev.SnapshotID,
+					"request_id":          ev.RequestID,
+					"trace_id":            ev.TraceID,
+					"degraded":            ev.Degraded,
+					"result":              ev.Result,
+				})
+			})
+			usageRepo = domain
+		}
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:        store,
 		Logger:        logger,
@@ -312,6 +352,7 @@ func New(opts Options) (*App, error) {
 		GalleryTags:   galleryTags,
 		LogsRepo:      logsRepo,
 		LogsPath:      logsPath,
+		UsageRepo:     usageRepo,
 		WebRoot:       opts.WebRoot,
 	})
 	return &App{
@@ -336,6 +377,7 @@ func New(opts Options) (*App, error) {
 		AccountRepository: accountsRepo,
 		GalleryTags:       galleryTags,
 		LogsRepo:          logsRepo,
+		UsageRepo:         usageRepo,
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{

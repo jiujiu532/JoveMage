@@ -180,6 +180,12 @@ go_migrate:
   chatgpt:
     chat_completions: false
     messages: false
+  # 管理写域开关：需同时把对应域 owner 切到 active+go（见 Control 迁移流程），
+  # 且 JSON 后端 reader 已暴露同源数据文件路径。默认 false 保持 Python 生产 owner。
+  usage:
+    # C5c channel_usage.json 管理写（POST /api/usage/append、POST /api/usage/retention）。
+    # 仅当 usage 域 owner 为 active+go 时该开关才生效；Python 仍是生产结算写入 owner。
+    enabled: false
   transport:
     curl_cffi:
       # 仅在明确配置 endpoint 时创建 ChatGPT bridge provider。

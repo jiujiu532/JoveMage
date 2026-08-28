@@ -434,6 +434,14 @@ func normalizeCost(cost Cost) Cost {
 	if raw == nil {
 		raw = map[string]any{}
 	}
+	// Cost.Raw may originate from an admin-managed append request. Keep the
+	// numeric/kind fields available for normalization, but sanitize the complete
+	// nested map before it can reach channel_usage.json or a public projection.
+	if sanitized := observability.SanitizeValue(raw); sanitized != nil {
+		if sanitizedMap, ok := sanitized.(map[string]any); ok {
+			raw = sanitizedMap
+		}
+	}
 	if cost.Credits == 0 {
 		if n, ok := asFloat(raw["credits"]); ok {
 			cost.Credits = n

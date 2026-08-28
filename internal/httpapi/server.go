@@ -68,6 +68,10 @@ type Server struct {
 	LogsRepo logs.LogRepository
 	// LogsPath 是 logs.jsonl 的明确只读路径。空值时 /api/logs 仅使用内存 CallRecorder。
 	LogsPath string
+	// UsageRepo 是 Phase C5c channel_usage.json 管理写/查询端口；它内部获取唯一
+	// DomainUsage owner permit，HTTP handler 不得再次调用 Control.WithWrite。nil 时
+	// 写路径返回 503 write_not_enabled（channel_usage.json 路径未装配或控制面未激活）。
+	UsageRepo usage.UsageRepository
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -97,6 +101,7 @@ type Options struct {
 	GalleryTags   media.GalleryTagRepository
 	LogsRepo      logs.LogRepository
 	LogsPath      string
+	UsageRepo     usage.UsageRepository
 	WebRoot       string
 }
 
@@ -173,6 +178,7 @@ func NewServer(opts Options) *Server {
 		GalleryTags:   opts.GalleryTags,
 		LogsRepo:      opts.LogsRepo,
 		LogsPath:      strings.TrimSpace(opts.LogsPath),
+		UsageRepo:     opts.UsageRepo,
 		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
@@ -220,6 +226,8 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/monitor/realtime/{call_id}", api.handleAPIMonitorRealtimeDetail)
 	mux.HandleFunc("/api/usage", api.handleAPIUsage)
 	mux.HandleFunc("/api/channel-usage", api.handleAPIChannelUsage)
+	mux.HandleFunc("/api/usage/append", api.handleAPIUsageAppend)
+	mux.HandleFunc("/api/usage/retention", api.handleAPIUsageRetention)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
 	if api.WebRoot != "" {
