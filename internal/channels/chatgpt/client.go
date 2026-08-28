@@ -80,6 +80,11 @@ func (c Client) StreamConversation(ctx context.Context, req channels.ChatRequest
 		if ctx.Err() != nil {
 			return channels.ChatResult{}, ctx.Err()
 		}
+		// 迁移期 bridge 会保留上游 HTTP 状态（transport.StatusError）；必须按
+		// 429/401/5xx 分类，而不是把所有 bridge 错误压成 503 暂时不可用。
+		if statusErr := asStatusError(err); statusErr != nil {
+			return channels.ChatResult{}, ClassifyHTTP(statusErr.StatusCode(), nil, statusErr.Message, "conversation")
+		}
 		return channels.ChatResult{}, TemporaryError("conversation stream error: "+err.Error(), 0)
 	}
 	defer stream.Close()
@@ -142,6 +147,16 @@ func errorsIsUnimplemented(err error) bool {
 
 func errorsIsEOF(err error) bool {
 	return errors.Is(err, io.EOF)
+}
+
+// asStatusError 从任意错误链中提取 transport.StatusError（迁移期 bridge 的上游
+// HTTP 状态）；未命中时返回 nil，由调用方回退到通用 TemporaryError。
+func asStatusError(err error) *transport.StatusError {
+	var statusErr *transport.StatusError
+	if errors.As(err, &statusErr) {
+		return statusErr
+	}
+	return nil
 }
 
 func (c Client) Complete(ctx context.Context, req channels.ChatRequest) (channels.ChatResult, error) {

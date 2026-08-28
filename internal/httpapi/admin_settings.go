@@ -87,6 +87,12 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 // writeSettingsUpdateError 把 Store.Update 返回的错误映射为 HTTP 语义：
 // generation/idempotency 冲突 → 409；业务校验 → 400；取消 → 503；其余 → 500。
 func (s *Server) writeSettingsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	var stale *config.StaleConfigError
+	if errors.As(err, &stale) {
+		s.writeSettingsError(w, r, http.StatusConflict, "stale_config",
+			"Settings 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
+		return
+	}
 	var generation *config.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeSettingsError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)

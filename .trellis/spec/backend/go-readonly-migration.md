@@ -120,6 +120,60 @@ accounts 已解绑后进程崩溃，但无 durable intent；新进程把 config 
 - marker 损坏、未知 schema、缺少 group id、读取权限失败：均 fail-closed，错误不得泄漏路径或凭据。
 - 成功 Delete 与补偿恢复路径均确认 marker 清理；自动 reconcile 和 generation/idempotency 跨重启仍列为 deferred。
 
+#### C6.1.3 共享 config.json 持久化 generation/checksum fencing（C6-P1 已完成）
+
+- Settings/Proxy/Account Groups 的 config 写共享一个持久化 fencing sidecar
+  `<config.json>.generation.json`，schema 为 `{schema_version, settings_generation,
+  proxy_generation, checksum}`；settings/proxy 各自独立计数，account groups 写只刷新
+  共享 checksum（其 generation 由 accounts 域仓库持有）。sidecar 只含
+  schema/generation/checksum，权限 0600，错误与审计不得含原始路径或配置内容。
+- 写前 stale 校验：存在基线时，当前 config.json 内容的规范 SHA-256（解码后 canonical
+  compact；主文件缺失/损坏/为目录时回退有效 `.bak`，与 Load 恢复语义一致）必须等于
+  sidecar 记录的 checksum，否则拒绝写（fail-closed），避免覆盖 Go 未观察到的外部
+  （Python/运维）改动。主文件本身有效但被外部改写时仍走 primary，checksum 不匹配即
+  fail-closed，不以 `.bak` 静默恢复掩盖外部改动。
+- 写后原子提交：config.json 原子写 + read-back/checksum 验证通过后，sidecar 以同目录
+  temp + rename 原子提交新 generation 与 checksum；提交失败使 Store 永久 unavailable
+  （无法证明 fencing 状态），后续 Settings/Proxy/Account Groups 写与 Save 全部拒绝。
+- 重启恢复：Load 时读 sidecar 恢复 settings/proxy generation 与 checksum 基线；缺失 =
+  首写（gen 0，无基线）；损坏/不可读/校验和不匹配 = fail-closed（只读仍可用，写路径
+  拒绝直到进程重启重建）。
+- 保留 C6.1/错误合同：`BackupError` 表示 primary 已提交，此后 read-back/checksum 失败
+  不得用写前 snapshot 覆盖 primary，保留提交态并持久 fail-closed；恢复路径使用独立
+  `context.Background()` + 5 秒上限。
+- HTTP 写错误映射：Settings、Proxy、Account Groups 的 `StaleConfigError` 统一返回
+  HTTP 409、`detail.code=stale_config`，只输出固定安全文案，不回显 checksum、路径或
+  配置内容。Account Groups 必须先判断 `accounts.UnavailableError`，避免双文件补偿失败
+  后把已 fail-closed 的 Accounts 域误报为可重试的 stale conflict。
+- 保持 Python owner / Go flag off：sidecar 仅在真实 Go 写提交后创建；默认 owner
+  inactive/python + flag off 下不产生任何新文件，`.gitignore` 已忽略 `*.generation.json`。
+
+**Good**
+```text
+Go 写提交 → config.json 原子替换 + `.bak` → read-back/checksum → sidecar 原子提交新
+generation/checksum；重启 Load 从 sidecar 恢复计数，外部改写被 stale 校验拒绝。
+```
+
+**Bad**
+```text
+主文件被外部改写后 Go 仍按旧 checksum 覆盖写；sidecar 提交失败后继续写且不 fail-closed；
+把 auth-key/access_token/路径写进 sidecar 或错误；`BackupError` 后 read-back 失败仍用
+旧 snapshot 回滚 primary。
+```
+
+**Tests Required**
+- TempDir：首写无 sidecar 基线；写后 sidecar 存在且只含元数据；settings/proxy 计数独立
+  持久化；account groups 刷新 checksum 不推进计数。
+- 写前外部改写：Settings/Proxy/Account Groups 均拒绝 `StaleConfigError` 且不覆盖外部内容。
+- 重启：sidecar 损坏/校验和不匹配 fail-closed、只读可用；主文件损坏但有效 `.bak` 与
+  sidecar 一致时从 `.bak` 恢复并继续可写。
+- 故障注入：sidecar 提交失败 → 持久 unavailable；`BackupError + read-back/checksum`
+  失败不恢复旧 snapshot。
+- 默认 flag off / Python owner 不产生 sidecar；`git diff --check`、`go vet ./...`、
+  `go build ./cmd/jovemage`、`go test ./internal/config ./internal/accounts -count=1` 全通过。
+
+
+
 
 **Wrong**
 ```go

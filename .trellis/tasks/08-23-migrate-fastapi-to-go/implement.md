@@ -27,7 +27,7 @@
 - [x] JSON storage reader、channel registry、model catalog。
 - [x] AccountPool、AttemptRunner、reservation、quota preflight、Circuit、Budget、Usage Ledger。
 - [x] TaskManager、Media、Proxy、Observability 核心基础。
-- [x] ChatGPT text shadow、OpenAI/Anthropic projection、curl_cffi bridge。
+- [x] ChatGPT text shadow、OpenAI/Anthropic projection、curl_cffi bridge；本地 Python golden fixture 与 Go parity 已覆盖非流式、SSE、取消、malformed、blocked、401/429/5xx，patch 空格保真，流式上游 status 类型化传递。
 - [x] Firefly fake credential/meter/probe/image/edit/video conformance 基础。
 - [x] Accounts、Auth Users、Proxy、Gallery、Logs、Monitor、Usage 等主要只读路由。
 - [x] 验证：Go tests、vet、build、Python bridge tests、diff check。
@@ -187,7 +187,7 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 
 - [x] 增加可外部证明的 Python writer 停止契约（按域 stop-proof marker/deployment gate）；`CanWrite`/`WithWrite` 同时满足 `active+go`、flag enabled、停止证明有效，缺任一项均拒写且无文件/generation/内存副作用。当前 marker 是部署证明，不等价于跨进程锁。
 - [x] 增加跨进程排他 fencing 基础切片：`ProcessLock.Acquire(ctx, resource)` 支持资源键；Settings/Proxy/Account Groups 对共享 `config.json` 使用同一 canonical resource，并保留旧 domain lock 兼容；非 domain 资源使用 opaque hash。Acquire 使用 staging marker + 原子 rename，stale takeover/release 使用 rename-to-discard、nonce 二次校验与 bounded retry；共享 resource race stress 在 Windows 重复运行通过。不宣称阻止不合作 Python writer 或完成 stale generation fencing。
-- [ ] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage；Accounts 已有试点，其他域仍待接入。模拟外部改写和 generation 不一致时拒绝 stale apply，不连接数据库。
+- [ ] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage；Accounts 已有试点，其他域仍待接入。模拟外部改写和 generation 不一致时拒绝 stale apply，不连接数据库。config 域 C6-P1 sidecar 已接入：Settings/Proxy/Account Groups 共享 `<config.json>.generation.json` checksum 基线（settings/proxy 独立 generation），写前 stale 校验、写后原子提交、重启恢复、`.bak` 损坏恢复与 sidecar 提交失败 fail-closed 均已回归（`internal/config/fencing.go` + 规格 C6.1.3）；auth_keys/image_tags/logs/channel_usage 仍待接入。
 - [x] 增加 owner lease/timeout 与可注入 fake clock；lease 过期后 `CanWrite=false`、写入 fail-closed，续期不推进 data generation；回滚/重启不会自动续租，过期必须显式续期。
 - [ ] owner Switch/Activate、rollback 与 lease 状态具备重启一致性；崩溃窗口不能出现数据已由 Go 提交但 owner 快照仍允许错误 writer 的状态。当前 lease 过期重启已 fail-closed，但 owner/data 原子切换与跨重启审计仍未完成。
 - [x] 提供不含 secret 的 admin-only control status/运维观测面（`GET /api/admin/control/status`），显示 owner、flag、lease/rollback deadline、stop-proof、degraded/unavailable 状态；响应不暴露原始路径、请求体或 credential。审计持久化仍待后续。

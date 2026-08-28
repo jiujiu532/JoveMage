@@ -181,6 +181,11 @@ func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, crea
 	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
 		return ProxyUpdateResult{}, &GenerationConflictError{Domain: "proxy", Expected: *meta.ExpectedGeneration, Current: prevGen}
 	}
+	// C6-P1：幂等重放 / expected_generation 冲突已提前返回；即将真实写 config.json
+	// 前必须过 fencing 校验（外部改写/stale checksum 拒绝）。
+	if err := s.checkConfigFencingLocked(); err != nil {
+		return ProxyUpdateResult{}, err
+	}
 	raw := s.loadRaw()
 	keyName := "proxy_profiles"
 	if kind == "group" {
@@ -263,6 +268,10 @@ func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts
 		return ProxyUpdateResult{}, &GenerationConflictError{Domain: "proxy", Expected: *meta.ExpectedGeneration, Current: prevGen}
 	}
 	if err := proxy.CheckDeleteReference(s.loadRaw(), accounts, kind, normalized); err != nil {
+		return ProxyUpdateResult{}, err
+	}
+	// C6-P1：即将真实写 config.json 前过 fencing 校验（外部改写/stale checksum 拒绝）。
+	if err := s.checkConfigFencingLocked(); err != nil {
 		return ProxyUpdateResult{}, err
 	}
 	raw := s.loadRaw()
@@ -355,6 +364,12 @@ func (s *Store) writeProxyFile(ctx context.Context, nextData map[string]any, pre
 	}
 	s.storeRaw(readback)
 	s.proxyGen = prevGen + 1
+	s.configChecksum = readChecksum
+	// C6-P1：config.json 已原子提交并 read-back/checksum 验证通过，原子提交 fencing
+	// sidecar。sidecar 失败是持久 fail-closed。
+	if err := s.persistConfigFencingLocked(); err != nil {
+		return ProxyUpdateResult{}, s.fencingPersistFailLocked(err)
+	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}

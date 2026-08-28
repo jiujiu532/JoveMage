@@ -207,3 +207,77 @@ func TestAccountGroupsReadsFreshAndPathless(t *testing.T) {
 		t.Fatalf("pathless AccountGroups = %#v", groups)
 	}
 }
+
+
+// ---- C6-P1：Account Groups BackupError + read-back 失败 → 保留已提交 primary + fail-closed ----
+
+// TestAccountGroupsBackupErrorReadBackFailureDoesNotRestoreSnapshotAndFailClosed 是回归
+// 测试：account groups 写经 BackupError（primary 已替换、`.bak` 失败）后 read-back 也
+// 失败时，不得用写前 snapshot 覆盖已提交 primary（C6.1），且必须返回
+// AccountGroupRestoreError 使 accounts 域仓库 fail-closed、config Store 持久
+// fail-closed。
+func TestAccountGroupsBackupErrorReadBackFailureDoesNotRestoreSnapshotAndFailClosed(t *testing.T) {
+	store, path := newFileStore(t, `{"auth-key":"k"}`)
+	before, _ := os.ReadFile(path)
+	store.writeFn = backupErrThenCorruptWriteFn(t)
+
+	_, err := store.UpsertAccountGroup(context.Background(), AccountGroupInput{ID: "sales", Name: "Sales", Enabled: true})
+	if err == nil {
+		t.Fatal("expected read-back failure after degraded commit")
+	}
+	var restoreErr *AccountGroupRestoreError
+	if !errors.As(err, &restoreErr) {
+		t.Fatalf("expected AccountGroupRestoreError, got %T: %v", err, err)
+	}
+	// 关键断言：BackupError 表示 primary 已替换，read-back 失败时不得回滚旧 snapshot。
+	after, _ := os.ReadFile(path)
+	if string(after) == string(before) {
+		t.Fatal("must NOT restore old snapshot after degraded commit + read-back failure")
+	}
+	if string(after) != "{not-valid-json" {
+		t.Fatalf("primary must preserve committed-but-unverifiable state, got %q", after)
+	}
+	// 持久 fail-closed：后续 Settings/Account Groups 写全部拒绝。
+	var unavailable *ConfigUnavailableError
+	_, err = store.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
+		"base_url": "http://other",
+	}}, "admin")
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("subsequent settings write must fail-closed, got %T: %v", err, err)
+	}
+	if _, err := store.UpsertAccountGroup(context.Background(), AccountGroupInput{ID: "other", Enabled: true}); err == nil {
+		t.Fatal("subsequent account groups write must fail-closed")
+	}
+}
+
+// TestAccountGroupsBackupErrorChecksumMismatchDoesNotRestoreSnapshotAndFailClosed 是
+// BackupError 后 primary read-back 解析成功但 checksum 不匹配时的对应回归：同样不得
+// 恢复旧 snapshot，且必须 fail-closed。
+func TestAccountGroupsBackupErrorChecksumMismatchDoesNotRestoreSnapshotAndFailClosed(t *testing.T) {
+	store, path := newFileStore(t, `{"auth-key":"k"}`)
+	before, _ := os.ReadFile(path)
+	store.writeFn = backupErrThenTamperWriteFn(t)
+
+	_, err := store.UpsertAccountGroup(context.Background(), AccountGroupInput{ID: "sales", Name: "Sales", Enabled: true})
+	if err == nil {
+		t.Fatal("expected checksum mismatch after degraded commit")
+	}
+	var restoreErr *AccountGroupRestoreError
+	if !errors.As(err, &restoreErr) {
+		t.Fatalf("expected AccountGroupRestoreError, got %T: %v", err, err)
+	}
+	after, _ := os.ReadFile(path)
+	if string(after) == string(before) {
+		t.Fatal("must NOT restore old snapshot after degraded commit + checksum mismatch")
+	}
+	var unavailable *ConfigUnavailableError
+	if _, err := store.UpsertAccountGroup(context.Background(), AccountGroupInput{ID: "other", Enabled: true}); err == nil {
+		t.Fatal("subsequent account groups write must fail-closed")
+	}
+	_, err = store.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
+		"base_url": "http://other",
+	}}, "admin")
+	if !errors.As(err, &unavailable) {
+		t.Fatalf("subsequent settings write must fail-closed, got %T: %v", err, err)
+	}
+}

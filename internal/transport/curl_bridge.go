@@ -39,6 +39,33 @@ var (
 	ErrBridgeProxyBlocked     = errors.New("curl_cffi bridge proxy target is blocked")
 )
 
+// StatusError 保留上游 HTTP 状态，使迁移期 bridge 不会把 429/401/5xx 压扁成
+// 单一 503。非流式路径 HTTPBridge.Do 已通过 Response.Status 保留上游状态；
+// 流式路径的 NDJSON header frame 也携带上游 status，这里用类型化错误把状态
+// 传给渠道 Classify，从而区分额度耗尽（429）与暂时不可用（5xx）。
+type StatusError struct {
+	Status  int
+	Message string
+}
+
+func (e *StatusError) Error() string {
+	if e == nil {
+		return ""
+	}
+	message := strings.TrimSpace(e.Message)
+	if message == "" {
+		return fmt.Sprintf("upstream status %d", e.Status)
+	}
+	return fmt.Sprintf("upstream status %d: %s", e.Status, observability.RedactAuth(message, 300))
+}
+
+func (e *StatusError) StatusCode() int {
+	if e == nil {
+		return 0
+	}
+	return e.Status
+}
+
 // HTTPBridge 只负责调用独立的 curl_cffi helper，不包含任何渠道业务。
 // Helper 的协议是本地/内网边界；上游 Authorization 仍放在 JSON request.headers 中，
 // 不进入 Go 日志或错误文本。
@@ -400,7 +427,9 @@ func (s *bridgeStream) readHeader() error {
 		return errors.New("curl_cffi bridge stream header missing status")
 	}
 	if frame.Status < 200 || frame.Status >= 300 {
-		return fmt.Errorf("curl_cffi bridge upstream status %d", frame.Status)
+		// 保留上游 HTTP 状态：429 额度耗尽 / 401 token 失效 / 5xx 暂时不可用
+		// 需要由渠道 Classify 区分，不能压扁成通用 TemporaryError。
+		return &StatusError{Status: frame.Status, Message: strings.TrimSpace(frame.Error)}
 	}
 	if frame.ChunkB64 != "" {
 		s.pending = append(s.pending, frame.ChunkB64)

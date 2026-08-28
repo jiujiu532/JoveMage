@@ -85,17 +85,27 @@ type Store struct {
 	// storeRaw/loadRaw 交换/读取 raw；其余公共 getter 用 loadRaw 捕获不可变快照。
 	// s.raw 一旦赋值就不再就地修改（总是整体替换），因此捕获引用后可安全读取。
 	rawMu sync.RWMutex
-	// settingsGen 是 settings 域的单调 generation（进程内）；expected_generation
-	// 冲突检查与 idempotency 记录都依赖它。重启后从 0 重新开始，不承诺跨重启
-	// 幂等；持久化 generation 属于后续 owner/snapshot 工作。
+	// settingsGen 是 settings 域的单调 generation；expected_generation 冲突检查与
+	// idempotency 记录都依赖它。C6-P1 起从持久化 sidecar 恢复（见 configGenPath/
+	// configChecksum），跨重启不丢。
 	settingsGen uint64
 	// idempotency 记录 idempotency_key -> actor + canonical patch fingerprint +
 	// 上次结果，保证同 key 同 patch 不重复写；超过上限按 FIFO 淘汰。
 	idempotency map[string]settingsIdemRecord
 	idemOrder   []string
-	// proxyGen 是 proxy 域的单调 generation（进程内），与 settingsGen 独立，
-	// 供 proxy profiles/groups 写路径做 expected_generation 冲突检查与 idempotency。
+	// proxyGen 是 proxy 域的单调 generation，与 settingsGen 独立，供 proxy
+	// profiles/groups 写路径做 expected_generation 冲突检查与 idempotency。C6-P1 起
+	// 与 settingsGen 一起从持久化 sidecar 恢复。
 	proxyGen uint64
+	// configGenPath 是共享 config.json 资源的 fencing sidecar 路径（<config>.generation.json）。
+	// 为空（LoadFromMap/无路径）时禁用 fencing：checkConfigFencingLocked 放行、
+	// persistConfigFencingLocked 不落盘。C6-P1 只在真实 Go 写提交后创建 sidecar，
+	// 默认 Python owner / Go flag off 不产生任何新文件。
+	configGenPath string
+	// configChecksum 是上次 Go 提交的 config.json 主文件内容的规范 SHA-256（raw
+	// 内容，非提升后内存视图）。空 = 无基线（首写）。settings/proxy/account groups
+	// 写共用一个 checksum：任何 config 写提交后都刷新它，保证写前 stale 检测一致。
+	configChecksum string
 	// proxyIdem 记录 proxy 域 idempotency_key 绑定（actor + fingerprint + 结果）。
 	proxyIdem      map[string]proxyIdemRecord
 	proxyIdemOrder []string
@@ -160,10 +170,21 @@ func Load(opts LoadOptions) (*Store, error) {
 	raw = promoteLegacySettings(raw)
 
 	store := &Store{
-		path:    path,
-		raw:     raw,
-		env:     env,
-		version: strings.TrimSpace(opts.Version),
+		path:          path,
+		raw:           raw,
+		env:           env,
+		version:       strings.TrimSpace(opts.Version),
+		configGenPath: configGenerationPath(path),
+	}
+	// C6-P1：恢复持久化 generation/checksum fencing 状态。缺失 = 首写（gen 0，
+	// 无基线）；损坏/不可读/校验和不匹配 = fail-closed（unavailableErr），写路径
+	// 全部拒绝直到进程重启重建。读取不受影响。
+	if marker, err := loadConfigFencing(path); err != nil {
+		store.unavailableErr = err
+	} else if marker != nil {
+		store.settingsGen = marker.SettingsGen
+		store.proxyGen = marker.ProxyGen
+		store.configChecksum = marker.Checksum
 	}
 	if info, err := os.Stat(path); err == nil {
 		store.loadedMtimeNs = info.ModTime().UnixNano()
@@ -563,6 +584,10 @@ func (s *Store) Save() error {
 // SaveContext 与 Save 相同，但允许传入 ctx 以便在写入前/写入中响应取消。
 // 与 Settings Update 共用 writeMu，避免磁盘写入互相覆盖。Store 处于 fail-closed
 // （unavailable）时拒绝，避免把不可验证/损坏状态当作正常 raw 重写。
+//
+// C6-P1：Save 也是 config.json 写，必须过同样的 fencing 边界 —— 写前校验外部
+// 改写（存在基线时拒绝 stale），写后刷新并原子提交 sidecar checksum（generation
+// 不变，Save 不推进业务 generation）。sidecar 持久化失败同样 fail-closed。
 func (s *Store) SaveContext(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("config: nil store cannot Save")
@@ -576,8 +601,23 @@ func (s *Store) SaveContext(ctx context.Context) error {
 	if err := s.unavailableErrorLocked(); err != nil {
 		return err
 	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.reloadIfChangedLocked()
+	if err := s.checkConfigFencingLocked(); err != nil {
+		return err
+	}
 	if err := s.writeConfigFile(ctx, path, s.loadRaw()); err != nil {
 		return err
+	}
+	checksum, err := jsonio.Checksum(s.loadRaw())
+	if err != nil {
+		return s.fencingPersistFailLocked(err)
+	}
+	s.configChecksum = checksum
+	if err := s.persistConfigFencingLocked(); err != nil {
+		return s.fencingPersistFailLocked(err)
 	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()

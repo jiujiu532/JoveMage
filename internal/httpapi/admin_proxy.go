@@ -178,6 +178,12 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 
 // writeProxyUpdateError 把 config.Store proxy 写返回的错误映射为 HTTP 语义。
 func (s *Server) writeProxyUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	var stale *config.StaleConfigError
+	if errors.As(err, &stale) {
+		s.writeProxyError(w, r, http.StatusConflict, "stale_config",
+			"Proxy 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
+		return
+	}
 	var generation *config.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeProxyError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)

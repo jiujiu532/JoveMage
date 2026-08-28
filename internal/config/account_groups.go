@@ -25,7 +25,6 @@ import (
 	"fmt"
 	"os"
 	"strings"
-	"time"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/proxy"
@@ -82,21 +81,6 @@ func (e *AccountGroupRestoreError) Error() string {
 }
 
 func (e *AccountGroupRestoreError) Unwrap() error { return e.Err }
-
-// accountGroupsRestoreTimeout 是 config.json 恢复的独立有界窗口：主文件替换成功后
-// 请求 context 可能已取消，必须用独立 context 完成恢复，否则 C3b 双文件事务的
-// 一致性（accounts 恢复成功而 config 恢复失败）会被破坏。
-const accountGroupsRestoreTimeout = 5 * time.Second
-
-// restoreAccountGroupsFile 用独立有界 context 恢复 config.json 写前快照。
-func restoreAccountGroupsFile(path string, prevRaw map[string]any) error {
-	if prevRaw == nil {
-		return errors.New("config: no previous snapshot to restore")
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), accountGroupsRestoreTimeout)
-	defer cancel()
-	return jsonio.WriteJSON(ctx, path, prevRaw, jsonio.WithBackup())
-}
 
 // AccountGroups 返回最新 raw 的 account_groups 列表（admin 编辑回显）。读取与
 // Settings public 投影一样在 writeMu 下按 mtime 重载，避免外部配置变更后的明文
@@ -211,10 +195,20 @@ func (s *Store) DeleteAccountGroup(ctx context.Context, id string) (AccountGroup
 
 // applyAccountGroupsLocked 执行 account_groups 原子写（含 `.bak`）并 read-back/
 // checksum 校验，成功后提交内存 raw。主文件替换成功但 `.bak` 失败时返回 degraded
-// 结果（BackupError 语义）。read-back/checksum 失败时用写前快照回写主文件。
+// 结果（BackupError 语义）。read-back/checksum 失败时：普通失败用写前快照回写主文件；
+// degraded（BackupError）失败**不得**用旧 snapshot 覆盖已提交 primary（C6.1），保留
+// 提交态并持久 fail-closed。
+// C6-P1：写前过 fencing 校验（外部改写/stale checksum 拒绝），写后原子提交共享
+// sidecar checksum（settings/proxy generation 不变，由 accounts 域推进）。
 // 调用方必须已持有 writeMu。
 func (s *Store) applyAccountGroupsLocked(ctx context.Context, nextGroups []any) (AccountGroupsResult, error) {
 	if err := ctx.Err(); err != nil {
+		return AccountGroupsResult{}, err
+	}
+	if err := s.unavailableErrorLocked(); err != nil {
+		return AccountGroupsResult{}, err
+	}
+	if err := s.checkConfigFencingLocked(); err != nil {
 		return AccountGroupsResult{}, err
 	}
 	path := strings.TrimSpace(s.path)
@@ -228,39 +222,55 @@ func (s *Store) applyAccountGroupsLocked(ctx context.Context, nextGroups []any) 
 	nextData := cloneMap(prevRaw)
 	nextData["account_groups"] = nextGroups
 	degraded := false
-	err := jsonio.WriteJSON(ctx, path, nextData, jsonio.WithBackup())
+	// 与 C1 Settings / C2 Proxy 一致：经 s.writeConfigFile 走 writeFn 可注入边界，
+	// 使 BackupError / read-back 故障路径可用同一故障注入方式测试。
+	err := s.writeConfigFile(ctx, path, nextData)
 	if err != nil {
 		var backupErr *jsonio.BackupError
 		if errors.As(err, &backupErr) {
 			degraded = true
 		} else {
-			return AccountGroupsResult{}, err
+			restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+			return AccountGroupsResult{}, fmt.Errorf("config: account groups write failed: %w (restore: %v)", err, restoreErr)
 		}
+	}
+	// failAfterCommit 处理 read-back/checksum 失败：BackupError（degraded）表示 primary
+	// 已替换，此时不得用旧 snapshot 覆盖已提交 primary（C6.1），保留提交态并持久
+	// fail-closed，返回 AccountGroupRestoreError 使 accounts 域仓库整体 fail-closed；
+	// 普通失败则用写前快照恢复，恢复失败同样 fail-closed。
+	failAfterCommit := func(message string, cause error) (AccountGroupsResult, error) {
+		if degraded {
+			s.unavailableErr = fmt.Errorf("config: account groups %s: %w", message, cause)
+			return AccountGroupsResult{}, &AccountGroupRestoreError{Reason: "degraded commit unverifiable (backup missing): " + message, Err: cause}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		if restoreErr != nil {
+			return AccountGroupsResult{}, &AccountGroupRestoreError{Reason: message, Err: restoreErr}
+		}
+		return AccountGroupsResult{}, fmt.Errorf("config: account groups %s: %w (restore ok)", message, cause)
 	}
 	readback, readErr := readSettingsPrimary(path)
 	if readErr != nil {
-		restoreErr := restoreAccountGroupsFile(path, prevRaw)
-		if restoreErr != nil {
-			return AccountGroupsResult{}, &AccountGroupRestoreError{Reason: "read-back failed", Err: restoreErr}
-		}
-		return AccountGroupsResult{}, fmt.Errorf("config: account groups read-back failed after write (restore ok): %w", readErr)
+		return failAfterCommit("read-back failed after write", readErr)
 	}
 	candChecksum, err := jsonio.Checksum(nextData)
 	if err != nil {
-		return AccountGroupsResult{}, fmt.Errorf("config: account groups checksum encode: %w", err)
+		return failAfterCommit("checksum encode", err)
 	}
 	readChecksum, err := jsonio.Checksum(readback)
 	if err != nil {
-		return AccountGroupsResult{}, fmt.Errorf("config: account groups read-back checksum encode: %w", err)
+		return failAfterCommit("read-back checksum encode", err)
 	}
 	if candChecksum != readChecksum {
-		restoreErr := restoreAccountGroupsFile(path, prevRaw)
-		if restoreErr != nil {
-			return AccountGroupsResult{}, &AccountGroupRestoreError{Reason: "read-back checksum mismatch", Err: restoreErr}
-		}
-		return AccountGroupsResult{}, fmt.Errorf("config: account groups read-back checksum mismatch: primary changed unexpectedly (restore ok): %v", restoreErr)
+		return failAfterCommit("read-back checksum mismatch: primary changed unexpectedly", errors.New("checksum mismatch"))
 	}
 	s.storeRaw(readback)
+	s.configChecksum = readChecksum
+	// C6-P1：account groups 写只刷新共享 checksum（generation 由 accounts 域仓库
+	// 在双文件事务后推进）。sidecar 提交失败是持久 fail-closed。
+	if err := s.persistConfigFencingLocked(); err != nil {
+		return AccountGroupsResult{}, s.fencingPersistFailLocked(err)
+	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}

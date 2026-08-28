@@ -196,6 +196,11 @@ func (s *Store) updateLocked(ctx context.Context, req SettingsUpdateRequest, act
 			ApplyMode:          ApplyModeHot,
 		}, nil
 	}
+	// C6-P1：空 patch / 幂等重放 / expected_generation 冲突已提前返回；即将真实写
+	// config.json 前必须过 fencing 校验（外部改写/stale checksum 拒绝）。
+	if err := s.checkConfigFencingLocked(); err != nil {
+		return SettingsUpdateResult{}, err
+	}
 	nextData, err := s.mergeSettingsPatch(s.loadRaw(), patch)
 	if err != nil {
 		return SettingsUpdateResult{}, err
@@ -369,6 +374,12 @@ func (s *Store) writeSettings(ctx context.Context, nextData map[string]any, prev
 	}
 	s.storeRaw(readback)
 	s.settingsGen = prevGen + 1
+	s.configChecksum = readChecksum
+	// C6-P1：config.json 已原子提交并 read-back/checksum 验证通过，原子提交 fencing
+	// sidecar。sidecar 失败是持久 fail-closed：无法证明 fencing 状态，后续写全部拒绝。
+	if err := s.persistConfigFencingLocked(); err != nil {
+		return SettingsUpdateResult{}, s.fencingPersistFailLocked(err)
+	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}

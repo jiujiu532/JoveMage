@@ -210,6 +210,21 @@ func (s *Server) handleAccountGroupsGateError(w http.ResponseWriter, r *http.Req
 
 // writeAccountGroupsUpdateError 把 AccountGroupRepository 写返回的错误映射为 HTTP 语义。
 func (s *Server) writeAccountGroupsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	var unavailable *accounts.UnavailableError
+	if errors.As(err, &unavailable) {
+		// 不向客户端回显内部错误：其中可能包含文件系统绝对路径或凭据相关上下文。
+		if s.Logger != nil {
+			s.Logger.Error(map[string]any{"event": "account_groups_unavailable", "error": unavailable.Error()})
+		}
+		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "accounts_unavailable", "Account Groups 写入暂不可用：存储恢复失败", nil)
+		return
+	}
+	var stale *config.StaleConfigError
+	if errors.As(err, &stale) {
+		s.writeAccountGroupsError(w, r, http.StatusConflict, "stale_config",
+			"Account Groups 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
+		return
+	}
 	var generation *accounts.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeAccountGroupsError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)
@@ -238,15 +253,6 @@ func (s *Server) writeAccountGroupsUpdateError(w http.ResponseWriter, r *http.Re
 	var cfgValidation *config.AccountGroupValidationError
 	if errors.As(err, &cfgValidation) {
 		s.writeAccountGroupsError(w, r, http.StatusBadRequest, "validation_error", cfgValidation.Error(), nil)
-		return
-	}
-	var unavailable *accounts.UnavailableError
-	if errors.As(err, &unavailable) {
-		// 不向客户端回显内部错误：其中可能包含文件系统绝对路径或凭据相关上下文。
-		if s.Logger != nil {
-			s.Logger.Error(map[string]any{"event": "account_groups_unavailable", "error": unavailable.Error()})
-		}
-		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "accounts_unavailable", "Account Groups 写入暂不可用：存储恢复失败", nil)
 		return
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

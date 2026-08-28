@@ -10,6 +10,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/transport"
 )
 
 type Kind string
@@ -182,6 +183,13 @@ func Classify(err error) accounts.Outcome {
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
 		return accounts.ClientTimeoutOutcome(err.Error())
+	}
+	var statusErr *transport.StatusError
+	if errors.As(err, &statusErr) {
+		// 迁移期 bridge 保留的上游 HTTP 状态：429→额度耗尽、401→invalid、
+		// 5xx→暂时不可用。classifyHTTP 返回类型化 *Error 后按既有规则映射。
+		classified := ClassifyHTTP(statusErr.StatusCode(), nil, statusErr.Message, "upstream")
+		return Classify(classified)
 	}
 	var cerr *Error
 	if errors.As(err, &cerr) {

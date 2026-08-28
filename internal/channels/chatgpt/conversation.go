@@ -333,7 +333,7 @@ func ApplyTextPatch(event map[string]any, currentText, historyText string) strin
 
 func applyPatchOp(operation map[string]any, currentText, historyText string) string {
 	op := asString(operation["o"])
-	value := asString(operation["v"])
+	value := patchValueString(operation["v"])
 	switch op {
 	case "append":
 		return currentText + value
@@ -342,6 +342,15 @@ func applyPatchOp(operation map[string]any, currentText, historyText string) str
 	default:
 		return currentText
 	}
+}
+
+// patchValueString 保留 ChatGPT patch value 的原始文本，包括有意义的前导/尾随空格。
+// 普通字段使用 asString 的 TrimSpace 语义，但文本 patch 的空格属于输出内容，不能裁剪。
+func patchValueString(value any) string {
+	if text, ok := value.(string); ok {
+		return text
+	}
+	return asString(value)
 }
 
 func UpdateConversationState(state *ConversationState, payload string, event map[string]any) {

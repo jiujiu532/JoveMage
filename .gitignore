@@ -12,6 +12,7 @@ web_dist
 data
 config.json
 config.local*.json
+*.generation.json
 edit
 
 docker-compose-local.yml
