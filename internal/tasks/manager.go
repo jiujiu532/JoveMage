@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 )
@@ -31,10 +32,11 @@ type Tier string
 type Status string
 
 var (
-	ErrInvalidTier   = errors.New("invalid task tier")
-	ErrTierConflict  = errors.New("task tier already running")
-	ErrTaskNotFound  = errors.New("task not found")
-	ErrTaskNotActive = errors.New("task is not active")
+	ErrInvalidTier        = errors.New("invalid task tier")
+	ErrTierConflict       = errors.New("task tier already running")
+	ErrTaskNotFound       = errors.New("task not found")
+	ErrTaskNotActive      = errors.New("task is not active")
+	ErrClientTaskConflict = errors.New("client_task_id already used with a different request")
 )
 
 type Snapshot struct {
@@ -54,6 +56,11 @@ type Snapshot struct {
 	Error            string         `json:"error,omitempty"`
 	CreatedAt        time.Time      `json:"created_at"`
 	UpdatedAt        time.Time      `json:"updated_at"`
+	// ClientTaskID 是幂等键：同一 client_task_id 重试不重复创建任务。空值表示调用方
+	// 不要求跨重启幂等。
+	ClientTaskID string `json:"client_task_id,omitempty"`
+	// ClientFingerprint 是提交时请求指纹，用于检测同 key 不同 payload 的冲突。
+	ClientFingerprint string `json:"client_fingerprint,omitempty"`
 }
 
 func PublicAccountStatus(status Status) Status {
@@ -109,6 +116,13 @@ type SubmitOptions struct {
 	Total int
 	Tier  Tier
 	ID    string
+	// ClientTaskID 是幂等键：同一 client_task_id 重试返回既有任务快照。
+	ClientTaskID string
+	// ClientFingerprint 是调用方提供的请求指纹；为空时从 Type/Tier/Total/Payload 计算。
+	// 用于检测同一 client_task_id 是否被不同请求复用（冲突）。
+	ClientFingerprint string
+	// Payload 是提交请求的业务负载，用于幂等指纹计算。
+	Payload any
 }
 
 type Handle struct {
@@ -179,6 +193,13 @@ type Manager struct {
 	now     func() time.Time
 	newID   func() string
 	retain  int
+
+	// checkpointPath 是任务持久化 checkpoint 文件路径；为空时不持久化。
+	checkpointPath string
+	// checkpointFn 是低层原子写边界；nil 时使用 jsonio.WriteJSON（WithBackup）。
+	checkpointFn func(ctx context.Context, path string, snapshots []Snapshot) error
+	// clientTasks 记录 client_task_id → task_id 幂等映射，随 checkpoint 持久化。
+	clientTasks map[string]string
 }
 
 type taskState struct {
@@ -188,11 +209,12 @@ type taskState struct {
 
 func NewManager() *Manager {
 	return &Manager{
-		tasks:   map[string]*taskState{},
-		running: map[Tier]string{},
-		now:     func() time.Time { return time.Now().UTC() },
-		newID:   newTaskID,
-		retain:  20,
+		tasks:       map[string]*taskState{},
+		running:     map[Tier]string{},
+		now:         func() time.Time { return time.Now().UTC() },
+		newID:       newTaskID,
+		retain:      20,
+		clientTasks: map[string]string{},
 	}
 }
 
@@ -201,8 +223,24 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 	if err != nil {
 		return Snapshot{}, err
 	}
+	clientKey := strings.TrimSpace(opts.ClientTaskID)
+	fp := opts.ClientFingerprint
+	if clientKey != "" && fp == "" {
+		fp = clientFingerprint(opts)
+	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if clientKey != "" {
+		if existingID := m.clientTasks[clientKey]; existingID != "" {
+			if existing, ok := m.tasks[existingID]; ok {
+				if existing.snapshot.ClientFingerprint == fp {
+					// 幂等重试：同一 client_task_id + 相同指纹返回既有任务，不重复创建。
+					return cloneSnapshot(existing.snapshot), nil
+				}
+				return Snapshot{}, fmt.Errorf("%w: %s", ErrClientTaskConflict, clientKey)
+			}
+		}
+	}
 	if existingID := m.running[tier]; existingID != "" {
 		if existing, ok := m.tasks[existingID]; ok && !existing.snapshot.Terminal() {
 			return Snapshot{}, fmt.Errorf("%w: %s type=%s", ErrTierConflict, existingID, existing.snapshot.Type)
@@ -215,21 +253,37 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 	now := m.now()
 	state := &taskState{
 		snapshot: Snapshot{
-			TaskID:     id,
-			ProgressID: id,
-			Type:       opts.Type,
-			TaskType:   opts.Type,
-			Tier:       tier,
-			Status:     StatusRunning,
-			Total:      opts.Total,
-			Result:     map[string]any{},
-			CreatedAt:  now,
-			UpdatedAt:  now,
+			TaskID:            id,
+			ProgressID:        id,
+			Type:              opts.Type,
+			TaskType:          opts.Type,
+			Tier:              tier,
+			Status:            StatusRunning,
+			Total:             opts.Total,
+			Result:            map[string]any{},
+			CreatedAt:         now,
+			UpdatedAt:         now,
+			ClientTaskID:      clientKey,
+			ClientFingerprint: fp,
 		},
 	}
 	m.tasks[id] = state
 	m.running[tier] = id
+	if clientKey != "" {
+		m.clientTasks[clientKey] = id
+	}
 	m.pruneLocked()
+	if err := m.persistLocked(); err != nil {
+		// fail-closed：新任务必须先可持久化再对外可见，否则重启后会因丢失而重复创建。
+		delete(m.tasks, id)
+		if m.running[tier] == id {
+			delete(m.running, tier)
+		}
+		if clientKey != "" && m.clientTasks[clientKey] == id {
+			delete(m.clientTasks, clientKey)
+		}
+		return Snapshot{}, err
+	}
 	if runner != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		state.cancel = cancel
@@ -272,8 +326,16 @@ func (m *Manager) RequestCancel(id string) (Snapshot, error) {
 	if state.snapshot.Terminal() {
 		return Snapshot{}, ErrTaskNotActive
 	}
+	previousCancelRequested := state.snapshot.CancelRequested
+	previousUpdatedAt := state.snapshot.UpdatedAt
 	state.snapshot.CancelRequested = true
 	state.snapshot.UpdatedAt = m.now()
+	if err := m.persistLocked(); err != nil {
+		state.snapshot.CancelRequested = previousCancelRequested
+		state.snapshot.UpdatedAt = previousUpdatedAt
+		return Snapshot{}, err
+	}
+	// checkpoint 已提交后才通知 worker，避免 API 返回失败但取消副作用已生效。
 	if state.cancel != nil {
 		state.cancel()
 	}
@@ -356,6 +418,19 @@ func (m *Manager) Restore(snapshot Snapshot) (Snapshot, error) {
 		m.running[tier] = snapshot.TaskID
 	}
 	m.tasks[snapshot.TaskID] = &taskState{snapshot: cloneSnapshot(snapshot)}
+	if snapshot.ClientTaskID != "" {
+		m.clientTasks[snapshot.ClientTaskID] = snapshot.TaskID
+	}
+	if err := m.persistLocked(); err != nil {
+		delete(m.tasks, snapshot.TaskID)
+		if m.running[tier] == snapshot.TaskID {
+			delete(m.running, tier)
+		}
+		if snapshot.ClientTaskID != "" && m.clientTasks[snapshot.ClientTaskID] == snapshot.TaskID {
+			delete(m.clientTasks, snapshot.ClientTaskID)
+		}
+		return Snapshot{}, err
+	}
 	return cloneSnapshot(snapshot), nil
 }
 
@@ -378,6 +453,12 @@ func UnmarshalSnapshot(raw []byte) (Snapshot, error) {
 	if err := json.Unmarshal(raw, &snapshot); err != nil {
 		return Snapshot{}, err
 	}
+	return normalizeSnapshot(snapshot), nil
+}
+
+// normalizeSnapshot 规整一次反序列化/恢复的 Snapshot：补齐 ProgressID、Type/TaskType
+// 别名、Result 空 map、公共 status 与 BatchRemaining。不修改 Tier/TaskID/时间。
+func normalizeSnapshot(snapshot Snapshot) Snapshot {
 	if snapshot.ProgressID == "" {
 		snapshot.ProgressID = snapshot.TaskID
 	}
@@ -387,12 +468,15 @@ func UnmarshalSnapshot(raw []byte) (Snapshot, error) {
 	if snapshot.TaskType == "" {
 		snapshot.TaskType = snapshot.Type
 	}
+	if snapshot.Status == "" {
+		snapshot.Status = StatusRunning
+	}
+	snapshot.Status = PublicAccountStatus(snapshot.Status)
 	if snapshot.Result == nil {
 		snapshot.Result = map[string]any{}
 	}
-	snapshot.Status = PublicAccountStatus(snapshot.Status)
 	snapshot.BatchRemaining = snapshot.BatchRemainingValue()
-	return snapshot, nil
+	return snapshot
 }
 
 func (m *Manager) run(ctx context.Context, id string, runner RunnerFunc) {
@@ -490,6 +574,8 @@ func (m *Manager) finish(id string, status Status, result map[string]any, messag
 	if state.cancel != nil {
 		state.cancel()
 	}
+	// 终态必须尽力落盘；失败不阻塞任务体收尾，恢复时该任务会按非终态被明确终止。
+	_ = m.persistLocked()
 	return cloneSnapshot(state.snapshot)
 }
 
@@ -515,6 +601,12 @@ func (m *Manager) pruneLocked() {
 			}
 		}
 		delete(m.tasks, old[oldest].id)
+		// 被裁剪任务的 client_task_id 映射一并清理，避免残留导致幂等误判。
+		for key, taskID := range m.clientTasks {
+			if taskID == old[oldest].id {
+				delete(m.clientTasks, key)
+			}
+		}
 		old = append(old[:oldest], old[oldest+1:]...)
 	}
 }

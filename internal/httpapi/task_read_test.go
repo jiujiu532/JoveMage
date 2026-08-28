@@ -243,12 +243,12 @@ func TestAPITasksHEADAndMethodNotAllowed(t *testing.T) {
 		t.Fatalf("HEAD content-type = %q", rec.Header().Get("Content-Type"))
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/tasks", nil)
+	req = httptest.NewRequest(http.MethodPut, "/api/tasks", nil)
 	req.Header.Set("Authorization", "Bearer test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
-		t.Fatalf("POST status = %d %s", rec.Code, rec.Body.String())
+		t.Fatalf("PUT status = %d %s", rec.Code, rec.Body.String())
 	}
 }
 

@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"strings"
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
@@ -142,7 +141,9 @@ func accountView(req channels.ChatRequest) map[string]any {
 }
 
 func errorsIsUnimplemented(err error) bool {
-	return errors.Is(err, ErrRequirementsUnimplemented) || (err != nil && strings.Contains(err.Error(), "not implemented"))
+	// 只有「端口未接线」的哨兵才允许静默跳过 requirements；Arkose-required 等
+	// 真实上游条件必须失败，不能因为错误文案含 "not implemented" 被吞掉。
+	return errors.Is(err, ErrRequirementsUnimplemented)
 }
 
 func errorsIsEOF(err error) bool {

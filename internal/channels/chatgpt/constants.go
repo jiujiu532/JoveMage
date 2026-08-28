@@ -12,6 +12,11 @@ const (
 	OAuthTokenURL = "https://auth.openai.com/oauth/token"
 	OAuthGrant    = "refresh_token"
 
+	// DefaultPowScript 与 Python utils.pow.DEFAULT_POW_SCRIPT 一致。
+	DefaultPowScript = "https://chatgpt.com/backend-api/sentinel/sdk.js"
+	// DefaultRequirementsTimeoutSeconds 与 Python _get_chat_requirements 的 30s 一致。
+	DefaultRequirementsTimeoutSeconds = 30
+
 	DefaultUserAgent   = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36 Edg/143.0.0.0"
 	DefaultImpersonate = "chrome110"
 	DefaultSecCHUA     = `"Microsoft Edge";v="143", "Chromium";v="143", "Not A(Brand";v="24"`

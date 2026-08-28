@@ -150,6 +150,47 @@ func TestNewSharesTaskManagerWithTasksAPI(t *testing.T) {
 	}
 }
 
+// TestNewTaskCheckpointRecoversAcrossAppRestart 验证 Track B 的垂直闭环接线：
+// 组合根在显式 TaskCheckpointPath 时创建可恢复 Manager，二次启动从同一 checkpoint
+// 恢复已提交任务。
+func TestNewTaskCheckpointRecoversAcrossAppRestart(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dir := t.TempDir()
+	checkpoint := filepath.Join(dir, "tasks.json")
+
+	first, err := New(Options{
+		ConfigPath:         t.TempDir() + "/missing.json",
+		Listen:             "127.0.0.1:0",
+		TaskCheckpointPath: checkpoint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := first.Tasks.Submit(tasks.SubmitOptions{Type: "media_generate", Total: 1, Tier: tasks.TierHeavy, ID: "app-task-1"}, func(ctx context.Context, task tasks.Handle) error {
+		task.Bump(100, map[string]any{"produced": true})
+		return nil
+	}); err != nil {
+		t.Fatal(err)
+	}
+	waitAppStatus(t, first.Tasks, "app-task-1", tasks.StatusCompleted)
+	if err := first.Tasks.Persist(); err != nil {
+		t.Fatal(err)
+	}
+
+	second, err := New(Options{
+		ConfigPath:         t.TempDir() + "/missing.json",
+		Listen:             "127.0.0.1:0",
+		TaskCheckpointPath: checkpoint,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := second.Tasks.Get("app-task-1")
+	if !ok || snap.Status != tasks.StatusCompleted {
+		t.Fatalf("recovered task = %+v ok=%v", snap, ok)
+	}
+}
+
 func TestNewWiresConfiguredCurlBridgeWithoutEnablingShadow(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	t.Setenv(config.CurlBridgeEndpointEnv, "http://127.0.0.1:5073/v1/transport")
@@ -2261,4 +2302,19 @@ func TestNewProcessLockSecondWriterRejectsSettingsWrite(t *testing.T) {
 	if !strings.Contains(string(raw), "http://new") {
 		t.Fatalf("retry write must modify config.json: %s", raw)
 	}
+}
+
+// waitAppStatus 轮询 Manager 直到任务进入终态。
+func waitAppStatus(t *testing.T, mgr *tasks.Manager, id string, want tasks.Status) {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, ok := mgr.Get(id)
+		if ok && snap.Status == want {
+			return
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	snap, _ := mgr.Get(id)
+	t.Fatalf("task %s status = %s want %s", id, snap.Status, want)
 }

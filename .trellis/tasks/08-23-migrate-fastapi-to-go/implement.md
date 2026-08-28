@@ -216,6 +216,17 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 
 ## Phase D — 任务 runtime 和后台调度
 
+### Track B 当前已完成切片（2026-08）
+
+- [x] TaskManager checkpoint envelope、主备原子写、UseNumber、坏文件 fail-closed 恢复。
+- [x] `client_task_id` + fingerprint 的 submit 幂等、冲突 409 及跨重启映射恢复。
+- [x] `/api/tasks` submit/status/cancel 本地 HTTP surface；submit/cancel 使用 `DomainImageTasks` owner gate，未启用时 503 `write_not_enabled`。
+- [x] queued/running 无可恢复 worker 时在重启后明确终止；未知 task type 不使用 no-op 成功兜底。
+- [x] TempDir/fake runner 的任务进度、终态和内存 Catalog 最小闭环。
+- [ ] 专用 ImageTaskDomain、`data/image_tasks.json` 兼容仓库、bounded worker pool、blob+catalog 事务、Usage/Logs terminal 投影和 Python image-task route parity。
+
+### Track B 下一步
+
 - [ ] account watcher、OAuth refresh/keepalive、quota/probe refresh。
 - [ ] image/video task submit/poll/resume-poll/cancel/restart。
 - [ ] Firefly refresh/reconcile、代理 health/cooldown/lease。

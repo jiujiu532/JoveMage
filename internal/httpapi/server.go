@@ -43,6 +43,10 @@ type Server struct {
 	Proxy *proxy.GroupRegistry
 	// Tasks 是进程内任务状态；只读管理 API 不触发任务执行或持久化。
 	Tasks *tasks.Manager
+	// Runners 是 POST /api/tasks 可用的任务执行器注册表（type → RunnerFunc）。
+	// 未注册的 type 使用内置 no-op runner（立即完成），使 submit 在未接线真实
+	// provider 时仍可运行；测试/本地闭环通过它注入 fake media provider。
+	Runners map[string]tasks.RunnerFunc
 	// Media 是只读 Gallery 核心；nil 时 `/api/images` 返回空 Gallery。
 	Media *media.Gallery
 	// Control 是 Phase C0 控制面 owner 管理器；C1~C5 写 handler 用它做统一写入
@@ -93,6 +97,7 @@ type Options struct {
 	Ledger        *usage.Ledger
 	Proxy         *proxy.GroupRegistry
 	Tasks         *tasks.Manager
+	Runners       map[string]tasks.RunnerFunc
 	Media         *media.Gallery
 	Control       *control.Manager
 	AuthUsers     auth.AuthUsersRepository
@@ -170,6 +175,7 @@ func NewServer(opts Options) *Server {
 		Ledger:        opts.Ledger,
 		Proxy:         proxyRegistry,
 		Tasks:         taskManager,
+		Runners:       opts.Runners,
 		Media:         opts.Media,
 		Control:       opts.Control,
 		AuthUsers:     opts.AuthUsers,
@@ -211,6 +217,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/proxy/runtime", api.handleAPIProxyRuntime)
 	mux.HandleFunc("/api/tasks", api.handleAPITasks)
 	mux.HandleFunc("/api/tasks/{id}", api.handleAPITaskByID)
+	mux.HandleFunc("/api/tasks/{id}/cancel", api.handleAPITaskCancel)
 	mux.HandleFunc("/api/images", api.handleMediaGallery)
 	mux.HandleFunc("/api/images/tags", api.handleMediaImageTags)
 	mux.HandleFunc("/api/images/tags/{tag}", api.handleMediaImageTagByName)

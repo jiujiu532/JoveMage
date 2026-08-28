@@ -263,3 +263,66 @@ if !owner.CanWrite() || !flagEnabled || !stopProof.PythonStopped(domain) {
 // now >= lease_expires_at 同样拒绝；RenewLease 只更新 lease，不改业务 generation。
 return owner.WithWriteContext(ctx, writeRawFile)
 ```
+
+#### C6.2 Track B Task checkpoint 与本地 fake media runtime（已完成最小切片）
+
+### 1. Scope / Trigger
+- Trigger：Track B 首条可验证任务 runtime，新增 `/api/tasks` submit/cancel、任务 checkpoint/recovery 与本地 fake media runner。
+- Scope：TempDir/httptest/fake runner 下验证任务幂等、终态、取消、重启明确终止及媒体 blob/catalog 结果。
+- Out of scope：真实 provider、`ImageTaskDomain`、Python image-task route parity、scheduler/worker pool、Usage/Logs terminal 投影、数据库、Docker、真实外网。
+
+### 2. Signatures
+```go
+func (m *tasks.Manager) Submit(opts tasks.SubmitOptions, runner tasks.RunnerFunc) (tasks.Snapshot, error)
+func (m *tasks.Manager) RequestCancel(id string) (tasks.Snapshot, error)
+func (m *tasks.Manager) Recover() (tasks.RecoverResult, error)
+// POST /api/tasks
+// POST /api/tasks/{id}/cancel
+```
+
+### 3. Contracts
+- checkpoint 根形状为 `{schema_version: 1, tasks: [...]}`；主文件使用同目录临时文件原子替换并保留 `.bak`，恢复拒绝未知 schema，主备均坏 fail-closed。
+- queued/running 在没有可恢复 worker 时恢复为 `failed`，错误为 `interrupted by process restart`；恢复采用 replace 语义并将该结果回写 checkpoint。`client_task_id` 与 canonical fingerprint 随快照持久化，跨重启同 key 同请求不重复创建。
+- Submit/cancel HTTP 写入必须经过 `control.Manager.WithWrite(control.DomainImageTasks, ...)`；Control、Tasks 未装配或 flag/owner/stop-proof/lease gate 不通过时返回 503 `write_not_enabled`，closure 不执行且不得启动 runner。
+- 非法 tier 与未注册 task type 返回 400；未知类型禁止使用 no-op runner 伪造成成功。取消先持久化 `cancel_requested`，持久化失败回滚内存标记，不提前通知 worker。
+- fake media runner 遵循 blob-before-catalog：先写 BlobStore，再写 Catalog；catalog size 必须等于 blob 实际字节数；catalog 失败或取消时尽力删除 blob，禁止遗留孤儿结果。fake 只用于本地 fixture，不接生产组合根。
+
+### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| Control/Tasks 缺失、owner inactive、flag off、stop-proof/lease 无效 | 503 `write_not_enabled`，无任务/文件/runner 副作用 |
+| unknown task type / invalid tier / invalid total | 400 `invalid_request` |
+| same client_task_id + same fingerprint | 200，返回原 task，不重复启动 |
+| same client_task_id + different fingerprint | 409 `idempotency_conflict` |
+| checkpoint write failure before commit | Submit/Cancel fail-closed；Submit 回滚任务，Cancel 回滚标志 |
+| checkpoint primary/backup unreadable or schema unsupported | Recover error，不清空现有内存，不接管损坏路径 |
+| restart with queued/running and no worker | terminal failed + interruption marker，并持久化修正结果 |
+| fake blob/catalog failure or cancellation | error/cancelled，尽力清理 blob，不留半写 catalog |
+
+### 5. Good/Base/Bad Cases
+- Good：有效 owner permit 下 submit → progress → completed，重试 client key 返回同一 task；fake blob 与 catalog size/rel 一致。
+- Base：默认 Python owner/flag off；写路由拒绝，不创建 checkpoint、blob、catalog 或 no-op 任务。
+- Bad：handler 绕过 `WithWrite` 直接 `Manager.Submit`，或恢复失败后给空 Manager 重新设置 checkpoint path；会造成未授权写入或覆盖可恢复数据。
+
+### 6. Tests Required
+- HTTP：admin auth、Control nil/inactive/flag-off 503、invalid tier/type 400、submit/status/cancel、幂等/冲突、方法 405。
+- Manager：checkpoint 主备恢复、未知 schema、双重 Recover replace、重启中断回写、Submit/Cancel 持久化失败回滚、大整数 round-trip。
+- Media：fake runner success、provider failure、cancel、catalog failure cleanup、blob/catalog size 与相对路径一致。
+- Offline：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、Python parity fixture、`git diff --check`；不运行 Docker/数据库/真实外网。
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// 绕过 owner gate，默认 Python owner 仍运行时也启动 Go runner。
+snapshot, err := s.Tasks.Submit(opts, s.taskRunner(body.Type))
+```
+
+#### Correct
+```go
+err := s.Control.WithWrite(control.DomainImageTasks, r.Context(), func(ctx context.Context) error {
+    snapshot, err = s.Tasks.Submit(opts, runner)
+    return err
+})
+```
+
+> **Deferred boundary**：该切片不是完整图片任务迁移；只有专用 image task domain、用户隔离、blob/catalog 事务、Usage/Logs 投影、bounded consumer、Python parity 与 rollback evidence 完成后，Track B 才可计为完整媒体闭环。

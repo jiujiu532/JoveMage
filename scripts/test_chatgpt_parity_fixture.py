@@ -113,18 +113,128 @@ class ChatGPTParityFixtureTests(unittest.TestCase):
         self.assertEqual(resp.status, 200)
         self.assertEqual(json.loads(resp.read()), {"ok": True})
 
-    def test_sentinel_requirements_prepare_and_finalize(self) -> None:
+    def test_sentinel_requirements_req_ok_shape(self) -> None:
+        """req_ok 场景：prepare 返回 prepare_token，finalize 返回最终 token。"""
+        status, ctype, raw = self._request("/backend-api/sentinel/chat-requirements/prepare?scenario=req_ok", body={"p": "gAAAAACabc"})
+        self.assertEqual(status, 200)
+        self.assertEqual(ctype, "application/json")
+        payload = json.loads(raw)
+        self.assertEqual(payload["arkose"]["required"], False)
+        self.assertEqual(payload["proofofwork"]["required"], False)
+        self.assertEqual(payload["turnstile"]["required"], False)
+        self.assertEqual(payload["prepare_token"], "fixture-prepare-token")
+
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/finalize?scenario=req_ok", body={"prepare_token": "fixture-prepare-token"})
+        self.assertEqual(status, 200)
+        payload = json.loads(raw)
+        self.assertEqual(payload["token"], "fixture-sentinel-token")
+        self.assertEqual(payload["so_token"], "")
+
+    def test_sentinel_requirements_anon_paths(self) -> None:
         for path in (
-            "/backend-api/sentinel/chat-requirements/prepare",
-            "/backend-api/sentinel/chat-requirements/finalize",
+            "/backend-anon/sentinel/chat-requirements/prepare?scenario=req_ok",
+            "/backend-anon/sentinel/chat-requirements/finalize?scenario=req_ok",
         ):
-            status, ctype, raw = self._request(path)
+            body = {"p": "gAAAAACabc"} if "prepare" in path else {"prepare_token": "fixture-prepare-token"}
+            status, _, raw = self._request(path, body=body)
             self.assertEqual(status, 200, path)
-            self.assertEqual(ctype, "application/json")
-            payload = json.loads(raw)
-            self.assertEqual(payload["arkose"]["required"], False)
-            self.assertEqual(payload["proofofwork"]["required"], False)
-            self.assertEqual(payload["turnstile"]["required"], False)
+
+    def test_sentinel_requirements_proof_scenario(self) -> None:
+        """req_proof：prepare 返回 PoW 挑战；finalize 校验 SHA3-512 proof token。"""
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/prepare?scenario=req_proof", body={"p": "gAAAAACabc"})
+        self.assertEqual(status, 200)
+        prepare = json.loads(raw)
+        self.assertEqual(prepare["proofofwork"]["required"], True)
+        self.assertEqual(prepare["proofofwork"]["seed"], "fixture-pow-seed")
+        self.assertEqual(prepare["proofofwork"]["difficulty"], "00ff")
+
+        # 本地生成合法 proof token，finalize 应 200。
+        proof = fixture.generate_proof_token(prepare["proofofwork"]["seed"], prepare["proofofwork"]["difficulty"], "UA-parity")
+        ok, _ = fixture.verify_proof_token(proof, prepare["proofofwork"]["seed"], prepare["proofofwork"]["difficulty"])
+        self.assertTrue(ok, "fixture-generated proof must verify")
+        status, _, raw = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_proof",
+            body={"prepare_token": prepare["prepare_token"], "proof_token": proof},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["token"], "fixture-sentinel-token-proof")
+
+        # 非法 proof token 必须被 fixture 拒绝。
+        status, _, raw = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_proof",
+            body={"prepare_token": prepare["prepare_token"], "proof_token": "gAAAAABbad"},
+        )
+        self.assertEqual(status, 400)
+        self.assertIn("invalid proof_token", json.loads(raw)["error"])
+
+    def test_sentinel_requirements_turnstile_scenario(self) -> None:
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/prepare?scenario=req_turnstile", body={"p": "gAAAAACabc"})
+        self.assertEqual(status, 200)
+        prepare = json.loads(raw)
+        self.assertEqual(prepare["turnstile"]["required"], True)
+        self.assertEqual(prepare["turnstile"]["dx"], "fixture-dx")
+
+        # 缺 turnstile_token → 400；带 turnstile_token → 200。
+        status, _, _ = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_turnstile",
+            body={"prepare_token": prepare["prepare_token"]},
+        )
+        self.assertEqual(status, 400)
+        status, _, raw = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_turnstile",
+            body={"prepare_token": prepare["prepare_token"], "turnstile_token": "solved"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["token"], "fixture-sentinel-token-turnstile")
+
+    def test_sentinel_requirements_arkose_scenario(self) -> None:
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/prepare?scenario=req_arkose", body={"p": "gAAAAACabc"})
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["arkose"]["required"], True)
+
+    def test_sentinel_requirements_prepare_error_scenarios(self) -> None:
+        for scenario, want_status in (("req_prepare_401", 401), ("req_prepare_429", 429), ("req_prepare_500", 500)):
+            status, _, raw = self._request(
+                f"/backend-api/sentinel/chat-requirements/prepare?scenario={scenario}",
+                body={"p": "gAAAAACabc"},
+            )
+            self.assertEqual(status, want_status, scenario)
+
+    def test_sentinel_requirements_finalize_500(self) -> None:
+        status, _, _ = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_finalize_500",
+            body={"prepare_token": "fixture-prepare-token"},
+        )
+        self.assertEqual(status, 500)
+
+    def test_sentinel_requirements_missing_token(self) -> None:
+        status, _, raw = self._request(
+            "/backend-api/sentinel/chat-requirements/finalize?scenario=req_missing_token",
+            body={"prepare_token": "fixture-prepare-missing"},
+        )
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(raw)["token"], "")
+
+    def test_sentinel_requirements_malformed_prepare(self) -> None:
+        req = urllib.request.Request(
+            self.base_url + "/backend-api/sentinel/chat-requirements/prepare?scenario=req_malformed",
+            data=b"{}",
+            method="POST",
+        )
+        req.add_header("Content-Type", "application/json")
+        resp = urllib.request.urlopen(req, timeout=5)
+        self.assertEqual(resp.status, 200)
+        self.assertEqual(resp.read(), b"not-valid-json")
+
+    def test_sentinel_requirements_missing_p_token_400(self) -> None:
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/prepare?scenario=req_ok", body={})
+        self.assertEqual(status, 400)
+        self.assertIn("missing requirements p token", json.loads(raw)["error"])
+
+    def test_sentinel_requirements_missing_prepare_token_400(self) -> None:
+        status, _, raw = self._request("/backend-api/sentinel/chat-requirements/finalize?scenario=req_ok", body={})
+        self.assertEqual(status, 400)
+        self.assertIn("missing prepare_token", json.loads(raw)["error"])
 
     # -- text_ok（非流式下游对应单帧上游 + [DONE]）----------------------------
 

@@ -43,6 +43,10 @@ const (
 	DomainGallery   = "gallery"
 	DomainLogs      = "logs"
 	DomainUsage     = "usage"
+	// DomainImageTasks 是异步任务提交/取消的独立 owner 域；默认仍由 Python owner
+	// 持有，Go 任务写入必须显式激活并开启 flag。
+	DomainImageTasks = "image_tasks"
+	DomainMedia      = "media"
 )
 
 // DefaultDomains 是 Phase C0 全部控制面域，顺序稳定。
@@ -54,6 +58,8 @@ var DefaultDomains = []string{
 	DomainGallery,
 	DomainLogs,
 	DomainUsage,
+	DomainImageTasks,
+	DomainMedia,
 }
 
 // DefaultRollbackWindow 是激活后默认回滚窗口长度。

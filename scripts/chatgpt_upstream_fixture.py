@@ -28,8 +28,8 @@ ChatGPT 的 `POST /backend-api/conversation` SSE 端点，并返回确定性（g
 
     GET  /healthz                                          -> {"ok":true}
     POST /backend-api/conversation[?scenario=NAME][&format=json]
-    POST /backend-api/sentinel/chat-requirements/prepare   -> 最小 requirements
-    POST /backend-api/sentinel/chat-requirements/finalize  -> 最小 requirements
+    POST /backend-api/sentinel/chat-requirements/prepare   -> requirements prepare 响应
+    POST /backend-api/sentinel/chat-requirements/finalize  -> requirements finalize 响应
 
 `/backend-api/conversation` 要求 `Authorization: Bearer <token>`（缺失返回 401），
 并校验请求体为合法 JSON（非法返回 400）。`scenario` 决定返回内容：
@@ -43,12 +43,29 @@ ChatGPT 的 `POST /backend-api/conversation` SSE 端点，并返回确定性（g
     quota_error     HTTP 429 + insufficient_quota body
     upstream_error  HTTP 500 + JSON error body
 
+requirements 端点同样读取 `scenario` 查询参数（默认 `req_ok`），覆盖
+requirements/sentinel/PoW/Turnstile 边界的 prepare→finalize 闭环：
+
+    req_ok            最小 requirements：无挑战，prepare_token + 最终 token
+    req_proof         prepare 要求 proof-of-work（seed + difficulty="00ff"）；
+                      finalize 校验 `gAAAAAB` proof token 的 SHA3-512 hashcash
+    req_turnstile     prepare 要求 turnstile（dx）；finalize 校验 turnstile_token
+    req_arkose        prepare 要求 arkose（Go client 返回 ErrArkoseRequired）
+    req_missing_token finalize 返回空 token（Go client 返回 ErrMissingRequirementsToken）
+    req_prepare_401    prepare 返回 HTTP 401（Go 分类为 auth）
+    req_prepare_429    prepare 返回 HTTP 429（Go 分类为 quota）
+    req_prepare_500    prepare 返回 HTTP 500（Go 分类为 temporary）
+    req_finalize_500   finalize 返回 HTTP 500
+    req_malformed     prepare 返回非 JSON 200 body
+
 `format=json` 仅对 `text_ok` 生效：返回单一 JSON body（非 SSE 上游形状），用于
 `transport.HTTPBridge.Do` 非流式路径的对照。
 """
 from __future__ import annotations
 
 import argparse
+import base64
+import hashlib
 import json
 import os
 import time
@@ -60,15 +77,157 @@ CONVERSATION_PATH = "/backend-api/conversation"
 REQUIREMENTS_PATHS = {
     "/backend-api/sentinel/chat-requirements/prepare",
     "/backend-api/sentinel/chat-requirements/finalize",
+    "/backend-anon/sentinel/chat-requirements/prepare",
+    "/backend-anon/sentinel/chat-requirements/finalize",
 }
 
-DEFAULT_REQUIREMENTS = {
-    "arkose": {"required": False},
-    "proofofwork": {"required": False, "seed": "", "difficulty": ""},
-    "turnstile": {"required": False},
-    "token": "fixture-sentinel-token",
-    "uuid": "fixture-requirements-uuid",
+DEFAULT_REQUIREMENTS_SCENARIO = "req_ok"
+
+
+def _requirements_prepare(
+    *,
+    arkose_required: bool = False,
+    proofofwork_required: bool = False,
+    seed: str = "",
+    difficulty: str = "",
+    turnstile_required: bool = False,
+    dx: str = "",
+    prepare_token: str = "fixture-prepare-token",
+    uuid: str = "fixture-requirements-uuid",
+) -> dict[str, Any]:
+    return {
+        "arkose": {"required": arkose_required},
+        "proofofwork": {"required": proofofwork_required, "seed": seed, "difficulty": difficulty},
+        "turnstile": {"required": turnstile_required, "dx": dx},
+        "prepare_token": prepare_token,
+        "uuid": uuid,
+    }
+
+
+def _requirements_finalize(*, token: str = "fixture-sentinel-token", so_token: str = "", uuid: str = "fixture-requirements-uuid") -> dict[str, Any]:
+    return {"token": token, "so_token": so_token, "uuid": uuid}
+
+
+# requirements 场景：prepare 返回 prepare_token + 挑战字段；finalize 返回最终 token。
+REQUIREMENTS_SCENARIOS: dict[str, dict[str, Any]] = {
+    "req_ok": {
+        "prepare": _requirements_prepare(),
+        "finalize": _requirements_finalize(),
+    },
+    "req_proof": {
+        "prepare": _requirements_prepare(
+            proofofwork_required=True,
+            seed="fixture-pow-seed",
+            difficulty="00ff",
+            prepare_token="fixture-prepare-proof",
+            uuid="fixture-uuid-proof",
+        ),
+        "finalize": _requirements_finalize(token="fixture-sentinel-token-proof", uuid="fixture-uuid-proof"),
+    },
+    "req_turnstile": {
+        "prepare": _requirements_prepare(
+            turnstile_required=True,
+            dx="fixture-dx",
+            prepare_token="fixture-prepare-turnstile",
+            uuid="fixture-uuid-turnstile",
+        ),
+        "finalize": _requirements_finalize(token="fixture-sentinel-token-turnstile", uuid="fixture-uuid-turnstile"),
+    },
+    "req_arkose": {
+        "prepare": _requirements_prepare(
+            arkose_required=True,
+            prepare_token="fixture-prepare-arkose",
+            uuid="fixture-uuid-arkose",
+        ),
+        "finalize": _requirements_finalize(uuid="fixture-uuid-arkose"),
+    },
+    "req_missing_token": {
+        "prepare": _requirements_prepare(prepare_token="fixture-prepare-missing", uuid="fixture-uuid-missing"),
+        "finalize": _requirements_finalize(token="", uuid="fixture-uuid-missing"),
+    },
 }
+
+# requirements error 场景：stage 决定哪个端点出错；malformed 返回非 JSON 200。
+REQUIREMENTS_ERROR_SCENARIOS: dict[str, dict[str, Any]] = {
+    "req_prepare_401": {"stage": "prepare", "status": 401, "payload": {"error": "invalid_token"}},
+    "req_prepare_429": {
+        "stage": "prepare",
+        "status": 429,
+        "payload": {"error": {"type": "insufficient_quota", "code": "insufficient_quota", "message": "quota exhausted"}},
+    },
+    "req_prepare_500": {"stage": "prepare", "status": 500, "payload": {"error": "boom"}},
+    "req_finalize_500": {"stage": "finalize", "status": 500, "payload": {"error": "boom"}},
+    "req_malformed": {"stage": "prepare", "malformed": True},
+}
+
+
+# ---------------------------------------------------------------------------
+# PoW proof 验证/生成（与 Python utils.pow / Go internal/channels/chatgpt/pow.go
+# 的 SHA3-512 hashcash 逐字节对齐）。fixture 只读 seed+difficulty 并重算 hash，
+# 不解析 config 内容。
+# ---------------------------------------------------------------------------
+
+
+def verify_proof_token(proof_token: str, seed: str, difficulty: str) -> tuple[bool, str]:
+    """验证 Go/Python 生成的 `gAAAAAB...` proof token 对给定 seed/difficulty 是否有效。"""
+    if not isinstance(proof_token, str) or not proof_token.startswith("gAAAAAB"):
+        return False, "missing prefix"
+    encoded = proof_token[len("gAAAAAB"):].encode("utf-8")
+    try:
+        target = bytes.fromhex(difficulty)
+    except ValueError:
+        return False, "invalid difficulty"
+    if not target:
+        return False, "empty difficulty"
+    diff_len = len(difficulty) // 2
+    digest = hashlib.sha3_512(seed.encode("utf-8") + encoded).digest()
+    if digest[:diff_len] <= target:
+        return True, ""
+    return False, "hash mismatch"
+
+
+def _pow_config(user_agent: str) -> list[Any]:
+    """与 Go powConfig 字段结构一致的确定性 config。"""
+    return [
+        3000,
+        "Thu Aug 28 2026 12:00:00 GMT-0500 (Eastern Standard Time)",
+        4294705152,
+        1,
+        user_agent,
+        "https://chatgpt.com/backend-api/sentinel/sdk.js",
+        "",
+        "en-US",
+        "en-US,es-US,en,es",
+        1,
+        "webdriver-false",
+        "location",
+        "window",
+        1000,
+        "00000000-0000-4000-8000-000000000000",
+        "",
+        8,
+        0,
+        0, 0, 0, 0, 0, 0,
+        0,
+    ]
+
+
+def generate_proof_token(seed: str, difficulty: str, user_agent: str, limit: int = 500000) -> str:
+    """本地生成合法 proof token，供 Python parity 测试证明 finalize 200 路径。"""
+    target = bytes.fromhex(difficulty)
+    diff_len = len(difficulty) // 2
+    seed_bytes = seed.encode("utf-8")
+    config = _pow_config(user_agent)
+    static_1 = (json.dumps(config[:3], separators=(",", ":"), ensure_ascii=False)[:-1] + ",").encode()
+    static_2 = ("," + json.dumps(config[4:9], separators=(",", ":"), ensure_ascii=False)[1:-1] + ",").encode()
+    static_3 = ("," + json.dumps(config[10:], separators=(",", ":"), ensure_ascii=False)[1:]).encode()
+    for i in range(limit):
+        final_json = static_1 + str(i).encode() + static_2 + str(i >> 1).encode() + static_3
+        encoded = base64.b64encode(final_json)
+        digest = hashlib.sha3_512(seed_bytes + encoded).digest()
+        if digest[:diff_len] <= target:
+            return "gAAAAAB" + encoded.decode()
+    raise RuntimeError("failed to generate proof token")
 
 # ---------------------------------------------------------------------------
 # Golden upstream payloads（单一来源：Python golden 测试与 Go parity 测试共用）
@@ -359,9 +518,83 @@ class ChatGPTFixtureHandler(BaseHTTPRequestHandler):
             self._handle_conversation(parsed)
             return
         if parsed.path in REQUIREMENTS_PATHS:
-            self._json(200, self.server.requirements_payload)
+            self._handle_requirements(parsed)
             return
         self._json(404, {"error": "not found"})
+
+    # -- sentinel requirements ----------------------------------------------
+
+    def _handle_requirements(self, parsed: urlparse.ParseResult) -> None:
+        query = parse_qs(parsed.query)
+        scenario = (query.get("scenario") or [self.server.default_requirements_scenario])[0]
+        is_finalize = parsed.path.endswith("/finalize")
+
+        # 先消费请求体，避免 Windows 上未读 body 导致连接 RST 中断响应读取。
+        raw = self._read_body(self.server.max_request_bytes)
+        if raw is None:
+            return  # 已写出 400/413
+        try:
+            body = json.loads(raw) if raw else {}
+        except json.JSONDecodeError:
+            self._json(400, {"error": "invalid JSON body"})
+            return
+        if not isinstance(body, dict):
+            self._json(400, {"error": "request body must be an object"})
+            return
+
+        error_spec = REQUIREMENTS_ERROR_SCENARIOS.get(scenario)
+        if error_spec is not None and error_spec.get("stage") == ("finalize" if is_finalize else "prepare"):
+            if error_spec.get("malformed"):
+                self._raw(200, b"not-valid-json")
+                return
+            self._json(error_spec["status"], error_spec["payload"])
+            return
+
+        spec = REQUIREMENTS_SCENARIOS.get(scenario)
+        if spec is None:
+            spec = REQUIREMENTS_SCENARIOS["req_ok"]
+
+        if is_finalize:
+            if not (body.get("prepare_token") or ""):
+                self._json(400, {"error": "missing prepare_token"})
+                return
+            prepare_spec = spec.get("prepare") or {}
+            if (prepare_spec.get("proofofwork") or {}).get("required"):
+                proof_token = body.get("proof_token") or ""
+                ok, reason = verify_proof_token(
+                    proof_token,
+                    str((prepare_spec.get("proofofwork") or {}).get("seed") or ""),
+                    str((prepare_spec.get("proofofwork") or {}).get("difficulty") or ""),
+                )
+                if not ok:
+                    self._json(400, {"error": "invalid proof_token: " + reason})
+                    return
+            if (prepare_spec.get("turnstile") or {}).get("required"):
+                if not (body.get("turnstile_token") or ""):
+                    self._json(400, {"error": "missing turnstile_token"})
+                    return
+            self._json(200, spec["finalize"])
+            return
+
+        # prepare：p 必须是合法 requirements token 前缀。
+        p_token = body.get("p") or ""
+        if not isinstance(p_token, str) or not p_token.startswith("gAAAAAC"):
+            self._json(400, {"error": "missing requirements p token"})
+            return
+        self._json(200, spec["prepare"])
+
+    def _raw(self, status: int, raw: bytes) -> None:
+        try:
+            self.send_response(status)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(raw)))
+            self.send_header("Connection", "close")
+            self.end_headers()
+            self.wfile.write(raw)
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        finally:
+            self.close_connection = True
 
     # -- conversation --------------------------------------------------------
 
@@ -477,11 +710,11 @@ class ChatGPTFixtureServer(ThreadingHTTPServer):
         *,
         default_scenario: str = "text_ok",
         max_request_bytes: int = 16 * 1024 * 1024,
-        requirements_payload: dict[str, Any] | None = None,
+        default_requirements_scenario: str = DEFAULT_REQUIREMENTS_SCENARIO,
     ) -> None:
         self.default_scenario = default_scenario
         self.max_request_bytes = max_request_bytes
-        self.requirements_payload = requirements_payload if requirements_payload is not None else DEFAULT_REQUIREMENTS
+        self.default_requirements_scenario = default_requirements_scenario
         super().__init__(address, ChatGPTFixtureHandler)
 
 

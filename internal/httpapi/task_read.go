@@ -14,12 +14,21 @@ import (
 // 本文件实现 Go TaskManager 任务状态只读 API 切片（admin-only、Bearer、非 /v1 错误使用 detail envelope）。
 // 只读：不提交、不取消、不重试、不删除任务，也不启动后台 worker。
 
-// handleAPITasks 兼容 Python GET /api/tasks：返回进行中的任务快照列表（按创建时间升序）。
+// handleAPITasks 兼容 Python GET /api/tasks（进行中任务快照列表）并新增
+// POST /api/tasks（提交任务，client_task_id 幂等）。
 func (s *Server) handleAPITasks(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+	switch r.Method {
+	case http.MethodGet, http.MethodHead:
+		s.handleAPITasksList(w, r)
+	case http.MethodPost:
+		s.handleAPITasksSubmit(w, r)
+	default:
 		s.methodNotAllowed(w, r)
-		return
 	}
+}
+
+// handleAPITasksList 兼容 Python GET /api/tasks：返回进行中的任务快照列表（按创建时间升序）。
+func (s *Server) handleAPITasksList(w http.ResponseWriter, r *http.Request) {
 	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
@@ -80,6 +89,7 @@ func sanitizedTaskSnapshot(snapshot tasks.Snapshot) map[string]any {
 		"current_batch_done": snapshot.CurrentBatchDone,
 		"batch_remaining":    snapshot.BatchRemaining,
 		"cancel_requested":   snapshot.CancelRequested,
+		"client_task_id":     snapshot.ClientTaskID,
 		"result":             observability.SanitizeValue(snapshot.Result),
 		"error":              observability.RedactAuth(snapshot.Error, 1000),
 		"created_at":         snapshot.CreatedAt,

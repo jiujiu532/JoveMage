@@ -76,6 +76,9 @@ type Options struct {
 	// ProcessLockDir 覆盖跨进程锁根目录；默认 <DataDir>/go_migrate/process_locks
 	//（DataDir 为空时为 data/go_migrate/process_locks）。仅在组合根创建 Manager 时生效。
 	ProcessLockDir string
+	// TaskCheckpointPath 覆盖任务 checkpoint 持久化路径；非空时组合根创建带恢复的
+	// tasks.Manager（Track B 最小可恢复闭环），默认不启用持久化。
+	TaskCheckpointPath string
 	// LeaseTTL 覆盖各域 owner 写权租约有效时长；<=0 时回退 go_migrate.lease_ttl_seconds
 	// 配置 / control.DefaultLeaseTTL。仅在组合根创建 Manager 时生效。
 	LeaseTTL time.Duration
@@ -190,6 +193,21 @@ func New(opts Options) (*App, error) {
 	taskManager := opts.Tasks
 	if taskManager == nil {
 		taskManager = tasks.NewManager()
+		// Track B：可选的任务 checkpoint 持久化/恢复。只在组合根显式传入路径时启用；
+		// 默认启动不创建任务 checkpoint 文件，也不改变既有内存行为。恢复失败时保留
+		// 磁盘文件原样（不清空可用数据），降级为普通内存 Manager 并记录 warning。
+		if path := strings.TrimSpace(opts.TaskCheckpointPath); path != "" {
+			recovered, recoverErr := tasks.NewManagerWithCheckpoint(path)
+			if recoverErr != nil {
+				logger.Warning(map[string]any{
+					"event":  "task_checkpoint_recover_degraded",
+					"path":   path,
+					"reason": recoverErr.Error(),
+				})
+			} else {
+				taskManager = recovered
+			}
+		}
 	}
 	circuit := opts.Circuit
 	if circuit == nil {

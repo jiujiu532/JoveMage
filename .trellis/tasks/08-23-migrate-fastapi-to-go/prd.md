@@ -193,6 +193,13 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 - cancel/timeout/provider fixture failure/worker drain 均不会遗留 reservation、proxy lease 或半写媒体索引。
 - 图片最小闭环能从本地 fixture 产出结果并更新 Gallery/Usage/Logs；物理删除、WebDAV、远端同步和真实 provider 仍不在本阶段。
 
+**Track B 当前切片（已实现，尚非完整图片迁移）**：
+
+- `POST /api/tasks`、`GET /api/tasks`/`{id}`、`POST /api/tasks/{id}/cancel` 已接入 `TaskManager`；submit/cancel 均经过 `DomainImageTasks` 的 `Control.WithWrite`，控制面未装配、flag 关闭、owner 未激活或任务管理器缺失时返回 503 `write_not_enabled`，不创建任务、不启动 runner。
+- Task checkpoint 使用带 `schema_version` 的 envelope、主文件/`.bak` 原子写和恢复；queued/running 在没有可恢复 worker 时明确为 `failed/interrupted by process restart`，`client_task_id` 与 fingerprint 跨重启保留；恢复采用 replace 语义并拒绝未知 schema。
+- 本地 fake runner 可把任务进度推进到 terminal，并写入内存 Catalog；真实 `ImageTaskDomain`、blob/catalog 事务、Usage/Logs terminal 投影、bounded worker pool、Python image-task route parity 和真实 provider 仍为后续 Phase D，不得将该切片标记为完整媒体闭环。
+- 未注册的 task type 不再使用 no-op 成功兜底，HTTP 以 400 拒绝；未知 task type 不得借任务 API 执行任意敏感动作。
+
 ### Phase C-next / Track C — Fencing/恢复安全底座并行轨道
 
 **执行原则**：收口当前 shared `config.json` fencing 后，按 Auth Users、Gallery、Logs、Usage 扩展 generation/checksum、跨重启幂等、crash/restart/rollback。该轨道不阻塞 Track A 的本地闭环开发，但任何 production live switch 仍被其门槛阻断。
