@@ -1,0 +1,188 @@
+
+
+### C5c 补充：Usage 持久化与管理写入
+
+C5c 的 durable usage 写域必须沿用 C5b 的单 permit 与恢复模式，但 channel usage 的存储合同是**裸 JSON 数组**（`channel_usage.json`），不是 JSONL。`UsageDomain.Append`、`UsageDomain.RunRetention` 和 `UsageDomain.Query` 的最小接口如下：
+
+```go
+type UsageRepository interface {
+    Generation() uint64
+    Append(context.Context, usage.Entry, usage.WriteMeta, usage.Actor) (usage.AppendResult, error)
+    RunRetention(context.Context, int, usage.WriteMeta, usage.Actor) (usage.RetentionResult, error)
+    Query(context.Context, storage.UsageQuery) ([]map[string]any, error)
+}
+```
+
+### 1. Scope / Trigger
+- Trigger：为 channel usage 提供可回滚的本地管理写边界；跨 usage、storage、HTTP、control 和配置 flag。
+- Scope：`POST /api/usage/append`、`POST /api/usage/retention`、严格只读 `Query`；默认 flag 关闭，生产渠道结算、attempt runner 和 retention scheduler 继续由 Python owner 执行。
+- Out of scope：将 UsageDomain 接入 `/v1` 热路径、后台 scheduler/worker、真实渠道、数据库、Docker、外网及跨进程 writer fencing 的生产启用。
+
+### 2. Signatures
+- `Append(ctx, Entry, WriteMeta, Actor)`：规范化并追加单条 entry；按 `id` 去重。
+- `RunRetention(ctx, retentionDays, WriteMeta, Actor)`：UTC 日边界；先写聚合，再删除过期明细。
+- `Query(ctx, storage.UsageQuery)`：strict reload，复用既有过滤和 cap 1000；不获取写 owner permit。
+- 管理路由仅 admin Bearer；成功响应保留 `item`/retention 统计并附 generation、current_generation、previous_generation、idempotent、degraded、snapshot_id。
+
+### 3. Contracts
+- owner gate：每个 mutation 顶层只调用一次 `control.Manager.WithWrite(control.DomainUsage, ...)`；closure 使用 raw JSON writer，禁止嵌套 `OwnedWriter`。owner 必须 `active+go` 且 `go_migrate.usage.enabled`/`CHATGPT2API_GO_WRITE_USAGE` 开启。
+- 组合根只有在 JSON backend 且 reader 的 `Backend().Details["channel_usage_path"]` 非空时装配 writer；不能从 `DataDir` 猜路径。非 JSON backend 返回 `503 storage_backend_unsupported`，不连接数据库。
+- `channel_usage.json` 始终写裸 list；保留 unknown fields 和 `json.Number` 精度。写前 strict reload：主文件有效使用主文件；主文件/根形状损坏时尝试有效 `.bak`；主备均坏 fail-closed；主备都不存在才初始化空数组。
+- Append 先执行 `usage.Normalize`；`trace_id/channel/account_id` 非空，action/result 必须是已知枚举；`cost.Raw`、extra、note 和任何嵌套值在落盘前经过 `observability.SanitizeValue`，不得保存 token/cookie/Bearer/password/API key/proxy/base64。`account_id` 必须由调用方提供已匿名化值，不从 credential 派生。
+- Append 的新 entry 使用 Python 兼容字段；相同 `id` 已在文件中是 true no-op，不写盘、不推进 generation、不占 idempotency key。普通 idempotency key 绑定 actor、operation 和 canonical entry fingerprint；同 key 同请求 replay 不重复写/apply/audit，不同 actor/payload 返回冲突。
+- Retention 默认 30 天，cutoff 为 UTC 当日 00:00 减保留天数；按 `(channel, account_id, action, result)` 聚合 `[day_start, day_end)` 明细，全部聚合提交后才 prune `ts < cutoff` 的明细，聚合行永久保留。聚合幂等必须按稳定 trace id `daily-agg:YYYY-MM-DD:channel:account:action:result` 判重。
+- 持久化聚合行不能复用内存 `AggregateRow.AsEntry`：必须 `ts=day_start+12h`，`note=daily_aggregate`，`cost.aggregated=true`、`cost.count`、`cost.credits`、`cost.quota`、`cost.day`，且不得把 count 放入顶层 `extra`。
+- 每个非空写都执行 snapshot/checksum → 原子 primary + `.bak` → primary read-back/checksum → 单次 generation commit。`BackupError` 表示 primary 已提交，read-back 成功则 `degraded=true` 继续提交；普通失败恢复写前 snapshot，恢复失败永久 unavailable/fail-closed。恢复使用独立 `context.Background()` + 5 秒上限。
+- 所有审计只允许 opaque fingerprint、actor、operation、counts、generation/checksum、request/trace、degraded/result；禁止 raw entry、路径、请求体和 credential。C5c 不接管 Python 的生产 usage 记录和 retention scheduler。
+
+### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| missing/invalid admin / non-admin | 401 / 403，`detail` envelope |
+| non-POST mutation method | 405 |
+| body null/non-object、entry 字段类型错误、unknown action/result、空必填 | 400 `invalid_request` / `validation_error` |
+| owner inactive/Python、flag off、repo 未装配 | 503 `write_not_enabled` |
+| non-JSON backend | 503 `storage_backend_unsupported`，不连接数据库 |
+| duplicate entry id / retention 无过期明细或无新聚合 | 200 true no-op；不写盘、不推进 generation、不占 idem key |
+| stale generation / idempotency conflict | 409 对应 code，返回 current generation |
+| primary/backup 严格读取失败 | 503 `usage_unavailable`；不得空列表覆盖损坏数据 |
+| primary committed + backup failure | read-back 成功则 200 `degraded=true`；不可证明则 unavailable/fail-closed |
+| ordinary write/read-back/checksum failure | 安全 500；独立 snapshot restore，restore 失败后 fail-closed |
+| context cancelled before commit | 503 `cancelled`，无副作用 |
+
+### 5. Good/Base/Bad Cases
+- Good：TempDir 的裸 JSON 数组追加合法 entry，unknown 字段、`json.Number` 和脱敏 cost.Raw 保留/保护，generation 只推进一次。
+- Good：过期明细先生成 Python 形状的 stable daily aggregate，再删除明细；重复 retention 不生成第二条聚合。
+- Base：重复 entry id、无过期明细或已完成 retention 返回 no-op，不创建 `.bak` 或 idempotency 记录。
+- Base：默认 Python owner/flag off；HTTP 写入拒绝且不会创建 channel usage 文件。
+- Bad：使用 `AggregateRow.AsEntry` 直接落盘；会造成 trace_id、时间戳、`cost.count/day` 偏离 Python 并可能双重聚合。
+- Bad：使用 `LoadChannelUsage` 的 object-only 投影重写并丢弃非 object 原始元素，或把 `cost.Raw` 原样写盘；会破坏未知数据和敏感信息边界。
+
+### 6. Tests Required
+- Domain：Normalize 严格字段/枚举、cost.Raw/extra/note 脱敏、unknown 字段和大整数保留、duplicate-id no-op、generation/idempotency replay/conflict、并发串行。
+- Retention：UTC cutoff、half-open daily buckets、稳定 `daily-agg` trace id、`+12h` timestamp、`cost.count/day`、聚合永久保留、先 aggregate 后 prune、cap 50000、repeat no-op。
+- Persistence：主备 strict reload、首次空数组、原子写、BackupError degraded、read-back/checksum failure、独立 5 秒 restore、restore failure unavailable、取消。
+- HTTP/App：admin 401/403/405、严格 DTO、owner/flag 矩阵、non-JSON unsupported、409/500/503 envelope、reader/path 同源、现有 read-only usage 响应不回归。
+- Offline：`go test ./internal/usage ./internal/httpapi ./internal/app ./internal/storage -count=1`、`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、`git diff --check`；Python fixture 可用假数据，不访问真实渠道。
+
+### 7. Wrong vs Correct
+#### Wrong
+```go
+// AsEntry 仅适用于内存 ledger；直接持久化会丢 Python daily aggregate 合同。
+items = append(items, aggregateRow.AsEntry(dayStart))
+```
+
+#### Correct
+```go
+agg := map[string]any{
+    "id": newID(),
+    "ts": dayStart + 12*3600,
+    "trace_id": "daily-agg:" + day + ":" + channel + ":" + account + ":" + action + ":" + result,
+    "channel": channel, "account_id": account, "action": action, "model": "",
+    "result": result, "note": "daily_aggregate",
+    "cost": map[string]any{
+        "aggregated": true, "count": count,
+        "credits": credits, "quota": quota, "day": day,
+    },
+}
+```
+
+正确实现将 UsageDomain 作为唯一受控 writer，严格区分 Python 生产结算 owner 与 C5c 管理操作；聚合、脱敏、快照、恢复和幂等都在 durable 边界内完成。
+
+#### C6.1.1 共享资源级 ProcessLock（已完成基础切片）
+
+- `ProcessLock.Acquire(ctx, resource)` 的入参是稳定资源键，不再假定资源等于逻辑 domain。
+- `Manager.WithWriteResource(domain, resource, ctx, fn)` 用于共享文件写入；兼容旧 `WithWrite`，后者仍使用 domain 资源键。
+- 为兼容既有锁目录，`WithWriteResource` 先取得 domain lock，再取得 resource lock；Settings、Proxy、Account Groups 对共同的 `config.json` 传入同一 canonical resource，独立数据域继续使用各自资源键。
+- 非 domain 资源的锁目录名使用 SHA-256 opaque hash；marker、错误、status、audit 不得暴露绝对路径或原始资源键。锁仍是合作 writer 的单 permit，不是 stop-proof，也不能阻止不遵守协议的 Python writer。
+- resource 临界区必须覆盖 strict reload → mutate → atomic write → read-back/checksum → generation commit；获取任一锁失败时 closure 不执行并 fail-closed。
+- 已验证：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、`git diff --check`。仍未完成跨进程 generation/checksum fencing、跨重启 idempotency、Python parity 与 live path 切换。
+
+**Wrong**
+```go
+// Settings 与 Proxy 各自拿不同 domain 锁，仍可能并发覆盖同一 config.json。
+manager.WithWrite(control.DomainSettings, ctx, writeSettings)
+manager.WithWrite(control.DomainProxy, ctx, writeProxy)
+```
+
+**Correct**
+```go
+resource := canonicalConfigResource(store)
+manager.WithWriteResource(control.DomainSettings, resource, ctx, writeSettings)
+manager.WithWriteResource(control.DomainProxy, resource, ctx, writeProxy)
+```
+
+
+#### 1. Scope / Trigger
+- Trigger：Phase C 从进程内 owner gate 进入生产切换前的跨层安全验收；涉及 control、state、app、HTTP、config 和运维部署 gate。
+- Scope：在既有 `active+go` 与 domain flag 之外增加按域 Python 停止证明、owner lease 强制失效、显式续租和只读控制面状态观测；继续默认 Python owner 与 flag off。
+- Out of scope：本切片不宣称实现跨进程互斥锁、陈旧 writer fencing token、Python shutdown hook、跨重启 idempotency 持久化、真实生产切流、Docker、数据库或外网。
+
+#### 2. Signatures
+```go
+type StopProof interface {
+    PythonStopped(domain string) bool
+}
+
+func (m *control.Manager) CanWrite(domain string) bool
+func (m *control.Manager) WithWrite(domain string, ctx context.Context, fn func() error) error
+func (c *control.Controller) RenewLease(domain string, actor control.Actor) error
+
+// 管理观测：GET /api/admin/control/status
+```
+
+#### 3. Contracts
+- `StopProof` 是第三道门：`active+go`、domain flag enabled、`PythonStopped(domain)==true` 三者必须同时成立；任一失败返回既有 `503 write_not_enabled`，closure 不执行且不产生文件、generation、内存或 audit 副作用。
+- 生产组合根必须安装 fail-closed 的按域 marker provider。marker 至少校验 schema version、文件名/domain 一致、合法 `stopped_at`、TTL 未过期；缺失、损坏、错误域、未来时间和过期 marker 一律无效。环境变量可以选择 marker 目录或 TTL，但不得直接作为 `python_stopped=true` 证明。
+- marker 只证明部署侧已完成 Python 停止，不等价于跨进程互斥或陈旧 writer fencing；在跨进程锁/数据 fencing 完成前，禁止将 Go writer 指向 live production path。
+- owner lease 在 `CanWrite` 与 `WithWrite` 的实际门控内强制检查；`now >= lease_expires_at` 即 fail-closed。重启加载过期 lease 不自动续租。
+- `RenewLease` 必须是显式受控操作，只刷新 owner lease 时间，不推进任何 data-domain generation，不修改业务数据；续租事件只记录 domain、actor、opaque request/trace、lease 时间等安全标量。
+- `GET /api/admin/control/status` 仅 admin Bearer；只读调用 `Manager.Status()`，不取得写 permit、不创建或修改文件、不续租。响应可包含 domain/state/owner/flag/can_write/stop-proof/lease/rollback/generation/degraded 等投影，但禁止原始路径、请求体、token、cookie、password、API key 和其他 credential。
+- C1/C2 config 的任何 snapshot restore 必须使用独立 `context.Background()` 与 5 秒上限；restore failure 置 unavailable 并拒绝后续写。`BackupError` 表示 primary 已提交，若其后 read-back/checksum 失败，必须保留已提交 primary 并 fail-closed，不得用旧 snapshot 覆盖。
+
+#### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| active+go + flag enabled 但 stop proof 缺失/无效 | 503 `write_not_enabled`，closure 不执行 |
+| marker domain/schema/time/TTL 非法 | `CanWrite=false`，fail-closed，不自动修复 marker |
+| lease 到期或 `now == lease_expires_at` | 503 `write_not_enabled`，不写业务文件 |
+| 重启加载已过期 lease | 保持拒写，不自动续租 |
+| 显式续租成功 | 仅更新 lease，业务 generation 不变 |
+| control status 缺少/无效 admin | 401；普通 user 403；非 GET 405 |
+| status 查询 | 200 安全投影，无写副作用 |
+| config restore 失败 | 标记 unavailable，后续 Settings/Proxy 写 fail-closed |
+| BackupError 后 read-back/checksum 失败 | 保留已提交 primary，标记 unavailable，不恢复旧 snapshot |
+
+#### 5. Good/Base/Bad Cases
+- Good：有效按域 marker、active+go、flag enabled 且 lease 未过期时允许 TempDir/httptest 写；status 返回安全 lease/stop-proof 投影。
+- Good：fake clock 推进到 lease 边界后写被拒；显式 `RenewLease` 恢复写权但 data generation 不变。
+- Base：默认启动没有 marker、owner inactive/python、flag off；所有写继续由 Python owner 负责且 Go 不创建生产数据文件。
+- Bad：把 `CHATGPT2API_PYTHON_STOPPED=1` 或 `Drain()` 的进程内布尔值当作跨进程停止证明。
+- Bad：把 marker 当作锁，或在 `BackupError + read-back failure` 时恢复旧 snapshot 覆盖已提交 primary。
+
+#### 6. Tests Required
+- `internal/control`：marker 缺失/损坏/错误域/过期/边界、第三道 gate、Reason、nil test provider 兼容性。
+- `internal/state`/`internal/control`：fake clock 的 lease 未过期/边界/过期、显式续租、重启过期不自动续租、续租不推进 generation。
+- `internal/app`：生产组合根默认安装 stop-proof；无 marker active+go+flag 仍拒写；有效 marker 才允许 TempDir 写；status 使用共享 Manager。
+- `internal/httpapi`：status admin 认证、405、HEAD 空 body、安全字段与无副作用；写接口 stop-proof/lease 失败均为 `503 write_not_enabled`。
+- `internal/config`：独立 5 秒 restore、取消请求不打断 restore、restore failure 后拒写、`BackupError + read-back/checksum failure` 不回滚 primary。
+- C6 后续仍需离线补充：跨进程 lock/fencing、崩溃窗口、跨重启 generation/idempotency、Python parity 与 Vue 全域回归；这些未完成前不得通过 live 切换验收。
+
+#### 7. Wrong vs Correct
+##### Wrong
+```go
+// 仅检查进程内状态；Python 仍可能运行，且 lease 到期仍可写。
+if owner.CanWrite() && flagEnabled {
+    return writeLiveFile()
+}
+```
+
+##### Correct
+```go
+// 单一 control choke point：停止证明和 lease 都在业务 closure 之前检查。
+if !owner.CanWrite() || !flagEnabled || !stopProof.PythonStopped(domain) {
+    return &state.WriteDeniedError{Domain: domain, Reason: "write_not_enabled"}
+}
+// now >= lease_expires_at 同样拒绝；RenewLease 只更新 lease，不改业务 generation。
+return owner.WithWriteContext(ctx, writeRawFile)
+```
