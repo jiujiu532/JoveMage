@@ -19,10 +19,11 @@
 ### 2.2 必须区分的完成度口径
 
 - **整体 Python→Go 替换进度：约 50%～55%**。这是按生产业务、数据写入、后台调度、真实渠道和最终下线风险加权后的项目进度，不是按文件数量计算。
-- **Go 公共架构骨架覆盖度：约 85%**。鉴权、配置读取、协议/SSE、账号策略、policy、usage、media、proxy、observability、shadow、只读控制面，以及 Settings/Proxy owner-gated 写入已经成形。
-- **Go 正式生产 owner 切换度：约 30%～35%**。Go 已具备 Settings/Proxy 的受控写实现，但默认 flag 仍关闭；accounts/auth_keys/channel_usage/tasks/logs/media 尚未完成正式 owner 切换，Python 仍是生产主 owner。
+- **Go 公共架构骨架覆盖度：约 85%**。鉴权、配置读取、协议/SSE、账号策略、policy、usage、media、proxy、observability、shadow、只读控制面，以及主要 Settings/Proxy/Accounts/Gallery/Logs/Usage 控制面写入已经成形。
+- **Go 正式生产 owner 切换度：约 30%～35%**。Go 已具备受控控制面写入和迁移期 transport bridge，但默认 flag 仍关闭；真实对话、图片/视频 producer、后台 scheduler、实时账号治理、注册 worker 和 Python 主后端下线尚未完成。
+- **本 PRD 从本节起采用“垂直业务闭环”作为推进口径**：一个域只有在 HTTP surface、业务编排、transport、结果/日志/usage、取消/恢复、parity 和 rollback 均有本地证据后，才计入该域的实质迁移进度；单独增加 repository、锁或文档不等于完成业务迁移。
 
-因此，当前项目处于“公共核心与只读/shadow 基础已经建立，生产替换的关键后半段尚未完成”阶段。后续验收不得再用“架构 85%”代替“整体迁移 85%”。
+因此，当前项目不是停滞，而是已完成控制面基础并进入“核心业务闭环与安全底座并行”阶段。后续不得用“架构 85%”代替“整体迁移 85%”，也不得用测试/文档数量代替可运行的业务闭环。
 
 ### 2.3 已完成或基本完成
 
@@ -69,9 +70,13 @@
 
 渠道插件只负责私有凭据、上游请求、payload、事件解析和渠道错误分类；不能直接修改账号状态、轮询指针、reservation、ledger、circuit、task store 或日志文件。公共 AttemptRunner、协议、SSE、错误、usage 和观测逻辑只实现一次。
 
-### R6 — transport 可替换
+### R7 — 垂直闭环优先
 
-`curl_cffi` 只作为迁移期 transport adapter。Go 必须先通过本地 fixture 和后续隔离的上游对照验证原生 HTTP/TLS/HTTP2、代理、headers、SSE、上传下载和取消，再按渠道删除 bridge。solver 边界保持独立，不把 Camoufox/Patchright 内部实现复制到 Go。
+每个下一阶段必须至少完成一条用户可调用的端到端业务链，而不是只增加底层抽象或孤立 repository。闭环的最小定义是：真实 Go HTTP surface、业务编排、账号/资源选择、transport、最终响应或任务结果、取消/错误、日志/usage、parity 和本地回滚证据。安全 fencing、幂等和 owner 切换作为并行底座推进；未完成它们时可以做本地 shadow/canary，但不得切生产 live owner。
+
+### R8 — 可观测进度
+
+每个里程碑必须提交可复现的验收证据和明确状态：已完成、部分完成、deferred 或 blocked。单元测试数量、代码行数、文档页数和架构覆盖率不能单独计入业务迁移完成度；只有完成对应垂直闭环退出条件，才更新该域实质迁移百分比。
 
 ## 4. Scope
 
@@ -90,9 +95,17 @@
 
 ### 4.2 当前阶段范围
 
-Phase B 基础、C0 进程内 owner/control 接线、C1 Settings 与 C2 Proxy 已完成实现和离线验证；当前优先推进 C3 Accounts/Auth Users。C1/C2 的生产 flag 仍默认关闭，跨进程 Python/Go fencing 或部署 gate 未证明前不得指向 live writer。后续按 C3 → C4 Gallery → C5 Logs/Usage 逐域推进；每个域独立开关、独立快照、独立 rollback window。
+本阶段从“控制面写入切片”转入“核心业务垂直闭环 + 迁移安全底座并行”。第一优先级是 ChatGPT 对话闭环；图片/任务 runtime、跨域 fencing、跨重启幂等、Python/Vue parity 同步推进。所有生产 flag 仍默认关闭，Python 仍是正式 owner；本阶段只在本地 fake/fixture、shadow 或显式 canary harness 中验证，不把本地通过视为生产切换批准。
 
-Phase C 只迁移控制面写入，不直接开启 ChatGPT、Firefly、Vivify、注册或其他真实渠道生产流量；账号 refresh/inspect、实时 quota/probe、后台 worker 和 scheduler 留到 Phase D/E。
+当前阶段按以下五条可并行轨道执行：
+
+1. **Track A — ChatGPT 对话闭环（主线）**：打通 `/v1/chat/completions` 与 `/v1/messages` 的 Go 请求解析、模型/渠道选择、AccountPool、迁移期 transport bridge、非流式/SSE、取消、错误、日志和 usage 投影；先用本地 Python upstream fixture 和 fake account 完成可重复的端到端 surface 验收。
+2. **Track B — Task/Media runtime**：将 TaskManager 的 submit/status/progress/cancel/restart recovery 以及图片任务逐步接成完整闭环；先实现本地 fixture 可恢复状态机，再扩展视频和真实 provider，不以孤立 repository 计完成。
+3. **Track C — Fencing/恢复底座**：收口当前 shared `config.json` fencing 后，按 Auth Users、Gallery、Logs、Usage 扩展 generation/checksum、跨重启幂等和 crash/restart/rollback 证据；不再以该轨道阻塞 Track A 的本地闭环，但任何生产 live switch 仍受其门槛约束。
+4. **Track D — Python/Vue parity**：建立 Python golden 与 Go parity diff，覆盖响应字段、HTTP status、SSE 顺序、错误 envelope、文件形状、脱敏和 no-op；同步维护 Vue view×route×owner×flag 矩阵，防止“代码完成但客户端不可用”。
+5. **Track E — 生产切换准备**：完善 owner/data 原子切换、stop-proof、lease、bounded drain、rollback deadline、审计和 operator 观测；保持 Python owner，直到该域的完整门槛闭合。
+
+每条轨道必须交付代码/fixture/测试/运行证据（适用时）和明确退出条件；不得连续多个迭代只增加锁、文档或抽象而没有可运行业务增量。
 
 ### 4.3 当前阶段明确不做
 
@@ -101,9 +114,11 @@ Phase C 只迁移控制面写入，不直接开启 ChatGPT、Firefly、Vivify、
 - 本地 Docker/Compose/Podman 构建或运行。
 - 本地 PostgreSQL、MongoDB 或其他数据库安装/启动。
 - 未经独立决策将 `kie-openai/` 合并到主 module。
-- 在真实上游验收前删除 `curl_cffi` bridge 或切换真实渠道流量。
-- Phase C 不实现 account watcher、OAuth refresh/keepalive、实时 quota/probe、image/video worker、poll/resume/cancel、retention scheduler、真实 provider 请求和注册 worker。
+- 未经本地 fixture、parity、重启和 rollback 证据，不切换任何真实渠道生产流量，不删除 Python fallback。
+- 真实 ChatGPT、Firefly、Vivify、注册或其他上游请求；本阶段所有端到端闭环使用 fake account、httptest、本地 Python HTTP fixture 或 mock transport。
+- 在 ChatGPT 闭环尚未形成可运行证据前，继续扩张更多渠道 adapter 或无关基础设施抽象。
 - 无 fixture、快照、回滚和 writer-owner 证明的批量写入切换。
+- 完整图片/视频 producer、OAuth refresh/keepalive、实时 quota/probe、注册 worker、所有后台 scheduler 的生产 owner 切换；这些先以 Track B 的本地可恢复最小闭环推进，生产切换留到后续阶段。
 
 ## 5. Owner matrix and target phases
 
@@ -125,9 +140,83 @@ Phase C 只迁移控制面写入，不直接开启 ChatGPT、Firefly、Vivify、
 
 验收余项：Task/Usage/Log/Media 的 durable checkpoint、跨进程 Python/Go fencing、owner lease 超时、重启 fixture 和 race detector 环境专项，必须在对应 writer 或 scheduler 切换前完成。
 
-### Phase C — 低风险控制面写入切换
+### Phase C — 已完成基础：低风险控制面写入
 
-Phase C 的目标不是让 Go 接管全部业务，而是在 Python 仍保持正式 API、渠道和后台任务 owner 的前提下，把低风险管理写入逐域迁移到 Go。每个切片均有独立 domain owner、feature flag、generation、写前快照、审计记录和 rollback window；所有 flag 默认关闭，owner 状态不明确、快照失败、旧 writer 未 bounded-drain 或校验失败时必须 fail-closed。
+Phase C 已完成主要 Settings、Proxy、Auth Users、Account Groups、Accounts、Gallery、Logs、Usage 控制面切片及其本地离线验证。该阶段证明了 Go 的 owner-gated JSON 写入、原子恢复、脱敏和兼容 API 能力，但**不等于生产运行时已迁移**：默认 flag 仍关闭，Python 继续是正式 API、渠道、任务、scheduler 和数据生产 owner。shared config fencing、跨域 fencing、跨重启幂等及最终切换门槛归入当前 C6 并行安全轨道。
+
+Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track C/Track D 的输入，不再作为下一阶段唯一执行顺序。
+
+### Phase C-next / Track A — ChatGPT 对话垂直闭环（下一主线）
+
+**目标**：在不触碰真实上游、不关闭 Python fallback 的前提下，完成第一条可运行的 Go 核心业务闭环，使“Go 已接入对话业务”不再只停留在 shadow、handler 或 transport adapter 层。
+
+**调用链范围**：
+
+```text
+/v1/chat/completions 或 /v1/messages
+→ Go HTTP 解析/鉴权/模型与 channel 选择
+→ AccountPool / reservation / AttemptRunner
+→ curl_cffi bridge（迁移期）或 fake transport
+→ 本地 Python upstream fixture
+→ Go conversation/event parser
+→ OpenAI/Anthropic 非流式或 SSE 响应
+→ cancellation/error/usage/log/monitor 投影
+```
+
+**要求**：
+
+- 先覆盖 ChatGPT text 非流式，再覆盖 SSE；两者共用请求校验、账号选择、错误和观测边界。
+- 客户端取消必须中断 Go stream、关闭 bridge/helper 上游资源并停止后续 chunk；中途错误不得伪造 `[DONE]`。
+- 覆盖无账号、账号不可用、上游 4xx/5xx、超时、malformed event、body/chunk 超限和 bridge 不可用；错误必须使用现有 OpenAI/Anthropic envelope。
+- 默认未配置 bridge 或 Go flag 时，Go 不发送上游请求；Python owner/fallback 行为不变。
+- 请求 headers/body 中的 fake token、cookie、password、proxy credential 和 raw base64 不得出现在 Go error、log、audit、trace 或最终错误响应。
+- 结果必须进入既有 usage/log/monitor 投影，但不在本地 fixture 中访问真实渠道或执行真实额度扣减。
+- 第一阶段只建立 shadow/canary harness，不授予生产 live owner；任何真实流量切换仍需通过 C6-5。
+
+**Track A 验收**：
+
+- 本地 fake account + 本地 Python upstream fixture 能完成非流式 200，并逐字段输出 Python/Go parity diff。
+- 同一 fixture 能返回至少两帧 SSE；Go 能收到完整顺序，取消后不再收到后续帧或 `[DONE]`。
+- 错误、超时、无账号和 bridge 默认关闭均能通过本地 surface 观察到约定状态码/envelope。
+- 运行 evidence 必须包含最终 HTTP 响应、SSE event 序列、取消结果、错误脱敏扫描和“未访问真实外网”边界；另行通过相关 Go/Python 离线验证。
+- 该闭环完成后才将 ChatGPT text 计入“核心业务实质迁移”；仅增加 transport 或 shadow 代码不计入。
+
+### Phase C-next / Track B — Task/Media 最小可恢复闭环
+
+**目标**：以本地 fixture 把任务 runtime 从“状态机基础”推进到可提交、可查询、可取消、可重启恢复的完整最小闭环，再扩展图片/视频 producer；不在本阶段切真实渠道。
+
+**顺序**：Task submit/status/progress/cancel/restart recovery → 图片 submit/poll/result/gallery index/tags/usage/log → 视频长轮询与恢复。每类任务必须有唯一 owner、bounded worker、持久 checkpoint、幂等和 stop/drain 证据。
+
+**Track B 验收**：
+
+- 同一 `client_task_id` 重试不重复创建任务；进程重启后 queued/running/error/success 状态可被安全恢复或明确终止。
+- cancel/timeout/provider fixture failure/worker drain 均不会遗留 reservation、proxy lease 或半写媒体索引。
+- 图片最小闭环能从本地 fixture 产出结果并更新 Gallery/Usage/Logs；物理删除、WebDAV、远端同步和真实 provider 仍不在本阶段。
+
+### Phase C-next / Track C — Fencing/恢复安全底座并行轨道
+
+**执行原则**：收口当前 shared `config.json` fencing 后，按 Auth Users、Gallery、Logs、Usage 扩展 generation/checksum、跨重启幂等、crash/restart/rollback。该轨道不阻塞 Track A 的本地闭环开发，但任何 production live switch 仍被其门槛阻断。
+
+**最小退出条件**：每个目标域都有 write-before reload/checksum、single writer、atomic primary+backup、read-back、generation commit、restart recovery、external rewrite rejection、idempotency replay/conflict 和 fail-closed 证据；metadata/audit 不得含 credential、路径或 raw body。
+
+### Phase C-next / Track D — Python/Vue parity 轨道
+
+- 补齐 ChatGPT 非流式/SSE/error golden，再扩展 Settings、Proxy、Accounts、Gallery、Logs、Usage。
+- diff 至少比较 status、响应字段/类型、null/omitted、错误 envelope、SSE 顺序、文件形状、unknown fields、大整数、脱敏和 no-op；request/trace/time/random id 只能按显式规则忽略。
+- 建立 Vue view × route × owner × flag × response shape 矩阵；不进行 UI 重做，不静默删除旧字段。
+
+### Phase C-next / Track E — Owner 切换准备
+
+- 固化 `Python drain → stop-proof → snapshot/checksum → Go activate → bounded write window → rollback`。
+- owner snapshot、lease、rollback deadline、generation、审计和 operator status 重启后必须一致；过期 lease 不自动续租。
+- 任何 gate、fencing、snapshot、parity、rollback 或 drain 证据缺失时，Go closure 不执行且无业务副作用。
+
+### Phase C-next 总体验收门槛
+
+- 至少完成 Track A 的 ChatGPT text 非流式/SSE/取消/错误本地闭环，Track D 已输出对应 parity，Track C 对当前 shared config 的实现已收口；否则不进入真实渠道切换讨论。
+- Track B 可并行推进，但不能以“有 TaskManager 类型或图片 handler”替代可恢复任务闭环。
+- 所有 flag 默认关闭，Python 仍为生产 owner；本阶段任何“切换”只允许本地 shadow/canary harness，不改变生产部署。
+- 不运行 Docker/Compose/Podman，不安装或连接数据库，不访问真实外网；所有证据来自 TempDir、fake、httptest、本地 Python HTTP fixture 和离线测试。
 
 #### C0 — Owner 接线与控制面前置（进程内基础已完成）
 
