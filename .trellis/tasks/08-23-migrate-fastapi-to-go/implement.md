@@ -198,7 +198,7 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 - [x] 逐域验证 primary/`.bak` strict reload、首次初始化、临时文件/半写崩溃、BackupError、read-back/checksum failure、独立 5 秒 restore、restore failure 永久 unavailable；BackupError 已提交 primary 时不得回滚旧 snapshot。C1/C2 config 的恢复离群路径已补回归。
 - [x] 修复并回归 C1/C2 config 离群路径：恢复必须使用 `context.Background()` + 5 秒 timeout；恢复失败必须关闭后续写闸门；`BackupError + read-back failure` 必须保留已提交 primary 并 fail-closed（不得覆盖旧快照）。
 - [ ] 明确 domain generation/idempotency 的跨重启合同：若不持久化，必须在 API/spec 中明确重启后 expected generation/idempotency 不承诺；若承诺跨重启幂等，则将 credential-free record 持久化并覆盖重复 apply/audit。
-- [ ] 增加 C3b 双文件 group delete 的重启中断对账 fixture、Usage aggregate 跨重启保留 fixture，以及每域 rollback 后 HTTP 拒写 fixture。
+- [x] 增加 C3b 双文件 group delete 的 durable intent marker：accounts.json 解绑前原子写入 `.account-groups.txn`，成功完成 config 删除或补偿恢复后清理；新进程发现 marker 一律标记 Accounts 域 unavailable，要求人工/后续 reconciler 对账，避免把崩溃中途状态误当作一致。已覆盖 TempDir 重启检测与 fail-closed；自动 reconcile、跨重启 generation/idempotency 仍未完成。
 
 #### C6.3 Python baseline 与 Vue 兼容回归
 

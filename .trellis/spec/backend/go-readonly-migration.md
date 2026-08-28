@@ -98,6 +98,29 @@ agg := map[string]any{
 - resource 临界区必须覆盖 strict reload → mutate → atomic write → read-back/checksum → generation commit；获取任一锁失败时 closure 不执行并 fail-closed。
 - 已验证：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、`git diff --check`。仍未完成跨进程 generation/checksum fencing、跨重启 idempotency、Python parity 与 live path 切换。
 
+#### C6.1.2 C3b 双文件崩溃窗口（安全对账边界）
+
+- `AccountGroupsRepository.Delete` 在解绑 `accounts.json` 之前，先原子写入同目录 `.account-groups.txn` intent marker；marker 只允许 schema、operation、归一化 group id、时间等元数据，不得保存 accounts/config 原文或凭据。
+- marker 的生命周期覆盖两文件窗口：accounts 解绑成功、config group 删除成功后清理；config 删除失败且 accounts 补偿恢复成功后清理；任意进程在清理前崩溃，下一次 `NewAccountsDomain` 必须检测 marker 并将整个 Accounts 域置为 unavailable，要求人工或后续显式 reconciler 对账，禁止自动猜测哪一文件是权威并继续写。
+- marker 缺失表示没有已知未完成 C3b delete；marker 损坏、未知 schema/operation 或无法读取同样 fail-closed。marker 文件本身不作为 generation/idempotency 持久化，也不宣称完成自动恢复。
+- 该机制覆盖“accounts 已提交、config 未提交”“config 已提交、清理未完成”等重启窗口的安全拒写；仍需后续补充基于持久化 generation/checksum 的自动对账与跨重启幂等合同。
+
+**Good**
+```text
+写 marker → accounts 原子提交 → config 原子提交 → 清理 marker；重启无 marker，可继续正常写。
+```
+
+**Bad**
+```text
+accounts 已解绑后进程崩溃，但无 durable intent；新进程把 config 旧 group 当作一致状态继续写。
+```
+
+**Tests Required**
+- TempDir 创建合法 marker 后重建 AccountsDomain：必须 unavailable，Bind/Upsert/Delete 均拒写。
+- marker 损坏、未知 schema、缺少 group id、读取权限失败：均 fail-closed，错误不得泄漏路径或凭据。
+- 成功 Delete 与补偿恢复路径均确认 marker 清理；自动 reconcile 和 generation/idempotency 跨重启仍列为 deferred。
+
+
 **Wrong**
 ```go
 // Settings 与 Proxy 各自拿不同 domain 锁，仍可能并发覆盖同一 config.json。

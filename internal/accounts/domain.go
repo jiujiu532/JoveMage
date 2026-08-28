@@ -38,6 +38,10 @@ const (
 	accountsIdemMaxRecords = 256
 	// accountRestoreTimeout 保证请求取消后仍有一个有界窗口恢复/应用提交后的 side effect。
 	accountRestoreTimeout = 5 * time.Second
+	// accountGroupsTxnSuffix 是 C3b 双文件事务的 durable intent marker；marker 只含
+	// 操作元数据/校验和，不含 accounts/config 原始内容或任何凭据。
+	accountGroupsTxnSuffix = ".account-groups.txn"
+	accountGroupsTxnSchema = 1
 )
 
 // CommitMeta 是 accounts 域写结果中的 generation/idempotency/degraded 元信息，
@@ -92,12 +96,21 @@ type AccountsDomain struct {
 	unavailableErr error
 }
 
+type accountGroupsTxnMarker struct {
+	SchemaVersion int    `json:"schema_version"`
+	Operation     string `json:"operation"`
+	GroupID       string `json:"group_id"`
+	AccountsHash  string `json:"accounts_hash"`
+	ConfigHash    string `json:"config_hash"`
+	CreatedAt     string `json:"created_at"`
+}
+
 // NewAccountsDomain 构造共享 Accounts 事务域。accountsPath 来自 storage.Writer.Paths()
 // 的 accounts 路径（与 reader 同源）；configStore 复用唯一 Config Store 的 writeMu/原子
 // 边界；registry/pool 为共享 pointer，写后原地刷新。渠道 registry 缺省使用内建表，
 // 组合根可通过 SetChannelRegistry 注入其唯一实例。
 func NewAccountsDomain(configStore *config.Store, writer storage.Writer, accountsPath string, registry *proxy.GroupRegistry, pool *Pool) *AccountsDomain {
-	return &AccountsDomain{
+	d := &AccountsDomain{
 		configStore:  configStore,
 		writer:       writer,
 		channels:     channels.Default(),
@@ -105,6 +118,71 @@ func NewAccountsDomain(configStore *config.Store, writer storage.Writer, account
 		pool:         pool,
 		accountsPath: accountsPath,
 		idem:         map[string]accountIdemRecord{},
+	}
+	if err := inspectAccountGroupsTxnMarker(accountsPath); err != nil {
+		d.unavailableErr = err
+	}
+	return d
+}
+
+func accountGroupsTxnPath(accountsPath string) string {
+	path := strings.TrimSpace(accountsPath)
+	if path == "" {
+		return ""
+	}
+	return path + accountGroupsTxnSuffix
+}
+
+func inspectAccountGroupsTxnMarker(accountsPath string) error {
+	path := accountGroupsTxnPath(accountsPath)
+	if path == "" {
+		return nil
+	}
+	raw, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("interrupted account groups transaction marker unreadable")
+	}
+	var marker accountGroupsTxnMarker
+	if err := jsonio.Unmarshal(raw, &marker); err != nil || marker.SchemaVersion != accountGroupsTxnSchema ||
+		strings.TrimSpace(marker.Operation) != "delete_group" || strings.TrimSpace(marker.GroupID) == "" {
+		return fmt.Errorf("interrupted account groups transaction marker invalid")
+	}
+	return fmt.Errorf("interrupted account groups transaction requires reconciliation")
+}
+
+func writeAccountGroupsTxnMarker(accountsPath, groupID string) error {
+	path := accountGroupsTxnPath(accountsPath)
+	if path == "" {
+		return errors.New("accounts transaction marker path is empty")
+	}
+	marker := accountGroupsTxnMarker{
+		SchemaVersion: accountGroupsTxnSchema,
+		Operation:     "delete_group",
+		GroupID:       groupID,
+		CreatedAt:     time.Now().UTC().Format(time.RFC3339Nano),
+	}
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		return err
+	}
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
+func clearAccountGroupsTxnMarker(accountsPath string) {
+	path := accountGroupsTxnPath(accountsPath)
+	if path != "" {
+		_ = os.Remove(path)
 	}
 }
 

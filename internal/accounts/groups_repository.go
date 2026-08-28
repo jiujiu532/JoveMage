@@ -259,7 +259,11 @@ func (r *AccountGroupsRepository) Delete(ctx context.Context, groupID string, me
 	if !r.accountGroupExistsLocked(groupID) {
 		return AccountGroupResult{}, &NotFoundError{Message: "account group not found"}
 	}
-	// 1. 先写 accounts.json 解绑。
+	// 1. 先写 accounts.json 解绑；先落 durable intent marker，使进程在两文件提交
+	// 中途崩溃时，重启能够 fail-closed，而不是把半提交状态当作一致状态。
+	if err := writeAccountGroupsTxnMarker(r.accountsPath, groupID); err != nil {
+		return AccountGroupResult{}, fmt.Errorf("accounts groups: transaction marker failed: %w", err)
+	}
 	next := cloneAccountItems(items)
 	for i, item := range next {
 		if item == nil {
@@ -287,8 +291,10 @@ func (r *AccountGroupsRepository) Delete(ctx context.Context, groupID string, me
 			r.failClosedLocked(fmt.Errorf("config delete restore failed: %w", cfgErr))
 			return AccountGroupResult{}, &UnavailableError{Err: fmt.Errorf("config delete failed and config restore failed: %w", cfgErr)}
 		}
+		clearAccountGroupsTxnMarker(r.accountsPath)
 		return AccountGroupResult{}, fmt.Errorf("accounts groups: config delete failed after accounts unbind, accounts restored: %w", cfgErr)
 	}
+	clearAccountGroupsTxnMarker(r.accountsPath)
 	result := AccountGroupResult{
 		Deleted: groupID,
 		Groups:  cfgResult.Groups,

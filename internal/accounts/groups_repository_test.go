@@ -241,6 +241,32 @@ func TestAccountGroupBindGenerationAndIdempotency(t *testing.T) {
 	}
 }
 
+func TestAccountGroupTxnMarkerFailsClosedAfterRestart(t *testing.T) {
+	dir := t.TempDir()
+	accountsPath := filepath.Join(dir, "accounts.json")
+	if err := os.WriteFile(accountsPath, []byte(`[]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeAccountGroupsTxnMarker(accountsPath, "sales"); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.LoadFromMap(map[string]any{"auth-key": "k"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	domain := NewAccountsDomain(cfg, nil, accountsPath, nil, nil)
+	if domain.unavailableErr == nil {
+		t.Fatal("restart must detect an unfinished account-groups transaction")
+	}
+	if !strings.Contains(domain.unavailableErr.Error(), "requires reconciliation") {
+		t.Fatalf("unexpected marker error: %v", domain.unavailableErr)
+	}
+	if _, err := FromAccountDomain(domain).Bind(context.Background(), AccountGroupBind{
+		AccessTokens: []string{"tok-a"}, GroupID: "",
+	}, WriteMeta{}, Actor{ID: "admin"}); err == nil {
+		t.Fatal("domain with unfinished transaction must remain fail-closed")
+	}
+}
 func TestAccountGroupDeleteUnbindsAccountsRemovesGroupAndReconcilesPool(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	repo, _, registry, pool, dir := newGroupRepo(t, `{"auth-key":"k","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""}]}`, []map[string]any{
