@@ -236,9 +236,11 @@ func (d *LogsDomain) Generation() uint64 {
 }
 
 // Delete 是 POST /api/logs/delete 的域入口：删除 ids 命中的 JSONL raw line，返回
-// 删除数量。内部应用 DomainLogs owner gate（单次 permit）。空 ids / 文件缺失 /
-// 无匹配行都是真正 no-op：不写盘、不推进 generation、不占用 idempotency key，
-// 且不要求 owner gate。
+// 删除数量。内部应用 DomainLogs owner gate（单次 permit）。
+// 空 ids 是纯 no-op：不要求 owner gate，直接返回 removed=0（Python 兼容）。
+// 文件缺失 / 无匹配行同样是 no-op（不写盘、不推进 generation、不占用 idempotency
+// key），但非空 ids 仍先经过 owner gate；owner 未激活或 flag 关闭时返回 503
+// write_not_enabled，符合写路由默认只读语义。
 func (d *LogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta, actor Actor) (DeleteResult, error) {
 	if d == nil {
 		return DeleteResult{}, &LogsWriteNotEnabledError{}
