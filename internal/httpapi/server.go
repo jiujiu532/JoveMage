@@ -12,6 +12,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
@@ -61,6 +62,10 @@ type Server struct {
 	// GalleryTags 是 Phase C4 image_tags.json 写端口；它内部获取唯一 DomainGallery
 	// owner permit，HTTP handler 不得再次调用 Control.WithWrite。
 	GalleryTags media.GalleryTagRepository
+	// LogsRepo 是 Phase C5b logs.jsonl 管理删除写端口；它内部获取唯一 DomainLogs
+	// owner permit，HTTP handler 不得再次调用 Control.WithWrite。nil 时写路径返回 503
+	// write_not_enabled（logs.jsonl 路径未装配或控制面未激活）。
+	LogsRepo logs.LogRepository
 	// LogsPath 是 logs.jsonl 的明确只读路径。空值时 /api/logs 仅使用内存 CallRecorder。
 	LogsPath string
 	// WebRoot 是静态资源兜底目录；空则不挂载。
@@ -90,6 +95,7 @@ type Options struct {
 	AccountGroups accounts.AccountGroupRepository
 	AccountsRepo  accounts.AccountRepository
 	GalleryTags   media.GalleryTagRepository
+	LogsRepo      logs.LogRepository
 	LogsPath      string
 	WebRoot       string
 }
@@ -165,6 +171,7 @@ func NewServer(opts Options) *Server {
 		AccountGroups: opts.AccountGroups,
 		AccountsRepo:  opts.AccountsRepo,
 		GalleryTags:   opts.GalleryTags,
+		LogsRepo:      opts.LogsRepo,
 		LogsPath:      strings.TrimSpace(opts.LogsPath),
 		WebRoot:       strings.TrimSpace(opts.WebRoot),
 	}
@@ -208,6 +215,7 @@ func NewServer(opts Options) *Server {
 	mux.Handle("/image-thumbnails/", api.mediaThumbnailHandler())
 	mux.HandleFunc("/api/runtime-logs", api.handleAPIRuntimeLogs)
 	mux.HandleFunc("/api/logs", api.handleAPILogs)
+	mux.HandleFunc("/api/logs/delete", api.handleAPILogsDelete)
 	mux.HandleFunc("/api/monitor/realtime", api.handleAPIMonitorRealtime)
 	mux.HandleFunc("/api/monitor/realtime/{call_id}", api.handleAPIMonitorRealtimeDetail)
 	mux.HandleFunc("/api/usage", api.handleAPIUsage)

@@ -43,14 +43,18 @@ func ReadJSONLLogs(path string) (items []map[string]any, present bool) {
 			continue
 		}
 		if id, ok := item["id"].(string); !ok || strings.TrimSpace(id) == "" {
-			item["id"] = legacyLogID(lineNo+1, line)
+			item["id"] = LegacyLogID(lineNo+1, line)
 		}
 		items = append(items, item)
 	}
 	return items, present
 }
 
-func legacyLogID(lineNo int, line []byte) string {
+// LegacyLogID 生成缺失/空白 id 的稳定 legacy id，与 Python LogService._legacy_id
+// 一致：sha1(line_number:raw_line)[:24]。lineNo 从 1 开始（对应文件行号）。
+// 只读 reader 与 C5b 写域（按 id 删除 raw line）必须使用同一实现，否则 UI 展示的
+// 派生 id 无法命中删除目标。
+func LegacyLogID(lineNo int, line []byte) string {
 	sum := sha1.Sum([]byte(fmt.Sprintf("%d:%s", lineNo, line)))
 	return hex.EncodeToString(sum[:])[:24]
 }

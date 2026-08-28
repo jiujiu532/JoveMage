@@ -15,6 +15,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
+	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/state"
@@ -1604,4 +1605,97 @@ func TestNewAccountsWriteFailClosedWhenNotWired(t *testing.T) {
 	if !strings.Contains(rec.Body.String(), "storage_backend_unsupported") {
 		t.Fatalf("non-JSON envelope = %s", rec.Body.String())
 	}
+}
+
+// TestNewWiresLogsRepoSharedWithHTTPServer 验证组合根按 logs.jsonl 派生路径装配 C5b
+// LogsDomain，并把同一 repository 注入 HTTP server。
+func TestNewWiresLogsRepoSharedWithHTTPServer(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainLogs), "true")
+	dataDir := t.TempDir()
+	logsPath := filepath.Join(dataDir, "logs.jsonl")
+	if err := os.WriteFile(logsPath, []byte("{\"id\":\"a\",\"type\":\"call\"}\n{\"id\":\"b\",\"type\":\"call\"}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{ConfigPath: t.TempDir() + "/missing.json", DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.LogsRepo == nil {
+		t.Fatal("JSON backend must assemble a logs repository")
+	}
+	if application.apiServer == nil {
+		t.Fatal("httpapi server must be held by the composition root")
+	}
+	if application.apiServer.LogsRepo != application.LogsRepo {
+		t.Fatal("httpapi server must receive the same logs repository")
+	}
+	// 默认 owner inactive/python：未切换前删除被拒且不写文件。
+	req := httptest.NewRequest(http.MethodPost, "/api/logs/delete", strings.NewReader(`{"ids":["a"]}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	// 切换 active+go（flag 已开）后删除真实命中 logs.jsonl。
+	if err := application.OwnerController.Switch(control.DomainLogs, "snap-c5b-app", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	req = httptest.NewRequest(http.MethodPost, "/api/logs/delete", strings.NewReader(`{"ids":["a"]}`))
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("active delete status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(logsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(raw) != "{\"id\":\"b\",\"type\":\"call\"}\n" {
+		t.Fatalf("logs.jsonl after delete = %q", raw)
+	}
+	if _, err := os.Stat(logsPath + ".bak"); err != nil {
+		t.Fatalf("expected backup: %v", err)
+	}
+}
+
+// TestNewLogsRepoInjectionAndDefaultNoSideEffects 验证显式注入 LogsRepo 被保留并共享，
+// 且默认启动不创建/修改 logs.jsonl。
+func TestNewLogsRepoInjectionAndDefaultNoSideEffects(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	injected := &logsRepoStub{}
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		LogsRepo:   injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.LogsRepo != injected || application.apiServer.LogsRepo != injected {
+		t.Fatal("explicit LogsRepo must be preserved and shared")
+	}
+
+	// 默认启动不创建 logs.jsonl 或 data 目录。
+	dataDir := t.TempDir()
+	application, err = New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "logs.jsonl")); !os.IsNotExist(err) {
+		t.Fatalf("startup created logs.jsonl: %v", err)
+	}
+}
+
+type logsRepoStub struct{}
+
+func (*logsRepoStub) Generation() uint64 { return 0 }
+func (*logsRepoStub) Delete(context.Context, []string, logs.WriteMeta, logs.Actor) (logs.DeleteResult, error) {
+	return logs.DeleteResult{}, nil
 }

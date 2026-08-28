@@ -20,6 +20,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
+	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
@@ -72,6 +73,9 @@ type Options struct {
 	// GalleryTags 覆盖 Gallery tags 写端口；nil 时组合根仅在 Media 暴露同源
 	// JSONCatalog/JSONTagStore 路径时自动装配，禁止从 DataDir 猜 writer path。
 	GalleryTags media.GalleryTagRepository
+	// LogsRepo 覆盖 C5b Logs 管理删除写端口；nil 时组合根按 logs.jsonl 派生路径
+	// 自动装配 LogsDomain（只读 reader 与写域同源）。
+	LogsRepo logs.LogRepository
 }
 
 type App struct {
@@ -103,7 +107,9 @@ type App struct {
 	AccountRepository accounts.AccountRepository
 	// GalleryTags 是组合根装配的 C4 tags 写域；nil 时 Gallery 写路由 fail-closed。
 	GalleryTags media.GalleryTagRepository
-	Server      *http.Server
+	// LogsRepo 是组合根装配的 C5b Logs 管理删除写域；nil 时 /api/logs/delete 返回 503。
+	LogsRepo logs.LogRepository
+	Server   *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -253,6 +259,36 @@ func New(opts Options) (*App, error) {
 	if strings.TrimSpace(opts.DataDir) == "" {
 		logsPath = filepath.Join("data", "logs.jsonl")
 	}
+	logsRepo := opts.LogsRepo
+	if logsRepo == nil {
+		// C5b：logs.jsonl 不是 storage backend 文件，而是 data/ 下的 Python
+		// LogService 输出；写域与只读 reader 使用同一个派生路径。组合根始终装配
+		// LogsDomain（control 恒非 nil），删除仍受 DomainLogs owner+flag 双门控，
+		// 默认 inactive/python + flag 关闭保持只读。
+		domain := logs.NewLogsDomain(controlManager, logsPath)
+		// C5b 审计：只投影脱敏标量（actor/trace/request、opaque fingerprint、
+		// snapshot checksum、generation/count/degraded/result），不写 raw ids、绝对
+		// 路径、请求体或 credential。
+		domain.SetAuditFunc(func(ev logs.AuditEvent) {
+			logger.Info(map[string]any{
+				"event":               "logs_audit",
+				"domain":              ev.Domain,
+				"action":              ev.Action,
+				"actor":               ev.Actor,
+				"fingerprint":         ev.Fingerprint,
+				"count":               ev.Count,
+				"generation":          ev.Generation,
+				"current_generation":  ev.CurrentGeneration,
+				"previous_generation": ev.PreviousGeneration,
+				"snapshot_id":         ev.SnapshotID,
+				"request_id":          ev.RequestID,
+				"trace_id":            ev.TraceID,
+				"degraded":            ev.Degraded,
+				"result":              ev.Result,
+			})
+		})
+		logsRepo = domain
+	}
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:        store,
 		Logger:        logger,
@@ -274,6 +310,7 @@ func New(opts Options) (*App, error) {
 		AccountGroups: accountGroups,
 		AccountsRepo:  accountsRepo,
 		GalleryTags:   galleryTags,
+		LogsRepo:      logsRepo,
 		LogsPath:      logsPath,
 		WebRoot:       opts.WebRoot,
 	})
@@ -298,6 +335,7 @@ func New(opts Options) (*App, error) {
 		AccountGroups:     accountGroups,
 		AccountRepository: accountsRepo,
 		GalleryTags:       galleryTags,
+		LogsRepo:          logsRepo,
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{
