@@ -7,6 +7,12 @@
 // 默认启动保持既有只读与 Python 生产 owner 行为，不创建或修改生产 data 文件；
 // owner 状态文件仅在运维显式 Save 时写入。坏状态（owner 文件损坏/校验失败）时
 // 该域留在 inactive 并记录 degraded，绝不因为坏状态而获得写权限（fail-closed）。
+//
+// C6.1 起，CanWrite/WithWrite 还受跨进程停止证明 gate 约束（见 stop_proof.go）：
+// 安装了 StopProof 提供者时，owner 必须 active+go、该域 flag 开启、且存在有效未
+// 过期的停止证明（Python 已为该域停机），三者缺一即拒写。nil StopProof 提供者表示
+// permissive（跳过停止证明检查），仅测试/兼容路径使用；生产组合根必须安装
+// FileStopProof。
 package control
 
 import (
@@ -75,8 +81,9 @@ type AuditEvent struct {
 // 落盘，不得把原始凭据写入事件。
 type AuditFunc func(AuditEvent)
 
-// Manager 持有全部控制面域的 WriterOwner、feature flag 与 owner 状态持久化目录。
-// 组合根创建唯一 Manager 并注入 HTTP server；handler 不得自行创建第二个 owner。
+// Manager 持有全部控制面域的 WriterOwner、feature flag、owner 状态持久化目录与
+// 跨进程停止证明提供者。组合根创建唯一 Manager 并注入 HTTP server；handler 不得
+// 自行创建第二个 owner。
 type Manager struct {
 	mu             sync.RWMutex
 	owners         map[string]*state.WriterOwner
@@ -84,6 +91,9 @@ type Manager struct {
 	dir            string
 	rollbackWindow time.Duration
 	degraded       map[string]error
+	// stopProof 是跨进程停止证明提供者；nil 表示 permissive（跳过停止证明检查，
+	// 仅测试/兼容路径）。生产组合根必须通过 SetStopProof 安装 FileStopProof。
+	stopProof StopProof
 }
 
 // NewManager 按 domains 创建每域默认 inactive/python owner。flags 可为 nil
@@ -138,20 +148,71 @@ func (m *Manager) FlagEnabled(domain string) bool {
 	return m.flags.DomainEnabled(domain)
 }
 
-// CanWrite 是 C1~C5 写 handler 的统一写入 gate：owner 必须 active+go 且该域
-// flag 同时开启。两个条件缺一即拒写，保持默认只读。
-func (m *Manager) CanWrite(domain string) bool {
-	owner := m.Owner(domain)
-	if owner == nil {
-		return false
-	}
-	return owner.CanWrite() && m.FlagEnabled(domain)
+// StopProof 返回配置的跨进程停止证明提供者；nil 表示 permissive（跳过检查）。
+func (m *Manager) StopProof() StopProof {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.stopProof
 }
 
-// WithWrite 在 owner 锁内执行 fn，但仅当该域 flag 开启且 owner 为 active+go。
-// 未满足条件时返回 *state.WriteDeniedError 且不执行 fn；这是 C1~C5 写入口的
-// 公共 owner gate。flag 检查在 owner 锁外（flag 是低频配置变更），owner 状态
-// 检查由 state.WriterOwner.WithWriteContext 在锁内原子完成。
+// SetStopProof 设置跨进程停止证明提供者；nil 表示 permissive（跳过停止证明检查，
+// 仅测试/兼容路径）。
+func (m *Manager) SetStopProof(p StopProof) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.stopProof = p
+}
+
+// CanWrite 是 C1~C5 写 handler 的统一写入 gate：owner 必须 active+go、该域 flag
+// 开启，且（安装了停止证明提供者时）该域存在有效未过期的跨进程停止证明。任一条件
+// 不满足即拒写，保持默认只读。nil StopProof 提供者 permissive（跳过停止证明检查）。
+func (m *Manager) CanWrite(domain string) bool {
+	return m.writeGateReason(domain) == ""
+}
+
+// writeGateReason 返回阻止写入的原因；空串表示 gate 全部通过（flag + stop proof +
+// owner active+go）。按序检查 flag、停止证明、owner；owner 状态快照非权威，权威
+// 检查在 state.WriterOwner.WithWriteContext 内原子完成。
+func (m *Manager) writeGateReason(domain string) string {
+	owner := m.Owner(domain)
+	if owner == nil {
+		return "unknown domain"
+	}
+	if !m.FlagEnabled(domain) {
+		return "feature flag disabled"
+	}
+	if result := m.stopProofResult(domain); !result.OK() {
+		return "stop proof " + string(result.Status)
+	}
+	if !owner.CanWrite() {
+		return "owner not active+go"
+	}
+	return ""
+}
+
+// stopProofResult 返回该域的停止证明校验结果；nil 提供者视为通过（permissive）。
+func (m *Manager) stopProofResult(domain string) StopProofResult {
+	provider := m.StopProof()
+	if provider == nil {
+		return StopProofResult{Status: StopProofValid}
+	}
+	return provider.Check(domain)
+}
+
+// stopProofLabel 返回该域停止证明状态的只读标签；未安装提供者为 permissive。
+func (m *Manager) stopProofLabel(domain string) StopProofStatus {
+	provider := m.StopProof()
+	if provider == nil {
+		return StopProofPermissive
+	}
+	return provider.Check(domain).Status
+}
+
+// WithWrite 在 owner 锁内执行 fn，但仅当该域 flag 开启、owner 为 active+go 且停止
+// 证明有效时执行。未满足条件时返回 *state.WriteDeniedError（Reason 说明具体原因）
+// 且不执行 fn；这是 C1~C5 写入口的公共 owner gate。flag 与停止证明检查在 owner 锁
+// 外（均为低频配置/文件级检查），owner 状态检查由 state.WriterOwner.WithWriteContext
+// 在锁内原子完成。
 func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.Context) error) error {
 	owner := m.Owner(domain)
 	if owner == nil {
@@ -163,9 +224,9 @@ func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if !m.FlagEnabled(domain) {
+	if reason := m.writeGateReason(domain); reason != "" {
 		st := owner.Status()
-		return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner}
+		return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner, Reason: reason}
 	}
 	return owner.WithWriteContext(ctx, fn)
 }
@@ -319,7 +380,9 @@ func (m *Manager) clearDegraded(domain string) {
 	delete(m.degraded, domain)
 }
 
-// DomainStatus 是单个域 owner 的只读投影。
+// DomainStatus 是单个域 owner 的只读投影。CanWrite 与 Manager.CanWrite 一致
+// （含停止证明 gate）；StopProof 是该域停止证明校验状态（permissive 表示未安装
+// 提供者）。
 type DomainStatus struct {
 	Domain           string            `json:"domain"`
 	State            state.WriterState `json:"state"`
@@ -330,6 +393,7 @@ type DomainStatus struct {
 	SnapshotDone     bool              `json:"snapshot_done"`
 	FlagEnabled      bool              `json:"flag_enabled"`
 	CanWrite         bool              `json:"can_write"`
+	StopProof        StopProofStatus   `json:"stop_proof"`
 	RollbackDeadline time.Time         `json:"rollback_deadline,omitempty"`
 	Degraded         string            `json:"degraded,omitempty"`
 	UpdatedAt        time.Time         `json:"updated_at"`
@@ -352,7 +416,7 @@ func (m *Manager) DomainStatus(domain string) DomainStatus {
 	if owner == nil {
 		return DomainStatus{Domain: domain}
 	}
-	return domainStatus(owner, flag, degraded, rollbackWindow)
+	return domainStatus(owner, flag, degraded, rollbackWindow, m.stopProofLabel(domain), m.CanWrite(domain))
 }
 
 // Status 返回全部控制面域的只读报告。
@@ -370,7 +434,10 @@ func (m *Manager) Status() Report {
 	}
 	m.mu.RUnlock()
 	for _, entry := range entries {
-		report.Domains = append(report.Domains, domainStatus(entry.owner, entry.flag, entry.degraded, entry.rollbackWindow))
+		domain := entry.owner.Domain()
+		report.Domains = append(report.Domains,
+			domainStatus(entry.owner, entry.flag, entry.degraded, entry.rollbackWindow,
+				m.stopProofLabel(domain), m.CanWrite(domain)))
 	}
 	return report
 }
@@ -382,7 +449,7 @@ type domainStatusInput struct {
 	rollbackWindow time.Duration
 }
 
-func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackWindow time.Duration) DomainStatus {
+func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackWindow time.Duration, stopProof StopProofStatus, canWrite bool) DomainStatus {
 	st := owner.Status()
 	ds := DomainStatus{
 		Domain:       st.Domain,
@@ -393,9 +460,10 @@ func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackW
 		OldStopped:   st.OldStopped,
 		SnapshotDone: st.SnapshotDone,
 		FlagEnabled:  flag,
+		StopProof:    stopProof,
+		CanWrite:     canWrite,
 		UpdatedAt:    st.UpdatedAt,
 	}
-	ds.CanWrite = st.State == state.StateActive && st.Owner == state.OwnerGo && flag
 	if ds.State == state.StateActive && rollbackWindow > 0 {
 		ds.RollbackDeadline = st.UpdatedAt.Add(rollbackWindow)
 	}

@@ -62,6 +62,13 @@ type Options struct {
 	// OwnerDir 覆盖 owner 状态持久化目录；默认 <DataDir>/go_migrate/owners。
 	// 为空时使用该默认目录；owner 状态文件仍仅在显式 Save 时写入。
 	OwnerDir string
+	// StopProof 覆盖跨进程停止证明提供者；nil 且组合根自建 Control 时安装
+	// FileStopProof（目录见 StopProofDir）。注入 opts.Control 的调用方自行配置其
+	// Manager 的停止证明，组合根不改动注入实例。
+	StopProof control.StopProof
+	// StopProofDir 覆盖停止证明 marker 目录；默认 <DataDir>/go_migrate/python_stopped
+	//（DataDir 为空时为 data/go_migrate/python_stopped）。仅在组合根创建 Manager 时生效。
+	StopProofDir string
 	// AuthUsers 覆盖 Auth Users 写仓库；nil 时组合根在 JSON 后端自动装配。
 	AuthUsers auth.AuthUsersRepository
 	// AccountGroups / AccountRepository 必须成对注入；只注入一侧时组合根保持另一侧 nil，
@@ -116,7 +123,10 @@ type App struct {
 	// UsageRepo 是组合根装配的 C5c Usage 管理写/查询域；nil 时
 	// /api/usage/append 与 /api/usage/retention 返回 503。
 	UsageRepo usage.UsageRepository
-	Server   *http.Server
+	// StopProof 是组合根安装的跨进程停止证明提供者（生产路径为 *control.FileStopProof；
+	// 注入 opts.Control 时为调用方配置的提供者，可为 nil）。
+	StopProof control.StopProof
+	Server    *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -378,6 +388,7 @@ func New(opts Options) (*App, error) {
 		GalleryTags:       galleryTags,
 		LogsRepo:          logsRepo,
 		UsageRepo:         usageRepo,
+		StopProof:         controlManager.StopProof(),
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{
@@ -392,6 +403,12 @@ func New(opts Options) (*App, error) {
 // WriterOwner 与 feature flag），加载 owner 状态持久化目录（坏状态 fail-closed，
 // 该域留在 inactive 并记录 degraded），并返回审计钩子已接线的内部控制器。
 // 默认所有域 inactive/python + flag 关闭，不改变只读与 Python 生产 owner 行为。
+//
+// C6.1：组合根自建 Control 时同时安装跨进程停止证明提供者（opts.StopProof 或
+// 默认 FileStopProof），使 CanWrite/WithWrite 成为 owner + flag + 停止证明三道门。
+// Python 停机钩子（后续 C6）在 Python 为某域停机后写入
+// <stop-proof-dir>/<domain>.json；缺失/损坏/过期时 Go 写入一律 fail-closed，
+// 避免与仍运行的 Python 双写。注入 opts.Control 的调用方自行配置停止证明。
 func wireControlPlane(store *config.Store, logger *observability.Logger, opts Options) (*control.Manager, *control.Controller) {
 	ctrl := opts.Control
 	if ctrl == nil {
@@ -413,6 +430,19 @@ func wireControlPlane(store *config.Store, logger *observability.Logger, opts Op
 				})
 			}
 		}
+		stopProof := opts.StopProof
+		if stopProof == nil {
+			stopProofDir := strings.TrimSpace(opts.StopProofDir)
+			if stopProofDir == "" {
+				base := strings.TrimSpace(opts.DataDir)
+				if base == "" {
+					base = "data"
+				}
+				stopProofDir = filepath.Join(base, "go_migrate", "python_stopped")
+			}
+			stopProof = control.NewFileStopProof(stopProofDir)
+		}
+		ctrl.SetStopProof(stopProof)
 	}
 	audit := opts.ControlAudit
 	if audit == nil {

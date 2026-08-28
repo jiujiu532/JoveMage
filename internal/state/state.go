@@ -275,15 +275,23 @@ func (o *WriterOwner) CanWriteOwner(owner string) bool {
 	return o.state == StateActive && strings.TrimSpace(owner) == o.owner
 }
 
-// WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go）。
+// WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go，或跨进程停止
+// 证明缺失/损坏/过期）。Reason 说明具体拒写原因，仅诊断用途，不改变 typed envelope。
 type WriteDeniedError struct {
 	Domain string
 	State  WriterState
 	Owner  string
+	// Reason 说明拒写原因（如 feature flag 关闭、owner 未激活、停止证明缺失/
+	// 过期/损坏）。
+	Reason string
 }
 
 func (e *WriteDeniedError) Error() string {
-	return fmt.Sprintf("state: write denied for domain %q (state=%s owner=%s)", e.Domain, e.State, e.Owner)
+	base := fmt.Sprintf("state: write denied for domain %q (state=%s owner=%s)", e.Domain, e.State, e.Owner)
+	if e.Reason != "" {
+		return base + ": " + e.Reason
+	}
+	return base
 }
 
 // WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go，检查通过后

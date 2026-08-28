@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
@@ -24,6 +25,30 @@ import (
 	"github.com/jiujiu532/jovemage/internal/transport"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
+
+// writeStopProofMarker 在 <dataDir>/go_migrate/python_stopped/<domain>.json 写入一个
+// 对当前时刻有效（未过期）的停止证明 marker，模拟 Python 已为该域停机。C6.1 生产
+// 组合根会安装 FileStopProof 并读取该目录；缺 marker 时 active+go+flag 也会拒写。
+func writeStopProofMarker(t *testing.T, dataDir, domain string) {
+	t.Helper()
+	dir := filepath.Join(dataDir, "go_migrate", "python_stopped")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	marker := control.StopProofMarker{
+		SchemaVersion: control.StopProofSchemaVersion,
+		Domain:        domain,
+		StoppedAt:     time.Now().UTC().Format(time.RFC3339),
+		TTLSeconds:    3600,
+	}
+	raw, err := json.Marshal(marker)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, domain+".json"), raw, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func TestNewServesHealthWithoutPython(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
@@ -320,6 +345,8 @@ func TestNewWiresGalleryTagsSharedWithHTTPServer(t *testing.T) {
 	if application.apiServer.GalleryTags != application.GalleryTags {
 		t.Fatal("HTTP server must receive the exact same GalleryTags repository")
 	}
+	// C6.1：生产组合根安装 FileStopProof；先写有效停止证明 marker 才允许 Go 写入。
+	writeStopProofMarker(t, dataDir, control.DomainGallery)
 	if err := application.OwnerController.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -815,6 +842,9 @@ func TestNewLoadsOwnerStateFromDataDir(t *testing.T) {
 	if err := source.Save(control.DomainSettings); err != nil {
 		t.Fatal(err)
 	}
+	// C6.1：生产组合根安装 FileStopProof；需有有效停止证明 marker，active 恢复后
+	// CanWrite 才为真。
+	writeStopProofMarker(t, dataDir, control.DomainSettings)
 
 	application, err := New(Options{
 		ConfigPath: t.TempDir() + "/missing.json",
@@ -1263,6 +1293,8 @@ func TestNewWiresAccountGroupsSharedWithHTTPServer(t *testing.T) {
 	if application.apiServer.Accounts != application.Accounts {
 		t.Fatal("httpapi server must receive the same account pool")
 	}
+	// C6.1：生产组合根安装 FileStopProof；先写有效停止证明 marker 才允许 Go 写入。
+	writeStopProofMarker(t, dataDir, control.DomainAccounts)
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -1320,6 +1352,9 @@ func TestNewInjectedJSONStorageUsesReaderAccountsPath(t *testing.T) {
 	if application.AccountGroups == nil {
 		t.Fatal("injected JSON reader with explicit accounts path must assemble account groups repository")
 	}
+	// C6.1：组合根自建 Control 时按 opts.DataDir 派生停止证明目录（这里是 wrongDir）；
+	// 写有效 marker 才允许 Go 写入。
+	writeStopProofMarker(t, wrongDir, control.DomainAccounts)
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b-path", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -1503,6 +1538,8 @@ func TestNewWiresAccountsRepositorySharedWithHTTPServer(t *testing.T) {
 	if groupRepo.AccountsDomain == nil || accountsRepo.AccountsDomain == nil {
 		t.Fatal("shared AccountsDomain must be wired")
 	}
+	// C6.1：生产组合根安装 FileStopProof；先写有效停止证明 marker 才允许 Go 写入。
+	writeStopProofMarker(t, dataDir, control.DomainAccounts)
 
 	// HTTP 级共享 generation：C3b upsert → gen1，C3c create → gen2。
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3c", "operator"); err != nil {
@@ -1640,6 +1677,7 @@ func TestNewWiresLogsRepoSharedWithHTTPServer(t *testing.T) {
 		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	// 切换 active+go（flag 已开）后删除真实命中 logs.jsonl。
+	writeStopProofMarker(t, dataDir, control.DomainLogs)
 	if err := application.OwnerController.Switch(control.DomainLogs, "snap-c5b-app", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -1750,6 +1788,7 @@ func TestNewWiresUsageRepoSharedWithHTTPServer(t *testing.T) {
 		t.Fatal("rejected append created channel_usage.json")
 	}
 	// 切换 active+go（flag 已开）后 append 真实命中 channel_usage.json。
+	writeStopProofMarker(t, dataDir, control.DomainUsage)
 	if err := application.OwnerController.Switch(control.DomainUsage, "snap-c5c-app", "operator"); err != nil {
 		t.Fatal(err)
 	}
@@ -1823,5 +1862,119 @@ func TestNewJSONBackendWithoutPathLeavesUsageRepoNil(t *testing.T) {
 	}
 	if application.apiServer.UsageRepo != nil {
 		t.Fatal("http server must receive nil UsageRepo when not assembled")
+	}
+}
+
+// TestNewProductionInstallsFileStopProof 验证生产组合根（opts.Control 为 nil）必须
+// 安装 *control.FileStopProof，默认目录为 <DataDir>/go_migrate/python_stopped，且
+// 安装不创建目录/文件；注入 opts.Control 时组合根不改动其停止证明。
+func TestNewProductionInstallsFileStopProof(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.StopProof == nil || application.Control.StopProof() == nil {
+		t.Fatal("production composition root must install a FileStopProof")
+	}
+	proof, ok := application.Control.StopProof().(*control.FileStopProof)
+	if !ok {
+		t.Fatalf("production StopProof = %T, want *control.FileStopProof", application.Control.StopProof())
+	}
+	wantDir := filepath.Join(dataDir, "go_migrate", "python_stopped")
+	if proof.Dir() != wantDir {
+		t.Fatalf("stop proof dir = %q, want %q", proof.Dir(), wantDir)
+	}
+	// 安装不创建目录/文件（marker 只读校验）。
+	if _, statErr := os.Stat(wantDir); !os.IsNotExist(statErr) {
+		t.Fatal("installing FileStopProof must not create the marker directory")
+	}
+	// 注入 opts.Control 时组合根不改动其停止证明（permissive）。
+	injected := control.NewManager(control.DefaultDomains, nil)
+	application2, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Control:    injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application2.Control.StopProof() != nil {
+		t.Fatal("injected Control must keep its own (nil) StopProof")
+	}
+	if application2.StopProof != nil {
+		t.Fatal("injected Control app must not synthesize a StopProof")
+	}
+}
+
+// TestNewStopProofGateDeniesAndAllowsSettingsWrite 端到端验证 C6.1 部署 gate：
+// 无 marker 时 active+go + flag 仍拒写且无副作用；写入有效 marker 后才允许写。
+func TestNewStopProofGateDeniesAndAllowsSettingsWrite(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainSettings), "true")
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"auth-key":"local-dev-key","base_url":"http://old"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	application, err := New(Options{ConfigPath: configPath, DataDir: dataDir, Listen: "127.0.0.1:0"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer local-dev-key")
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 无 marker：active+go + flag 仍拒写，config.json 不变化、不创建 marker 目录。
+	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c61-no", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("active+go+flag without stop proof must not be writable")
+	}
+	if got := application.Control.DomainStatus(control.DomainSettings).StopProof; got != control.StopProofMissing {
+		t.Fatalf("stop_proof status = %q, want missing", got)
+	}
+	rec := do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("no-marker status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "http://new") {
+		t.Fatal("denied write must not modify config.json")
+	}
+	proofDir := filepath.Join(dataDir, "go_migrate", "python_stopped")
+	if _, statErr := os.Stat(proofDir); !os.IsNotExist(statErr) {
+		t.Fatal("denied write must not create the stop proof directory")
+	}
+
+	// 有效 marker：允许写（临时路径）。
+	writeStopProofMarker(t, dataDir, control.DomainSettings)
+	if !application.Control.CanWrite(control.DomainSettings) {
+		t.Fatal("valid marker must allow CanWrite")
+	}
+	rec = do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid-marker status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err = os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "http://new") {
+		t.Fatalf("valid-marker write must modify config.json: %s", raw)
 	}
 }

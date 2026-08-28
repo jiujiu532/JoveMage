@@ -186,6 +186,23 @@ go_migrate:
     # C5c channel_usage.json 管理写（POST /api/usage/append、POST /api/usage/retention）。
     # 仅当 usage 域 owner 为 active+go 时该开关才生效；Python 仍是生产结算写入 owner。
     enabled: false
+  # C6.1 跨进程停止证明部署 gate：Go 写任一域前必须存在 Python 停机证明 marker。
+  #
+  # marker 是 Python 停机钩子（后续 C6 实现写入端）在 Python 为该域完成优雅停机后
+  # 写入的每域文件 <data>/go_migrate/python_stopped/<domain>.json，形状为：
+  #
+  #   {"schema_version":1,"domain":"settings","stopped_at":"2026-08-28T12:00:00Z","ttl_seconds":3600}
+  #
+  # 校验规则：schema 版本匹配、domain 与文件名一致、stopped_at 为合法 RFC3339、
+  # ttl_seconds>0、now-stopped_at 未超 TTL。缺失/损坏/过期/未来时间一律 fail-closed，
+  # 该域即使 owner=active+go 且 enabled=true 也拒绝 Go 写入，避免与仍运行的 Python 双写。
+  #
+  # 默认 marker 目录为 <data-dir>/go_migrate/python_stopped，可用命令行
+  # --stop-proof-dir 覆盖。停止证明必须来自 Python 停机时写入的 marker 文件，
+  # 不能用环境变量直接表示。
+  stop_proof:
+    # 仅文档说明：停止证明目录与 TTL 由 marker 文件自身携带，本段无独立运行开关。
+    marker_dir: "<data-dir>/go_migrate/python_stopped"
   transport:
     curl_cffi:
       # 仅在明确配置 endpoint 时创建 ChatGPT bridge provider。

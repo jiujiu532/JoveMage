@@ -474,3 +474,159 @@ func TestDefaultRollbackWindowIsSane(t *testing.T) {
 		t.Fatal("SetRollbackWindow(0) must persist")
 	}
 }
+
+// TestManagerStopProofPermissiveWhenNilProvider 验证 nil StopProof 提供者保持
+// 既有 permissive 行为（兼容测试路径）：active+go + flag 即可写。
+func TestManagerStopProofPermissiveWhenNilProvider(t *testing.T) {
+	t.Parallel()
+	flags := staticFlags{DomainUsage: true}
+	mgr := NewManager([]string{DomainUsage}, flags)
+	if mgr.StopProof() != nil {
+		t.Fatal("default StopProof must be nil (permissive)")
+	}
+	if got := mgr.DomainStatus(DomainUsage).StopProof; got != StopProofPermissive {
+		t.Fatalf("status stop_proof = %q, want permissive", got)
+	}
+	ctrl := NewController(mgr, nil)
+	if err := ctrl.Switch(DomainUsage, "snap-perm", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.CanWrite(DomainUsage) {
+		t.Fatal("nil provider must be permissive (writable after active+go+flag)")
+	}
+	if !mgr.DomainStatus(DomainUsage).CanWrite {
+		t.Fatal("DomainStatus.CanWrite must agree with Manager.CanWrite under nil provider")
+	}
+}
+
+// TestManagerStopProofGateDeniesWithoutMarker 验证安装了 FileStopProof 后，
+// active+go + flag 但无 marker 仍拒写且 callback 无副作用，Reason 说明停止证明状态。
+func TestManagerStopProofGateDeniesWithoutMarker(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	flags := staticFlags{DomainSettings: true}
+	mgr := NewManager([]string{DomainSettings}, flags)
+	mgr.SetStopProof(NewFileStopProof(dir))
+	ctrl := NewController(mgr, nil)
+	if err := ctrl.Switch(DomainSettings, "snap-sp1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if !mgr.Owner(DomainSettings).CanWrite() || !mgr.FlagEnabled(DomainSettings) {
+		t.Fatal("precondition: owner active+go and flag on")
+	}
+	// 无 marker：CanWrite 为假，DomainStatus 与 Manager 一致。
+	if mgr.CanWrite(DomainSettings) {
+		t.Fatal("CanWrite must be false without a stop proof marker")
+	}
+	if got := mgr.DomainStatus(DomainSettings).StopProof; got != StopProofMissing {
+		t.Fatalf("status stop_proof = %q, want missing", got)
+	}
+	if mgr.DomainStatus(DomainSettings).CanWrite {
+		t.Fatal("DomainStatus.CanWrite must be false without a marker")
+	}
+	ran := false
+	err := mgr.WithWrite(DomainSettings, context.Background(), func(context.Context) error {
+		ran = true
+		return nil
+	})
+	var denied *state.WriteDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected *state.WriteDeniedError, got %T: %v", err, err)
+	}
+	if !strings.Contains(denied.Reason, "stop proof") {
+		t.Fatalf("denied reason = %q, want stop proof", denied.Reason)
+	}
+	if ran {
+		t.Fatal("callback must not run when stop proof is missing")
+	}
+}
+
+// TestManagerStopProofGateAllowsWithValidMarker 验证有效未过期 marker 才允许
+// WithWrite 在临时路径执行（含过期 marker 重新拒写）。
+func TestManagerStopProofGateAllowsWithValidMarker(t *testing.T) {
+	t.Parallel()
+	dir := t.TempDir()
+	flags := staticFlags{DomainAccounts: true}
+	mgr := NewManager([]string{DomainAccounts}, flags)
+	proof := NewFileStopProof(dir)
+	proof.SetNow(fixedNow())
+	mgr.SetStopProof(proof)
+	ctrl := NewController(mgr, nil)
+	if err := ctrl.Switch(DomainAccounts, "snap-sp2", "operator"); err != nil {
+		t.Fatal(err)
+	}
+
+	// 写入有效 marker：CanWrite 为真，callback 执行。
+	writeProofMarker(t, dir, DomainAccounts, "2026-08-28T11:00:00Z", 3600)
+	if !mgr.CanWrite(DomainAccounts) {
+		t.Fatal("valid marker must allow CanWrite")
+	}
+	if got := mgr.DomainStatus(DomainAccounts).StopProof; got != StopProofValid {
+		t.Fatalf("status stop_proof = %q, want valid", got)
+	}
+	ran := false
+	if err := mgr.WithWrite(DomainAccounts, context.Background(), func(context.Context) error {
+		ran = true
+		return nil
+	}); err != nil {
+		t.Fatalf("valid marker WithWrite failed: %v", err)
+	}
+	if !ran {
+		t.Fatal("callback must run with a valid marker")
+	}
+
+	// marker 过期：拒写，callback 不再执行。
+	writeProofMarker(t, dir, DomainAccounts, "2026-08-28T10:00:00Z", 3600)
+	if mgr.CanWrite(DomainAccounts) {
+		t.Fatal("expired marker must deny CanWrite")
+	}
+	if got := mgr.DomainStatus(DomainAccounts).StopProof; got != StopProofExpired {
+		t.Fatalf("status stop_proof = %q, want expired", got)
+	}
+	ran = false
+	err := mgr.WithWrite(DomainAccounts, context.Background(), func(context.Context) error {
+		ran = true
+		return nil
+	})
+	var denied *state.WriteDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected *state.WriteDeniedError, got %T: %v", err, err)
+	}
+	if !strings.Contains(denied.Reason, "expired") {
+		t.Fatalf("denied reason = %q, want expired", denied.Reason)
+	}
+	if ran {
+		t.Fatal("callback must not run when stop proof is expired")
+	}
+}
+
+// TestManagerWithWriteCarriesDenyReason 验证拒写错误携带具体 Reason，同时保持
+// *state.WriteDeniedError envelope 兼容。
+func TestManagerWithWriteCarriesDenyReason(t *testing.T) {
+	t.Parallel()
+	flags := staticFlags{DomainProxy: true}
+	mgr := NewManager([]string{DomainProxy}, flags)
+	// flag 关 → Reason 指向 feature flag。
+	flags[DomainProxy] = false
+	err := mgr.WithWrite(DomainProxy, context.Background(), func(context.Context) error { return nil })
+	var denied *state.WriteDeniedError
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected *state.WriteDeniedError, got %T: %v", err, err)
+	}
+	if !strings.Contains(denied.Reason, "feature flag") {
+		t.Fatalf("flag-off reason = %q", denied.Reason)
+	}
+	// flag 开但 owner inactive → Reason 指向 owner 状态。
+	flags[DomainProxy] = true
+	err = mgr.WithWrite(DomainProxy, context.Background(), func(context.Context) error { return nil })
+	if !errors.As(err, &denied) {
+		t.Fatalf("expected *state.WriteDeniedError, got %T: %v", err, err)
+	}
+	if !strings.Contains(denied.Reason, "owner") {
+		t.Fatalf("inactive owner reason = %q", denied.Reason)
+	}
+	// 未知域保持非 envelope 错误。
+	if err := mgr.WithWrite("does-not-exist", context.Background(), func(context.Context) error { return nil }); err == nil {
+		t.Fatal("unknown domain WithWrite must fail")
+	}
+}
