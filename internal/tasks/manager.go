@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
 const (
@@ -37,6 +39,8 @@ var (
 	ErrTaskNotFound       = errors.New("task not found")
 	ErrTaskNotActive      = errors.New("task is not active")
 	ErrClientTaskConflict = errors.New("client_task_id already used with a different request")
+	// ErrShuttingDown 表示 Manager 已进入关闭/排空流程，不再接受带 runner 的新任务。
+	ErrShuttingDown = errors.New("task manager is shutting down")
 )
 
 type Snapshot struct {
@@ -61,6 +65,9 @@ type Snapshot struct {
 	ClientTaskID string `json:"client_task_id,omitempty"`
 	// ClientFingerprint 是提交时请求指纹，用于检测同 key 不同 payload 的冲突。
 	ClientFingerprint string `json:"client_fingerprint,omitempty"`
+	// Payload 是提交请求的业务负载，随 checkpoint 持久化（checkpoint 恢复后仍可投影）。
+	// 展示层/审计不得直接回显其原文；调用方负责在投影时只取非敏感元数据。
+	Payload map[string]any `json:"payload,omitempty"`
 }
 
 func PublicAccountStatus(status Status) Status {
@@ -186,6 +193,37 @@ func (h Handle) Stop(result map[string]any) Snapshot {
 
 type RunnerFunc func(ctx context.Context, task Handle) error
 
+const (
+	// DefaultMaxWorkers 是默认 worker 并发上限。tier 冲突已把同一 tier 的运行任务限制
+	// 为至多一个（heavy/light 各一），因此默认 2 个 worker 即可覆盖既有并行语义。
+	DefaultMaxWorkers = 2
+	// shutdownAbortTimeout 是 Shutdown 在 ctx 取消后等待 worker 退出/任务收尾的最长时限。
+	shutdownAbortTimeout = 5 * time.Second
+)
+
+// Option 配置 Manager 的可选参数。现有 NewManager() 调用保持兼容。
+type Option func(*Manager)
+
+// WithMaxWorkers 设置 worker pool 的并发上限（至少 1）。worker 固定数量 goroutine
+// 从内部队列取任务执行；队列中等待的任务不占用 goroutine。
+func WithMaxWorkers(n int) Option {
+	return func(m *Manager) {
+		if n < 1 {
+			n = 1
+		}
+		m.maxWorkers = n
+	}
+}
+
+// poolItem 是 worker pool 中的一次执行单元。每个带 runner 的任务在 Submit 时入队，
+// 由固定数量的 worker goroutine 消费；per-task context 在入队时已创建，取消信号
+// （RequestCancel / Shutdown 超时）通过它传递给 runner。
+type poolItem struct {
+	ctx    context.Context
+	id     string
+	runner RunnerFunc
+}
+
 type Manager struct {
 	mu      sync.Mutex
 	tasks   map[string]*taskState
@@ -200,6 +238,19 @@ type Manager struct {
 	checkpointFn func(ctx context.Context, path string, snapshots []Snapshot) error
 	// clientTasks 记录 client_task_id → task_id 幂等映射，随 checkpoint 持久化。
 	clientTasks map[string]string
+
+	// 以下字段实现 bounded worker pool / drain（Track B 最小切片）：
+	// 固定数量 worker goroutine 从 poolCh 消费带 runner 的任务，替代原先每任务裸
+	// goroutine；maxWorkers 是并发上限。所有字段除 workersWG 外均在 m.mu 下访问。
+	maxWorkers  int
+	poolCh      chan poolItem
+	poolStarted bool
+	shutdown    bool
+	workersWG   sync.WaitGroup
+	// shutdownDone 在 Shutdown 完成（worker 全部退出）后关闭；并发 Shutdown 复用它等待。
+	shutdownDone chan struct{}
+	// terminalSink 是任务首次进入终态时的可选脱敏投影回调。
+	terminalSink TerminalSink
 }
 
 type taskState struct {
@@ -207,15 +258,20 @@ type taskState struct {
 	cancel   context.CancelFunc
 }
 
-func NewManager() *Manager {
-	return &Manager{
+func NewManager(opts ...Option) *Manager {
+	m := &Manager{
 		tasks:       map[string]*taskState{},
 		running:     map[Tier]string{},
 		now:         func() time.Time { return time.Now().UTC() },
 		newID:       newTaskID,
 		retain:      20,
 		clientTasks: map[string]string{},
+		maxWorkers:  DefaultMaxWorkers,
 	}
+	for _, opt := range opts {
+		opt(m)
+	}
+	return m
 }
 
 func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error) {
@@ -265,6 +321,7 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 			UpdatedAt:         now,
 			ClientTaskID:      clientKey,
 			ClientFingerprint: fp,
+			Payload:           clonePayload(opts.Payload),
 		},
 	}
 	m.tasks[id] = state
@@ -287,7 +344,20 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 	if runner != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		state.cancel = cancel
-		go m.run(ctx, id, runner)
+		if err := m.enqueueLocked(ctx, id, runner); err != nil {
+			// fail-closed：入队失败（manager 正在关闭或任务 ctx 已取消）时回滚内存状态，
+			// 并把回滚结果尽力落盘，避免 checkpoint 与内存分叉。
+			delete(m.tasks, id)
+			if m.running[tier] == id {
+				delete(m.running, tier)
+			}
+			if clientKey != "" && m.clientTasks[clientKey] == id {
+				delete(m.clientTasks, clientKey)
+			}
+			cancel()
+			_ = m.persistLocked()
+			return Snapshot{}, err
+		}
 	}
 	return cloneSnapshot(state.snapshot), nil
 }
@@ -399,6 +469,9 @@ func (m *Manager) Restore(snapshot Snapshot) (Snapshot, error) {
 	if snapshot.Result == nil {
 		snapshot.Result = map[string]any{}
 	}
+	if snapshot.Payload == nil {
+		snapshot.Payload = map[string]any{}
+	}
 	snapshot.Tier = tier
 	snapshot.BatchRemaining = snapshot.BatchRemainingValue()
 	if snapshot.CreatedAt.IsZero() {
@@ -475,6 +548,9 @@ func normalizeSnapshot(snapshot Snapshot) Snapshot {
 	if snapshot.Result == nil {
 		snapshot.Result = map[string]any{}
 	}
+	if snapshot.Payload == nil {
+		snapshot.Payload = map[string]any{}
+	}
 	snapshot.BatchRemaining = snapshot.BatchRemainingValue()
 	return snapshot
 }
@@ -498,6 +574,128 @@ func (m *Manager) run(ctx context.Context, id string, runner RunnerFunc) {
 		return
 	}
 	handle.Succeed(nil)
+}
+
+// enqueueLocked 把一个带 runner 的任务送入 worker pool。调用方必须持有 m.mu。
+// poolCh 的缓冲容量保证在 tier 冲突（同 tier 至多一个非终态任务）约束下入队不会阻塞：
+// 任一时刻至多两个非终态 pool 任务（heavy/light 各一），缓冲容量 >= 2 即可容纳。
+func (m *Manager) enqueueLocked(ctx context.Context, id string, runner RunnerFunc) error {
+	if m.shutdown {
+		return ErrShuttingDown
+	}
+	m.ensureWorkersLocked()
+	select {
+	case m.poolCh <- poolItem{ctx: ctx, id: id, runner: runner}:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ensureWorkersLocked 懒启动固定数量的 worker goroutine。调用方必须持有 m.mu。
+// 未提交带 runner 任务前不启动任何 goroutine，避免只读路径（如 GET /api/tasks 兜底
+// 新建的 Manager）产生泄漏。
+func (m *Manager) ensureWorkersLocked() {
+	if m.poolStarted {
+		return
+	}
+	m.poolStarted = true
+	buf := m.maxWorkers
+	if buf < 2 {
+		buf = 2
+	}
+	m.poolCh = make(chan poolItem, buf)
+	for i := 0; i < m.maxWorkers; i++ {
+		m.workersWG.Add(1)
+		go m.workerLoop()
+	}
+}
+
+// workerLoop 是固定 worker goroutine 的主循环：持续消费队列并执行任务，直到队列关闭。
+func (m *Manager) workerLoop() {
+	defer m.workersWG.Done()
+	for item := range m.poolCh {
+		m.runPoolItem(item)
+	}
+}
+
+// runPoolItem 执行一个出队的任务。若任务在入队后被取消（RequestCancel 或 Shutdown
+// 超时强制取消），不启动 runner 直接进入 cancelled 终态，加快关闭流程。
+func (m *Manager) runPoolItem(item poolItem) {
+	select {
+	case <-item.ctx.Done():
+		m.finish(item.id, StatusCancelled, map[string]any{"stopped": true}, "")
+		return
+	default:
+	}
+	m.run(item.ctx, item.id, item.runner)
+}
+
+// Shutdown 停止 worker pool 并排空队列（drain）：
+//   - 调用后 Submit 带 runner 的新任务返回 ErrShuttingDown；
+//   - 已排队/运行中的任务允许运行到终态；ctx 提前取消时强制取消剩余任务并尽量停止
+//     worker（任务 runner 若忽略 context，最多等待 shutdownAbortTimeout 后返回 ctx.Err()）；
+//   - 返回 nil 表示所有 pool 任务已到达终态且 worker goroutine 已退出。
+//
+// 多次调用安全：后续调用复用首次 shutdown 的完成信号。未启动 pool 的 Manager 直接返回 nil。
+func (m *Manager) Shutdown(ctx context.Context) error {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	m.mu.Lock()
+	if m.shutdown {
+		done := m.shutdownDone
+		m.mu.Unlock()
+		return m.waitShutdown(ctx, done)
+	}
+	m.shutdown = true
+	if !m.poolStarted {
+		done := make(chan struct{})
+		close(done)
+		m.shutdownDone = done
+		m.mu.Unlock()
+		return nil
+	}
+	ch := m.poolCh
+	done := make(chan struct{})
+	m.shutdownDone = done
+	m.mu.Unlock()
+
+	// shutdown 已在 m.mu 下置位，此后 enqueueLocked 不会再把新任务送入 ch，关闭安全。
+	close(ch)
+	go func() {
+		m.workersWG.Wait()
+		close(done)
+	}()
+	return m.waitShutdown(ctx, done)
+}
+
+// waitShutdown 等待 shutdown 完成信号。ctx 提前取消时强制取消剩余任务并做有界等待。
+func (m *Manager) waitShutdown(ctx context.Context, done <-chan struct{}) error {
+	select {
+	case <-done:
+		return nil
+	case <-ctx.Done():
+	}
+	m.cancelAllActive()
+	select {
+	case <-done:
+		return ctx.Err()
+	case <-time.After(shutdownAbortTimeout):
+		return ctx.Err()
+	}
+}
+
+// cancelAllActive 取消所有已创建的 per-task context（含排队中与运行中任务）。
+// 调用方不必持有 m.mu；内部加锁并幂等取消。
+func (m *Manager) cancelAllActive() {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, state := range m.tasks {
+		if state.cancel != nil {
+			state.cancel()
+		}
+	}
 }
 
 func (m *Manager) bump(id string, progress int, result map[string]any) Snapshot {
@@ -547,13 +745,15 @@ func (m *Manager) bumpBatch(id string, size, done int) Snapshot {
 
 func (m *Manager) finish(id string, status Status, result map[string]any, message string) Snapshot {
 	m.mu.Lock()
-	defer m.mu.Unlock()
 	state, ok := m.tasks[id]
 	if !ok {
+		m.mu.Unlock()
 		return Snapshot{}
 	}
 	if state.snapshot.Terminal() {
-		return cloneSnapshot(state.snapshot)
+		snapshot := cloneSnapshot(state.snapshot)
+		m.mu.Unlock()
+		return snapshot
 	}
 	state.snapshot.Status = PublicAccountStatus(status)
 	if result != nil {
@@ -576,7 +776,12 @@ func (m *Manager) finish(id string, status Status, result map[string]any, messag
 	}
 	// 终态必须尽力落盘；失败不阻塞任务体收尾，恢复时该任务会按非终态被明确终止。
 	_ = m.persistLocked()
-	return cloneSnapshot(state.snapshot)
+	snapshot := cloneSnapshot(state.snapshot)
+	terminalEvent := terminalEventFromSnapshot(snapshot)
+	m.mu.Unlock()
+	// sink 在锁外调用，避免投影回调重入 Manager 造成死锁。
+	m.emitTerminal(terminalEvent)
+	return snapshot
 }
 
 func (m *Manager) pruneLocked() {
@@ -622,7 +827,31 @@ func cloneSnapshot(snapshot Snapshot) Snapshot {
 	} else {
 		out.Result = map[string]any{}
 	}
+	if snapshot.Payload != nil {
+		out.Payload = clonePayload(snapshot.Payload)
+	} else {
+		out.Payload = map[string]any{}
+	}
 	out.BatchRemaining = out.BatchRemainingValue()
+	return out
+}
+
+func clonePayload(payload any) map[string]any {
+	if payload == nil {
+		return map[string]any{}
+	}
+	m, ok := payload.(map[string]any)
+	if !ok {
+		return map[string]any{"value": payload}
+	}
+	raw, err := json.Marshal(m)
+	if err != nil {
+		return m
+	}
+	var out map[string]any
+	if err := jsonio.Unmarshal(raw, &out); err != nil || out == nil {
+		return map[string]any{}
+	}
 	return out
 }
 

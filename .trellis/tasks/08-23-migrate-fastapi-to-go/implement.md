@@ -223,18 +223,16 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 - [x] `/api/tasks` submit/status/cancel 本地 HTTP surface；submit/cancel 使用 `DomainImageTasks` owner gate，未启用时 503 `write_not_enabled`。
 - [x] queued/running 无可恢复 worker 时在重启后明确终止；未知 task type 不使用 no-op 成功兜底。
 - [x] TempDir/fake runner 的任务进度、终态和内存 Catalog 最小闭环。
-- [ ] 专用 ImageTaskDomain、`data/image_tasks.json` 兼容仓库、bounded worker pool、blob+catalog 事务、Usage/Logs terminal 投影和 Python image-task route parity。
+- [x] bounded worker pool：懒启动、固定 worker 数、queued cancel、shutdown/drain、`ErrShuttingDown` 的 503 映射。
+- [x] 任务终态 Usage/Logs 脱敏投影：completed/failed 写 usage，cancelled 仅写取消日志；回调在锁外执行。
+- [x] 专用 `ImageTaskDomain` 与 `/api/image-tasks*` 本地闭环：owner-scoped 幂等、fake provider、blob-before-catalog、失败/取消清理和 Python 状态投影；quota/resume-poll 明确为安全 stub。
+- [x] Track A quota/freshness/probe 本地切片：四态 probe、stale batch、durable accounts 回写、admin `/api/accounts/probe`、默认 nil/flag-off fail-closed；已拆分为锁外 `PlanProbe` + owner-gated 短临界区 `Commit`，并在提交前过滤已不再 stale 的旧计划，避免长时间占用 accounts 锁及并发覆盖。
 
-### Track B 下一步
+### Track B 当前仍未完成
 
-- [ ] account watcher、OAuth refresh/keepalive、quota/probe refresh。
-- [ ] image/video task submit/poll/resume-poll/cancel/restart。
-- [ ] Firefly refresh/reconcile、代理 health/cooldown/lease。
-- [ ] log/usage/media retention、cleanup、backup。
-- [ ] scheduler 启动、停止、drain、崩溃恢复、重启可见状态。
-- [ ] 每类 task 明确唯一 consumer；Python worker 停止后 Go 才消费。
-- [ ] bounded worker pool、context cancel、retry backoff、幂等 task key 和 dead-letter/failed 状态。
-- [ ] Phase D 验收：重复消费、取消、超时、重启、provider 失败、账号换号、proxy lease release 全路径通过。
+- [ ] `data/image_tasks.json` 完整 Python durable repository、真实 provider、视频 runtime、WebDAV/R2、scheduler/cleanup。
+- [ ] account watcher、OAuth refresh/keepalive、真实 quota/probe refresh、Firefly reconcile。
+- [ ] 每类 task 的生产 consumer 切换、proxy lease 释放全链路及 live Python drain 证明。
 
 ## Phase E — ChatGPT 生产流量切换
 

@@ -34,8 +34,14 @@ type Transition struct {
 	Quota             *int
 	ImageQuotaUnknown *bool
 	MarkChecked       bool
-	LastEvent         string
-	LastResult        string
+	// MarkAttempted 置位时写 last_remote_check_attempt_at（对齐 Python
+	// _record_remote_check_error / _record_refresh_success 的 attempt 痕迹）。
+	MarkAttempted bool
+	LastEvent     string
+	LastResult    string
+	// LastError 非 nil 时写 last_remote_check_error（含空串=清除）与
+	// last_remote_check_error_at。nil 表示不触碰 error 字段。
+	LastError *string
 }
 
 func (t Transition) Noop() bool {
@@ -226,11 +232,18 @@ func ApplyTransition(account AccountSnapshot, transition Transition, now time.Ti
 	if account.Fields == nil {
 		account.Fields = map[string]any{}
 	}
+	if transition.MarkAttempted && !now.IsZero() {
+		account.Fields["last_remote_check_attempt_at"] = now.UTC().Format(time.RFC3339Nano)
+	}
 	if transition.LastEvent != "" {
 		account.Fields["last_remote_check_event"] = transition.LastEvent
 	}
 	if transition.LastResult != "" {
 		account.Fields["last_remote_check_result"] = transition.LastResult
+	}
+	if transition.LastError != nil {
+		account.Fields["last_remote_check_error"] = *transition.LastError
+		account.Fields["last_remote_check_error_at"] = now.UTC().Format(time.RFC3339Nano)
 	}
 	return account
 }

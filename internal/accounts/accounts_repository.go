@@ -504,6 +504,171 @@ func (r *AccountsRepository) BatchUpdate(ctx context.Context, input AccountBatch
 	return r.finishLocked(ctx, prevGen, "batch_update_accounts", fp, key, actor.ID, result, rec, true, readback)
 }
 
+// ProbeCommitResult 是一次探活批量落盘的结果投影。CommitMeta 被平铺为
+// generation / current_generation / previous_generation / degraded。
+type ProbeCommitResult struct {
+	CommitMeta
+	Updated  int
+	NotFound []string
+	Errors   []string
+}
+
+// ApplyProbeResults 批量把探活结果落盘到 accounts.json（仅 credential-free 标量字段：
+// status / quota / image_quota_unknown / restore_at 与 last_remote_check_* 痕迹），
+// 一次推进 accounts generation 并原地 reconcile 号池。
+//
+//   - 按 opaque identity（token:/cookie: SHA-256 前缀）匹配账号；未命中的 identity
+//     记入 NotFound/Errors（最多 50 条），不阻断其余账号提交。
+//   - 不写 idempotency 记录：每次都是新的远端观察，但同 generation 冲突仍拒绝。
+//   - owner gate（active+go 且 flag 开启）由 HTTP 层 control.Manager.WithWrite 施加。
+func (r *AccountsRepository) ApplyProbeResults(ctx context.Context, updates []ProbeApply, meta WriteMeta, actor Actor, now time.Time) (ProbeCommitResult, error) {
+	var zero ProbeCommitResult
+	if r == nil || r.AccountsDomain == nil {
+		return zero, errors.New("accounts: nil AccountsRepository")
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if len(updates) == 0 {
+		result := ProbeCommitResult{}
+		result.Generation = r.Generation()
+		result.CurrentGeneration = result.Generation
+		result.PreviousGeneration = result.Generation
+		return result, nil
+	}
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	items, prevExists, err := r.reloadAccountsLocked()
+	if err != nil {
+		return zero, err
+	}
+	prevItems := cloneAccountItems(items)
+	prevGen := r.gen
+	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
+		return zero, &GenerationConflictError{Domain: "accounts", Expected: *meta.ExpectedGeneration, Current: prevGen}
+	}
+	next := cloneAccountItems(items)
+	updated := 0
+	notFound := make([]string, 0, min(len(updates), 50))
+	errs := make([]string, 0, min(len(updates), 50))
+	for _, update := range updates {
+		idx := indexAccountByProbeIdentity(items, update.Identity)
+		if idx < 0 {
+			if len(errs) < 50 {
+				notFound = append(notFound, update.Identity)
+				errs = append(errs, update.Identity+" not found")
+			}
+			continue
+		}
+		current, ok := SnapshotFromRaw(items[idx])
+		if !ok {
+			if len(errs) < 50 {
+				errs = append(errs, update.Identity+" not found")
+			}
+			continue
+		}
+		nextItem := snapshotToRaw(ApplyTransition(current, update.Transition, now))
+		if update.RestoreAt != "" {
+			nextItem["restore_at"] = update.RestoreAt
+		}
+		next[idx] = nextItem
+		updated++
+	}
+	if updated == 0 {
+		result := ProbeCommitResult{Updated: 0, NotFound: notFound, Errors: errs}
+		result.Generation = prevGen
+		result.CurrentGeneration = prevGen
+		result.PreviousGeneration = prevGen
+		return result, nil
+	}
+	readback, degraded, err := r.commitAccountsLocked(ctx, next, prevItems, prevExists)
+	if err != nil {
+		return zero, err
+	}
+	fp := domainFingerprint(actor.ID, "apply_probe_results", map[string]any{"updates": probeFingerprint(updates)})
+	rec := accountIdemRecord{
+		Actor:       actor.ID,
+		Fingerprint: fp,
+		Op:          "apply_probe_results",
+		Updated:     updated,
+		Errors:      errs,
+		Degraded:    degraded,
+	}
+	metaOut, err := r.AccountsDomain.commitSideEffectsLocked(ctx, prevGen, "apply_probe_results", fp, "", actor.ID, rec, true, readback)
+	if err != nil {
+		return zero, err
+	}
+	return ProbeCommitResult{
+		CommitMeta: metaOut,
+		Updated:    updated,
+		NotFound:   notFound,
+		Errors:     errs,
+	}, nil
+}
+
+// snapshotToRaw 把 AccountSnapshot 转回 raw map，用于把 ApplyTransition 的结果写回
+// accounts.json item。保留原始 Fields（unknown 字段），并显式回写已知标量
+// （status/quota/image_quota_unknown/last_remote_checked_at）。不新增 channel_id。
+func snapshotToRaw(snapshot AccountSnapshot) map[string]any {
+	raw := cloneMap(snapshot.Fields)
+	if raw == nil {
+		raw = map[string]any{}
+	}
+	if snapshot.AccessToken != "" {
+		raw["access_token"] = snapshot.AccessToken
+	}
+	if snapshot.SourceType != "" {
+		raw["source_type"] = snapshot.SourceType
+	}
+	raw["status"] = snapshot.Status
+	if snapshot.PlanType != "" {
+		raw["type"] = snapshot.PlanType
+	}
+	raw["quota"] = snapshot.Quota
+	raw["image_quota_unknown"] = snapshot.ImageQuotaUnknown
+	if !snapshot.LastRemoteChecked.IsZero() {
+		raw["last_remote_checked_at"] = snapshot.LastRemoteChecked.UTC().Format(time.RFC3339Nano)
+	}
+	return raw
+}
+
+// indexAccountByProbeIdentity 返回 items 中 opaque identity 匹配的索引；不存在返回 -1。
+func indexAccountByProbeIdentity(items []map[string]any, identity string) int {
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		snap, ok := SnapshotFromRaw(item)
+		if ok && snap.Identity() == identity {
+			return i
+		}
+	}
+	return -1
+}
+
+// probeFingerprint 构造 ApplyProbeResults 的 canonical fingerprint 载荷（只含
+// opaque identity 与脱敏标量，不落盘明文凭据）。
+func probeFingerprint(updates []ProbeApply) []map[string]any {
+	out := make([]map[string]any, 0, len(updates))
+	for _, update := range updates {
+		item := map[string]any{"identity": update.Identity, "result": update.LastResult}
+		if update.Quota != nil {
+			item["quota"] = *update.Quota
+		}
+		if update.ImageQuotaUnknown != nil {
+			item["image_quota_unknown"] = *update.ImageQuotaUnknown
+		}
+		if update.RestoreAt != "" {
+			item["restore_at"] = update.RestoreAt
+		}
+		out = append(out, item)
+	}
+	return out
+}
+
 // finishLocked 在 C3c 成功提交后推进共享 generation、写 idempotency 记录、原地刷新
 // Proxy registry、按需 reconcile AccountPool。结果投影使用 C3c 的 AccountResult。
 func (r *AccountsRepository) finishLocked(ctx context.Context, prevGen uint64, op, fp, idemKey, actorID string, result AccountResult, rec accountIdemRecord, reconcile bool, readback []map[string]any) (AccountResult, error) {
@@ -1100,3 +1265,4 @@ func uniqueTokens(values []string) []string {
 }
 
 var _ AccountRepository = (*AccountsRepository)(nil)
+var _ AccountProbeRepository = (*AccountsRepository)(nil)

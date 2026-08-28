@@ -18,6 +18,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
+	"github.com/jiujiu532/jovemage/internal/search"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
@@ -44,9 +45,12 @@ type Server struct {
 	// Tasks 是进程内任务状态；只读管理 API 不触发任务执行或持久化。
 	Tasks *tasks.Manager
 	// Runners 是 POST /api/tasks 可用的任务执行器注册表（type → RunnerFunc）。
-	// 未注册的 type 使用内置 no-op runner（立即完成），使 submit 在未接线真实
-	// provider 时仍可运行；测试/本地闭环通过它注入 fake media provider。
+	// 未注册类型会按 invalid_request 拒绝；测试/本地闭环通过它注入 fake provider。
 	Runners map[string]tasks.RunnerFunc
+	// Search 是本地/注入的 web-search provider；nil 时保持 shadow 不可用。
+	Search search.Provider
+	// TaskTerminalSink 是可选的任务终态投影回调；默认 nil，不接管生产。
+	TaskTerminalSink tasks.TerminalSink
 	// Media 是只读 Gallery 核心；nil 时 `/api/images` 返回空 Gallery。
 	Media *media.Gallery
 	// Control 是 Phase C0 控制面 owner 管理器；C1~C5 写 handler 用它做统一写入
@@ -76,6 +80,13 @@ type Server struct {
 	// DomainUsage owner permit，HTTP handler 不得再次调用 Control.WithWrite。nil 时
 	// 写路径返回 503 write_not_enabled（channel_usage.json 路径未装配或控制面未激活）。
 	UsageRepo usage.UsageRepository
+	// ImageTasks 是 Track B 图片任务写/查端口；nil 时 /api/image-tasks* 返回 503。
+	// 内部获取唯一 DomainImageTasks owner permit，HTTP handler 不得再次调用
+	// Control.WithWrite。默认组合根不装配，保持 Python owner 与 flag-off 行为。
+	ImageTasks media.ImageTaskRepository
+	// ProbeRefresher 是 Track A quota/freshness/probe 写端口；nil 时保持 Python owner
+	// 与 flag-off 行为，HTTP handler 返回 503。它不在组合根中自动连接真实上游。
+	ProbeRefresher *accounts.ProbeRefresher
 	// WebRoot 是静态资源兜底目录；空则不挂载。
 	WebRoot string
 
@@ -83,31 +94,35 @@ type Server struct {
 }
 
 type Options struct {
-	Config        *config.Store
-	Logger        *observability.Logger
-	Calls         *observability.CallRecorder
-	Solver        *solver.Client
-	Storage       storage.Reader
-	Channels      *channels.Registry
-	ChatProvider  channels.ChatProvider
-	Accounts      *accounts.Pool
-	Meter         channels.ChannelMeter
-	Circuit       *policy.CircuitBreaker
-	Budget        *policy.RateBudget
-	Ledger        *usage.Ledger
-	Proxy         *proxy.GroupRegistry
-	Tasks         *tasks.Manager
-	Runners       map[string]tasks.RunnerFunc
-	Media         *media.Gallery
-	Control       *control.Manager
-	AuthUsers     auth.AuthUsersRepository
-	AccountGroups accounts.AccountGroupRepository
-	AccountsRepo  accounts.AccountRepository
-	GalleryTags   media.GalleryTagRepository
-	LogsRepo      logs.LogRepository
-	LogsPath      string
-	UsageRepo     usage.UsageRepository
-	WebRoot       string
+	Config           *config.Store
+	Logger           *observability.Logger
+	Calls            *observability.CallRecorder
+	Solver           *solver.Client
+	Storage          storage.Reader
+	Channels         *channels.Registry
+	ChatProvider     channels.ChatProvider
+	Accounts         *accounts.Pool
+	Meter            channels.ChannelMeter
+	Circuit          *policy.CircuitBreaker
+	Budget           *policy.RateBudget
+	Ledger           *usage.Ledger
+	Proxy            *proxy.GroupRegistry
+	Tasks            *tasks.Manager
+	Runners          map[string]tasks.RunnerFunc
+	Search           search.Provider
+	TaskTerminalSink tasks.TerminalSink
+	Media            *media.Gallery
+	Control          *control.Manager
+	AuthUsers        auth.AuthUsersRepository
+	AccountGroups    accounts.AccountGroupRepository
+	AccountsRepo     accounts.AccountRepository
+	GalleryTags      media.GalleryTagRepository
+	LogsRepo         logs.LogRepository
+	LogsPath         string
+	UsageRepo        usage.UsageRepository
+	ImageTasks       media.ImageTaskRepository
+	ProbeRefresher   *accounts.ProbeRefresher
+	WebRoot          string
 }
 
 func New(cfg *config.Store, logger *observability.Logger, calls *observability.CallRecorder, solverClient *solver.Client, webRoot string) http.Handler {
@@ -160,32 +175,39 @@ func NewServer(opts Options) *Server {
 	if taskManager == nil {
 		taskManager = tasks.NewManager()
 	}
+	if opts.TaskTerminalSink != nil {
+		taskManager.SetTerminalSink(opts.TaskTerminalSink)
+	}
 	api := &Server{
-		Config:        opts.Config,
-		Logger:        logger,
-		Calls:         calls,
-		Solver:        solverClient,
-		Storage:       reader,
-		Channels:      registry,
-		ChatProvider:  opts.ChatProvider,
-		Accounts:      opts.Accounts,
-		Meter:         opts.Meter,
-		Circuit:       opts.Circuit,
-		Budget:        opts.Budget,
-		Ledger:        opts.Ledger,
-		Proxy:         proxyRegistry,
-		Tasks:         taskManager,
-		Runners:       opts.Runners,
-		Media:         opts.Media,
-		Control:       opts.Control,
-		AuthUsers:     opts.AuthUsers,
-		AccountGroups: opts.AccountGroups,
-		AccountsRepo:  opts.AccountsRepo,
-		GalleryTags:   opts.GalleryTags,
-		LogsRepo:      opts.LogsRepo,
-		LogsPath:      strings.TrimSpace(opts.LogsPath),
-		UsageRepo:     opts.UsageRepo,
-		WebRoot:       strings.TrimSpace(opts.WebRoot),
+		Config:           opts.Config,
+		Logger:           logger,
+		Calls:            calls,
+		Solver:           solverClient,
+		Storage:          reader,
+		Channels:         registry,
+		ChatProvider:     opts.ChatProvider,
+		Accounts:         opts.Accounts,
+		Meter:            opts.Meter,
+		Circuit:          opts.Circuit,
+		Budget:           opts.Budget,
+		Ledger:           opts.Ledger,
+		Proxy:            proxyRegistry,
+		Tasks:            taskManager,
+		Runners:          opts.Runners,
+		Search:           opts.Search,
+		TaskTerminalSink: opts.TaskTerminalSink,
+		Media:            opts.Media,
+		Control:          opts.Control,
+		AuthUsers:        opts.AuthUsers,
+		AccountGroups:    opts.AccountGroups,
+		AccountsRepo:     opts.AccountsRepo,
+		GalleryTags:      opts.GalleryTags,
+		LogsRepo:         opts.LogsRepo,
+		LogsPath:         strings.TrimSpace(opts.LogsPath),
+		UsageRepo:        opts.UsageRepo,
+		ImageTasks:       opts.ImageTasks,
+		ProbeRefresher:   opts.ProbeRefresher,
+		WebRoot:          strings.TrimSpace(opts.WebRoot),
 	}
 	mux := http.NewServeMux()
 	api.mux = mux
@@ -195,6 +217,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/auth/login", api.handleAuthLogin)
 	mux.HandleFunc("/v1/models", api.handleV1Models)
 	mux.HandleFunc("/v1/chat/completions", api.handleV1ChatCompletions)
+	mux.HandleFunc("/v1/search", api.handleV1Search)
 	mux.HandleFunc("/v1/messages", api.handleV1Messages)
 	mux.HandleFunc("/api/channels", api.handleAPIChannels)
 	mux.HandleFunc("/api/settings", api.handleAPISettings)
@@ -204,6 +227,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/accounts/ids", api.handleAPIAccountIDs)
 	mux.HandleFunc("/api/accounts/update", api.handleAPIAccountUpdate)
 	mux.HandleFunc("/api/accounts/batch-update", api.handleAPIAccountBatchUpdate)
+	mux.HandleFunc("/api/accounts/probe", api.handleAPIAccountProbe)
 	mux.HandleFunc("/api/account-groups", api.handleAPIAccountGroups)
 	mux.HandleFunc("/api/account-groups/{group_id}", api.handleAPIAccountGroupDelete)
 	mux.HandleFunc("/api/accounts/group", api.handleAPIAccountGroupBind)
@@ -235,6 +259,12 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/channel-usage", api.handleAPIChannelUsage)
 	mux.HandleFunc("/api/usage/append", api.handleAPIUsageAppend)
 	mux.HandleFunc("/api/usage/retention", api.handleAPIUsageRetention)
+	// Track B 图片任务 Python 兼容 API：普通 user 可用；默认组合根不装配
+	// （ImageTasks nil → 503 write_not_enabled），保持 Python owner 与 flag-off。
+	mux.HandleFunc("/api/image-tasks", api.handleAPIImageTasks)
+	mux.HandleFunc("/api/image-tasks/quota", api.handleAPIImageTasksQuota)
+	mux.HandleFunc("/api/image-tasks/generations", api.handleAPIImageTasksGenerations)
+	mux.HandleFunc("/api/image-tasks/{id}/resume-poll", api.handleAPIImageTaskResumePoll)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
 	mux.HandleFunc("/api/admin/control/status", api.handleAdminControlStatus)

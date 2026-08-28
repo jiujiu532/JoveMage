@@ -1,6 +1,65 @@
 
 
-### C5c 补充：Usage 持久化与管理写入
+### Track A/Track B 本地任务、图片、搜索与探活合同
+
+#### 1. Scope / Trigger
+- Trigger：Go shadow 从对话基础扩展到 TaskManager、图片任务、web-search 与 quota probe 的本地垂直切片。
+- Scope：只允许显式注入 fake/local provider、TempDir/httptest、本地 Python fixture；默认 Python owner、Go flag off，不自动连接真实上游。
+- Out of scope：真实 search/image/video provider、OAuth refresh、scheduler、WebDAV/R2、生产 owner/consumer 切换。
+
+#### 2. Signatures
+```go
+type ImageTaskRepository interface {
+    SubmitGeneration(context.Context, ImageTaskActor, ImageGenerationRequest, string) (ImageTaskItem, error)
+    ListTasks(ImageTaskActor, []string) (ImageTaskListResult, error)
+    QuotaSummary() map[string]any
+    ResumePoll(context.Context, ImageTaskActor, string, float64) (ImageTaskItem, error)
+}
+type search.Provider interface { Search(context.Context, string) (search.Result, error) }
+type TerminalSink func(tasks.TerminalEvent)
+type QuotaProbe interface { Probe(context.Context, map[string]any) (QuotaProbeResult, error) }
+```
+
+#### 3. Contracts
+- Task submit 必须先 checkpoint 成功再入队；worker 数有界；shutdown 后新 runner 返回 `ErrShuttingDown`；取消先持久化 `cancel_requested` 再调用 cancel func。
+- terminal sink 只在首次进入 completed/failed/cancelled 时于 Manager 锁外触发；result/error 先脱敏。cancelled 不写成功 Usage；JSONL 必须追加，不得覆盖既有日志。
+- 图片幂等键绑定 owner + client_task_id + canonical request；不同 owner 隔离。结果提交按 blob → catalog，catalog 失败/取消清理 blob；runner 写前复查 `DomainImageTasks` gate。
+- 图片任务公开 error 必须统一 `RedactAuth`；payload 中 prompt 可用于 checkpoint/指纹，但不得由列表/日志直接回显。
+- `/v1/search` 与 chat web-search 分支仅在 search flag 开启且 provider 非 nil 时运行；默认关闭不发请求。SSE 正常结束才发送 `[DONE]`，取消后停止输出。
+- `/api/accounts/probe` 仅 admin，写回必须经 `DomainAccounts` gate；ProbeRefresher 默认 nil，四态为 ok/exhausted/invalid/unreachable，unreachable 只记 attempt、不篡改现有 status/quota。网络探活必须通过 `PlanProbe` 在锁外执行，`Commit` 仅在 owner-gated 短写窗口内应用；Commit 前按当前 stale 状态过滤旧计划，避免并发探活或管理端更新被旧观察覆盖。
+
+#### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| provider/repository 未装配或 flag/owner 未启用 | 501/503 fail-closed，无文件/任务/外网副作用 |
+| 同 client_task_id 同 fingerprint | 返回既有任务，不重复执行 |
+| 同 client_task_id 不同 fingerprint | 409 conflict |
+| task manager shutting down | 503 `shutting_down` |
+| 图片 catalog 提交失败/取消 | 清理已写 blob，任务 failed/cancelled |
+| search/probe context cancelled | 停止 provider，映射取消状态，不泄漏 credential |
+| probe unreachable | 只写 attempt/error 痕迹，不改变 status/quota |
+
+#### 5. Good/Base/Bad Cases
+- Good：本地 fake image 产生 bytes，blob 与 catalog size 一致，任务终态投影追加到本地 Usage/Logs。
+- Base：默认 app 的 ImageTasks/ProbeRefresher/Search 为 nil，相关写路由 503/501，data 目录不创建。
+- Bad：每任务启动无界 goroutine；terminal log 使用 `os.WriteFile` 覆盖 JSONL；runner 在 owner rollback 后继续写 blob/catalog；把 raw provider error 原样回给普通 user。
+
+#### 6. Tests Required
+- Task：checkpoint/payload/幂等/worker cap/queued cancel/shutdown/drain/terminal once/多条 JSONL 追加。
+- Image：owner isolation、blob-before-catalog、catalog failure cleanup、cancel cleanup、rollback 后拒写、error 脱敏、quota/resume stub。
+- Search：flag-off、nil provider、非流式、SSE、citation、unsupported tool 降级、取消与敏感扫描。
+- Probe：四态、stale/batch、durable generation、admin/405/400/503、取消和错误脱敏。
+
+#### 7. Wrong vs Correct
+```go
+// Wrong: 只在 submit 时检查 owner，后台 runner 无条件写文件。
+tasks.Submit(opts, func(ctx context.Context, h tasks.Handle) error { return blobs.Save(rel, data) })
+
+// Correct: submit 受 gate；真正提交 blob/catalog 前再次确认写权仍有效。
+if !control.CanWrite(control.DomainImageTasks) { return &ImageTaskWriteNotEnabledError{} }
+```
+
+
 
 C5c 的 durable usage 写域必须沿用 C5b 的单 permit 与恢复模式，但 channel usage 的存储合同是**裸 JSON 数组**（`channel_usage.json`），不是 JSONL。`UsageDomain.Append`、`UsageDomain.RunRetention` 和 `UsageDomain.Query` 的最小接口如下：
 

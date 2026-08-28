@@ -14,6 +14,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/search"
 )
 
 const (
@@ -76,6 +77,10 @@ func (s *Server) handleChatShadow(w http.ResponseWriter, r *http.Request, anthro
 	}
 	if body.ImageRequested {
 		protocol.WriteError(w, r, http.StatusNotImplemented, map[string]any{"error": imageNotImplemented})
+		return
+	}
+	if !anthropic && s.searchEnabled() && search.IsWebSearchChatRequest(body.Raw) && !search.HasUnsupportedTools(body.Raw, search.WebSearchToolTypes) {
+		s.handleWebSearchChat(w, r, body, identity)
 		return
 	}
 

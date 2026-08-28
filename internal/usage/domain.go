@@ -101,13 +101,13 @@ type AuditFunc func(AuditEvent)
 // AppendResult 是一次 usage append 的结果投影。Generation 是本次/原提交的域
 // generation，CurrentGeneration 是响应时域的当前 generation。
 type AppendResult struct {
-	Item             map[string]any `json:"item"`
-	Generation       uint64         `json:"generation"`
-	CurrentGeneration  uint64        `json:"current_generation"`
-	PreviousGeneration uint64        `json:"previous_generation"`
-	Idempotent         bool          `json:"idempotent"`
-	Degraded           bool          `json:"degraded"`
-	SnapshotID         string        `json:"snapshot_id,omitempty"`
+	Item               map[string]any `json:"item"`
+	Generation         uint64         `json:"generation"`
+	CurrentGeneration  uint64         `json:"current_generation"`
+	PreviousGeneration uint64         `json:"previous_generation"`
+	Idempotent         bool           `json:"idempotent"`
+	Degraded           bool           `json:"degraded"`
+	SnapshotID         string         `json:"snapshot_id,omitempty"`
 }
 
 // RetentionResult 是一次 usage retention 的结果投影。
@@ -185,19 +185,19 @@ func (e *UsageWriteNotEnabledError) Error() string {
 // result（脱敏后的 Item 或 retention 标量、generation、degraded、SnapshotID），
 // 绝不保存 raw 请求体、绝对路径或 credential。
 type usageIdemRecord struct {
-	Actor              string
-	Fingerprint        string
-	Op                 string // "append_usage"|"retention_usage"
-	Item               map[string]any
-	RetentionDays      int
-	CutoffTS           float64
-	DaysProcessed      int
+	Actor                string
+	Fingerprint          string
+	Op                   string // "append_usage"|"retention_usage"
+	Item                 map[string]any
+	RetentionDays        int
+	CutoffTS             float64
+	DaysProcessed        int
 	AggregateRowsWritten int
-	Deleted            int
-	Generation         uint64
-	PreviousGeneration uint64
-	Degraded           bool
-	SnapshotID         string
+	Deleted              int
+	Generation           uint64
+	PreviousGeneration   uint64
+	Degraded             bool
+	SnapshotID           string
 }
 
 // UsageDomain 是 channel_usage.json 域写的共享事务状态。组合根创建一个实例并注入
@@ -560,18 +560,18 @@ func (d *UsageDomain) retentionLocked(ctx context.Context, retentionDays int, me
 	}
 	if key != "" {
 		d.storeIdemLocked(key, usageIdemRecord{
-			Actor:                 actor.ID,
-			Fingerprint:           fp,
-			Op:                    "retention_usage",
-			RetentionDays:         days,
-			CutoffTS:              cutoffTS,
-			DaysProcessed:         daysProcessed,
-			AggregateRowsWritten:  written,
-			Deleted:               deleted,
-			Generation:            prevGen + 1,
-			PreviousGeneration:    prevGen,
-			Degraded:              degraded,
-			SnapshotID:            snapshotID,
+			Actor:                actor.ID,
+			Fingerprint:          fp,
+			Op:                   "retention_usage",
+			RetentionDays:        days,
+			CutoffTS:             cutoffTS,
+			DaysProcessed:        daysProcessed,
+			AggregateRowsWritten: written,
+			Deleted:              deleted,
+			Generation:           prevGen + 1,
+			PreviousGeneration:   prevGen,
+			Degraded:             degraded,
+			SnapshotID:           snapshotID,
 		})
 	}
 	return result, auditEv, nil
@@ -798,6 +798,9 @@ func (d *UsageDomain) replayRetentionIdemLocked(rec *usageIdemRecord) (Retention
 	result.CurrentGeneration = d.gen
 	return result, nil, nil
 }
+
+// EntryToMap 把归一化后的 Entry 投影为 Python 兼容的 durable JSON map。
+func EntryToMap(entry Entry) map[string]any { return entryToMap(entry) }
 
 // entryToMap 把归一化后的 Entry 投影为 Python 兼容的 durable JSON map。note/extra
 // 在 Normalize 时已脱敏；ts 尽量保持整型观感（Python 1.0 → 1）。

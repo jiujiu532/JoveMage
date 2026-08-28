@@ -226,6 +226,24 @@ func NewMessageID() string {
 	return "msg_" + randomHex(16)
 }
 
+func OpenAICompletionWithAnnotations(model, content string, annotations []map[string]any, completionID string, created int64) map[string]any {
+	response := OpenAICompletion(model, content, completionID, created)
+	if len(annotations) > 0 {
+		if choices, ok := response["choices"].([]map[string]any); ok && len(choices) > 0 {
+			if message, ok := choices[0]["message"].(map[string]any); ok {
+				message["annotations"] = annotations
+			}
+		} else if choices, ok := response["choices"].([]any); ok && len(choices) > 0 {
+			if choice, ok := choices[0].(map[string]any); ok {
+				if message, ok := choice["message"].(map[string]any); ok {
+					message["annotations"] = annotations
+				}
+			}
+		}
+	}
+	return response
+}
+
 func OpenAICompletion(model, content, completionID string, created int64) map[string]any {
 	if completionID == "" {
 		completionID = NewCompletionID()

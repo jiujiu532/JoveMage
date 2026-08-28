@@ -269,3 +269,54 @@ func TestManagerSubmitPersistFailureRollsBack(t *testing.T) {
 		t.Fatal("retry after rollback must still fail")
 	}
 }
+
+// TestManagerPayloadRoundTrip 验证提交负载（Payload）随 checkpoint 持久化并在
+// 恢复后保留：图片任务域用它投影 model/n/size/quality/resolution。
+func TestManagerPayloadRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	mgr := NewManager()
+	mgr.SetCheckpointPath(path)
+	payload := map[string]any{
+		"prompt":   "a cat",
+		"model":    "gpt-image-2",
+		"n":        json.Number("2"),
+		"size":     "1024x1024",
+		"quality":  "hd",
+		"resolution": "auto",
+	}
+	if _, err := mgr.Submit(SubmitOptions{Type: "image_generation", Total: 1, Tier: TierLight, ID: "payload-1", Payload: payload}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := mgr.Persist(); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered := NewManager()
+	recovered.SetCheckpointPath(path)
+	if _, err := recovered.Recover(); err != nil {
+		t.Fatal(err)
+	}
+	snap, ok := recovered.Get("payload-1")
+	if !ok {
+		t.Fatal("task missing after recover")
+	}
+	if snap.Payload["model"] != "gpt-image-2" || snap.Payload["quality"] != "hd" {
+		t.Fatalf("payload = %#v", snap.Payload)
+	}
+	if n, ok := snap.Payload["n"].(json.Number); !ok || n.String() != "2" {
+		t.Fatalf("payload n = %#v", snap.Payload["n"])
+	}
+
+	// Marshal/Unmarshal 快照也应保留 Payload。
+	raw, err := MarshalSnapshot(snap)
+	if err != nil {
+		t.Fatal(err)
+	}
+	restored, err := UnmarshalSnapshot(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if restored.Payload["prompt"] != "a cat" || restored.Payload["resolution"] != "auto" {
+		t.Fatalf("restored payload = %#v", restored.Payload)
+	}
+}

@@ -34,13 +34,15 @@
 - Go channel registry/model catalog、ChatGPT/Firefly descriptor 和能力基础。
 - OpenAI/Anthropic 错误 envelope、SSE encoder、取消和中途错误规则。
 - AccountPool、freshness/快照基础、reservation、AttemptRunner、quota preflight、账号轮换、CircuitBreaker、RateBudget、内存 Usage Ledger。
-- TaskManager 的 queued/running/success/error、取消和恢复状态机基础；尚未成为生产任务 owner。
-- Media Catalog、JSON index/tags 兼容、本地 BlobStore、safe path、文件统计、Gallery 只读投影；尚未接管媒体写入、WebDAV 和后台清理。
+- TaskManager 的 checkpoint/恢复、bounded worker pool、shutdown/drain、client task 幂等与终态脱敏投影已形成离线闭环；尚未成为生产任务 owner。
+- Media Catalog、JSON index/tags、本地 BlobStore、safe path、Gallery 只读投影，以及本地 fake `ImageTaskDomain` 的 blob-before-catalog 写闭环已完成；真实 provider、WebDAV、视频和后台清理仍由 Python/deferred。
 - Proxy profile/group/selector/lease/runtime status 的内存核心和脱敏只读投影。
 - CallRecorder、RuntimeLogger、trace/request id 清洗、日志/usage/monitor 只读投影。
 - ChatGPT shadow：`/v1/chat/completions`、`/v1/messages`、OpenAI/Anthropic JSON/SSE、默认关闭、账号策略接线和本地 curl_cffi bridge。
 - Firefly fake transport/conformance 基础：credential、credits、probe、image/edit/video payload 和异步状态模型；未接真实 Adobe 网络或生产流量。
 - 只读管理 API：settings、model catalog、storage info、accounts、account IDs、account groups、auth users、proxy、tasks、images、tags、storage、logs、runtime logs、monitor、usage、channel usage。
+- `/v1/search` 与 ChatGPT web-search tool/model 分支已有本地 provider 注入、非流式/SSE、citation、取消、unsupported-tool 降级和默认关闭；真实 search provider 仍未接入。
+- quota/freshness/probe 已有本地四态切片：`/backend-api/me` + conversation init fake transport、stale batch、durable accounts 回写与 admin `/api/accounts/probe`；默认组合根不装配真实 probe。
 - 本地验证：Go tests、vet、build、Python bridge compile/unittest 和 diff check；不依赖 Docker、数据库或真实外网。
 
 ## 3. Product and migration requirements
@@ -196,9 +198,11 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 **Track B 当前切片（已实现，尚非完整图片迁移）**：
 
 - `POST /api/tasks`、`GET /api/tasks`/`{id}`、`POST /api/tasks/{id}/cancel` 已接入 `TaskManager`；submit/cancel 均经过 `DomainImageTasks` 的 `Control.WithWrite`，控制面未装配、flag 关闭、owner 未激活或任务管理器缺失时返回 503 `write_not_enabled`，不创建任务、不启动 runner。
-- Task checkpoint 使用带 `schema_version` 的 envelope、主文件/`.bak` 原子写和恢复；queued/running 在没有可恢复 worker 时明确为 `failed/interrupted by process restart`，`client_task_id` 与 fingerprint 跨重启保留；恢复采用 replace 语义并拒绝未知 schema。
-- 本地 fake runner 可把任务进度推进到 terminal，并写入内存 Catalog；真实 `ImageTaskDomain`、blob/catalog 事务、Usage/Logs terminal 投影、bounded worker pool、Python image-task route parity 和真实 provider 仍为后续 Phase D，不得将该切片标记为完整媒体闭环。
+- Task checkpoint 使用带 `schema_version` 的 envelope、主文件/`.bak` 原子写和恢复；queued/running 在没有可恢复 worker 时明确为 `failed/interrupted by process restart`，`client_task_id`、fingerprint 与 payload 跨重启保留；恢复采用 replace 语义并拒绝未知 schema。
+- TaskManager 使用固定容量 bounded worker pool，支持 queued cancel、shutdown/drain 与 `ErrShuttingDown`；终态 sink 在锁外触发，completed/failed 可投影脱敏 Usage/Logs，cancelled 不生成成功 Usage。
+- 专用 `ImageTaskDomain` 已接通 `/api/image-tasks`、quota、generations、resume-poll：普通 user owner 隔离、owner-scoped idempotency、本地 fake provider、blob-before-catalog、失败/取消清理和 Python `queued|running|success|error` 投影均有 httptest/TempDir 证据。quota/resume-poll 是明确安全 stub；默认组合根不装配，仍返回 503。
 - 未注册的 task type 不再使用 no-op 成功兜底，HTTP 以 400 拒绝；未知 task type 不得借任务 API 执行任意敏感动作。
+- 仍未完成 `data/image_tasks.json` 全量 durable parity、真实图片/视频 provider、WebDAV/R2、生产 consumer 切换与 scheduler/cleanup，因此不得标记为完整媒体迁移。
 
 ### Phase C-next / Track C — Fencing/恢复安全底座并行轨道
 

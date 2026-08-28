@@ -25,6 +25,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/proxy"
+	"github.com/jiujiu532/jovemage/internal/search"
 	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/tasks"
@@ -34,23 +35,26 @@ import (
 )
 
 type Options struct {
-	ConfigPath   string
-	VersionPath  string
-	Listen       string
-	WebRoot      string
-	DataDir      string
-	Env          config.EnvLookup
-	SolverHTTP   *http.Client
-	Storage      storage.Reader
-	Channels     *channels.Registry
-	Accounts     *accounts.Pool
-	Tasks        *tasks.Manager
-	ChatProvider channels.ChatProvider
-	Meter        channels.ChannelMeter
-	Circuit      *policy.CircuitBreaker
-	Budget       *policy.RateBudget
-	Ledger       *usage.Ledger
-	Media        *media.Gallery
+	ConfigPath       string
+	VersionPath      string
+	Listen           string
+	WebRoot          string
+	DataDir          string
+	Env              config.EnvLookup
+	SolverHTTP       *http.Client
+	Storage          storage.Reader
+	Channels         *channels.Registry
+	Accounts         *accounts.Pool
+	Tasks            *tasks.Manager
+	TaskRunners      map[string]tasks.RunnerFunc
+	ChatProvider     channels.ChatProvider
+	Search           search.Provider
+	TaskTerminalSink tasks.TerminalSink
+	Meter            channels.ChannelMeter
+	Circuit          *policy.CircuitBreaker
+	Budget           *policy.RateBudget
+	Ledger           *usage.Ledger
+	Media            *media.Gallery
 	// Proxy 是内存代理注册表；nil 时组合根从 config.json raw 装载唯一实例。
 	// C2 读写 handler 与 selector/lease 共享同一 registry；本 slice 不实现写入。
 	Proxy *proxy.GroupRegistry
@@ -100,23 +104,33 @@ type Options struct {
 	// 明确暴露 channel_usage_path 时自动装配 UsageDomain（禁止从 DataDir 猜 writer
 	// path，否则读写会静默分叉）。非 JSON 后端保持 nil，写路由 fail-closed 503。
 	UsageRepo usage.UsageRepository
+	// ImageTasks 覆盖 Track B 图片任务写/查端口；nil 时组合根不自动装配，保持
+	// Python owner 与 flag-off 行为（/api/image-tasks* 返回 503）。调用方注入的
+	// 实现仍须内部应用 DomainImageTasks owner gate，组合根不改动注入实例。
+	ImageTasks media.ImageTaskRepository
+	// ProbeRefresher 覆盖 Track A quota/freshness/probe 写端口；nil 时组合根不自动装配，
+	// 保持 Python owner 与 flag-off 行为（/api/accounts/probe 返回 503）。
+	ProbeRefresher *accounts.ProbeRefresher
 }
 
 type App struct {
-	Config       *config.Store
-	Logger       *observability.Logger
-	Calls        *observability.CallRecorder
-	Solver       *solver.Client
-	Storage      storage.Reader
-	Channels     *channels.Registry
-	Accounts     *accounts.Pool
-	Tasks        *tasks.Manager
-	ChatProvider channels.ChatProvider
-	Meter        channels.ChannelMeter
-	Circuit      *policy.CircuitBreaker
-	Budget       *policy.RateBudget
-	Ledger       *usage.Ledger
-	Media        *media.Gallery
+	Config           *config.Store
+	Logger           *observability.Logger
+	Calls            *observability.CallRecorder
+	Solver           *solver.Client
+	Storage          storage.Reader
+	Channels         *channels.Registry
+	Accounts         *accounts.Pool
+	Tasks            *tasks.Manager
+	TaskRunners      map[string]tasks.RunnerFunc
+	ChatProvider     channels.ChatProvider
+	Search           search.Provider
+	TaskTerminalSink tasks.TerminalSink
+	Meter            channels.ChannelMeter
+	Circuit          *policy.CircuitBreaker
+	Budget           *policy.RateBudget
+	Ledger           *usage.Ledger
+	Media            *media.Gallery
 	// Proxy 是组合根装载/注入的代理注册表；HTTP server 持有同一实例。
 	Proxy *proxy.GroupRegistry
 	// Control 是 Phase C0 控制面 owner 管理器；OwnerController 是内部/运维控制器，
@@ -136,6 +150,10 @@ type App struct {
 	// UsageRepo 是组合根装配的 C5c Usage 管理写/查询域；nil 时
 	// /api/usage/append 与 /api/usage/retention 返回 503。
 	UsageRepo usage.UsageRepository
+	// ImageTasks 是组合根注入的 Track B 图片任务写/查端口；默认 nil（不接管）。
+	ImageTasks media.ImageTaskRepository
+	// ProbeRefresher 是组合根注入的 Track A quota/freshness/probe 写端口；默认 nil（不接管）。
+	ProbeRefresher *accounts.ProbeRefresher
 	// StopProof 是组合根安装的跨进程停止证明提供者（生产路径为 *control.FileStopProof；
 	// 注入 opts.Control 时为调用方配置的提供者，可为 nil）。
 	StopProof control.StopProof
@@ -371,30 +389,35 @@ func New(opts Options) (*App, error) {
 		}
 	}
 	apiServer := httpapi.NewServer(httpapi.Options{
-		Config:        store,
-		Logger:        logger,
-		Calls:         calls,
-		Solver:        solverClient,
-		Storage:       reader,
-		Channels:      registry,
-		ChatProvider:  chatProvider,
-		Accounts:      accountPool,
-		Meter:         meter,
-		Circuit:       circuit,
-		Budget:        budget,
-		Ledger:        ledger,
-		Tasks:         taskManager,
-		Media:         gallery,
-		Proxy:         proxyRegistry,
-		Control:       controlManager,
-		AuthUsers:     authUsers,
-		AccountGroups: accountGroups,
-		AccountsRepo:  accountsRepo,
-		GalleryTags:   galleryTags,
-		LogsRepo:      logsRepo,
-		LogsPath:      logsPath,
-		UsageRepo:     usageRepo,
-		WebRoot:       opts.WebRoot,
+		Config:           store,
+		Logger:           logger,
+		Calls:            calls,
+		Solver:           solverClient,
+		Storage:          reader,
+		Channels:         registry,
+		ChatProvider:     chatProvider,
+		Accounts:         accountPool,
+		Meter:            meter,
+		Circuit:          circuit,
+		Budget:           budget,
+		Ledger:           ledger,
+		Tasks:            taskManager,
+		Runners:          opts.TaskRunners,
+		Search:           opts.Search,
+		TaskTerminalSink: opts.TaskTerminalSink,
+		Media:            gallery,
+		Proxy:            proxyRegistry,
+		Control:          controlManager,
+		AuthUsers:        authUsers,
+		AccountGroups:    accountGroups,
+		AccountsRepo:     accountsRepo,
+		GalleryTags:      galleryTags,
+		LogsRepo:         logsRepo,
+		LogsPath:         logsPath,
+		UsageRepo:        usageRepo,
+		ImageTasks:       opts.ImageTasks,
+		ProbeRefresher:   opts.ProbeRefresher,
+		WebRoot:          opts.WebRoot,
 	})
 	return &App{
 		Config:            store,
@@ -405,6 +428,9 @@ func New(opts Options) (*App, error) {
 		Channels:          registry,
 		Accounts:          accountPool,
 		Tasks:             taskManager,
+		TaskRunners:       opts.TaskRunners,
+		Search:            opts.Search,
+		TaskTerminalSink:  opts.TaskTerminalSink,
 		ChatProvider:      chatProvider,
 		Meter:             meter,
 		Circuit:           circuit,
@@ -419,6 +445,8 @@ func New(opts Options) (*App, error) {
 		GalleryTags:       galleryTags,
 		LogsRepo:          logsRepo,
 		UsageRepo:         usageRepo,
+		ImageTasks:        opts.ImageTasks,
+		ProbeRefresher:    opts.ProbeRefresher,
 		StopProof:         controlManager.StopProof(),
 		ProcessLock:       controlManager.ProcessLock(),
 		OwnerController:   controller,

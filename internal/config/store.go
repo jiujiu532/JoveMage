@@ -28,6 +28,7 @@ const (
 	FireflyVideoEnabledEnv = "CHATGPT2API_FIREFLY_VIDEO_ENABLED"
 	GoChatCompletionsEnv   = "CHATGPT2API_GO_CHATGPT_CHAT_COMPLETIONS"
 	GoMessagesEnv          = "CHATGPT2API_GO_CHATGPT_MESSAGES"
+	GoSearchEnv            = "CHATGPT2API_GO_SEARCH"
 	CurlBridgeEndpointEnv  = "CHATGPT2API_CURL_BRIDGE_ENDPOINT"
 	CurlBridgeTokenEnv     = "CHATGPT2API_CURL_BRIDGE_TOKEN"
 
@@ -352,6 +353,10 @@ func (s *Store) GoChatCompletionsEnabled() bool {
 
 func (s *Store) GoMessagesEnabled() bool {
 	return s.goMigrateBool("chatgpt", "messages", GoMessagesEnv)
+}
+
+func (s *Store) GoSearchEnabled() bool {
+	return s.goMigrateBool("chatgpt", "search", GoSearchEnv)
 }
 
 // GoWriteEnabled 读取 Phase C 控制面域的 Go 写入 feature flag，默认关闭。

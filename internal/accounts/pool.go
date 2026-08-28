@@ -267,6 +267,23 @@ func (p *Pool) ApplyOutcome(res Reservation, outcome Outcome) (AccountSnapshot, 
 	})
 }
 
+// ApplyProbeResult 直接把探活结果应用到号池内存（无 reservation），供 ProbeRefresher
+// 在 Durable 为 nil（内存后端）或无需落盘时使用。identity 是 opaque account identity
+// （token:/cookie: SHA-256 前缀）。返回账号是否存在于池中。
+func (p *Pool) ApplyProbeResult(identity string, transition Transition) bool {
+	if identity == "" {
+		return false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	account, ok := p.repo.Get(identity)
+	if !ok {
+		return false
+	}
+	p.repo.Put(ApplyTransition(account, transition, p.now()))
+	return true
+}
+
 func (p *Pool) Close() {
 	p.mu.Lock()
 	defer p.mu.Unlock()
