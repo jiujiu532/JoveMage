@@ -76,6 +76,7 @@ func controlDomainStatusPayload(ds control.DomainStatus) map[string]any {
 		"can_write":         ds.CanWrite,
 		"stop_proof":        string(ds.StopProof),
 		"stop_proof_valid":  ds.StopProof == control.StopProofValid || ds.StopProof == control.StopProofPermissive,
+		"process_lock":      ds.ProcessLock,
 		"lease_ttl_seconds": ds.LeaseTTLSeconds,
 		"lease_expired":     ds.LeaseExpired,
 		"degraded":          ds.Degraded != "",

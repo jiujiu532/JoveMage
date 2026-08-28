@@ -2143,3 +2143,122 @@ func TestNewStopProofGateDeniesAndAllowsSettingsWrite(t *testing.T) {
 		t.Fatalf("valid-marker write must modify config.json: %s", raw)
 	}
 }
+
+// TestNewProductionInstallsFileProcessLock 验证生产组合根（opts.Control 为 nil）必须
+// 安装 *control.FileProcessLock，默认目录为 <DataDir>/go_migrate/process_locks，且
+// 安装不创建目录；注入 opts.Control 时组合根不改动其跨进程锁。
+func TestNewProductionInstallsFileProcessLock(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		DataDir:    dataDir,
+		Listen:     "127.0.0.1:0",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.ProcessLock == nil || application.Control.ProcessLock() == nil {
+		t.Fatal("production composition root must install a FileProcessLock")
+	}
+	pl, ok := application.Control.ProcessLock().(*control.FileProcessLock)
+	if !ok {
+		t.Fatalf("production ProcessLock = %T, want *control.FileProcessLock", application.Control.ProcessLock())
+	}
+	wantDir := filepath.Join(dataDir, "go_migrate", "process_locks")
+	if pl.Dir() != wantDir {
+		t.Fatalf("process lock dir = %q, want %q", pl.Dir(), wantDir)
+	}
+	// 安装不创建目录（锁只在写 gate 通过后按域创建/清理）。
+	if _, statErr := os.Stat(wantDir); !os.IsNotExist(statErr) {
+		t.Fatal("installing FileProcessLock must not create the lock root directory")
+	}
+	// 注入 opts.Control 时组合根不改动其跨进程锁（nil → permissive）。
+	injected := control.NewManager(control.DefaultDomains, nil)
+	application2, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		Control:    injected,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application2.Control.ProcessLock() != nil {
+		t.Fatal("injected Control must keep its own (nil) ProcessLock")
+	}
+	if application2.ProcessLock != nil {
+		t.Fatal("injected Control app must not synthesize a ProcessLock")
+	}
+}
+
+// TestNewProcessLockSecondWriterRejectsSettingsWrite 端到端验证 C6 跨进程排他锁：
+// 第二个 writer（同一锁根目录的另一个 FileProcessLock 实例）持有 settings 锁时，
+// HTTP 写被拒 503 write_not_enabled 且 config.json 不变；释放锁后重试成功。
+func TestNewProcessLockSecondWriterRejectsSettingsWrite(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainSettings), "true")
+	dataDir := t.TempDir()
+	configPath := filepath.Join(dataDir, "config.json")
+	if err := os.WriteFile(configPath, []byte(`{"auth-key":"local-dev-key","base_url":"http://old"}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	lockDir := filepath.Join(dataDir, "go_migrate", "process_locks")
+	appLock := control.NewFileProcessLock(lockDir)
+	appLock.SetTimeout(80 * time.Millisecond)
+	appLock.SetPoll(5 * time.Millisecond)
+	application, err := New(Options{
+		ConfigPath:  configPath,
+		DataDir:     dataDir,
+		Listen:      "127.0.0.1:0",
+		ProcessLock: appLock,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeStopProofMarker(t, dataDir, control.DomainSettings)
+	if err := application.OwnerController.Switch(control.DomainSettings, "snap-lock", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	do := func(method, path, body string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest(method, path, strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer local-dev-key")
+		rec := httptest.NewRecorder()
+		application.Handler().ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 第二 writer 持有 settings 锁 → 写被拒 503，config.json 不变化。
+	external := control.NewFileProcessLock(lockDir)
+	external.SetTimeout(200 * time.Millisecond)
+	external.SetPoll(5 * time.Millisecond)
+	release, err := external.Acquire(context.Background(), control.DomainSettings)
+	if err != nil {
+		t.Fatalf("external lock acquire failed: %v", err)
+	}
+	rec := do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
+		t.Fatalf("second-writer status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err := os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(raw), "http://new") {
+		t.Fatal("denied write must not modify config.json")
+	}
+	release()
+
+	// 进程锁释放后可重试成功。
+	rec = do(http.MethodPost, "/api/settings", `{"base_url":"http://new"}`)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("retry status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	raw, err = os.ReadFile(configPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(raw), "http://new") {
+		t.Fatalf("retry write must modify config.json: %s", raw)
+	}
+}

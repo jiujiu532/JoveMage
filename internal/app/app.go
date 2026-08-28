@@ -69,6 +69,13 @@ type Options struct {
 	// StopProofDir 覆盖停止证明 marker 目录；默认 <DataDir>/go_migrate/python_stopped
 	//（DataDir 为空时为 data/go_migrate/python_stopped）。仅在组合根创建 Manager 时生效。
 	StopProofDir string
+	// ProcessLock 覆盖跨进程排他写锁提供者；nil 且组合根自建 Control 时安装
+	// FileProcessLock（目录见 ProcessLockDir）。注入 opts.Control 的调用方自行配置其
+	// Manager 的跨进程锁，组合根不改动注入实例。
+	ProcessLock control.ProcessLock
+	// ProcessLockDir 覆盖跨进程锁根目录；默认 <DataDir>/go_migrate/process_locks
+	//（DataDir 为空时为 data/go_migrate/process_locks）。仅在组合根创建 Manager 时生效。
+	ProcessLockDir string
 	// LeaseTTL 覆盖各域 owner 写权租约有效时长；<=0 时回退 go_migrate.lease_ttl_seconds
 	// 配置 / control.DefaultLeaseTTL。仅在组合根创建 Manager 时生效。
 	LeaseTTL time.Duration
@@ -129,7 +136,10 @@ type App struct {
 	// StopProof 是组合根安装的跨进程停止证明提供者（生产路径为 *control.FileStopProof；
 	// 注入 opts.Control 时为调用方配置的提供者，可为 nil）。
 	StopProof control.StopProof
-	Server    *http.Server
+	// ProcessLock 是组合根安装的跨进程排他写锁提供者（生产路径为
+	// *control.FileProcessLock；注入 opts.Control 时为调用方配置的提供者，可为 nil）。
+	ProcessLock control.ProcessLock
+	Server      *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -392,6 +402,7 @@ func New(opts Options) (*App, error) {
 		LogsRepo:          logsRepo,
 		UsageRepo:         usageRepo,
 		StopProof:         controlManager.StopProof(),
+		ProcessLock:       controlManager.ProcessLock(),
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{
@@ -453,6 +464,23 @@ func wireControlPlane(store *config.Store, logger *observability.Logger, opts Op
 			stopProof = control.NewFileStopProof(stopProofDir)
 		}
 		ctrl.SetStopProof(stopProof)
+		// C6 跨进程排他写锁：生产组合根安装 FileProcessLock（目录默认
+		// <DataDir>/go_migrate/process_locks）。锁目录只在写 gate 预检通过后由
+		// WithWrite 按域创建/清理；默认只读启动不创建任何目录。注入 opts.Control 的
+		// 调用方自行配置跨进程锁，组合根不改动注入实例。
+		procLock := opts.ProcessLock
+		if procLock == nil {
+			procLockDir := strings.TrimSpace(opts.ProcessLockDir)
+			if procLockDir == "" {
+				base := strings.TrimSpace(opts.DataDir)
+				if base == "" {
+					base = "data"
+				}
+				procLockDir = filepath.Join(base, "go_migrate", "process_locks")
+			}
+			procLock = control.NewFileProcessLock(procLockDir)
+		}
+		ctrl.SetProcessLock(procLock)
 	}
 	audit := opts.ControlAudit
 	if audit == nil {

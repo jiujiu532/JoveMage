@@ -112,6 +112,9 @@ type Manager struct {
 	// stopProof 是跨进程停止证明提供者；nil 表示 permissive（跳过停止证明检查，
 	// 仅测试/兼容路径）。生产组合根必须通过 SetStopProof 安装 FileStopProof。
 	stopProof StopProof
+	// processLock 是跨进程排他写锁提供者（C6）；nil 表示 permissive（跳过跨进程锁，
+	// 仅测试/兼容路径）。生产组合根必须通过 SetProcessLock 安装 *FileProcessLock。
+	processLock ProcessLock
 }
 
 // NewManager 按 domains 创建每域默认 inactive/python owner。flags 可为 nil
@@ -185,6 +188,22 @@ func (m *Manager) SetStopProof(p StopProof) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.stopProof = p
+}
+
+// ProcessLock 返回配置的跨进程排他写锁提供者；nil 表示 permissive（跳过跨进程锁）。
+func (m *Manager) ProcessLock() ProcessLock {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.processLock
+}
+
+// SetProcessLock 设置跨进程排他写锁提供者；nil 表示 permissive（跳过跨进程锁，仅
+// 测试/兼容路径）。生产组合根安装 *FileProcessLock，使 WithWrite 在 owner gate 预检
+// 通过后、写 closure 前获取该域跨进程排他锁。
+func (m *Manager) SetProcessLock(p ProcessLock) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.processLock = p
 }
 
 // LeaseTTL 返回各域 active+go 写权租约的有效时长。
@@ -283,9 +302,15 @@ func (m *Manager) stopProofLabel(domain string) StopProofStatus {
 
 // WithWrite 在 owner 锁内执行 fn，但仅当该域 flag 开启、owner 为 active+go、停止
 // 证明有效且写权租约未过期时执行。未满足条件时返回 *state.WriteDeniedError
-// （Reason 说明具体原因）且不执行 fn；这是 C1~C5 写入口的公共 owner gate。flag 与
-// 停止证明检查在 owner 锁外（均为低频配置/文件级检查），owner 状态与租约检查由
-// state.WriterOwner.WithWriteContext 在锁内原子完成。
+// （Reason 说明具体原因）且不执行 fn；这是 C1~C5 写入口的公共 owner gate。
+//
+// C6 跨进程排他锁：若配置了 ProcessLock 提供者，则在 owner gate 预检通过后、写
+// closure 前获取该域跨进程排他锁，closure 返回后释放。锁获取、owner gate 复查与
+// 业务 closure 处于同一受控临界区（跨进程锁内），避免 TOCTOU。锁获取失败
+// fail-closed（返回 *state.WriteDeniedError，不执行 fn）。
+//
+// flag 与停止证明检查在 owner 锁外（均为低频配置/文件级检查），owner 状态与租约
+// 检查由 state.WriterOwner.WithWriteContext 在锁内原子完成。
 func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.Context) error) error {
 	owner := m.Owner(domain)
 	if owner == nil {
@@ -297,11 +322,56 @@ func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.
 	if err := ctx.Err(); err != nil {
 		return err
 	}
+	// 预检（不加锁）：明显不满足 gate 时直接拒写，避免为被拒的写获取跨进程锁并产生
+	// 锁目录副作用。权威 gate 复查在跨进程锁内完成（TOCTOU-safe）。
+	if reason := m.writeGateReason(domain); reason != "" {
+		st := owner.Status()
+		return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner, Reason: reason}
+	}
+	// 获取跨进程排他锁（若配置）；失败 fail-closed，不执行 fn。
+	release, lockErr := m.acquireProcessLock(ctx, domain)
+	if lockErr != nil {
+		return lockErr
+	}
+	if release != nil {
+		defer release()
+	}
+	// 锁内复查 gate：预检到获取锁之间 gate 可能变化（租约过期/回滚/停止证明撤销/
+	// flag 关闭），复查通过才执行 closure。
 	if reason := m.writeGateReason(domain); reason != "" {
 		st := owner.Status()
 		return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner, Reason: reason}
 	}
 	return owner.WithWriteContext(ctx, fn)
+}
+
+// acquireProcessLock 获取跨进程排他锁。未配置提供者（nil）时返回 (nil, nil) 表示
+// permissive（跳过）。获取失败把非上下文错误归一化为 *state.WriteDeniedError，使
+// 写路由统一映射 503 write_not_enabled（fail-closed）。
+func (m *Manager) acquireProcessLock(ctx context.Context, domain string) (func(), error) {
+	provider := m.ProcessLock()
+	if provider == nil {
+		return nil, nil
+	}
+	release, err := provider.Acquire(ctx, domain)
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return nil, err
+		}
+		var denied *state.WriteDeniedError
+		if errors.As(err, &denied) {
+			return nil, err
+		}
+		st := m.Owner(domain).Status()
+		return nil, &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner,
+			Reason: "process lock: " + err.Error()}
+	}
+	if release == nil {
+		st := m.Owner(domain).Status()
+		return nil, &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner,
+			Reason: "process lock: provider returned nil release"}
+	}
+	return release, nil
 }
 
 // RollbackWindow 返回激活后的回滚窗口长度。
@@ -469,6 +539,7 @@ func (m *Manager) clearDegraded(domain string) {
 // DomainStatus 是单个域 owner 的只读投影。CanWrite 与 Manager.CanWrite 一致
 // （含停止证明与写权租约 gate）；StopProof 是该域停止证明校验状态（permissive 表示
 // 未安装提供者）。LeaseExpired 反映 owner 写权租约是否已过期（fail-closed 观察点）。
+// ProcessLock 是跨进程排他锁提供者标签（permissive|file|custom），不含路径。
 type DomainStatus struct {
 	Domain           string            `json:"domain"`
 	State            state.WriterState `json:"state"`
@@ -480,6 +551,7 @@ type DomainStatus struct {
 	FlagEnabled      bool              `json:"flag_enabled"`
 	CanWrite         bool              `json:"can_write"`
 	StopProof        StopProofStatus   `json:"stop_proof"`
+	ProcessLock      string            `json:"process_lock,omitempty"`
 	RollbackDeadline time.Time         `json:"rollback_deadline,omitempty"`
 	LeaseTTLSeconds  int64             `json:"lease_ttl_seconds,omitempty"`
 	LeaseExpiresAt   time.Time         `json:"lease_expires_at,omitempty"`
@@ -505,7 +577,7 @@ func (m *Manager) DomainStatus(domain string) DomainStatus {
 	if owner == nil {
 		return DomainStatus{Domain: domain}
 	}
-	return domainStatus(owner, flag, degraded, rollbackWindow, m.stopProofLabel(domain), m.CanWrite(domain))
+	return domainStatus(owner, flag, degraded, rollbackWindow, m.stopProofLabel(domain), m.processLockLabel(), m.CanWrite(domain))
 }
 
 // Status 返回全部控制面域的只读报告。
@@ -526,7 +598,7 @@ func (m *Manager) Status() Report {
 		domain := entry.owner.Domain()
 		report.Domains = append(report.Domains,
 			domainStatus(entry.owner, entry.flag, entry.degraded, entry.rollbackWindow,
-				m.stopProofLabel(domain), m.CanWrite(domain)))
+				m.stopProofLabel(domain), m.processLockLabel(), m.CanWrite(domain)))
 	}
 	return report
 }
@@ -538,7 +610,7 @@ type domainStatusInput struct {
 	rollbackWindow time.Duration
 }
 
-func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackWindow time.Duration, stopProof StopProofStatus, canWrite bool) DomainStatus {
+func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackWindow time.Duration, stopProof StopProofStatus, processLock string, canWrite bool) DomainStatus {
 	st := owner.Status()
 	ds := DomainStatus{
 		Domain:          st.Domain,
@@ -550,6 +622,7 @@ func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackW
 		SnapshotDone:    st.SnapshotDone,
 		FlagEnabled:     flag,
 		StopProof:       stopProof,
+		ProcessLock:     processLock,
 		CanWrite:        canWrite,
 		LeaseTTLSeconds: st.LeaseTTLSeconds,
 		LeaseExpiresAt:  st.LeaseExpiresAt,
@@ -563,6 +636,19 @@ func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackW
 		ds.Degraded = degraded.Error()
 	}
 	return ds
+}
+
+// processLockLabel 返回跨进程锁提供者的只读标签：permissive（未安装）、file
+// （*FileProcessLock）、custom（自定义实现）。不含路径，供控制面状态投影。
+func (m *Manager) processLockLabel() string {
+	provider := m.ProcessLock()
+	if provider == nil {
+		return "permissive"
+	}
+	if _, ok := provider.(*FileProcessLock); ok {
+		return "file"
+	}
+	return "custom"
 }
 
 // Controller 是内部/运维控制器，驱动单域 owner 状态机。它不是面向普通用户的
