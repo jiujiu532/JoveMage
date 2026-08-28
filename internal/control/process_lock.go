@@ -5,16 +5,20 @@
 // 文件系统锁目录的标准库实现（FileProcessLock），用于在多个 Go 进程共享同一批
 // data/ 文件时保证单 permit：
 //
-//   - 获取：对每个域原子创建 <lock-root>/<domain>.lock 目录（os.Mkdir 在 Unix 与
-//     Windows 上都是进程间原子的），并写入 owner marker（schema/domain/nonce/
-//     pid/hostname/acquired_at/ttl）。
+//   - 获取：先在锁根目录写好带完整 owner marker（schema/domain/nonce/pid/hostname/
+//     acquired_at/ttl）的 staging 目录，再以 os.Rename 原子地把它搬到
+//     <lock-root>/<name>.lock。锁目录"出现"时 marker 已经完整，杜绝了旧实现
+//     os.Mkdir → writeMarker 两步之间"锁目录存在但 marker 未写"的竞争窗口
+//     （Windows 上并发读取 owner.json 会让 release/抢占删除失败，导致锁被永久遗留）。
 //   - 持有：锁目录存在且 marker 未过期即视为被存活 writer 持有；等待方按轮询间隔
 //     重试，直到 ctx 取消/超时（fail-closed）。
 //   - 释放：仅当 marker 的 nonce 仍属于本次获取时才删除 marker 与锁目录，绝不删除
-//     被 TTL 过期后抢走的其它进程的锁。
+//     被 TTL 过期后抢走的其它进程的锁。删除用整体 rename 到 discard 临时名 +
+//     重试，规避 Windows 上"文件正被并发读取时无法删除"的共享冲突。
 //   - 陈旧恢复：marker 存在但已超 TTL / 域不匹配 / schema 不匹配时立即抢占；marker
 //     缺失/不可读/损坏时先观察 staleGrace（默认 250ms），持续缺失才抢占，避免误删
-//     刚创建锁目录、尚未写入 marker 的存活持有者。崩溃进程由此不会永久阻塞后续写入。
+//     崩溃残留或旧协议遗留的空目录。抢占先把整个目录 rename 走并校验不是 fresh 锁，
+//     再删除，防止误删其它进程刚获得的锁。崩溃进程由此不会永久阻塞后续写入。
 //
 // 局限（deferred）：TTL 锁没有 fencing token，超长写跨越 TTL 时可能被新 writer
 // 抢锁；本切片依赖 owner lease（C6.1）与 stop-proof 共同把写窗口约束到远小于 TTL，
@@ -43,6 +47,11 @@ const (
 	lockOwnerMarkerName = "owner.json"
 	// LockSuffix 是锁目录后缀。
 	LockSuffix = ".lock"
+	// lockStagingPrefix / lockDiscardPrefix 是获取/释放时用于原子 rename 的临时
+	// 目录名前缀（与 <name>.lock 同根，保证同文件系统原子 rename）。仅用于崩溃
+	// 残留清理与区分，不作为锁本身。
+	lockStagingPrefix = ".acquire-"
+	lockDiscardPrefix = ".discard-"
 )
 
 // 默认锁参数。锁是跨进程互斥的部署 gate：TTL 需远大于单次写窗口（owner lease 默认
@@ -57,8 +66,8 @@ const (
 	// DefaultLockPollInterval 是等待锁时的轮询间隔。
 	DefaultLockPollInterval = 25 * time.Millisecond
 	// DefaultLockStaleGrace 是"marker 缺失/不可读/损坏"状态下抢占陈旧的观察期。
-	// 存活持有者在创建锁目录后极短时间内写入 marker；观察期内缺失只说明正在写入，
-	// 不视为陈旧，避免误删刚创建的锁目录（获取与 marker 写入之间的竞争窗口）。
+	// 存活持有者通过原子 rename 创建锁目录时 marker 已完整；观察期内缺失只说明
+	// 是崩溃残留或旧协议遗留，不视为陈旧，避免误删仍在写入的持有者。
 	DefaultLockStaleGrace = 250 * time.Millisecond
 )
 
@@ -107,13 +116,17 @@ type lockOwnerMarker struct {
 }
 
 // FileProcessLock 是基于文件系统锁目录的跨进程排他锁。跨平台（Unix 与 Windows）
-// 只使用标准库 os.Mkdir/os.Remove，不依赖 syscall.Flock。锁目录 <root>/<domain>.lock
-// 的创建是进程间原子的：只有一个进程能成功创建，即获得锁。
+// 只使用标准库 os.Mkdir/os.Rename/os.Remove，不依赖 syscall.Flock。
+//
+// 获取采用 staging + 原子 rename：先在 <root>/<name>.lock.acquire-<nonce> 写好带
+// 完整 owner marker 的目录，再 os.Rename 到 <root>/<name>.lock。只有 rename 成功
+// 的那一方持有锁；锁目录一旦出现即含完整 marker，不存在"目录已创建但 marker 未写"
+// 的中间态。这消除了旧 os.Mkdir→writeMarker 两步实现的竞争：Windows 上并发读取
+// owner.json 会让删除失败，从而遗留 fresh marker 导致后续获取永久超时。
 //
 // 陈旧锁抢占采用两段判定：marker 存在但已超 TTL / 域不匹配 / schema 不匹配 →
-// 立即抢占；marker 缺失、不可读或损坏 → 仅在 staleGrace 观察期持续缺失后才抢占，
-// 避免误删"刚创建锁目录、尚未写入 marker"的存活持有者（消除获取与 marker 写入
-// 之间窗口的竞争）。
+// 立即抢占；marker 缺失、不可读或损坏 → 仅在 staleGrace 观察期持续缺失后才抢占。
+// 抢占先把锁目录整体 rename 到 discard 临时名，并校验挪走的不是 fresh 锁，再删除。
 type FileProcessLock struct {
 	dir        string
 	ttl        time.Duration
@@ -266,9 +279,27 @@ func (p *FileProcessLock) Acquire(ctx context.Context, resource string) (func(),
 	}
 	lockDir := resourceLockPath(p, resource)
 	nonce := newLockNonce()
+	// 原子创建：先在同根目录写好带完整 marker 的 staging 目录，再用 os.Rename 原子
+	// 地搬到目标名。锁目录"出现"即含完整 marker，杜绝"目录已建、marker 未写"的
+	// 竞争窗口。staging 名带 nonce，只在失败/崩溃时残留为无害目录。
+	stagingDir := filepath.Join(p.dir, filepath.Base(lockDir)+lockStagingPrefix+nonce)
+	if err := os.Mkdir(stagingDir, 0o755); err != nil {
+		return nil, processLockErr(resource, fmt.Sprintf("create lock staging dir failed: %v", err))
+	}
+	cleanupStaging := true
+	defer func() {
+		if cleanupStaging {
+			removeWithRetry(filepath.Join(stagingDir, lockOwnerMarkerName))
+			removeWithRetry(stagingDir)
+		}
+	}()
+	if err := p.writeMarker(stagingDir, resource, nonce); err != nil {
+		return nil, err
+	}
+
 	deadline := p.acquireDeadline(ctx)
 	// missingSince 记录"marker 缺失/不可读/损坏"首次观察到的时间；持续超过
-	// staleGrace 才抢占，避免误删刚创建锁目录、尚未写入 marker 的存活持有者。
+	// staleGrace 才抢占，避免误删崩溃残留或旧协议遗留的空目录。
 	var missingSince time.Time
 	for {
 		if err := ctx.Err(); err != nil {
@@ -277,39 +308,42 @@ func (p *FileProcessLock) Acquire(ctx context.Context, resource string) (func(),
 		if !deadline.IsZero() && !p.now().Before(deadline) {
 			return nil, processLockErr(resource, "lock held by another writer (timeout)")
 		}
-		err := os.Mkdir(lockDir, 0o755)
-		if err == nil {
-			if markerErr := p.writeMarker(lockDir, resource, nonce); markerErr != nil {
-				_ = os.Remove(filepath.Join(lockDir, lockOwnerMarkerName))
-				_ = os.Remove(lockDir)
-				return nil, markerErr
-			}
-			return func() { p.release(lockDir, nonce) }, nil
-		}
-		if !os.IsExist(err) {
-			return nil, processLockErr(resource, fmt.Sprintf("acquire lock failed: %v", err))
-		}
-		// 锁目录已存在：按陈旧判定结果决定抢占或等待。
-		switch p.lockStaleness(lockDir, resource) {
-		case lockStaleNow:
-			removeLockDir(lockDir)
-			continue // 立即重试创建
-		case lockStaleAfterGrace:
-			if missingSince.IsZero() {
-				missingSince = p.now()
-			}
-			if !p.now().Before(missingSince.Add(p.staleGrace)) {
-				removeLockDir(lockDir)
+		if !pathIsNotExist(lockDir) {
+			// 锁目录已存在：按陈旧判定结果决定抢占或等待。
+			switch p.lockStaleness(lockDir, resource) {
+			case lockStaleNow:
+				p.takeOverStale(lockDir, resource)
+				continue // 立即重试原子创建
+			case lockStaleAfterGrace:
+				if missingSince.IsZero() {
+					missingSince = p.now()
+				}
+				if !p.now().Before(missingSince.Add(p.staleGrace)) {
+					p.takeOverStale(lockDir, resource)
+					missingSince = time.Time{}
+					continue
+				}
+			case lockFresh:
 				missingSince = time.Time{}
-				continue
 			}
-		case lockFresh:
-			missingSince = time.Time{}
+			select {
+			case <-ctx.Done():
+				return nil, ctx.Err()
+			case <-time.After(p.poll):
+			}
+			continue
 		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-time.After(p.poll):
+		// 目标不存在：尝试原子创建。rename 失败且目标已出现/已消失时重新评估；
+		// Windows 上并发目录操作会让 rename 瞬态报 Access is denied，短暂重试。
+		if err := renameWithRetry(stagingDir, lockDir); err == nil {
+			cleanupStaging = false
+			return func() { p.release(lockDir, nonce) }, nil
+		} else if !pathIsNotExist(lockDir) {
+			// 竞争失败：目标刚被他人创建（Windows rename 可能以 Access denied
+			// 掩盖“目标已存在”，os.IsExist 识别不到，需按存在性判定）。
+			continue
+		} else {
+			return nil, processLockErr(resource, fmt.Sprintf("acquire lock failed: %v", err))
 		}
 	}
 }
@@ -333,13 +367,13 @@ func (p *FileProcessLock) lockStaleness(lockDir, resource string) lockStaleness 
 	markerPath := filepath.Join(lockDir, lockOwnerMarkerName)
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
-		// 缺失/不可读：可能是刚创建锁目录、marker 尚未写入，也可能是崩溃残留。
-		// 归入 afterGrace，避免误删存活持有者的锁目录。
+		// 缺失/不可读：可能是崩溃残留或旧协议遗留，也可能是抢占过程中 marker 刚被
+		// 移除。归入 afterGrace，避免误删仍在写入的持有者的锁目录。
 		return lockStaleAfterGrace
 	}
 	var marker lockOwnerMarker
 	if json.Unmarshal(raw, &marker) != nil {
-		// 损坏/半写 marker：同样可能来自正在写入的持有者，归入 afterGrace。
+		// 损坏/半写 marker：同样归入 afterGrace。
 		return lockStaleAfterGrace
 	}
 	if marker.SchemaVersion != lockMarkerSchemaVersion {
@@ -362,11 +396,95 @@ func (p *FileProcessLock) lockStaleness(lockDir, resource string) lockStaleness 
 	return lockFresh
 }
 
-// removeLockDir 尽力移除锁目录及其 marker；任一步失败都不影响调用方（下一次循环
-// 会重新判定陈旧性）。目录可能已被其它进程移除/重建，因此只做 best-effort。
-func removeLockDir(lockDir string) {
-	_ = os.Remove(filepath.Join(lockDir, lockOwnerMarkerName))
-	_ = os.Remove(lockDir)
+// takeOverStale 抢占陈旧/空锁目录：先把整个锁目录原子地 rename 到 discard 临时名，
+// 再校验挪走的不是 fresh 锁（避免误删其它进程刚通过原子 rename 获得的锁），确认
+// 陈旧后才删除。rename 失败（目录刚被并发处理/瞬态 Access denied）时留给下一次
+// 循环重新判定。
+func (p *FileProcessLock) takeOverStale(lockDir, resource string) {
+	trash := filepath.Join(p.dir, filepath.Base(lockDir)+lockDiscardPrefix+newLockNonce())
+	if err := renameWithRetry(lockDir, trash); err != nil {
+		return
+	}
+	if p.markerIsFresh(filepath.Join(trash, lockOwnerMarkerName), resource) {
+		// 挪走的是刚并发创建的 fresh 锁：原样放回，不抢占。
+		_ = renameWithRetry(trash, lockDir)
+		return
+	}
+	removeWithRetry(filepath.Join(trash, lockOwnerMarkerName))
+	removeWithRetry(trash)
+}
+
+// markerIsFresh 判定给定 marker 文件是否属于"仍被存活持有者有效持有"的锁：
+// schema/domain/时间都有效且未超 TTL。
+func (p *FileProcessLock) markerIsFresh(markerPath, resource string) bool {
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		return false
+	}
+	var marker lockOwnerMarker
+	if json.Unmarshal(raw, &marker) != nil {
+		return false
+	}
+	if marker.SchemaVersion != lockMarkerSchemaVersion ||
+		strings.TrimSpace(marker.Domain) != resourceIdentity(resource) ||
+		strings.TrimSpace(marker.AcquiredAt) == "" || marker.TTLSeconds <= 0 {
+		return false
+	}
+	acquiredAt, err := time.Parse(time.RFC3339, strings.TrimSpace(marker.AcquiredAt))
+	if err != nil {
+		return false
+	}
+	return p.now().Before(acquiredAt.Add(time.Duration(marker.TTLSeconds) * time.Second))
+}
+
+// removeWithRetry 尽力删除路径，并在 Windows 上应对"文件正被并发读取导致删除失败"
+// 的瞬态共享冲突：短暂重试，直到成功或达到次数上限。目标已不存在视为成功。
+func removeWithRetry(path string) {
+	const (
+		attempts = 25
+		sleep    = 250 * time.Microsecond
+	)
+	for i := 0; i < attempts; i++ {
+		err := os.Remove(path)
+		if err == nil || os.IsNotExist(err) {
+			return
+		}
+		time.Sleep(sleep)
+	}
+}
+
+// renameWithRetry 把 src 原子地 rename 到 dst，并对 Windows 上"并发目录操作导致
+// Access is denied"的瞬态失败做短暂重试（目录内并发创建/删除/读取会触发这类共享
+// 冲突，稍后重试即可成功）。竞争失败（目标已存在/已消失）立即返回，由调用方按
+// pathIsNotExist 重新评估；重试耗尽后返回最后一次错误（fail-closed）。
+func renameWithRetry(src, dst string) error {
+	const (
+		attempts = 25
+		sleep    = 250 * time.Microsecond
+	)
+	var lastErr error
+	for i := 0; i < attempts; i++ {
+		err := os.Rename(src, dst)
+		if err == nil {
+			return nil
+		}
+		// Windows 上"把目录 rename 到已存在目录"会返回 Access is denied（而非
+		// ERROR_ALREADY_EXISTS），os.IsExist 无法识别；改用 Lstat 判定目标是否已
+		// 出现，避免把竞争失败误判为持久错误。目标已消失同样立即返回。
+		if os.IsExist(err) || os.IsNotExist(err) || !pathIsNotExist(dst) {
+			return err
+		}
+		lastErr = err
+		time.Sleep(sleep)
+	}
+	return lastErr
+}
+
+// pathIsNotExist 报告路径当前是否存在（Lstat 判定）。stat 其它错误一律按"存在"
+// 处理，进入陈旧判定并最终 fail-closed，不会误创建。
+func pathIsNotExist(path string) bool {
+	_, err := os.Lstat(path)
+	return os.IsNotExist(err)
 }
 
 // acquireDeadline 返回本次获取的最早截止时刻：取 ctx 自身 deadline 与锁 timeout
@@ -385,7 +503,7 @@ func (p *FileProcessLock) acquireDeadline(ctx context.Context) time.Time {
 	return deadline
 }
 
-// writeMarker 在刚创建的锁目录内写 owner marker。失败时调用方负责清理锁目录。
+// writeMarker 在锁目录（staging 或最终）内写 owner marker。失败时调用方负责清理。
 func (p *FileProcessLock) writeMarker(lockDir, resource, nonce string) error {
 	markerResource := resourceIdentity(resource)
 	host, _ := os.Hostname()
@@ -411,6 +529,14 @@ func (p *FileProcessLock) writeMarker(lockDir, resource, nonce string) error {
 
 // release 释放本次获取的锁。只删除 nonce 匹配的 marker 与锁目录；若锁已被 TTL
 // 过期后抢走（marker 非本 nonce），则静默 no-op，绝不删除他人的锁。幂等。
+//
+// 首选整体 rename 到 discard 临时名（锁在单步内消失，删除只是 best-effort 清理），
+// rename 失败（如 marker 正被并发读取）时回退到原地删除；两者都带重试以规避
+// Windows 的瞬态共享冲突。
+//
+// 首次读 marker 与 rename/删除之间存在检查-执行窗口：窗口内锁可能已被 TTL 过期
+// 抢走并由新 writer 重建（fresh 锁带新 nonce）。因此在 move/删除前必须二次校验
+// marker 仍属于本次获取——不属于则原样放回，绝不删除/挪走他人的锁。
 func (p *FileProcessLock) release(lockDir, nonce string) {
 	if lockDir == "" {
 		return
@@ -425,8 +551,38 @@ func (p *FileProcessLock) release(lockDir, nonce string) {
 	if json.Unmarshal(raw, &marker) != nil || marker.Nonce != nonce {
 		return // 不属于本次获取，绝不释放他人的锁
 	}
-	_ = os.Remove(markerPath)
-	_ = os.Remove(lockDir)
+	trash := filepath.Join(p.dir, filepath.Base(lockDir)+lockDiscardPrefix+nonce)
+	if err := renameWithRetry(lockDir, trash); err == nil {
+		// 二次校验：rename 与首次读 marker 之间的窗口内，锁可能已被抢走并重建为其它
+		// 进程的锁（被 move 的不一定是我们的锁）。仅当 trash 内 marker 仍属于本次
+		// 获取时才删除；否则原样放回。
+		if p.markerNonceMatches(filepath.Join(trash, lockOwnerMarkerName), nonce) {
+			removeWithRetry(filepath.Join(trash, lockOwnerMarkerName))
+			removeWithRetry(trash)
+		} else {
+			_ = renameWithRetry(trash, lockDir)
+		}
+		return
+	}
+	// 原地删除回退：仅在 marker 仍属于本次获取时删除，防止窗口内锁被抢走重建后误删。
+	if p.markerNonceMatches(markerPath, nonce) {
+		removeWithRetry(markerPath)
+		removeWithRetry(lockDir)
+	}
+}
+
+// markerNonceMatches 判定给定 marker 文件是否属于指定 nonce 的本次获取。读取/解析
+// 失败一律视为不匹配（fail-closed，宁可不释放也不误删他人的锁）。
+func (p *FileProcessLock) markerNonceMatches(markerPath, nonce string) bool {
+	raw, err := os.ReadFile(markerPath)
+	if err != nil {
+		return false
+	}
+	var marker lockOwnerMarker
+	if json.Unmarshal(raw, &marker) != nil {
+		return false
+	}
+	return marker.Nonce == nonce
 }
 
 // nonceSeq 是 newLockNonce 的兜底原子计数（crypto/rand 失败时）。

@@ -20,6 +20,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -276,6 +277,51 @@ func TestFileProcessLockReleaseDoesNotRemoveStolenLock(t *testing.T) {
 	lock.release(lockPath, "original-nonce")
 	if _, statErr := os.Stat(lockPath); statErr != nil {
 		t.Fatalf("release must not remove a stolen lock: %v", statErr)
+	}
+}
+
+// TestMarkerNonceMatches 验证 release 二次校验辅助函数 markerNonceMatches 的
+// 匹配/不匹配/缺失/损坏判定：marker 属于指定 nonce 才返回 true，读取/解析失败一律
+// false（fail-closed，宁可不释放也不误删他人的锁）。该辅助函数是 release 在
+// rename 之后防"锁已被抢走并重建"窗口的二次校验核心。
+func TestMarkerNonceMatches(t *testing.T) {
+	lock, dir := newTestFileLock(t)
+	mk := func(nonce string) string {
+		d := filepath.Join(dir, "m"+nonce)
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		raw, _ := json.Marshal(lockOwnerMarker{
+			SchemaVersion: lockMarkerSchemaVersion,
+			Domain:        DomainUsage,
+			Nonce:         nonce,
+			PID:           1,
+			AcquiredAt:    time.Now().UTC().Format(time.RFC3339),
+			TTLSeconds:    30,
+		})
+		if err := os.WriteFile(filepath.Join(d, lockOwnerMarkerName), raw, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return filepath.Join(d, lockOwnerMarkerName)
+	}
+	if !lock.markerNonceMatches(mk("a"), "a") {
+		t.Fatal("matching nonce must be true")
+	}
+	if lock.markerNonceMatches(mk("b"), "a") {
+		t.Fatal("non-matching nonce must be false")
+	}
+	if lock.markerNonceMatches(filepath.Join(dir, "missing", lockOwnerMarkerName), "a") {
+		t.Fatal("missing marker must be false")
+	}
+	corrupt := filepath.Join(dir, "corrupt")
+	if err := os.MkdirAll(corrupt, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(corrupt, lockOwnerMarkerName), []byte("{bad"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if lock.markerNonceMatches(filepath.Join(corrupt, lockOwnerMarkerName), "a") {
+		t.Fatal("corrupt marker must be false")
 	}
 }
 
@@ -569,5 +615,76 @@ func TestManagerStatusProjectsProcessLock(t *testing.T) {
 	mgr.SetProcessLock(&fakeProcessLock{held: map[string]bool{}})
 	if got := mgr.DomainStatus(DomainSettings).ProcessLock; got != "custom" {
 		t.Fatalf("custom process lock label = %q, want custom", got)
+	}
+}
+
+// TestFileProcessLockResourceRaceStress 是 C6-P1 的回归测试：两个进程锁实例并发对
+// 同一 resource 竞争获取，重复多次，验证：
+//
+//   - 双方最终都能成功（串行化，先到者持有、后到者等待释放后获取），
+//     绝不出现“竞争失败却被误报为持锁错误”的瞬态失败——这正是旧实现 Mkdir→
+//     writeMarker 两步竞争 + Windows 上 os.Remove/os.Rename 瞬态共享冲突
+//     （Access is denied）造成的抖动；
+//   - 任意时刻至多一个持有者（maxActive==1，无并发写）；
+//   - 全部释放后锁根目录不残留 .acquire-/.discard- 临时目录（staging/trash 清理
+//     兜底生效），避免后续获取被残留目录卡住。
+//
+// 每次迭代使用独立的锁根目录与资源键，避免迭代间相互影响。
+func TestFileProcessLockResourceRaceStress(t *testing.T) {
+	const iters = 50
+	for iter := 0; iter < iters; iter++ {
+		dir := t.TempDir()
+		resource := filepath.Join(t.TempDir(), "config.json")
+		l1 := NewFileProcessLock(dir)
+		l1.SetTimeout(2 * time.Second)
+		l1.SetPoll(2 * time.Millisecond)
+		l2 := NewFileProcessLock(dir)
+		l2.SetTimeout(2 * time.Second)
+		l2.SetPoll(2 * time.Millisecond)
+
+		var wg sync.WaitGroup
+		var mu sync.Mutex
+		active, maxActive := 0, 0
+		run := func(l *FileProcessLock) (err error) {
+			var rel func()
+			rel, err = l.Acquire(context.Background(), resource)
+			if err != nil {
+				return err
+			}
+			defer rel()
+			mu.Lock()
+			active++
+			if active > maxActive {
+				maxActive = active
+			}
+			mu.Unlock()
+			time.Sleep(25 * time.Millisecond)
+			mu.Lock()
+			active--
+			mu.Unlock()
+			return nil
+		}
+		var errA, errB error
+		wg.Add(2)
+		go func() { defer wg.Done(); errA = run(l1) }()
+		go func() { defer wg.Done(); errB = run(l2) }()
+		wg.Wait()
+
+		if errA != nil || errB != nil {
+			t.Fatalf("iter %d: shared-resource acquire failed: A=%v B=%v", iter, errA, errB)
+		}
+		if maxActive != 1 {
+			t.Fatalf("iter %d: concurrent holds on shared resource: maxActive=%d, want 1", iter, maxActive)
+		}
+		// 释放后不应残留 staging/trash 临时目录。
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Fatalf("iter %d: read lock root failed: %v", iter, err)
+		}
+		for _, e := range entries {
+			if strings.HasPrefix(e.Name(), lockStagingPrefix) || strings.HasPrefix(e.Name(), lockDiscardPrefix) {
+				t.Fatalf("iter %d: leftover temp dir %q in lock root", iter, e.Name())
+			}
+		}
 	}
 }
