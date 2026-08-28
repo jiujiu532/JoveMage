@@ -79,6 +79,10 @@ func SanitizeValue(value any) any {
 			if str, ok := item.(string); ok && isSensitiveKey(lowered) {
 				if lowered == "dx" || strings.Contains(lowered, "token") {
 					out[key] = maskString(str, 10)
+				} else if strings.Contains(lowered, "cookie") || strings.Contains(lowered, "password") || strings.Contains(lowered, "secret") {
+					// Cookie/password/secret values are opaque credentials even when
+					// they do not use a recognizable key=value format.
+					out[key] = redacted
 				} else {
 					out[key] = RedactAuth(str, 1000)
 				}

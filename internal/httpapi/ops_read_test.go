@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -30,6 +31,20 @@ func opsReadHandler(t *testing.T, logger *observability.Logger, calls *observabi
 		Calls:   calls,
 		Storage: reader,
 		Ledger:  ledger,
+	})
+}
+
+func opsReadHandlerWithLogsPath(t *testing.T, calls *observability.CallRecorder, logsPath string) http.Handler {
+	t.Helper()
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVersion("0.9.1")
+	return NewWithOptions(Options{
+		Config:   store,
+		Calls:    calls,
+		LogsPath: logsPath,
 	})
 }
 
@@ -610,6 +625,111 @@ func TestOpsLogsProjectionFilterStatsAndRedaction(t *testing.T) {
 	rec, payload = opsGet(t, handler, "/api/logs?limit=999999", "test-auth")
 	if payload["limit"] != float64(20000) {
 		t.Fatalf("limit cap = %#v", payload["limit"])
+	}
+}
+
+func TestOpsLogsFilePriorityProjectionAndNoWrite(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "logs.jsonl")
+	content := strings.Join([]string{
+		`{"id":"old","time":"2026-08-26 10:00:00","type":"call","summary":"old summary","detail":{"endpoint":"/v1/old","model":"gpt-4","status":"success","account_email":"old@example.invalid","conversation_id":"conv-old"}}`,
+		`not-json`,
+		`{"id":"new","time":"2026-08-27 11:00:00","type":"call","summary":"new secret sk-file-secret-abcdefghijklmnop","detail":{"endpoint":"/v1/images/generations","model":"gpt-image-2","status":"429","account_email":"new@example.invalid","conversation_id":"conv-new","error":"Authorization: Bearer sk-file-secret-abcdefghijklmnop","cookie":"session-cookie-secret"}}`,
+		`{"id":"partial","summary":"must be ignored"}`,
+	}, "\n")
+	if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	calls := observability.NewCallRecorder()
+	started, _ := calls.Start(context.Background(), observability.CallInfo{CallID: "memory-only", Endpoint: "/memory", Model: "memory"})
+	started.Complete(http.StatusOK, nil)
+	handler := opsReadHandlerWithLogsPath(t, calls, path)
+
+	rec, payload := opsGet(t, handler, "/api/logs", "test-auth")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if payload["total"] != float64(2) {
+		t.Fatalf("file total = %#v", payload)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 2 || items[0].(map[string]any)["id"] != "new" || items[1].(map[string]any)["id"] != "old" {
+		t.Fatalf("file must be newest-first and exclude incomplete/malformed lines: %#v", payload)
+	}
+	body := rec.Body.String()
+	for _, secret := range []string{"sk-file-secret-abcdefghijklmnop", "session-cookie-secret", "memory-only"} {
+		if strings.Contains(body, secret) {
+			t.Fatalf("file logs leaked or fell back to memory value %q: %s", secret, body)
+		}
+	}
+
+	rec, payload = opsGet(t, handler, "/api/logs?account=new%40example.invalid&conversation_id=conv-new&status=limited", "test-auth")
+	if rec.Code != http.StatusOK || payload["total"] != float64(1) {
+		t.Fatalf("detail/status filters = %#v", payload)
+	}
+	rec, payload = opsGet(t, handler, "/api/logs?search=gpt-image-2", "test-auth")
+	if rec.Code != http.StatusOK || payload["total"] != float64(1) {
+		t.Fatalf("search filter = %#v", payload)
+	}
+	rec, payload = opsGet(t, handler, "/api/logs?offset=1&limit=1", "test-auth")
+	if rec.Code != http.StatusOK || payload["total"] != float64(2) || payload["has_more"] != false {
+		t.Fatalf("pagination = %#v", payload)
+	}
+	items, _ = payload["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != "old" {
+		t.Fatalf("paged items = %#v", payload)
+	}
+	stats, _ := payload["stats"].(map[string]any)
+	if stats["success"] != float64(1) || stats["limited"] != float64(1) || stats["image"] != float64(1) {
+		t.Fatalf("file stats = %#v", stats)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(after) != string(before) {
+		t.Fatal("/api/logs must not modify JSONL file")
+	}
+}
+
+func TestOpsLogsFileEmptyTakesPriorityOverMemory(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "logs.jsonl")
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	calls := observability.NewCallRecorder()
+	started, _ := calls.Start(context.Background(), observability.CallInfo{CallID: "memory-only", Endpoint: "/memory"})
+	started.Complete(http.StatusOK, nil)
+	handler := opsReadHandlerWithLogsPath(t, calls, path)
+
+	rec, payload := opsGet(t, handler, "/api/logs", "test-auth")
+	if rec.Code != http.StatusOK || payload["total"] != float64(0) {
+		t.Fatalf("empty file must win over memory fallback: status=%d payload=%#v", rec.Code, payload)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 0 || strings.Contains(rec.Body.String(), "memory-only") {
+		t.Fatalf("empty file response = %#v body=%s", payload, rec.Body.String())
+	}
+}
+
+func TestOpsLogsMissingFileFallsBackToMemory(t *testing.T) {
+	calls := observability.NewCallRecorder()
+	started, _ := calls.Start(context.Background(), observability.CallInfo{CallID: "memory-only", Endpoint: "/memory", Model: "memory"})
+	started.Complete(http.StatusOK, nil)
+	handler := opsReadHandlerWithLogsPath(t, calls, filepath.Join(t.TempDir(), "missing.jsonl"))
+
+	rec, payload := opsGet(t, handler, "/api/logs", "test-auth")
+	if rec.Code != http.StatusOK || payload["total"] != float64(1) {
+		t.Fatalf("missing file should fall back to memory: status=%d payload=%#v", rec.Code, payload)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 1 || items[0].(map[string]any)["id"] != "memory-only" {
+		t.Fatalf("memory fallback = %#v", payload)
 	}
 }
 

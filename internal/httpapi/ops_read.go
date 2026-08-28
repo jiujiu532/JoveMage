@@ -164,10 +164,10 @@ func runtimeLogSearchable(record observability.Record, search string) bool {
 	return strings.Contains(haystack, search)
 }
 
-// handleAPILogs 兼容 Python GET /api/logs：从内存 CallRecorder 投影系统调用日志
-// （CallInfo -> {id,time,type,summary,detail}），支持 Python list_page 的
+// handleAPILogs 兼容 Python GET /api/logs：优先读取明确注入的 logs.jsonl 文件，文件
+// 缺失时回退到内存 CallRecorder；两种来源均投影为 {id,time,type,summary,detail}，支持 Python list_page 的
 // type/start_date/end_date/status/endpoint/model/account/conversation_id/search 筛选。
-// 只读：不读/写 data/logs.jsonl，不创建任何文件；空数据返回空 items 与零值统计。
+// 只读：不创建或修改 logs.jsonl、data/ 其它文件；空文件视为已存在并优先返回空结果。
 func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	if !s.adminReadOnly(w, r) {
 		return
