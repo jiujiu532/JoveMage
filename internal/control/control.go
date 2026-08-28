@@ -312,6 +312,12 @@ func (m *Manager) stopProofLabel(domain string) StopProofStatus {
 // flag 与停止证明检查在 owner 锁外（均为低频配置/文件级检查），owner 状态与租约
 // 检查由 state.WriterOwner.WithWriteContext 在锁内原子完成。
 func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.Context) error) error {
+	return m.WithWriteResource(domain, domain, ctx, fn)
+}
+
+// WithWriteResource 在指定共享资源锁内执行域写入。多个逻辑域若修改同一文件，
+// 必须传入相同 resource；resource 仅用于锁键，错误与审计不得回显其原文。
+func (m *Manager) WithWriteResource(domain, resource string, ctx context.Context, fn func(context.Context) error) error {
 	owner := m.Owner(domain)
 	if owner == nil {
 		return fmt.Errorf("control: unknown domain %q", domain)
@@ -328,8 +334,8 @@ func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.
 		st := owner.Status()
 		return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner, Reason: reason}
 	}
-	// 获取跨进程排他锁（若配置）；失败 fail-closed，不执行 fn。
-	release, lockErr := m.acquireProcessLock(ctx, domain)
+	// 先兼容获取旧 domain 锁，再获取共享 resource 锁；失败 fail-closed。
+	release, lockErr := m.acquireProcessLocks(ctx, domain, resource)
 	if lockErr != nil {
 		return lockErr
 	}
@@ -348,30 +354,45 @@ func (m *Manager) WithWrite(domain string, ctx context.Context, fn func(context.
 // acquireProcessLock 获取跨进程排他锁。未配置提供者（nil）时返回 (nil, nil) 表示
 // permissive（跳过）。获取失败把非上下文错误归一化为 *state.WriteDeniedError，使
 // 写路由统一映射 503 write_not_enabled（fail-closed）。
-func (m *Manager) acquireProcessLock(ctx context.Context, domain string) (func(), error) {
+func (m *Manager) acquireProcessLocks(ctx context.Context, domain, resource string) (func(), error) {
 	provider := m.ProcessLock()
 	if provider == nil {
 		return nil, nil
 	}
-	release, err := provider.Acquire(ctx, domain)
+	first, err := provider.Acquire(ctx, domain)
 	if err != nil {
-		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-			return nil, err
-		}
-		var denied *state.WriteDeniedError
-		if errors.As(err, &denied) {
-			return nil, err
-		}
-		st := m.Owner(domain).Status()
-		return nil, &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner,
-			Reason: "process lock: " + err.Error()}
+		return nil, m.normalizeProcessLockError(domain, err)
 	}
-	if release == nil {
-		st := m.Owner(domain).Status()
-		return nil, &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner,
-			Reason: "process lock: provider returned nil release"}
+	if strings.TrimSpace(resource) == "" || resource == domain {
+		return first, nil
 	}
-	return release, nil
+	second, err := provider.Acquire(ctx, resource)
+	if err != nil {
+		if first != nil {
+			first()
+		}
+		return nil, m.normalizeProcessLockError(domain, err)
+	}
+	return func() {
+		if second != nil {
+			second()
+		}
+		if first != nil {
+			first()
+		}
+	}, nil
+}
+
+func (m *Manager) normalizeProcessLockError(domain string, err error) error {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	var denied *state.WriteDeniedError
+	if errors.As(err, &denied) {
+		return err
+	}
+	st := m.Owner(domain).Status()
+	return &state.WriteDeniedError{Domain: domain, State: st.State, Owner: st.Owner, Reason: "process lock unavailable"}
 }
 
 // RollbackWindow 返回激活后的回滚窗口长度。

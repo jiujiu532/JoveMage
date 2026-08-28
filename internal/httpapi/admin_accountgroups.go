@@ -67,7 +67,7 @@ func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Requ
 	}
 
 	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		result, innerErr = s.AccountGroups.Upsert(ctx, input, meta, actor)
 		return innerErr
@@ -111,7 +111,7 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 	}
 
 	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		result, innerErr = s.AccountGroups.Delete(ctx, groupID, meta, actor)
 		return innerErr
@@ -153,7 +153,7 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 	}
 
 	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		result, innerErr = s.AccountGroups.Bind(ctx, input, meta, actor)
 		return innerErr

@@ -59,7 +59,7 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var result config.SettingsUpdateResult
-	gateErr := s.Control.WithWrite(control.DomainSettings, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainSettings, configResource(s.Config, control.DomainSettings), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		result, innerErr = s.Config.Update(ctx, *req, actor)
 		return innerErr

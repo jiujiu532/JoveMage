@@ -25,6 +25,8 @@ package control
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -62,16 +64,18 @@ const (
 
 // ProcessLock 是跨进程排他写锁 port（C6 最小切片）。Manager.WithWrite 在 owner
 // gate 预检通过后、执行写 closure 前调用 Acquire，并在 closure 返回后调用 release。
+// resource 是稳定的资源键（不得直接使用可泄漏的绝对路径）；共享文件的多个域必须
+// 传入相同 resource，独立文件则使用不同 resource。
 //
 // nil provider 表示 permissive（跳过跨进程锁，仅测试/兼容路径）；生产组合根必须
 // 安装 *FileProcessLock。实现不得依赖 internal/state（避免与 jsonio 形成环），
 // 错误返回 *ProcessLockError 或 ctx.Err()。
 type ProcessLock interface {
-	// Acquire 获取指定域的跨进程排他锁。成功返回 release 函数；获取失败
+	// Acquire 获取指定资源的跨进程排他锁。成功返回 release 函数；获取失败
 	// （目录未配置、锁被存活进程持有超时、上下文取消/超时）返回错误，调用方
 	// fail-closed，绝不执行写 closure。release 幂等：锁已被 TTL 过期抢走时
 	// 不删除他人的锁。
-	Acquire(ctx context.Context, domain string) (release func(), err error)
+	Acquire(ctx context.Context, resource string) (release func(), err error)
 }
 
 // ProcessLockError 表示跨进程锁获取失败。Reason 只含脱敏诊断文本（域与语义），
@@ -197,7 +201,8 @@ func (p *FileProcessLock) Dir() string {
 	return p.dir
 }
 
-// Path 返回指定域锁目录的完整路径；未配置根目录时返回空串。
+// Path 返回指定域锁目录的完整路径，保留旧测试/运维诊断兼容；新资源键请使用
+// ResourcePath，避免把绝对路径写入文件名。
 func (p *FileProcessLock) Path(domain string) string {
 	if p == nil || strings.TrimSpace(p.dir) == "" {
 		return ""
@@ -205,22 +210,61 @@ func (p *FileProcessLock) Path(domain string) string {
 	return filepath.Join(p.dir, strings.TrimSpace(domain)+LockSuffix)
 }
 
+// ResourcePath 返回资源键对应的 opaque 锁路径。
+func (p *FileProcessLock) ResourcePath(resource string) string {
+	if p == nil || strings.TrimSpace(p.dir) == "" {
+		return ""
+	}
+	return filepath.Join(p.dir, resourceLockName(resource)+LockSuffix)
+}
+
+func resourceLockPath(p *FileProcessLock, resource string) string {
+	// 保留 C6 旧 domain 锁目录，确保已有 marker/运维工具兼容；跨文件资源
+	// （通常为绝对路径或 config resource key）统一使用 opaque 名称。
+	if isLegacyDomain(resource) {
+		return p.Path(resource)
+	}
+	return p.ResourcePath(resource)
+}
+
+func isLegacyDomain(resource string) bool {
+	switch strings.TrimSpace(resource) {
+	case DomainSettings, DomainProxy, DomainAccounts, DomainAuthUsers, DomainGallery, DomainLogs, DomainUsage:
+		return true
+	default:
+		return false
+	}
+}
+
+func resourceLockName(resource string) string {
+	sum := sha256.Sum256([]byte(strings.TrimSpace(resource)))
+	return hex.EncodeToString(sum[:])
+}
+
+func resourceIdentity(resource string) string {
+	resource = strings.TrimSpace(resource)
+	if isLegacyDomain(resource) {
+		return resource
+	}
+	return resourceLockName(resource)
+}
+
 // Acquire 实现 ProcessLock。详见类型注释。
-func (p *FileProcessLock) Acquire(ctx context.Context, domain string) (func(), error) {
-	domain = strings.TrimSpace(domain)
-	if domain == "" {
-		return nil, processLockErr(domain, "empty domain")
+func (p *FileProcessLock) Acquire(ctx context.Context, resource string) (func(), error) {
+	resource = strings.TrimSpace(resource)
+	if resource == "" {
+		return nil, processLockErr("resource", "empty resource")
 	}
 	if p == nil || strings.TrimSpace(p.dir) == "" {
-		return nil, processLockErr(domain, "lock dir not configured")
+		return nil, processLockErr("resource", "lock dir not configured")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
 	if err := os.MkdirAll(p.dir, 0o755); err != nil {
-		return nil, processLockErr(domain, fmt.Sprintf("create lock root failed: %v", err))
+		return nil, processLockErr(resource, fmt.Sprintf("create lock root failed: %v", err))
 	}
-	lockDir := p.Path(domain)
+	lockDir := resourceLockPath(p, resource)
 	nonce := newLockNonce()
 	deadline := p.acquireDeadline(ctx)
 	// missingSince 记录"marker 缺失/不可读/损坏"首次观察到的时间；持续超过
@@ -231,11 +275,11 @@ func (p *FileProcessLock) Acquire(ctx context.Context, domain string) (func(), e
 			return nil, err
 		}
 		if !deadline.IsZero() && !p.now().Before(deadline) {
-			return nil, processLockErr(domain, "lock held by another writer (timeout)")
+			return nil, processLockErr(resource, "lock held by another writer (timeout)")
 		}
 		err := os.Mkdir(lockDir, 0o755)
 		if err == nil {
-			if markerErr := p.writeMarker(lockDir, domain, nonce); markerErr != nil {
+			if markerErr := p.writeMarker(lockDir, resource, nonce); markerErr != nil {
 				_ = os.Remove(filepath.Join(lockDir, lockOwnerMarkerName))
 				_ = os.Remove(lockDir)
 				return nil, markerErr
@@ -243,10 +287,10 @@ func (p *FileProcessLock) Acquire(ctx context.Context, domain string) (func(), e
 			return func() { p.release(lockDir, nonce) }, nil
 		}
 		if !os.IsExist(err) {
-			return nil, processLockErr(domain, fmt.Sprintf("acquire lock failed: %v", err))
+			return nil, processLockErr(resource, fmt.Sprintf("acquire lock failed: %v", err))
 		}
 		// 锁目录已存在：按陈旧判定结果决定抢占或等待。
-		switch p.lockStaleness(lockDir, domain) {
+		switch p.lockStaleness(lockDir, resource) {
 		case lockStaleNow:
 			removeLockDir(lockDir)
 			continue // 立即重试创建
@@ -284,7 +328,8 @@ const (
 )
 
 // lockStaleness 判定锁目录是否陈旧可抢占。见 lockStaleness 类型注释。
-func (p *FileProcessLock) lockStaleness(lockDir, domain string) lockStaleness {
+func (p *FileProcessLock) lockStaleness(lockDir, resource string) lockStaleness {
+	markerResource := resourceIdentity(resource)
 	markerPath := filepath.Join(lockDir, lockOwnerMarkerName)
 	raw, err := os.ReadFile(markerPath)
 	if err != nil {
@@ -300,7 +345,7 @@ func (p *FileProcessLock) lockStaleness(lockDir, domain string) lockStaleness {
 	if marker.SchemaVersion != lockMarkerSchemaVersion {
 		return lockStaleNow
 	}
-	if strings.TrimSpace(marker.Domain) != domain {
+	if strings.TrimSpace(marker.Domain) != markerResource {
 		return lockStaleNow
 	}
 	if strings.TrimSpace(marker.AcquiredAt) == "" || marker.TTLSeconds <= 0 {
@@ -341,11 +386,12 @@ func (p *FileProcessLock) acquireDeadline(ctx context.Context) time.Time {
 }
 
 // writeMarker 在刚创建的锁目录内写 owner marker。失败时调用方负责清理锁目录。
-func (p *FileProcessLock) writeMarker(lockDir, domain, nonce string) error {
+func (p *FileProcessLock) writeMarker(lockDir, resource, nonce string) error {
+	markerResource := resourceIdentity(resource)
 	host, _ := os.Hostname()
 	marker := lockOwnerMarker{
 		SchemaVersion: lockMarkerSchemaVersion,
-		Domain:        domain,
+		Domain:        markerResource,
 		Nonce:         nonce,
 		PID:           os.Getpid(),
 		Hostname:      host,
@@ -354,11 +400,11 @@ func (p *FileProcessLock) writeMarker(lockDir, domain, nonce string) error {
 	}
 	raw, err := json.Marshal(marker)
 	if err != nil {
-		return processLockErr(domain, fmt.Sprintf("encode lock owner marker: %v", err))
+		return processLockErr(resource, fmt.Sprintf("encode lock owner marker: %v", err))
 	}
 	path := filepath.Join(lockDir, lockOwnerMarkerName)
 	if err := os.WriteFile(path, raw, 0o644); err != nil {
-		return processLockErr(domain, fmt.Sprintf("write lock owner marker: %v", err))
+		return processLockErr(resource, fmt.Sprintf("write lock owner marker: %v", err))
 	}
 	return nil
 }

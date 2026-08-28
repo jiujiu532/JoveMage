@@ -81,7 +81,7 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 	}
 
 	var result config.ProxyUpdateResult
-	gateErr := s.Control.WithWrite(control.DomainProxy, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainProxy, configResource(s.Config, control.DomainProxy), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		if kind == "profile" {
 			result, innerErr = s.Config.UpsertProxyProfile(ctx, profileInput, meta, actor)
@@ -149,7 +149,7 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 
 	accounts := s.storage().LoadAccounts()
 	var result config.ProxyUpdateResult
-	gateErr := s.Control.WithWrite(control.DomainProxy, r.Context(), func(ctx context.Context) error {
+	gateErr := s.Control.WithWriteResource(control.DomainProxy, configResource(s.Config, control.DomainProxy), r.Context(), func(ctx context.Context) error {
 		var innerErr error
 		if kind == "profile" {
 			result, innerErr = s.Config.DeleteProxyProfile(ctx, id, accounts, meta, actor)
