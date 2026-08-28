@@ -829,6 +829,73 @@ func TestNewWiresDefaultControlPlaneReadOnly(t *testing.T) {
 	}
 }
 
+// TestNewServesControlStatusReadOnly 验证 admin-only 控制面状态端点通过生产组合根
+// 可观测：默认启动返回全部 7 域且全部只读，GET 不创建 owner 状态目录/文件，读的是
+// 同一 Control.Manager 实例。
+func TestNewServesControlStatusReadOnly(t *testing.T) {
+	t.Setenv(config.AuthKeyEnv, "local-dev-key")
+	dataDir := t.TempDir()
+	application, err := New(Options{
+		ConfigPath: t.TempDir() + "/missing.json",
+		Listen:     "127.0.0.1:0",
+		DataDir:    dataDir,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if application.Control == nil {
+		t.Fatal("control plane must be wired")
+	}
+	// 普通 user / 未认证：401 / 403。
+	req := httptest.NewRequest(http.MethodGet, "/api/admin/control/status", nil)
+	rec := httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated status = %d %s", rec.Code, rec.Body.String())
+	}
+	// admin：200，返回全部默认域且全部只读。
+	req = httptest.NewRequest(http.MethodGet, "/api/admin/control/status", nil)
+	req.Header.Set("Authorization", "Bearer local-dev-key")
+	rec = httptest.NewRecorder()
+	application.Handler().ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("control status = %d %s", rec.Code, rec.Body.String())
+	}
+	var payload struct {
+		Domains []map[string]any `json:"domains"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	if len(payload.Domains) != len(control.DefaultDomains) {
+		t.Fatalf("domains = %d, want %d", len(payload.Domains), len(control.DefaultDomains))
+	}
+	for _, item := range payload.Domains {
+		if item["can_write"] == true {
+			t.Fatalf("default owner must be read-only: %#v", item)
+		}
+		if _, ok := item["domain"]; !ok {
+			t.Fatalf("domain projection missing domain field: %#v", item)
+		}
+	}
+	// GET 不创建 owner 状态目录/文件、不创建停止证明目录。
+	for _, dir := range []string{
+		filepath.Join(dataDir, "go_migrate", "owners"),
+		filepath.Join(dataDir, "go_migrate", "python_stopped"),
+	} {
+		if _, statErr := os.Stat(dir); !os.IsNotExist(statErr) {
+			t.Fatalf("status GET created %s: %v", dir, statErr)
+		}
+	}
+	// 响应不含磁盘路径或 credential 关键字。
+	text := rec.Body.String()
+	for _, forbidden := range []string{dataDir, "access_token", "key_hash", "refresh_token", "password", "cookie"} {
+		if strings.Contains(text, forbidden) {
+			t.Fatalf("control status leaked %q: %s", forbidden, text)
+		}
+	}
+}
+
 func TestNewLoadsOwnerStateFromDataDir(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	t.Setenv(config.GoWriteEnvPrefix+strings.ToUpper(control.DomainSettings), "true")

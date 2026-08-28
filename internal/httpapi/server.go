@@ -230,6 +230,7 @@ func NewServer(opts Options) *Server {
 	mux.HandleFunc("/api/usage/retention", api.handleAPIUsageRetention)
 	mux.HandleFunc("/api/solver/health", api.handleSolverHealth)
 	mux.HandleFunc("/api/solver/test-solve", api.handleSolverTestSolve)
+	mux.HandleFunc("/api/admin/control/status", api.handleAdminControlStatus)
 	if api.WebRoot != "" {
 		mux.Handle("/", api.staticHandler())
 	}
