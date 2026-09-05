@@ -128,6 +128,11 @@ func (s *Server) writeUsageWriteError(w http.ResponseWriter, r *http.Request, er
 		s.writeUsageError(w, r, http.StatusConflict, "idempotency_conflict", "该幂等键已用于不同的 usage 写入请求", nil)
 		return
 	}
+	var stale *usage.StaleUsageError
+	if errors.As(err, &stale) {
+		s.writeUsageError(w, r, http.StatusConflict, "stale_write", "channel_usage.json 已被外部修改，请刷新后重试", nil)
+		return
+	}
 	var validation *usage.UsageValidationError
 	if errors.As(err, &validation) {
 		s.writeUsageError(w, r, http.StatusBadRequest, "validation_error", validation.Message, nil)
@@ -189,16 +194,16 @@ func usageAppendPayload(result usage.AppendResult) map[string]any {
 
 func usageRetentionPayload(result usage.RetentionResult) map[string]any {
 	payload := map[string]any{
-		"retention_days":        result.RetentionDays,
-		"cutoff_ts":             result.CutoffTS,
-		"days_processed":        result.DaysProcessed,
+		"retention_days":         result.RetentionDays,
+		"cutoff_ts":              result.CutoffTS,
+		"days_processed":         result.DaysProcessed,
 		"aggregate_rows_written": result.AggregateRowsWritten,
-		"deleted":               result.Deleted,
-		"generation":            result.Generation,
-		"current_generation":    result.CurrentGeneration,
-		"previous_generation":   result.PreviousGeneration,
-		"idempotent":            result.Idempotent,
-		"degraded":              result.Degraded,
+		"deleted":                result.Deleted,
+		"generation":             result.Generation,
+		"current_generation":     result.CurrentGeneration,
+		"previous_generation":    result.PreviousGeneration,
+		"idempotent":             result.Idempotent,
+		"degraded":               result.Degraded,
 	}
 	if result.SnapshotID != "" {
 		payload["snapshot_id"] = result.SnapshotID

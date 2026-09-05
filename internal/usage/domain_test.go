@@ -24,11 +24,17 @@ type usageControlFlags map[string]bool
 func (f usageControlFlags) DomainEnabled(domain string) bool { return f[domain] }
 
 // activeUsageManager 返回已切换 active+go 且 flag 开启的 usage owner 管理器。
+// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
+// CanWrite 才允许数据写入。
 func activeUsageManager(t *testing.T) *control.Manager {
 	t.Helper()
 	mgr := control.NewManager([]string{control.DomainUsage}, usageControlFlags{control.DomainUsage: true})
 	ctrl := control.NewController(mgr, nil)
 	if err := ctrl.Switch(control.DomainUsage, "snap-c5c", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetDir(t.TempDir())
+	if err := mgr.Save(control.DomainUsage); err != nil {
 		t.Fatal(err)
 	}
 	return mgr

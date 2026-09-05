@@ -22,11 +22,17 @@ type logsControlFlags map[string]bool
 func (f logsControlFlags) DomainEnabled(domain string) bool { return f[domain] }
 
 // activeLogsManager 返回已切换 active+go 且 flag 开启的 logs owner 管理器。
+// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
+// CanWrite 才允许数据写入。
 func activeLogsManager(t *testing.T) *control.Manager {
 	t.Helper()
 	mgr := control.NewManager([]string{control.DomainLogs}, logsControlFlags{control.DomainLogs: true})
 	ctrl := control.NewController(mgr, nil)
 	if err := ctrl.Switch(control.DomainLogs, "snap-c5b", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetDir(t.TempDir())
+	if err := mgr.Save(control.DomainLogs); err != nil {
 		t.Fatal(err)
 	}
 	return mgr

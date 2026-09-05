@@ -93,6 +93,11 @@ func (s *Server) writeLogsWriteError(w http.ResponseWriter, r *http.Request, err
 		s.writeLogsError(w, r, http.StatusConflict, "idempotency_conflict", "该幂等键已用于不同的日志删除请求", nil)
 		return
 	}
+	var stale *logs.StaleLogsError
+	if errors.As(err, &stale) {
+		s.writeLogsError(w, r, http.StatusConflict, "stale_write", "logs.jsonl 已被外部修改，请刷新后重试", nil)
+		return
+	}
 	var validation *logs.LogsValidationError
 	if errors.As(err, &validation) {
 		s.writeLogsError(w, r, http.StatusBadRequest, "validation_error", validation.Message, nil)

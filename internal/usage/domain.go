@@ -217,6 +217,7 @@ type UsageDomain struct {
 	idem           map[string]usageIdemRecord
 	idemOrder      []string
 	unavailableErr error
+	fence          *usageFenceMarker
 	// audit 是可选审计回调；nil 时不发事件。回调在锁外同步调用，必须快速返回，
 	// 且不得再次调用本域任何方法（否则会自死锁或重入）。
 	audit AuditFunc
@@ -225,11 +226,26 @@ type UsageDomain struct {
 // NewUsageDomain 构造 usage 事务域。path 是 channel_usage.json 的实际路径（与只读
 // reader 同源）；ctrl 为 nil 时所有写 fail-closed（不创建目录、不猜测路径）。
 func NewUsageDomain(ctrl *control.Manager, path string) *UsageDomain {
-	return &UsageDomain{
+	domain := &UsageDomain{
 		control: ctrl,
 		path:    strings.TrimSpace(path),
 		idem:    map[string]usageIdemRecord{},
 	}
+	marker, err := loadUsageFence(domain.path)
+	if err == nil {
+		marker, err = recoverUsageFence(domain.path, marker)
+	}
+	if err != nil {
+		domain.unavailableErr = err
+	} else if marker != nil {
+		sum, exists, e := usageFenceChecksum(domain.path)
+		if e != nil || !exists || sum != marker.Checksum {
+			domain.unavailableErr = errors.New("usage: generation checksum mismatch")
+		} else {
+			domain.fence, domain.gen = marker, marker.Generation
+		}
+	}
+	return domain
 }
 
 // SetAuditFunc 绑定可选审计回调。每个已提交的 mutation（非 no-op、非 replay）恰好
@@ -353,7 +369,7 @@ func (d *UsageDomain) appendLocked(ctx context.Context, entry Entry, meta WriteM
 	}
 	next := append(append([]map[string]any{}, items...), itemMap)
 	next = capUsageItems(next, UsageCapLimit)
-	snapshotID, degraded, err := d.commitUsageLocked(ctx, next, prevItems, prevExists)
+	snapshotID, degraded, err := d.commitUsageLocked(ctx, next, prevItems, prevExists, key, actor.ID, fp)
 	if err != nil {
 		return AppendResult{}, nil, err
 	}
@@ -526,7 +542,7 @@ func (d *UsageDomain) retentionLocked(ctx context.Context, retentionDays int, me
 		}
 	}
 
-	snapshotID, degraded, err := d.commitUsageLocked(ctx, capped, prevItems, prevExists)
+	snapshotID, degraded, err := d.commitUsageLocked(ctx, capped, prevItems, prevExists, key, actor.ID, fp)
 	if err != nil {
 		return RetentionResult{}, nil, err
 	}
@@ -600,55 +616,59 @@ func (d *UsageDomain) Query(ctx context.Context, query storage.UsageQuery) ([]ma
 // （即 read-back 对照的 candidate checksum），用作结果与审计的稳定快照标识。
 // degraded 表示 BackupError 语义（主文件替换成功但 `.bak` 失败）。其它写/read-back/
 // checksum 失败用写前快照恢复，恢复失败则本域 fail-closed。调用方必须已持有 d.mu。
-func (d *UsageDomain) commitUsageLocked(ctx context.Context, next, prev []map[string]any, prevExists bool) (snapshotID string, degraded bool, err error) {
-	if err := ctx.Err(); err != nil {
-		return "", false, err
-	}
+func (d *UsageDomain) commitUsageLocked(ctx context.Context, next, prev []map[string]any, prevExists bool, idemKey, actorID, fp string) (snapshotID string, degraded bool, err error) {
 	path := strings.TrimSpace(d.path)
 	if path == "" {
 		return "", false, &UsageUnavailableError{Err: errors.New("usage path is empty")}
 	}
-	if next == nil {
-		next = []map[string]any{}
+	base, exists, checkErr := usageFenceChecksum(path)
+	if d.fence != nil && (checkErr != nil || !exists || base != d.fence.Checksum) {
+		return "", false, &StaleUsageError{}
 	}
-	degraded = false
-	err = d.writeUsageFile(ctx, path, next)
+	if d.fence == nil && checkErr != nil {
+		base = ""
+	}
+	candidate, err := jsonio.Checksum(next)
 	if err != nil {
+		return "", false, err
+	}
+	marker := usageFenceMarker{SchemaVersion: usageFenceSchema, Resource: usageFenceResource, Generation: d.gen + 1, Checksum: candidate}
+	if err = persistUsageFenceJournal(ctx, path, base, marker); err != nil {
+		return "", false, &UsageUnavailableError{Err: err}
+	}
+	journal := usageFenceJournalPath(path)
+	if err = d.writeUsageFile(ctx, path, next); err != nil {
 		var backupErr *jsonio.BackupError
-		if errors.As(err, &backupErr) {
-			degraded = true
-		} else {
+		if !errors.As(err, &backupErr) {
 			restoreErr := d.restoreUsageLocked(path, prev, prevExists)
+			_ = removeUsageFenceJournal(journal)
 			return "", false, fmt.Errorf("usage: write failed: %w (restore: %v)", err, restoreErr)
 		}
+		degraded = true
 	}
-	failAfterCommit := func(message string, cause error) (string, bool, error) {
-		if degraded {
-			// BackupError 表示 primary 已经替换；此时不能再用旧快照覆盖 primary。
-			// 无法 read-back/checksum 证明提交内容时保留现状并持久 fail-closed，
-			// 等待人工/运维恢复，而不是伪造一次回滚成功。
-			d.unavailableErr = fmt.Errorf("%s: %w", message, cause)
-			return "", true, &UsageUnavailableError{Err: d.unavailableErr}
+	readback, err := readUsagePrimary(path)
+	if err != nil {
+		d.unavailableErr = err
+		return "", degraded, &UsageUnavailableError{Err: err}
+	}
+	actual, err := jsonio.Checksum(readback)
+	if err != nil || actual != candidate {
+		if !degraded {
+			d.restoreUsageLocked(path, prev, prevExists)
 		}
-		restoreErr := d.restoreUsageLocked(path, prev, prevExists)
-		return "", false, fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
+		_ = removeUsageFenceJournal(journal)
+		return "", degraded, errors.New("usage: read-back checksum mismatch")
 	}
-	readback, readErr := readUsagePrimary(path)
-	if readErr != nil {
-		return failAfterCommit("usage: read-back failed after write", readErr)
+	if err = persistUsageFenceMarker(ctx, path, marker); err != nil {
+		d.unavailableErr = err
+		return "", degraded, &UsageUnavailableError{Err: err}
 	}
-	candChecksum, err := jsonio.Checksum(next)
-	if err != nil {
-		return failAfterCommit("usage: checksum encode", err)
+	if err = removeUsageFenceJournal(journal); err != nil {
+		d.unavailableErr = err
+		return "", degraded, &UsageUnavailableError{Err: err}
 	}
-	readChecksum, err := jsonio.Checksum(readback)
-	if err != nil {
-		return failAfterCommit("usage: read-back checksum encode", err)
-	}
-	if candChecksum != readChecksum {
-		return failAfterCommit("usage: read-back checksum mismatch after write", errors.New("content mismatch"))
-	}
-	return readChecksum, degraded, nil
+	d.fence = &marker
+	return candidate, degraded, nil
 }
 
 // restoreUsageLocked 使用独立的有界 context 恢复写前快照；恢复失败会持久标记仓库

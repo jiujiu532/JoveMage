@@ -181,6 +181,7 @@ type LogsDomain struct {
 	idem           map[string]logsIdemRecord
 	idemOrder      []string
 	unavailableErr error
+	fence          *logsFenceMarker
 	// audit 是可选审计回调；nil 时不发事件。回调在锁外同步调用，必须快速返回，
 	// 且不得再次调用本域任何方法（否则会自死锁或重入）。
 	audit AuditFunc
@@ -189,10 +190,39 @@ type LogsDomain struct {
 // NewLogsDomain 构造 logs 删除事务域。path 是 logs.jsonl 的实际路径（与只读 reader
 // 同源）；ctrl 为 nil 时所有写 fail-closed（不创建目录、不猜测路径）。
 func NewLogsDomain(ctrl *control.Manager, path string) *LogsDomain {
-	return &LogsDomain{
+	domain := &LogsDomain{
 		control: ctrl,
 		path:    strings.TrimSpace(path),
 		idem:    map[string]logsIdemRecord{},
+	}
+	domain.restoreFence()
+	return domain
+}
+
+func (d *LogsDomain) restoreFence() {
+	if d.path == "" {
+		return
+	}
+	marker, err := loadLogsFence(d.path)
+	if err == nil {
+		marker, err = recoverLogsFence(d.path, marker)
+	}
+	if err != nil {
+		d.unavailableErr = err
+		return
+	}
+	if marker == nil {
+		return
+	}
+	sum, exists, err := logsFenceChecksum(d.path)
+	if err != nil || !exists || sum != marker.Checksum {
+		d.unavailableErr = errors.New("logs: generation checksum mismatch")
+		return
+	}
+	d.fence, d.gen = marker, marker.Generation
+	for _, rec := range marker.Idempotency {
+		d.idem[rec.Key] = logsIdemRecord{Actor: rec.Actor, Fingerprint: rec.Fingerprint, Op: rec.Op, Removed: rec.Removed, Generation: rec.Generation, PreviousGeneration: rec.PreviousGeneration, SnapshotID: rec.SnapshotID}
+		d.idemOrder = append(d.idemOrder, rec.Key)
 	}
 }
 
@@ -310,7 +340,7 @@ func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct
 		result := DeleteResult{Removed: 0, Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen}
 		return result, nil, nil
 	}
-	snapshotID, degraded, err := d.commitLogsLocked(ctx, content, raw, present)
+	snapshotID, degraded, err := d.commitLogsLocked(ctx, content, raw, present, key, actor.ID, fp)
 	if err != nil {
 		return DeleteResult{}, nil, err
 	}
@@ -358,45 +388,64 @@ func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct
 // （即 read-back 对照的 candidate checksum），用作结果与审计的稳定快照标识。
 // degraded 表示 BackupError 语义（主文件替换成功但 `.bak` 失败）。其它写/read-back/
 // checksum 失败用写前快照恢复，恢复失败则本域 fail-closed。调用方必须已持有 d.mu。
-func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte, prevExists bool) (snapshotID string, degraded bool, err error) {
-	if err := ctx.Err(); err != nil {
-		return "", false, err
-	}
+func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte, prevExists bool, idemKey, actorID, fp string) (snapshotID string, degraded bool, err error) {
 	path := strings.TrimSpace(d.path)
 	if path == "" {
 		return "", false, &LogsUnavailableError{Err: errors.New("logs path is empty")}
 	}
-	degraded = false
+	base, exists, ce := logsFenceChecksum(path)
+	if d.fence != nil && (ce != nil || !exists || base != d.fence.Checksum) {
+		return "", false, &StaleLogsError{}
+	}
+	if d.fence == nil && ce != nil {
+		base = ""
+	}
+	s := sha256.Sum256(content)
+	cand := hex.EncodeToString(s[:])
+	next := logsFenceMarker{SchemaVersion: logsFenceSchema, Resource: logsFenceResource, Generation: d.gen + 1, Checksum: cand}
+	if idemKey != "" {
+		next.Idempotency = append(next.Idempotency, logsFenceIdemRecord{Key: idemKey, Actor: actorID, Fingerprint: fp, Op: "delete_logs", Generation: d.gen + 1, PreviousGeneration: d.gen, SnapshotID: cand})
+	}
+	if err = persistLogsFenceJournal(ctx, path, base, next); err != nil {
+		return "", false, &LogsUnavailableError{Err: err}
+	}
+	journal := logsFenceJournalPath(path)
 	err = d.writeLogsFile(ctx, path, content)
 	if err != nil {
-		var backupErr *jsonio.BackupError
-		if errors.As(err, &backupErr) {
+		var be *jsonio.BackupError
+		if errors.As(err, &be) {
 			degraded = true
 		} else {
-			restoreErr := d.restoreLogsLocked(path, prev, prevExists)
-			return "", false, fmt.Errorf("logs: write failed: %w (restore: %v)", err, restoreErr)
+			re := d.restoreLogsLocked(path, prev, prevExists)
+			removeLogsFenceJournal(journal)
+			return "", false, fmt.Errorf("logs: write failed: %w (restore: %v)", err, re)
 		}
 	}
-	failAfterCommit := func(message string, cause error) (string, bool, error) {
-		if degraded {
-			// BackupError 表示 primary 已经替换；此时不能再用旧快照覆盖 primary。
-			// 无法 read-back/checksum 证明提交内容时保留现状并持久 fail-closed，
-			// 等待人工/运维恢复，而不是伪造一次回滚成功。
-			d.unavailableErr = fmt.Errorf("%s: %w", message, cause)
-			return "", true, &LogsUnavailableError{Err: d.unavailableErr}
+	readback, e := os.ReadFile(path)
+	if e != nil {
+		if !degraded {
+			d.restoreLogsLocked(path, prev, prevExists)
 		}
-		restoreErr := d.restoreLogsLocked(path, prev, prevExists)
-		return "", false, fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
-	}
-	readback, readErr := os.ReadFile(path)
-	if readErr != nil {
-		return failAfterCommit("logs: read-back failed after write", readErr)
+		d.unavailableErr = e
+		return "", degraded, &LogsUnavailableError{Err: e}
 	}
 	if !bytes.Equal(readback, content) {
-		return failAfterCommit("logs: read-back mismatch after write", errors.New("content mismatch"))
+		if !degraded {
+			d.restoreLogsLocked(path, prev, prevExists)
+		}
+		_ = removeLogsFenceJournal(journal)
+		return "", degraded, errors.New("logs: read-back mismatch")
 	}
-	sum := sha256.Sum256(content)
-	return hex.EncodeToString(sum[:]), degraded, nil
+	if e = persistLogsFenceMarker(ctx, path, next); e != nil {
+		d.unavailableErr = e
+		return "", degraded, &LogsUnavailableError{Err: e}
+	}
+	if e = removeLogsFenceJournal(journal); e != nil {
+		d.unavailableErr = e
+		return "", degraded, &LogsUnavailableError{Err: e}
+	}
+	d.fence = &next
+	return cand, degraded, nil
 }
 
 // restoreLogsLocked 使用独立的有界 context 恢复写前快照；恢复失败会持久标记仓库
