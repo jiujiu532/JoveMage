@@ -236,6 +236,18 @@ func (s *Server) writeAuthUsersUpdateError(w http.ResponseWriter, r *http.Reques
 		s.writeAuthUsersError(w, r, http.StatusBadRequest, "validation_error", validation.Message, nil)
 		return
 	}
+	var stale *auth.StaleAuthKeysError
+	if errors.As(err, &stale) {
+		s.writeAuthUsersError(w, r, http.StatusConflict, "stale_auth_keys",
+			"Auth Users 数据已被外部修改，请刷新后重试", nil)
+		return
+	}
+	var unavailable *auth.AuthFenceUnavailableError
+	if errors.As(err, &unavailable) {
+		s.writeAuthUsersError(w, r, http.StatusServiceUnavailable, "auth_users_unavailable",
+			"Auth Users 持久化状态无法确认，写入已安全关闭", nil)
+		return
+	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		s.writeAuthUsersError(w, r, http.StatusServiceUnavailable, "cancelled", "Auth Users 写入已取消", nil)
 		return

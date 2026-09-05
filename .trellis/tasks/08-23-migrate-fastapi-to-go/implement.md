@@ -187,9 +187,9 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 
 - [x] 增加可外部证明的 Python writer 停止契约（按域 stop-proof marker/deployment gate）；`CanWrite`/`WithWrite` 同时满足 `active+go`、flag enabled、停止证明有效，缺任一项均拒写且无文件/generation/内存副作用。当前 marker 是部署证明，不等价于跨进程锁。
 - [x] 增加跨进程排他 fencing 基础切片：`ProcessLock.Acquire(ctx, resource)` 支持资源键；Settings/Proxy/Account Groups 对共享 `config.json` 使用同一 canonical resource，并保留旧 domain lock 兼容；非 domain 资源使用 opaque hash。Acquire 使用 staging marker + 原子 rename，stale takeover/release 使用 rename-to-discard、nonce 二次校验与 bounded retry；共享 resource race stress 在 Windows 重复运行通过。不宣称阻止不合作 Python writer 或完成 stale generation fencing。
-- [ ] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage；Accounts 已有试点，其他域仍待接入。模拟外部改写和 generation 不一致时拒绝 stale apply，不连接数据库。config 域 C6-P1 sidecar 已接入：Settings/Proxy/Account Groups 共享 `<config.json>.generation.json` checksum 基线（settings/proxy 独立 generation），写前 stale 校验、写后原子提交、重启恢复、`.bak` 损坏恢复与 sidecar 提交失败 fail-closed 均已回归（`internal/config/fencing.go` + 规格 C6.1.3）；auth_keys/image_tags/logs/channel_usage 仍待接入。
+- [~] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage；Accounts 已有试点，其他域仍待接入。config 域 C6-P1 sidecar 已接入：Settings/Proxy/Account Groups 共享 `<config.json>.generation.json` checksum 基线（settings/proxy 独立 generation），写前 stale 校验、写后原子提交、重启恢复、`.bak` 损坏恢复与 sidecar 提交失败 fail-closed 均已回归（`internal/config/fencing.go` + 规格 C6.1.3）。auth_keys 首个独立域已接入 prepared journal + checksum marker + 有界 secret-free idempotency 恢复（`internal/auth/fencing.go`）；image_tags/logs/channel_usage 仍待接入。
 - [x] 增加 owner lease/timeout 与可注入 fake clock；lease 过期后 `CanWrite=false`、写入 fail-closed，续期不推进 data generation；回滚/重启不会自动续租，过期必须显式续期。
-- [ ] owner Switch/Activate、rollback 与 lease 状态具备重启一致性；崩溃窗口不能出现数据已由 Go 提交但 owner 快照仍允许错误 writer 的状态。当前 lease 过期重启已 fail-closed，但 owner/data 原子切换与跨重启审计仍未完成。
+- [x] owner Switch/Activate、rollback 与 lease 状态具备重启一致性；新增 persisted durability gate：未 Save 的内存 active+go 拒绝任何数据写，Save 后才放行；崩溃前未 Save 重启保持 Python/inactive，耐久 Save 后重启恢复 Go owner。跨重启审计持久化仍 deferred。
 - [x] 提供不含 secret 的 admin-only control status/运维观测面（`GET /api/admin/control/status`），显示 owner、flag、lease/rollback deadline、stop-proof、degraded/unavailable 状态；响应不暴露原始路径、请求体或 credential。审计持久化仍待后续。
 
 #### C6.2 七域持久化、恢复与重启
@@ -197,7 +197,7 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 - [ ] 每域保留 Python baseline、Go 写前 snapshot/checksum、写后 generation/checksum、审计样例、rollback deadline 和脱敏差异报告；差异必须能解释为 Go 的安全强化或加性字段。
 - [x] 逐域验证 primary/`.bak` strict reload、首次初始化、临时文件/半写崩溃、BackupError、read-back/checksum failure、独立 5 秒 restore、restore failure 永久 unavailable；BackupError 已提交 primary 时不得回滚旧 snapshot。C1/C2 config 的恢复离群路径已补回归。
 - [x] 修复并回归 C1/C2 config 离群路径：恢复必须使用 `context.Background()` + 5 秒 timeout；恢复失败必须关闭后续写闸门；`BackupError + read-back failure` 必须保留已提交 primary 并 fail-closed（不得覆盖旧快照）。
-- [ ] 明确 domain generation/idempotency 的跨重启合同：若不持久化，必须在 API/spec 中明确重启后 expected generation/idempotency 不承诺；若承诺跨重启幂等，则将 credential-free record 持久化并覆盖重复 apply/audit。
+- [x] 明确 domain generation/idempotency 的跨重启合同：TaskManager 与 ImageTaskDomain 已持久化 credential-free client_task_id/fingerprint/payload/状态，支持跨重启 replay/conflict；其它域仍不承诺跨重启幂等，继续 fail-closed 或由各域单独实现。
 - [x] 增加 C3b 双文件 group delete 的 durable intent marker：accounts.json 解绑前原子写入 `.account-groups.txn`，成功完成 config 删除或补偿恢复后清理；新进程发现 marker 一律标记 Accounts 域 unavailable，要求人工/后续 reconciler 对账，避免把崩溃中途状态误当作一致。已覆盖 TempDir 重启检测与 fail-closed；自动 reconcile、跨重启 generation/idempotency 仍未完成。
 
 #### C6.3 Python baseline 与 Vue 兼容回归
@@ -226,6 +226,7 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 - [x] bounded worker pool：懒启动、固定 worker 数、queued cancel、shutdown/drain、`ErrShuttingDown` 的 503 映射。
 - [x] 任务终态 Usage/Logs 脱敏投影：completed/failed 写 usage，cancelled 仅写取消日志；回调在锁外执行。
 - [x] 专用 `ImageTaskDomain` 与 `/api/image-tasks*` 本地闭环：owner-scoped 幂等、fake provider、blob-before-catalog、失败/取消清理和 Python 状态投影；quota/resume-poll 明确为安全 stub。
+- [x] `data/image_tasks.json` 本地 durable repository：主备原子写、strict reload、unknown 字段保留、queued/running 跨重启转 error、HTTP submit→完成→新 handler 恢复闭环。
 - [x] Track A quota/freshness/probe 本地切片：四态 probe、stale batch、durable accounts 回写、admin `/api/accounts/probe`、默认 nil/flag-off fail-closed；已拆分为锁外 `PlanProbe` + owner-gated 短临界区 `Commit`，并在提交前过滤已不再 stale 的旧计划，避免长时间占用 accounts 锁及并发覆盖。
 
 ### Track B 当前仍未完成

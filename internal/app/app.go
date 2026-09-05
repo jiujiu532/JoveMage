@@ -20,6 +20,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/httpapi"
+	"github.com/jiujiu532/jovemage/internal/lifecycle"
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
@@ -111,6 +112,20 @@ type Options struct {
 	// ProbeRefresher 覆盖 Track A quota/freshness/probe 写端口；nil 时组合根不自动装配，
 	// 保持 Python owner 与 flag-off 行为（/api/accounts/probe 返回 503）。
 	ProbeRefresher *accounts.ProbeRefresher
+	// Lifecycle 是可选的后台生命周期 runtime；nil 时组合根创建空 runtime（不注册任何
+	// Job、不启动任何 goroutine、不创建文件/不触网）。默认保持 Python owner 与
+	// flag-off 行为，后台 scheduler/worker 仍由 Python 负责。
+	Lifecycle *lifecycle.Runtime
+	// LifecycleHooks 是显式注入的后台职责适配器。只有对应 Hook 非 nil 且其
+	// Schedule interval > 0 或 RunOnStart=true 时才注册；Hook 自身必须完成 owner gate、
+	// 单 writer 与脱敏。QuotaRefresh 为空但显式设置周期且 ProbeRefresher 非 nil 时，
+	// 组合根会安装本地 probe Plan→WithWrite→Commit 适配器。
+	LifecycleHooks    lifecycle.Hooks
+	LifecycleSchedule lifecycle.Schedule
+	// LifecycleJobs 是预注册到组合根生命周期 runtime 的后台任务；仅当调用方显式提供时
+	// 才在 App.Run 启动并在 ctx 取消时 bounded shutdown。每个 Job.Run 的调用方负责自身
+	// owner gate（如经 control.Manager.WithWrite 包裹写入）与脱敏；默认不注册任何任务。
+	LifecycleJobs []lifecycle.Job
 }
 
 type App struct {
@@ -160,7 +175,10 @@ type App struct {
 	// ProcessLock 是组合根安装的跨进程排他写锁提供者（生产路径为
 	// *control.FileProcessLock；注入 opts.Control 时为调用方配置的提供者，可为 nil）。
 	ProcessLock control.ProcessLock
-	Server      *http.Server
+	// Lifecycle 是组合根装配/注入的后台生命周期 runtime；默认空 runtime 不启动任何
+	// goroutine。App.Run 在 ctx 取消时对其实施 bounded shutdown。
+	Lifecycle *lifecycle.Runtime
+	Server    *http.Server
 
 	// apiServer 是组合根创建的 httpapi.Server，持有同一 Control 实例。
 	apiServer *httpapi.Server
@@ -388,6 +406,18 @@ func New(opts Options) (*App, error) {
 			usageRepo = domain
 		}
 	}
+	lifecycleRuntime := opts.Lifecycle
+	if lifecycleRuntime == nil {
+		// 默认空 lifecycle runtime：不注册任何 Job、不启动 goroutine、不创建文件。
+		lifecycleRuntime = lifecycle.New(lifecycle.Options{
+			Logger: logger,
+			Clock:  lifecycle.RealClock{},
+		})
+	}
+	registerLifecycleJobs(logger, lifecycleRuntime, append(
+		lifecycleJobs(opts.LifecycleHooks, opts.LifecycleSchedule, opts.ProbeRefresher, controlManager, usageRepo),
+		opts.LifecycleJobs...,
+	))
 	apiServer := httpapi.NewServer(httpapi.Options{
 		Config:           store,
 		Logger:           logger,
@@ -449,6 +479,7 @@ func New(opts Options) (*App, error) {
 		ProbeRefresher:    opts.ProbeRefresher,
 		StopProof:         controlManager.StopProof(),
 		ProcessLock:       controlManager.ProcessLock(),
+		Lifecycle:         lifecycleRuntime,
 		OwnerController:   controller,
 		apiServer:         apiServer,
 		Server: &http.Server{
@@ -701,16 +732,41 @@ func (a *App) Run(ctx context.Context) error {
 		}
 		errCh <- nil
 	}()
+	// 启动可选的后台生命周期 runtime；默认空 runtime 不启动任何 goroutine。
+	if a.Lifecycle != nil {
+		a.Lifecycle.Start()
+		if jobs := a.Lifecycle.Jobs(); len(jobs) > 0 {
+			a.Logger.Info(map[string]any{
+				"event": "lifecycle_started",
+				"jobs":  jobs,
+			})
+		}
+	}
 	select {
 	case <-ctx.Done():
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		_ = a.Server.Shutdown(shutdownCtx)
+		if a.Lifecycle != nil {
+			// bounded shutdown：停止调度新周期并等待在飞任务；超时只记录不阻塞退出。
+			if err := a.Lifecycle.Shutdown(shutdownCtx); err != nil {
+				a.Logger.Warning(map[string]any{
+					"event":  "lifecycle_shutdown_bounded",
+					"reason": err.Error(),
+				})
+			}
+		}
 		if a.Budget != nil {
 			a.Budget.Close()
 		}
 		return <-errCh
 	case err := <-errCh:
+		// HTTP server 启动失败或主动退出：关闭后台 runtime，避免 goroutine 泄漏。
+		if a.Lifecycle != nil {
+			shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			defer cancel()
+			_ = a.Lifecycle.Shutdown(shutdownCtx)
+		}
 		return err
 	}
 }

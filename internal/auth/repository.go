@@ -169,15 +169,18 @@ type AuthUserRepository struct {
 
 	mu             sync.Mutex
 	gen            uint64
+	fence          *authFenceMarker
 	idem           map[string]authIdemRecord
 	idemOrder      []string
 	unavailableErr error
 }
 
 // NewAuthUserRepository 构造 auth_users 仓库。authKeysPath 来自 storage.Writer.Paths()
-// 的 auth keys 路径（与 reader 同源）；adminKey 返回 legacy config auth-key（nil 安全）。
+// 的 auth keys 路径（与 reader 同源）；启动时恢复 durable generation/checksum 与
+// credential-free idempotency。sidecar/journal 损坏或 data checksum 无法证明时 repository
+// 保持可构造以便 HTTP 返回安全错误，但任何后续访问都 fail-closed。
 func NewAuthUserRepository(writer storage.Writer, reader storage.Reader, authKeysPath string, registry *channels.Registry, adminKey func() string) *AuthUserRepository {
-	return &AuthUserRepository{
+	repo := &AuthUserRepository{
 		path:     authKeysPath,
 		writer:   writer,
 		reader:   reader,
@@ -185,6 +188,31 @@ func NewAuthUserRepository(writer storage.Writer, reader storage.Reader, authKey
 		adminKey: adminKey,
 		idem:     map[string]authIdemRecord{},
 	}
+	marker, err := loadAuthFence(authKeysPath)
+	if err == nil {
+		marker, err = recoverAuthFence(authKeysPath, marker)
+	}
+	if err != nil {
+		repo.unavailableErr = err
+		return repo
+	}
+	if marker == nil {
+		return repo
+	}
+	checksum, err := authFenceChecksum(authKeysPath)
+	if err != nil || checksum != marker.Checksum {
+		repo.unavailableErr = errors.New("auth_users: generation checksum mismatch")
+		return repo
+	}
+	repo.fence = marker
+	repo.gen = marker.Generation
+	for _, rec := range marker.Idempotency {
+		result := rec.Result
+		result.RawKey = ""
+		repo.idem[rec.Key] = authIdemRecord{Actor: rec.Actor, Fingerprint: rec.Fingerprint, Result: result}
+		repo.idemOrder = append(repo.idemOrder, rec.Key)
+	}
+	return repo
 }
 
 // Generation 返回当前 auth_users 域 generation（供错误响应与展示）。
@@ -439,10 +467,10 @@ func (r *AuthUserRepository) checkIdemLocked(key, actorID, fp string) (*authIdem
 	return nil, nil
 }
 
-// commitLocked 执行 auth_keys.json 原子写（含 `.bak`）并 read-back/checksum 校验，
-// 成功后推进 gen 并写入 idempotency 记录（RawKey 剥离为空）。主文件替换成功但
-// `.bak` 失败时返回 degraded 结果（BackupError 语义）。read-back/checksum 失败时
-// 使用写前严格快照和独立有界 context 恢复；恢复失败后仓库持久 fail-closed。
+// commitLocked 执行 auth_keys.json 的 durable fence 提交：写前 checksum fencing →
+// prepared journal → 原子 data 写/read-back → generation sidecar → journal cleanup。主文件
+// 替换成功但 `.bak` 失败时返回 degraded 结果；sidecar 或 journal 无法证明时 repository
+// 永久 fail-closed。幂等记录永不包含 RawKey。
 func (r *AuthUserRepository) commitLocked(ctx context.Context, next []map[string]any, prevGen uint64, fp, idemKey, actorID string, result AuthUserResult) (AuthUserResult, error) {
 	if err := ctx.Err(); err != nil {
 		return AuthUserResult{}, err
@@ -457,49 +485,114 @@ func (r *AuthUserRepository) commitLocked(ctx context.Context, next []map[string
 	if snapshotErr != nil {
 		return AuthUserResult{}, snapshotErr
 	}
-	degraded := false
-	err := r.writer.SaveAuthKeys(ctx, next)
+	prevChecksum := ""
+	if prevExists {
+		prevChecksum, snapshotErr = jsonio.Checksum(prevRaw)
+		if snapshotErr != nil {
+			return AuthUserResult{}, errors.New("auth_users: fencing checksum encode failed")
+		}
+	}
+	if r.fence != nil && prevChecksum != r.fence.Checksum {
+		return AuthUserResult{}, &StaleAuthKeysError{}
+	}
+	candidateChecksum, err := jsonio.Checksum(map[string]any{"items": next})
 	if err != nil {
+		return AuthUserResult{}, fmt.Errorf("auth_users: checksum encode: %w", err)
+	}
+	result.Generation = prevGen + 1
+	result.CurrentGeneration = prevGen + 1
+	result.PreviousGeneration = prevGen
+	marker := r.nextFenceLocked(candidateChecksum, idemKey, actorID, fp, result)
+	if err := persistAuthFenceJournal(ctx, r.path, prevChecksum, marker); err != nil {
+		return AuthUserResult{}, err
+	}
+	journalPath := authFenceJournalPath(r.path)
+	degraded := false
+	if err := r.writer.SaveAuthKeys(ctx, next); err != nil {
 		var backupErr *jsonio.BackupError
-		if errors.As(err, &backupErr) {
-			degraded = true
-		} else {
+		if !errors.As(err, &backupErr) {
+			if cleanupErr := removeAuthFenceJournal(journalPath); cleanupErr != nil {
+				r.unavailableErr = errors.New("auth_users: generation journal cleanup failed")
+			}
 			return AuthUserResult{}, err
 		}
+		degraded = true
 	}
 	readback, readErr := readAuthKeysRaw(r.path)
 	if readErr != nil {
 		restoreErr := r.restoreSnapshotLocked(r.path, prevRaw, prevExists)
+		if cleanupErr := removeAuthFenceJournal(journalPath); cleanupErr != nil {
+			r.unavailableErr = errors.New("auth_users: generation journal cleanup failed")
+		}
 		return AuthUserResult{}, fmt.Errorf("auth_users: read-back failed after write: %w (restore: %v)", readErr, restoreErr)
-	}
-	candChecksum, err := jsonio.Checksum(map[string]any{"items": next})
-	if err != nil {
-		return AuthUserResult{}, fmt.Errorf("auth_users: checksum encode: %w", err)
 	}
 	readChecksum, err := jsonio.Checksum(readback)
 	if err != nil {
-		return AuthUserResult{}, fmt.Errorf("auth_users: read-back checksum encode: %w", err)
-	}
-	if candChecksum != readChecksum {
 		restoreErr := r.restoreSnapshotLocked(r.path, prevRaw, prevExists)
+		if cleanupErr := removeAuthFenceJournal(journalPath); cleanupErr != nil {
+			r.unavailableErr = errors.New("auth_users: generation journal cleanup failed")
+		}
+		return AuthUserResult{}, fmt.Errorf("auth_users: read-back checksum encode: %w (restore: %v)", err, restoreErr)
+	}
+	if candidateChecksum != readChecksum {
+		restoreErr := r.restoreSnapshotLocked(r.path, prevRaw, prevExists)
+		if cleanupErr := removeAuthFenceJournal(journalPath); cleanupErr != nil {
+			r.unavailableErr = errors.New("auth_users: generation journal cleanup failed")
+		}
 		return AuthUserResult{}, fmt.Errorf("auth_users: read-back checksum mismatch: primary changed unexpectedly (restore: %v)", restoreErr)
 	}
-	r.gen = prevGen + 1
-	result.Generation = prevGen + 1
-	result.CurrentGeneration = prevGen + 1
-	result.PreviousGeneration = prevGen
+	if err := persistAuthFenceMarker(ctx, r.path, marker); err != nil {
+		r.unavailableErr = errors.New("auth_users: generation marker persist failed")
+		return AuthUserResult{}, &AuthFenceUnavailableError{Err: r.unavailableErr}
+	}
+	if err := removeAuthFenceJournal(journalPath); err != nil {
+		r.unavailableErr = errors.New("auth_users: generation journal cleanup failed")
+		return AuthUserResult{}, &AuthFenceUnavailableError{Err: r.unavailableErr}
+	}
+	r.gen = marker.Generation
+	r.fence = &marker
 	result.Degraded = degraded
 	if idemKey != "" {
-		recResult := result
-		recResult.RawKey = "" // 幂等记录绝不保存明文 key
+		stored := result
+		stored.RawKey = ""
 		if r.idem == nil {
 			r.idem = map[string]authIdemRecord{}
 		}
-		r.idem[idemKey] = authIdemRecord{Actor: actorID, Fingerprint: fp, Result: recResult}
+		r.idem[idemKey] = authIdemRecord{Actor: actorID, Fingerprint: fp, Result: stored}
 		r.idemOrder = append(r.idemOrder, idemKey)
 		r.trimIdem()
 	}
 	return result, nil
+}
+
+// nextFenceLocked 建立即将提交的 marker。调用方已持有 r.mu；记录按 FIFO 顺序裁剪，
+// 并剥离 RawKey，防止 credential 进入 sidecar。
+func (r *AuthUserRepository) nextFenceLocked(checksum, idemKey, actorID, fp string, result AuthUserResult) authFenceMarker {
+	records := make([]authFenceIdemRecord, 0, len(r.idemOrder)+1)
+	for _, key := range r.idemOrder {
+		rec, ok := r.idem[key]
+		if !ok {
+			continue
+		}
+		stored := rec.Result
+		stored.RawKey = ""
+		records = append(records, authFenceIdemRecord{Key: key, Actor: rec.Actor, Fingerprint: rec.Fingerprint, Result: stored})
+	}
+	if idemKey != "" {
+		stored := result
+		stored.RawKey = ""
+		records = append(records, authFenceIdemRecord{Key: idemKey, Actor: actorID, Fingerprint: fp, Result: stored})
+	}
+	if len(records) > authIdemMaxRecords {
+		records = records[len(records)-authIdemMaxRecords:]
+	}
+	return authFenceMarker{
+		SchemaVersion: authFenceSchema,
+		Resource:      authFenceResource,
+		Generation:    r.gen + 1,
+		Checksum:      checksum,
+		Idempotency:   records,
+	}
 }
 
 func (r *AuthUserRepository) trimIdem() {
@@ -513,12 +606,19 @@ func (r *AuthUserRepository) trimIdem() {
 	}
 }
 
+func (r *AuthUserRepository) unavailableLocked() error {
+	if r == nil || r.unavailableErr == nil {
+		return nil
+	}
+	return &AuthFenceUnavailableError{Err: r.unavailableErr}
+}
+
 // reloadLocked 每次写前严格读取最新 auth_keys.json（保留 unknown 字段）。主文件损坏时
 // 可从 `.bak` 恢复读取；两者都不存在表示首次初始化，返回空列表；任一文件存在但两者
 // 均不可解码时返回错误并 fail-closed，禁止把损坏数据静默当成空列表覆盖。
 func (r *AuthUserRepository) reloadLocked() ([]map[string]any, error) {
-	if r.unavailableErr != nil {
-		return nil, fmt.Errorf("auth_users: repository unavailable: %w", r.unavailableErr)
+	if err := r.unavailableLocked(); err != nil {
+		return nil, err
 	}
 	if strings.TrimSpace(r.path) == "" {
 		return nil, errors.New("auth_users: auth_keys path is empty")

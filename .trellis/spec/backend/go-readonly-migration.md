@@ -385,3 +385,114 @@ err := s.Control.WithWrite(control.DomainImageTasks, r.Context(), func(ctx conte
 ```
 
 > **Deferred boundary**：该切片不是完整图片任务迁移；只有专用 image task domain、用户隔离、blob/catalog 事务、Usage/Logs 投影、bounded consumer、Python parity 与 rollback evidence 完成后，Track B 才可计为完整媒体闭环。
+
+#### C6.1.4 auth_keys.json durable fence（C6-P1 首个独立域切片）
+
+### 1. Scope / Trigger
+- Trigger：`auth_keys.json` 的内存 generation/idempotency 在进程重启后会归零，且 data 与 sidecar 不可同一次 rename，必须防止外部改写和崩溃窗口被静默覆盖。
+- Scope：仅 `AuthUserRepository` 的 create/update/delete；仍由既有 `control.Manager.WithWrite(DomainAuthUsers, ...)` 取得唯一 owner permit。默认 owner/flag 关闭不创建 data、marker 或 journal。
+- Out of scope：不把 stop proof 当作 fencing、不接管 Python live writer、不实现四域通用组件、不访问外网、Docker 或数据库。
+
+### 2. Signatures
+```go
+type StaleAuthKeysError struct{}
+type AuthFenceUnavailableError struct{ Err error }
+
+// auth_keys.json 的同目录 sidecar。
+// <auth_keys.json>.generation.json
+// <auth_keys.json>.generation.journal.json
+```
+
+### 3. Contracts
+- marker 形状为 `{schema_version,resource:"auth_keys",generation,checksum,idempotency[]}`；idempotency 只保存 opaque key/actor、SHA-256 fingerprint 与公开 `AuthUserResult`，`RawKey` 必须为空，不能保存 `key_hash`、明文 key、路径或请求体。
+- 单次写严格顺序是 `prepared journal -> auth_keys.json atomic primary/.bak -> read-back checksum -> marker -> remove journal`。每一步都位于现有 repository mutex 和外层 owner/resource permit 内；不增加嵌套 permit。
+- 重启时 journal 仅在磁盘 checksum 精确等于 baseline（未提交，删除 journal）或 next（补 marker，删除 journal）时收敛；任何其它 checksum、marker/journal 损坏或 data 不可读都返回 `AuthFenceUnavailableError` 并 fail-closed。
+- marker 存在时每次写前比较 data checksum；漂移返回 `StaleAuthKeysError`（HTTP `409 stale_auth_keys`），不回显 path/checksum/key。marker 写入或 journal 清理失败后 repository 进入 unavailable，后续访问全部安全拒绝。
+- `.bak` 仅按既有 `jsonio.ReadJSON` 恢复规则读取；有效 primary 的外部改写绝不能用 `.bak` 掩盖。`BackupError` 仍代表 primary 已提交，只有 read-back/checksum 成功才可将该次提交标为 degraded。
+
+### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| default Python owner / flag off | owner closure 不执行，data/marker/journal 均不创建 |
+| first Go commit | generation 从 0 到 1，data 与 marker checksum 相同 |
+| restart with valid marker | 恢复 generation 与有限、secret-free idempotency |
+| secret-bearing create replay | `409 secret_replay_unavailable`，绝不从 marker 重放 raw key |
+| data external rewrite | `409 stale_auth_keys`，不覆盖文件、不泄漏 checksum/path/key |
+| journal baseline / next checksum | 分别清理或补 marker 后清理 |
+| invalid marker/journal/checksum mismatch | `503 auth_users_unavailable`，后续访问 fail-closed |
+
+### 5. Good/Base/Bad Cases
+- Good：TempDir create 后重建 repository，generation 与 idempotency binding 恢复；sidecar 不含 `sk-`、`key_hash` 或凭据。
+- Base：无 marker 的历史文件仍按 gen=0 首写兼容；没有已启用 owner 时不会建立 marker。
+- Bad：data 原子写成功后直接删除 journal 而未提交 marker；或重启时根据内存/文件时间猜测 generation。
+
+### 6. Tests Required
+- `internal/auth`：重启 generation/idempotency、secret scan、外部 data rewrite、marker/journal 损坏、prepared→data 的 next checksum recovery、不可证明 checksum fail-closed、非法 opaque metadata。
+- `internal/httpapi`：stale 映射 `409 stale_auth_keys` 且响应不含 data path/checksum/key；已有 owner/flag gate 矩阵保持通过。
+- Offline：`go test ./internal/auth ./internal/httpapi ./internal/app -count=1`，随后 `go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、`git diff --check`；不运行 Docker/数据库/真实外网。
+
+### 7. Wrong vs Correct
+```go
+// Wrong: 写完 data 便提升内存 generation；崩溃后 sidecar/idempotency 无法证明。
+writer.SaveAuthKeys(ctx, next)
+r.gen++
+
+// Correct: durable intent 覆盖两文件窗口，只有 checksum 能证明状态时才收敛。
+persistAuthFenceJournal(ctx, path, baseline, nextMarker)
+writer.SaveAuthKeys(ctx, next)
+persistAuthFenceMarker(ctx, path, nextMarker)
+removeAuthFenceJournal(journalPath)
+```
+
+#### Lifecycle Hook → Job 组合根（本地默认关闭接线）
+
+### 1. Scope / Trigger
+- Trigger：Go 需要在不改变 Python production scheduler owner 的前提下，拥有可注入、可 drain 的后台 runtime 接线。
+- Scope：`lifecycle.Hooks`/`Schedule` 的稳定映射、`app.New` 注册、quota refresh 与 usage retention 两个已有安全业务端口；默认零值不注册任何 job。
+- Out of scope：不自动实现 account watcher、cleanup、backup、OAuth daemon、真实 provider probe 或 Python scheduler 切换。
+
+### 2. Signatures
+```go
+type Hook func(context.Context, time.Time) error
+type Hooks struct { AccountWatcher, QuotaRefresh, Cleanup, Retention, Backup Hook }
+type Schedule struct { /* per-hook interval + RunOnStart */ }
+func Jobs(Hooks, Schedule) []Job
+```
+
+### 3. Contracts
+- `Jobs` 的稳定顺序为 `account-watcher`、`quota-refresh`、`cleanup`、`retention`、`backup`；nil hook 或 interval<=0 且 `RunOnStart=false` 不注册。`app.New` 默认创建空 runtime，不建目录、不起 goroutine、不触网。
+- quota 内建 adapter 仅在明确 schedule、`ProbeRefresher` 与 `control.Manager` 都存在且用户没有同名 hook 时安装：`PlanProbe(ctx)` 必须在 owner/process lock 外，随后短暂 `WithWrite(DomainAccounts, ...)` 中 `Commit(ctx, plan)`；不得调用把网络探活锁进临界区的 `Refresh`。
+- retention 内建 adapter 仅在明确 schedule、`UsageRepository` 存在且用户没有同名 hook 时安装，调用 `RunRetention(ctx,0,usage.WriteMeta{},usage.Actor{ID:"go-lifecycle"})`；它内部已有 owner permit，外层禁止再次 `WithWrite`。
+- `App.Run` 启动 runtime，并在 server 退出或 request context 取消时 bounded shutdown；自定义 hook 的 owner gate、单 writer、脱敏责任不由 runtime 替代。
+
+### 4. Validation & Error Matrix
+| Condition | Required behavior |
+|---|---|
+| default app / zero schedule | empty runtime、无 data 文件和网络副作用 |
+| scheduled custom hook | 只注册稳定名称 job；shutdown 后停止增长 |
+| quota hook | probe 完成后才获取 process lock；未持久化 owner 时 Commit 拒绝 |
+| retention hook | 只调用 repository，不产生 double-gate deadlock |
+
+### 5. Good/Base/Bad Cases
+- Good：fake probe 在 lock 外完成，再通过 persisted active+go owner 完成短 Commit。
+- Base：inject hook 但无 schedule 仍不运行。
+- Bad：把 `ProbeRefresher.Refresh` 放进 `WithWrite`，或把 `RunRetention` 再包同域 `WithWrite`。
+
+### 6. Tests Required
+- jobs mapping/order/default-off/RunOnStart；App runtime start/drain；probe lock-boundary；retention actor 与 custom override；全量 Go 离线验证。
+
+### 7. Wrong vs Correct
+```go
+// Wrong: network probe is held under accounts process lock.
+manager.WithWrite(control.DomainAccounts, ctx, func(ctx context.Context) error {
+    return refresher.Refresh(ctx, accounts.ProbeOptions{})
+})
+
+// Correct: only the observed-state commit is owner-gated.
+plan, err := refresher.PlanProbe(ctx, accounts.ProbeOptions{})
+if err != nil { return err }
+return manager.WithWrite(control.DomainAccounts, ctx, func(ctx context.Context) error {
+    _, err := refresher.Commit(ctx, plan)
+    return err
+})
+```
