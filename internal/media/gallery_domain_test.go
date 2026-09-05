@@ -22,11 +22,17 @@ type controlFlags map[string]bool
 func (f controlFlags) DomainEnabled(domain string) bool { return f[domain] }
 
 // activeGalleryManager 返回已切换 active+go 且 flag 开启的 gallery owner 管理器。
+// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
+// CanWrite 才允许数据写入。
 func activeGalleryManager(t *testing.T) *control.Manager {
 	t.Helper()
 	mgr := control.NewManager([]string{control.DomainGallery}, controlFlags{control.DomainGallery: true})
 	ctrl := control.NewController(mgr, nil)
 	if err := ctrl.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	mgr.SetDir(t.TempDir())
+	if err := mgr.Save(control.DomainGallery); err != nil {
 		t.Fatal(err)
 	}
 	return mgr
@@ -506,13 +512,17 @@ func TestNilControlDisablesWrites(t *testing.T) {
 	}
 }
 
-func TestReloadCorruptPrimaryUsesValidBackup(t *testing.T) {
+// TestReloadCorruptPrimaryAfterProvenCommitIsStale 固化 C6 fence 契约：本域的写是
+// 原子 rename，崩溃不可能留下"可解码但不同"或损坏的主文件。因此在已有可证明提交
+// （durable marker）之后主文件损坏只能来自外部 writer，必须判为 stale 而不是用
+// `.bak` 覆盖回去——否则会静默丢弃外部改动。
+func TestReloadCorruptPrimaryAfterProvenCommitIsStale(t *testing.T) {
 	t.Parallel()
 	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
-	// 建立有效主文件 + 备份。
+	// 建立有效主文件 + 备份 + durable marker。
 	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"keep"}, GalleryWriteMeta{}, actor); err != nil {
 		t.Fatal(err)
 	}
@@ -520,6 +530,35 @@ func TestReloadCorruptPrimaryUsesValidBackup(t *testing.T) {
 	if err := os.WriteFile(path+".bak", valid, 0o644); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	_, err := domain.SetTags(ctx, "2026/08/24/b.png", []string{"new"}, GalleryWriteMeta{}, actor)
+	var stale *StaleGalleryTagsError
+	if !errors.As(err, &stale) {
+		t.Fatalf("expected StaleGalleryTagsError, got %T: %v", err, err)
+	}
+	// 拒绝写：主文件保持外部状态，不被 `.bak` 覆盖。
+	after, _ := os.ReadFile(path)
+	if string(after) != "{broken" {
+		t.Fatalf("primary must be left untouched, got %q", after)
+	}
+	if domain.Generation() != 1 {
+		t.Fatalf("generation advanced on rejected write: %d", domain.Generation())
+	}
+}
+
+// TestReloadCorruptPrimaryWithoutFenceUsesValidBackup 保留迁移前遗留数据的兼容路径：
+// 尚无 durable marker（例如 Python owner 期写下的文件）时，主文件损坏仍按既有恢复
+// 契约回退有效 `.bak`。
+func TestReloadCorruptPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
+	t.Parallel()
+	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	ctx := context.Background()
+	actor := GalleryActor{ID: "admin"}
+
+	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
 	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -533,19 +572,15 @@ func TestReloadCorruptPrimaryUsesValidBackup(t *testing.T) {
 	}
 }
 
-func TestReloadShapeInvalidPrimaryUsesValidBackup(t *testing.T) {
+// TestReloadShapeInvalidPrimaryWithoutFenceUsesValidBackup 同上，覆盖「JSON 可解码
+// 但域形状非法」的遗留主文件。
+func TestReloadShapeInvalidPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
 	t.Parallel()
 	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
-	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"keep"}, GalleryWriteMeta{}, actor); err != nil {
-		t.Fatal(err)
-	}
-	valid, _ := os.ReadFile(path)
-	if err := os.WriteFile(path+".bak", valid, 0o644); err != nil {
-		t.Fatal(err)
-	}
+	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
 	// 主文件 JSON 可解码但域形状非法（值不是数组），`.bak` 有效：按恢复契约回退 `.bak`。
 	if err := os.WriteFile(path, []byte(`{"2026/08/24/a.png":"not-an-array"}`), 0o644); err != nil {
 		t.Fatal(err)

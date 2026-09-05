@@ -138,6 +138,12 @@ func (s *Server) writeGalleryWriteError(w http.ResponseWriter, r *http.Request, 
 		s.writeGalleryError(w, r, http.StatusConflict, "idempotency_conflict", "该幂等键已用于不同的 Gallery 标签请求", nil)
 		return
 	}
+	var stale *media.StaleGalleryTagsError
+	if errors.As(err, &stale) {
+		// 只回显安全冲突语义：不暴露文件路径、checksum、sidecar 状态或标签内容。
+		s.writeGalleryError(w, r, http.StatusConflict, "stale_gallery_tags", "Gallery 标签数据已被外部修改，请刷新后重试", nil)
+		return
+	}
 	var notFound *media.GalleryNotFoundError
 	if errors.As(err, &notFound) {
 		s.writeGalleryError(w, r, http.StatusNotFound, "not_found", "image not found", nil)

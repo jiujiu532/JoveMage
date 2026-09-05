@@ -496,3 +496,109 @@ return manager.WithWrite(control.DomainAccounts, ctx, func(ctx context.Context) 
     return err
 })
 ```
+
+## C6.1.5 image_tags.json durable fence（C6-P1 第二个独立域切片）
+
+### 1. Scope / Trigger
+
+触发：`GalleryDomain` 此前只有内存 `gen` 与内存 idempotency，进程重启即丢失 fencing token，且无法察觉迁移窗内 Python/外部 writer 对 `image_tags.json` 的改写。本切片按 C6.1.4（auth_keys）已固化的协议为 gallery 域接入跨重启 durable fence。
+
+边界：只写 `image_tags.json` 及其 sidecar；不写 `image_index.json`、不写 blob、不生成 thumbnail、不访问 WebDAV/网络。
+
+### 2. Signatures
+
+```go
+// internal/media/gallery_fencing.go
+type StaleGalleryTagsError struct{}
+
+func galleryFencePath(path string) string         // <image_tags.json>.generation.json
+func galleryFenceJournalPath(path string) string  // <image_tags.json>.generation.journal.json
+func loadGalleryFence(path string) (*galleryFenceMarker, error)
+func recoverGalleryFence(path string, marker *galleryFenceMarker) (*galleryFenceMarker, error)
+func persistGalleryFenceJournal(ctx context.Context, path, baseline string, next galleryFenceMarker) error
+func persistGalleryFenceMarker(ctx context.Context, path string, marker galleryFenceMarker) error
+func galleryFenceChecksum(path string) (checksum string, exists bool, err error)
+
+// internal/media/gallery_domain.go
+func (d *GalleryDomain) commitTagsLocked(
+    ctx context.Context, next, prev map[string][]string, prevExists bool,
+    idemKey, actorID, fp, op string, removedFrom int,
+) (snapshotID string, degraded bool, err error)
+```
+
+### 3. Contracts
+
+提交顺序（唯一允许的顺序）：
+
+```text
+写前 primary checksum == marker.Checksum
+  → prepared journal（baseline + next marker，WithBackup + WithSync）
+  → image_tags.json atomic primary + .bak
+  → strict primary read-back / checksum
+  → committed marker sidecar
+  → remove journal
+```
+
+marker 字段：`schema_version`、`resource`（固定 `image_tags`）、`generation`、`checksum`、有界 `idempotency`。
+idempotency record 只含 `key`、`actor`（opaque，≤256 字符，禁 Bearer/`eyJ`/非 `[A-Za-z0-9._-]`）、`fingerprint`（sha256 hex）、`op`（`set_tags`/`delete_tag`）、`removed_from`、`generation`、`previous_generation`、`snapshot_id`（sha256 hex）。
+
+**禁止入 sidecar**：rel、tag、绝对路径、请求体、credential。set 重放的 `tags` 由本次请求规范化后的 tags 重建——fingerprint 命中已证明同一 (actor, op, rel, tags)，无需持久化。
+
+`degraded` 不入 marker：marker 在 data 写盘前即固定，写盘后才知道 `.bak` 是否失败。跨重启重放一律报告 `degraded=false`（primary 已可证明提交）。
+
+### 4. Validation & Error Matrix
+
+| 条件 | 结果 |
+|---|---|
+| 写前 primary checksum ≠ marker.Checksum（含 primary 缺失/损坏） | `StaleGalleryTagsError` → HTTP 409 `stale_gallery_tags`，不写、不推进 |
+| marker 为 nil（迁移前遗留数据）且 primary 损坏 | 沿用既有 `.bak` 恢复语义，baseline 记为空 |
+| journal 存在，data checksum == baseline | 删除 journal，沿用旧 marker（回滚） |
+| journal 存在，data checksum == next.Checksum | 写 next marker，删除 journal（补齐） |
+| journal 存在，data checksum 为其它值 | fail-closed `GalleryUnavailableError` |
+| marker/journal 不可读或结构非法（含 primary + `.bak` 双坏） | fail-closed |
+| marker.Checksum 与当前 data 不符（重启期） | fail-closed，绝不重置 generation |
+| 写失败并成功恢复快照 | 清理 journal，不写 marker，generation 不推进 |
+| BackupError + read-back/checksum 失败 | 清理 journal，保留已提交 primary，持久 fail-closed（**不得**回滚旧快照） |
+| marker 持久化或 journal 清理失败（data 已证明提交） | 持久 fail-closed，**不得**回滚 primary |
+
+### 5. Good/Base/Bad Cases
+
+- Good：正常 set/delete → journal → data → marker → journal 清理；重启后 generation 与有界 idempotency 完整恢复，同 key 同请求返回 `idempotent=true` 与原 `snapshot_id`，同 key 不同请求返回 409。
+- Base：构造 `NewGalleryDomain` 不创建任何文件（默认关闭，无 sidecar/journal/data 副作用）。
+- Bad：外部 writer 改写 `image_tags.json`（连同 `.bak`）后，Go 写返回 409 且**不覆盖**外部数据。
+
+### 6. Tests Required
+
+`internal/media/gallery_fencing_test.go`：
+- `TestGalleryFenceDefaultOffCreatesNoSidecar` — 构造期零文件。
+- `TestGalleryFenceRestartRestoresGenerationAndIdempotency` — generation/replay/冲突恢复；断言 marker 不含 rel/tag/path。
+- `TestGalleryFenceRestartRestoresDeleteIdempotency` — delete 的 `removed_from` 跨重启一致。
+- `TestGalleryFenceRejectsExternalRewrite` — stale 拒写且外部数据保留。
+- `TestGalleryFenceJournalRecoveryCompletesCommittedData` — next 补齐后可继续写。
+- `TestGalleryFenceJournalRollbackKeepsBaseline` — baseline 回滚不改 data。
+- `TestGalleryFenceJournalChecksumMismatchFailsClosed`、`TestGalleryFenceMarkerCorruptionFailsClosed`、`TestGalleryFenceRejectsUnsafeIdempotencyMetadata` — 三类不可证明 fail-closed。
+- `TestGalleryFenceFailedCommitLeavesNoJournal` — 失败提交不留 journal/marker。
+
+`internal/httpapi/media_tags_write_test.go`：
+- `TestGalleryTagsStaleFenceReturnsSafeConflict` — 409 + `stale_gallery_tags`，响应体不含路径、`checksum`、`generation.json` 或标签内容。
+
+### 7. Wrong vs Correct
+
+#### Wrong：已有可证明提交后仍用 `.bak` 兜底覆盖外部改动
+
+```go
+// 主文件损坏 → 静默回退 .bak → 写回
+items, _, _ := readTagsSnapshot(path) // 会隐藏外部改写
+d.writeTagsFile(ctx, path, next)      // 覆盖外部 writer 的数据
+```
+
+原子 rename 的写不可能留下损坏或"可解码但不同"的 primary，因此已有 marker 后的偏差只能来自外部 writer，兜底等于静默丢数据。
+
+#### Correct：以 marker checksum 为唯一基线，偏差即 stale
+
+```go
+prevChecksum, exists, err := galleryFenceChecksum(d.tagsPath) // 只读 primary，不回退 .bak
+if d.fence != nil && (err != nil || !exists || prevChecksum != d.fence.Checksum) {
+    return "", false, &StaleGalleryTagsError{}
+}
+```

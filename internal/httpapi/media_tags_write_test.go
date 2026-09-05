@@ -30,6 +30,7 @@ func activeGalleryHTTPControl(t *testing.T) *control.Manager {
 	if err := control.NewController(mgr, nil).Switch(control.DomainGallery, "snap-http-c4", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainGallery)
 	return mgr
 }
 
@@ -58,6 +59,7 @@ func galleryWriteHTTPFixture(t *testing.T, active bool) (http.Handler, *media.JS
 		if err := control.NewController(mgr, nil).Switch(control.DomainGallery, "snap-http-c4", "operator"); err != nil {
 			t.Fatal(err)
 		}
+		persistOwnerAfterSwitch(t, mgr, control.DomainGallery)
 	}
 	domain := media.NewGalleryDomain(mgr, tagsPath, catalog)
 	domain.SetReadTagStore(tags)
@@ -327,5 +329,44 @@ func TestGalleryTagsInternalErrorDoesNotEchoAbsolutePath(t *testing.T) {
 		if strings.Contains(rec.Body.String(), secret) {
 			t.Fatalf("response leaked %q: %s", secret, rec.Body.String())
 		}
+	}
+}
+
+// TestGalleryTagsStaleFenceReturnsSafeConflict 固化 C6 fence 的 HTTP 契约：外部改写
+// image_tags.json 后下一次写返回 409 stale_gallery_tags，且响应体不泄漏文件路径、
+// checksum、sidecar 状态或标签内容。
+func TestGalleryTagsStaleFenceReturnsSafeConflict(t *testing.T) {
+	handler, _, tagsPath := galleryWriteHTTPFixture(t, true)
+	first := doGalleryWrite(t, handler, http.MethodPost, "/api/images/tags", `{"path":"2026/08/24/a.png","tags":["keep"]}`, "test-admin")
+	if first.Code != http.StatusOK {
+		t.Fatalf("seed=%d %s", first.Code, first.Body.String())
+	}
+	// 模拟迁移窗内的外部 writer 改写主文件与备份。
+	if err := os.WriteFile(tagsPath, []byte(`{"2026/08/24/a.png":["external"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tagsPath+".bak", []byte(`{"2026/08/24/a.png":["external"]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	rec := doGalleryWrite(t, handler, http.MethodPost, "/api/images/tags", `{"path":"2026/08/24/a.png","tags":["go-wins"]}`, "test-admin")
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("status=%d body=%s", rec.Code, rec.Body.String())
+	}
+	payload := decodeGalleryMap(t, rec)
+	detail, ok := payload["detail"].(map[string]any)
+	if !ok || detail["code"] != "stale_gallery_tags" {
+		t.Fatalf("detail=%#v", payload)
+	}
+	body := rec.Body.String()
+	for _, leak := range []string{tagsPath, "checksum", "generation.json", "external", "go-wins"} {
+		if strings.Contains(body, leak) {
+			t.Fatalf("response leaked %q: %s", leak, body)
+		}
+	}
+	// 外部写不被覆盖。
+	raw, err := os.ReadFile(tagsPath)
+	if err != nil || !bytes.Contains(raw, []byte("external")) {
+		t.Fatalf("external data was overwritten: err=%v body=%s", err, raw)
 	}
 }
