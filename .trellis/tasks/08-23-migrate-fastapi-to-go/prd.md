@@ -18,12 +18,11 @@
 
 ### 2.2 必须区分的完成度口径
 
-- **整体 Python→Go 替换进度：约 50%～55%**。这是按生产业务、数据写入、后台调度、真实渠道和最终下线风险加权后的项目进度，不是按文件数量计算。
-- **Go 公共架构骨架覆盖度：约 85%**。鉴权、配置读取、协议/SSE、账号策略、policy、usage、media、proxy、observability、shadow、只读控制面，以及主要 Settings/Proxy/Accounts/Gallery/Logs/Usage 控制面写入已经成形。
-- **Go 正式生产 owner 切换度：约 30%～35%**。Go 已具备受控控制面写入和迁移期 transport bridge，但默认 flag 仍关闭；真实对话、图片/视频 producer、后台 scheduler、实时账号治理、注册 worker 和 Python 主后端下线尚未完成。
-- **本 PRD 从本节起采用“垂直业务闭环”作为推进口径**：一个域只有在 HTTP surface、业务编排、transport、结果/日志/usage、取消/恢复、parity 和 rollback 均有本地证据后，才计入该域的实质迁移进度；单独增加 repository、锁或文档不等于完成业务迁移。
+- **历史口径（不可复算，不作本轮完成度）**：整体 Python→Go 替换曾记约 50%～55%；Go 公共架构骨架约 85%；Go 正式生产 owner 切换约 30%～35%。这些百分比没有可复算分母，本轮不以它们作为进度依据。
+- **本轮推进口径**仍是“垂直业务闭环”：一个域只有在 HTTP surface、业务编排、transport、结果/日志/usage、取消/恢复、parity 和 rollback 均有本地证据后，才计入该域的实质迁移进度；单独增加 repository、锁或文档不等于完成业务迁移。
+- **下一已批准里程碑**是「核心 Go 可操作候选版本」，用 AC-M1–AC-M10 与需求—代码—证据映射衡量，而不是用架构覆盖率或测试数量。详细冻结见 `research/candidate-operable-version-2026-09-15.md`。
 
-因此，当前项目不是停滞，而是已完成控制面基础并进入“核心业务闭环与安全底座并行”阶段。后续不得用“架构 85%”代替“整体迁移 85%”，也不得用测试/文档数量代替可运行的业务闭环。
+因此，当前项目不是停滞，而是已完成控制面基础并进入「核心 Go 可操作候选版本」接线阶段。后续不得用历史“架构 85%”代替整体迁移完成度，也不得用测试/文档数量代替可运行的业务闭环。
 
 ### 2.3 已完成或基本完成
 
@@ -95,17 +94,34 @@
 - Go 原生 transport；通过后移除各渠道 curl_cffi adapter。
 - Dockerfile、Compose、install、CI、README/docs 的最终 Go runtime/solver 边界静态一致性检查；不在本地运行容器。
 
-### 4.2 当前阶段范围
+### 4.2 当前阶段范围（已批准：核心 Go 可操作候选版本）
 
-本阶段从“控制面写入切片”转入“核心业务垂直闭环 + 迁移安全底座并行”。第一优先级是 ChatGPT 对话闭环；图片/任务 runtime、跨域 fencing、跨重启幂等、Python/Vue parity 同步推进。所有生产 flag 仍默认关闭，Python 仍是正式 owner；本阶段只在本地 fake/fixture、shadow 或显式 canary harness 中验证，不把本地通过视为生产切换批准。
+本阶段不再扩张渠道覆盖，而是把已有核心能力接到可启动的 Go 组合根与现有 Vue，形成账号管理 → 对话/一条图片生成链 → 结果图库 → 持久日志/用量 → 重启/回滚的证据链。所有生产 flag 仍默认关闭，Python 仍是正式 owner；只在本地 fake/fixture、shadow 或显式 canary harness 中验证，不把本地通过视为生产切换批准。完整冻结见 `research/candidate-operable-version-2026-09-15.md`。
 
-当前阶段按以下五条可并行轨道执行：
+**In scope**
 
-1. **Track A — ChatGPT 对话闭环（主线）**：打通 `/v1/chat/completions` 与 `/v1/messages` 的 Go 请求解析、模型/渠道选择、AccountPool、迁移期 transport bridge、非流式/SSE、取消、错误、日志和 usage 投影；先用本地 Python upstream fixture 和 fake account 完成可重复的端到端 surface 验收。
-2. **Track B — Task/Media runtime**：将 TaskManager 的 submit/status/progress/cancel/restart recovery 以及图片任务逐步接成完整闭环；先实现本地 fixture 可恢复状态机，再扩展视频和真实 provider，不以孤立 repository 计完成。
-3. **Track C — Fencing/恢复底座**：收口当前 shared `config.json` fencing 后，按 Auth Users、Gallery、Logs、Usage 扩展 generation/checksum、跨重启幂等和 crash/restart/rollback 证据；不再以该轨道阻塞 Track A 的本地闭环，但任何生产 live switch 仍受其门槛约束。
-4. **Track D — Python/Vue parity**：建立 Python golden 与 Go parity diff，覆盖响应字段、HTTP status、SSE 顺序、错误 envelope、文件形状、脱敏和 no-op；同步维护 Vue view×route×owner×flag 矩阵，防止“代码完成但客户端不可用”。
-5. **Track E — 生产切换准备**：完善 owner/data 原子切换、stop-proof、lease、bounded drain、rollback deadline、审计和 operator 观测；保持 Python owner，直到该域的完整门槛闭合。
+1. 基线收口：审查 persisted owner Save gate、图片任务 durable、ChatGPT fixture 三组未提交实现；任务提交/终态落盘失败不得虚报成功；owner Save gate 统一。
+2. 运行接线：显式启动配置、单实例依赖、可用能力与拒绝原因；请求 durable 则恢复失败 fail-closed，不得静默降为易失任务后继续报成功。
+3. 业务增量：核心 ChatGPT 对话 + 一条图片生成链；区分 provider 实现、编排、接线；离线走真实 HTTP surface；`FakeImageProvider` 不等于真实 provider。
+4. 集成验收：现有 Vue 核心路径、七域兼容矩阵、九态切换/重启/rollback、脱敏证据、明确 Python-owned 边界、统一离线验收入口。
+
+**Out of scope**
+
+- Firefly/视频/更多渠道实现扩张、真实上游、OAuth refresh、WebDAV/R2、数据库、Docker/Compose/Podman。
+- 生产 live path 切换、删除 Python fallback、默认开启 `go_migrate.*` 或默认装配 ImageTasks/Search/Probe/Lifecycle jobs。
+- Vue 视觉重做；把 quota/resume-poll stub 计为真实额度/轮询；把 stop-proof 写成跨进程互斥或真实 drain。
+- SQL/Postgres/Git backend、注册 worker、Go 原生 transport 替换。
+
+当前阶段按以下四条实现轨道执行（长程 Track A–E 仍作为父计划保留，见下文 C-next 各节，但本里程碑不新开渠道扩张轨道）：
+
+1. **轨道 1 — 基线收口（串行最先）**：审查并只合入任务相关未提交源码；统一 owner Save gate；提交/终态落盘失败无成功响应。未审查合入前禁止扩大接线。
+2. **轨道 2 — 运行接线（串行依赖轨道 1）**：CLI/`app.Options` 显式可达 checkpoint、ImageTasks、Search、Probe、Lifecycle；组合根单实例；能力/拒绝原因可观察；durable 恢复失败关闭该写域。默认 `cmd/jovemage` 启动仍 safe-off。
+3. **轨道 3 — 业务增量（串行依赖轨道 2；3a/3b 可并行）**：3a ChatGPT `/v1/chat/completions` 与 `/v1/messages` 本地 fixture 非流式/SSE/取消/错误；3b 一条图片链 submit → 本地 bytes → **与 Gallery 共源的 catalog/blob** → 终态。图片 fake ≠ 真实 provider。
+4. **轨道 4 — 集成验收（串行依赖轨道 2，可与轨道 3 后半并行）**：Vue Studio/账号/图库/日志核心路径、七域矩阵、九态、脱敏、统一离线命令；声明本里程碑不满足 C6-5。
+
+文件所有权：`cmd/jovemage` 只透传显式 Options；`internal/app` 是唯一组合根；`internal/httpapi` 只持注入的 repository；`internal/tasks` 与 `internal/media/image_task*` 负责任务/图片链；Gallery 只复用既有 catalog/tags/blob；`internal/logs`/`internal/usage` 保持 JSONL vs 裸数组边界，不抢占 Python `type=call` 与结算 scheduler。
+
+日志/usage fencing 已在 `866cb38`/`48c20e8` 接入，不得再列为新工作。Gallery tags/static 已由 C4 落地。C6 fencing 不阻塞本地候选版本，但任何 live `data/` 切换仍被 C6-5 阻断。
 
 每条轨道必须交付代码/fixture/测试/运行证据（适用时）和明确退出条件；不得连续多个迭代只增加锁、文档或抽象而没有可运行业务增量。
 
@@ -118,9 +134,10 @@
 - 未经独立决策将 `kie-openai/` 合并到主 module。
 - 未经本地 fixture、parity、重启和 rollback 证据，不切换任何真实渠道生产流量，不删除 Python fallback。
 - 真实 ChatGPT、Firefly、Vivify、注册或其他上游请求；本阶段所有端到端闭环使用 fake account、httptest、本地 Python HTTP fixture 或 mock transport。
-- 在 ChatGPT 闭环尚未形成可运行证据前，继续扩张更多渠道 adapter 或无关基础设施抽象。
+- 在本候选版本尚未形成可运行证据前，继续扩张 Firefly/视频/更多渠道 adapter 或无关基础设施抽象。
 - 无 fixture、快照、回滚和 writer-owner 证明的批量写入切换。
-- 完整图片/视频 producer、OAuth refresh/keepalive、实时 quota/probe、注册 worker、所有后台 scheduler 的生产 owner 切换；这些先以 Track B 的本地可恢复最小闭环推进，生产切换留到后续阶段。
+- 完整图片/视频真实 producer、OAuth refresh/keepalive、实时 quota/probe、注册 worker、所有后台 scheduler 的生产 owner 切换；本里程碑只接线一条本地图片链（fake ≠ 真 provider），生产切换留到后续阶段。
+- 把 checkpoint 恢复失败静默降为内存 Manager 后继续报成功；把 stop-proof 当作跨进程锁；默认装配 ImageTasks/Search/Probe/Lifecycle。
 
 ## 5. Owner matrix and target phases
 
@@ -146,9 +163,9 @@
 
 Phase C 已完成主要 Settings、Proxy、Auth Users、Account Groups、Accounts、Gallery、Logs、Usage 控制面切片及其本地离线验证。该阶段证明了 Go 的 owner-gated JSON 写入、原子恢复、脱敏和兼容 API 能力，但**不等于生产运行时已迁移**：默认 flag 仍关闭，Python 继续是正式 API、渠道、任务、scheduler 和数据生产 owner。shared config fencing、跨域 fencing、跨重启幂等及最终切换门槛归入当前 C6 并行安全轨道。
 
-Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track C/Track D 的输入，不再作为下一阶段唯一执行顺序。
+Phase C 的历史逐域合同和验收记录保留在下方各节，作为长程 Track A–E 与 C6 的输入，不再作为下一阶段唯一执行顺序。下一已批准执行口径是 §4.2 的四条轨道与 AC-M，而不是再按 C1–C5 顺序重做控制面。
 
-### Phase C-next / Track A — ChatGPT 对话垂直闭环（下一主线）
+### Phase C-next / Track A — ChatGPT 对话垂直闭环（本里程碑轨道 3a）
 
 **目标**：在不触碰真实上游、不关闭 Python fallback 的前提下，完成第一条可运行的 Go 核心业务闭环，使“Go 已接入对话业务”不再只停留在 shadow、handler 或 transport adapter 层。
 
@@ -183,11 +200,18 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 - 运行 evidence 必须包含最终 HTTP 响应、SSE event 序列、取消结果、错误脱敏扫描和“未访问真实外网”边界；另行通过相关 Go/Python 离线验证。
 - 该闭环完成后才将 ChatGPT text 计入“核心业务实质迁移”；仅增加 transport 或 shadow 代码不计入。
 
-### Phase C-next / Track B — Task/Media 最小可恢复闭环
+### Phase C-next / Track B — Task/Media 最小可恢复闭环（本里程碑轨道 3b 收口到一条图片链）
 
-**目标**：以本地 fixture 把任务 runtime 从“状态机基础”推进到可提交、可查询、可取消、可重启恢复的完整最小闭环，再扩展图片/视频 producer；不在本阶段切真实渠道。
+**目标**：以本地 fixture 把任务 runtime 接到可提交、可查询、可取消、可重启恢复的最小闭环，并完成 **一条** 图片生成链；不在本阶段切真实渠道，不扩张视频/Firefly producer。
 
-**顺序**：Task submit/status/progress/cancel/restart recovery → 图片 submit/poll/result/gallery index/tags/usage/log → 视频长轮询与恢复。每类任务必须有唯一 owner、bounded worker、持久 checkpoint、幂等和 stop/drain 证据。
+**顺序**：Task submit/status/progress/cancel/restart recovery → 一条图片 submit/result/**与 Gallery 共源的 catalog/blob**/tags 只读/usage/log。视频长轮询与真实 provider 仍 deferred。每类任务必须有唯一 owner、bounded worker、持久 checkpoint、幂等和 stop/drain 证据。
+
+**本里程碑额外合同**：
+
+- `FakeImageProvider` 只证明接线与 blob/catalog 一致，不等于真实图片 provider。
+- quota/resume-poll 继续是明确 stub。
+- 显式请求 checkpoint durable 时，恢复失败必须 fail-closed，不得静默降为内存 Manager 后继续报成功（当前 `app.go` 仍是 warning + 内存降级，属轨道 1/2 待修合同）。
+- 图片结果必须写入组合根同一 `Catalog` + `LocalBlobStore`；禁止第二套 index。
 
 **Track B 验收**：
 
@@ -200,13 +224,13 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 - `POST /api/tasks`、`GET /api/tasks`/`{id}`、`POST /api/tasks/{id}/cancel` 已接入 `TaskManager`；submit/cancel 均经过 `DomainImageTasks` 的 `Control.WithWrite`，控制面未装配、flag 关闭、owner 未激活或任务管理器缺失时返回 503 `write_not_enabled`，不创建任务、不启动 runner。
 - Task checkpoint 使用带 `schema_version` 的 envelope、主文件/`.bak` 原子写和恢复；queued/running 在没有可恢复 worker 时明确为 `failed/interrupted by process restart`，`client_task_id`、fingerprint 与 payload 跨重启保留；恢复采用 replace 语义并拒绝未知 schema。
 - TaskManager 使用固定容量 bounded worker pool，支持 queued cancel、shutdown/drain 与 `ErrShuttingDown`；终态 sink 在锁外触发，completed/failed 可投影脱敏 Usage/Logs，cancelled 不生成成功 Usage。
-- 专用 `ImageTaskDomain` 已接通 `/api/image-tasks`、quota、generations、resume-poll：普通 user owner 隔离、owner-scoped idempotency、本地 fake provider、blob-before-catalog、失败/取消清理和 Python `queued|running|success|error` 投影均有 httptest/TempDir 证据。quota/resume-poll 是明确安全 stub；默认组合根不装配，仍返回 503。
+- 专用 `ImageTaskDomain` 已接通 `/api/image-tasks`、quota、generations、resume-poll：普通 user owner 隔离、owner-scoped idempotency、本地 fake provider、blob-before-catalog、失败/取消清理和 Python `queued|running|success|error` 投影均有 httptest/TempDir 证据。quota/resume-poll 是明确安全 stub；默认组合根不装配，仍返回 503。CLI/`app.Options` 尚未把 ImageTasks 接到普通启动路径，属轨道 2。
 - 未注册的 task type 不再使用 no-op 成功兜底，HTTP 以 400 拒绝；未知 task type 不得借任务 API 执行任意敏感动作。
-- 仍未完成 `data/image_tasks.json` 全量 durable parity、真实图片/视频 provider、WebDAV/R2、生产 consumer 切换与 scheduler/cleanup，因此不得标记为完整媒体迁移。
+- `data/image_tasks.json` durable repository 存在于工作区未提交实现（`internal/media/image_task_store.go`），轨道 1 审查前不得计为已交付。真实图片/视频 provider、WebDAV/R2、生产 consumer 切换与 scheduler/cleanup 仍未完成，因此不得标记为完整媒体迁移。
 
 ### Phase C-next / Track C — Fencing/恢复安全底座并行轨道
 
-**执行原则**：收口当前 shared `config.json` fencing 后，按 Auth Users、Gallery、Logs、Usage 扩展 generation/checksum、跨重启幂等、crash/restart/rollback。该轨道不阻塞 Track A 的本地闭环开发，但任何 production live switch 仍被其门槛阻断。
+**执行原则**：config/auth_keys/image_tags/logs/usage 的 generation/checksum fencing 已有提交（含 `866cb38`/`48c20e8`），不得再把“logs/usage fencing 待接入”列为新工作。本轨道不阻塞候选版本本地闭环，但任何 production live switch 仍被 C6-5 阻断。checksum 漂移检测不能阻止不合作 writer 在校验后覆盖；stop-proof ≠ 真实 drain。各域恢复、跨重启幂等、多文件事务必须逐域核验。
 
 **最小退出条件**：每个目标域都有 write-before reload/checksum、single writer、atomic primary+backup、read-back、generation commit、restart recovery、external rewrite rejection、idempotency replay/conflict 和 fail-closed 证据；metadata/audit 不得含 credential、路径或 raw body。
 
@@ -224,10 +248,12 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 
 ### Phase C-next 总体验收门槛
 
-- 至少完成 Track A 的 ChatGPT text 非流式/SSE/取消/错误本地闭环，Track D 已输出对应 parity，Track C 对当前 shared config 的实现已收口；否则不进入真实渠道切换讨论。
-- Track B 可并行推进，但不能以“有 TaskManager 类型或图片 handler”替代可恢复任务闭环。
-- 所有 flag 默认关闭，Python 仍为生产 owner；本阶段任何“切换”只允许本地 shadow/canary harness，不改变生产部署。
-- 不运行 Docker/Compose/Podman，不安装或连接数据库，不访问真实外网；所有证据来自 TempDir、fake、httptest、本地 Python HTTP fixture 和离线测试。
+本里程碑以 AC-M1–AC-M10 为退出条件（见 §8 / `research/candidate-operable-version-2026-09-15.md`）。长程门槛仍保留：
+
+- 至少完成轨道 3a 的 ChatGPT text 非流式/SSE/取消/错误本地闭环，以及轨道 4 对应 Vue/parity 证据；否则不进入真实渠道切换讨论。
+- 轨道 3b 不能以“有 TaskManager 类型或图片 handler”替代可恢复任务闭环；图片 fake ≠ 真 provider。
+- 所有 flag 默认关闭，Python 仍为生产 owner；本阶段任何“切换”只允许本地 shadow/canary harness，不改变生产部署，不满足 C6-5。
+- 不运行 Docker/Compose/Podman，不安装或连接数据库，不访问真实外网；所有证据来自 TempDir、fake、httptest、本地 Python HTTP fixture 和统一离线命令。
 
 #### C0 — Owner 接线与控制面前置（进程内基础已完成）
 
@@ -405,9 +431,9 @@ Phase C 的历史逐域合同和验收记录保留在下方各节，作为 Track
 - 故障注入覆盖 primary、`.bak`、read-back、checksum、config/accounts 双文件第二步、pool apply 和 rollback；验证文件、内存、generation、registry/pool 的明确最终状态。
 - 只用 `TempDir`、httptest、fake clock/owner/pool 和离线 fixture；运行定向/全量 Go tests、vet、build、Python contract fixture 与 `git diff --check`。不运行 Docker，不安装/启动数据库，不访问真实外网。
 
-#### C4 — Gallery tags 写入与公开静态读取接线（规划完成，待独立实现批准）
+#### C4 — Gallery tags 写入与公开静态读取接线（已完成实现与离线验证，commit `a32348b`）
 
-**目标与事实基线**：在 Python 仍是 Gallery 物理删除、下载、压缩、清理、远端同步和媒体生产 owner 的前提下，先把低风险的本地 tag metadata 控制面与已存在文件的公开 static read 路由接入 Go。完整证据固定在 `research/c4-python-gallery-contracts.md`、`research/c4-go-gallery-baseline.md` 与 `research/c4-vue-gallery-contracts.md`。Go 已有 `JSONCatalog`、`JSONTagStore`、safe-path、`MediaReadHandler` 与只读 `/api/images*` 投影；尚缺 `DomainGallery`、tags 写 handler、static mux 挂载和 thumbnail root 装配。
+**目标与事实基线**：在 Python 仍是 Gallery 物理删除、下载、压缩、清理、远端同步和媒体生产 owner 的前提下，先把低风险的本地 tag metadata 控制面与已存在文件的公开 static read 路由接入 Go。完整证据固定在 `research/c4-python-gallery-contracts.md`、`research/c4-go-gallery-baseline.md` 与 `research/c4-vue-gallery-contracts.md`。Go 已有 `JSONCatalog`、`JSONTagStore`、safe-path、`MediaReadHandler`、只读 `/api/images*` 投影，以及已落地的 `GalleryDomain`、tags 写 handler、static mux 挂载和 thumbnail root 装配。本里程碑图片链必须与该 Gallery 共源，不得另建 catalog/blob。
 
 **范围**：
 
@@ -625,6 +651,21 @@ C6 完成后才进入 Phase D：任务/调度、实时账号 watcher、OAuth/额
 - 所有 C 切片均有 Python baseline、Go 写前/写后 snapshot、generation/checksum、diff、audit 和 rollback deadline；Vue 字段、非 `/v1` detail 错误、权限、legacy 文件形状和 public projection 保持兼容。
 - Python writer 停止后 Go 才能写；每域单独切换和回滚，不影响其他域；本地仅用 TempDir/fake/httptest/本地 Python fixture 完成验收，不安装或运行 Docker/数据库，不访问真实外网。
 
+### AC-M：核心 Go 可操作候选版本（已批准，本轮执行口径）
+
+完整表见 `research/candidate-operable-version-2026-09-15.md`。摘要：
+
+- AC-M1 三组未提交实现审查完成；提交/终态落盘失败无成功响应。
+- AC-M2 普通启动 safe-off；显式 Options/CLI 才可达 checkpoint、ImageTasks、Search、Probe、Lifecycle。
+- AC-M3 请求 durable 时恢复失败 fail-closed；未请求 durable 不创建 checkpoint。
+- AC-M4 本地 fixture 完成 ChatGPT 非流式 + SSE + 取消 + 错误 envelope；默认不触网。
+- AC-M5 一条图片链进入与 Gallery 共源的 catalog/blob；fake ≠ 真 provider；quota/resume 仍为 stub。
+- AC-M6 现有 Vue Studio/账号/图库/日志核心路径可走通或给出明确 503 原因。
+- AC-M7 七域兼容矩阵：flag off 拒写、权限、文件形状、脱敏。
+- AC-M8 九态：inactive/draining/active/rollback × 重启/lease 到期/显式续租；未 Save 的内存 active 不得写。
+- AC-M9 统一离线入口：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、相关 `py_compile`/fixture、`git diff --check`；不跑 Docker/数据库/外网。
+- AC-M10 本里程碑不满足 C6-5，不得把 Go writer 指向生产 live path。
+
 ### AC-D：任务和调度
 
 - account watcher、refresh、image/video polling、cleanup、backup、retention 和 scheduler 只有一个消费 owner。
@@ -654,6 +695,16 @@ C6 完成后才进入 Phase D：任务/调度、实时账号 watcher、OAuth/额
 6. admin-only raw access token 编辑面（C3 的 `/api/accounts`、账号写响应顶层 `item(s).access_token`，以及 `/api/accounts/ids`）是高风险兼容例外，需要后续独立复核是否可统一改为短期授权或 opaque handle。
 7. SQL/Postgres/Git storage、注册 worker、剩余渠道和真实上游接受度属于后续阶段，不因当前本地离线测试通过而视为完成。
 
-## 10. Blocking questions
+## 10. 已批准里程碑：核心 Go 可操作候选版本（2026-09-15）
 
-无。当前范围、最终 owner、Vue 兼容策略、solver 边界、curl_cffi 过渡策略、禁止 Docker/数据库/真实外网的约束已经明确。后续技术未知项以 fixture、快照、对照测试和阶段门槛解决，不改变当前产品行为。
+- 用户已确认优先「核心 Go 可操作候选版本」，而不是优先拓展 Firefly/视频/更多渠道覆盖。
+- 沿用父任务；本轮只更新本地规划文档，不改产品代码、不提交已有工作区、不开启 owner/flag、不生成生产停止证明。
+- 保留 R1–R5、R7–R8 的兼容、单 writer、默认关闭、可回滚与离线安全约束。
+- 基线：HEAD `48c20e8`。工作区仍有 persisted owner gate、图片任务 durable、ChatGPT fixture 三组未提交改动；已写代码不等于已审查交付，由轨道 1 收口。
+- 已校准：历史百分比不作完成度；logs/usage fencing 已接入（`866cb38`/`48c20e8`）；C4 Gallery 已落地（`a32348b`）；checkpoint 当前实现仍是恢复失败降级为内存 Manager，候选版本要求改为请求 durable 则 fail-closed。
+- fencing 诚实边界：checksum 漂移检测不能阻止不合作 writer 在校验后覆盖；stop-proof 不等于真实 drain 或跨进程互斥；各域恢复/跨重启幂等/多文件事务必须逐域核验。
+- 可执行冻结：`research/candidate-operable-version-2026-09-15.md`（in/out scope、四轨道、文件所有权、并行串行、AC-M、统一离线验证、生产阻断）。
+
+## 11. Blocking questions
+
+无。下一里程碑范围已批准为「核心 Go 可操作候选版本」。后续未知项以 fixture、快照、对照测试和 C6-5 门槛解决，不改变当前生产行为，也不自动批准 live switch。

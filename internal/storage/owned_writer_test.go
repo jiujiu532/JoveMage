@@ -44,6 +44,10 @@ func TestOwnedWriterGatesSaves(t *testing.T) {
 	if err := owner.Activate(); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：active+go 必须先持久化才允许数据写入。
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatal(err)
+	}
 	if err := gated.SaveAccounts(context.Background(), []map[string]any{
 		{"access_token": "tok", "status": "正常", "custom": "keep"},
 	}); err != nil {
@@ -75,6 +79,10 @@ func TestOwnedWriterRollbackWaitsForInFlightSave(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := owner.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	// owner/data 原子切换：active+go 必须先持久化才允许数据写入。
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
 		t.Fatal(err)
 	}
 

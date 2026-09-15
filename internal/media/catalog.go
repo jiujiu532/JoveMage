@@ -2,6 +2,7 @@ package media
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"path"
 	"sort"
@@ -133,19 +134,29 @@ func (c *JSONCatalog) Reload() error {
 func (c *JSONCatalog) Upsert(item MediaMetadata) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	previous := cloneMemoryCatalog(c.mem)
 	if err := c.mem.Upsert(item); err != nil {
 		return err
 	}
-	return c.persistLocked()
+	if err := c.persistLocked(); err != nil {
+		restoreCatalogMemory(c, previous, err)
+		return err
+	}
+	return nil
 }
 
 func (c *JSONCatalog) Delete(rel string) error {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	previous := cloneMemoryCatalog(c.mem)
 	if err := c.mem.Delete(rel); err != nil {
 		return err
 	}
-	return c.persistLocked()
+	if err := c.persistLocked(); err != nil {
+		restoreCatalogMemory(c, previous, err)
+		return err
+	}
+	return nil
 }
 
 func (c *JSONCatalog) load() error {
@@ -352,6 +363,32 @@ func metadataToRaw(item MediaMetadata) map[string]any {
 	putIf(out, "call_id", item.CallID)
 	putIf(out, "trace_id", item.TraceID)
 	putIf(out, "task_id", item.TaskID)
+	return out
+}
+
+func restoreCatalogMemory(c *JSONCatalog, previous *MemoryCatalog, err error) {
+	var backup *jsonio.BackupError
+	if errors.As(err, &backup) {
+		// 主文件已提交：保留内存快照，避免 Gallery 读到比磁盘更旧的条目。
+		return
+	}
+	c.mem = previous
+}
+
+func cloneMemoryCatalog(src *MemoryCatalog) *MemoryCatalog {
+	out := NewMemoryCatalog()
+	if src == nil {
+		return out
+	}
+	src.mu.RLock()
+	defer src.mu.RUnlock()
+	if len(src.items) == 0 {
+		return out
+	}
+	out.items = make(map[string]MediaMetadata, len(src.items))
+	for rel, item := range src.items {
+		out.items[rel] = cloneMetadata(item)
+	}
 	return out
 }
 

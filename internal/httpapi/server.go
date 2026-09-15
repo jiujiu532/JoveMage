@@ -83,6 +83,8 @@ type Server struct {
 	// ImageTasks 是 Track B 图片任务写/查端口；nil 时 /api/image-tasks* 返回 503。
 	// 内部获取唯一 DomainImageTasks owner permit，HTTP handler 不得再次调用
 	// Control.WithWrite。默认组合根不装配，保持 Python owner 与 flag-off 行为。
+	// 任务结果要出现在 /api/images 与 /images/* 时，注入的仓库必须与 Media 共用
+	// 同一 Catalog/BlobStore 指针。
 	ImageTasks media.ImageTaskRepository
 	// ProbeRefresher 是 Track A quota/freshness/probe 写端口；nil 时保持 Python owner
 	// 与 flag-off 行为，HTTP handler 返回 503。它不在组合根中自动连接真实上游。

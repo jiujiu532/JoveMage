@@ -391,6 +391,9 @@ func TestNewWiresGalleryTagsSharedWithHTTPServer(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.OwnerController.Save(control.DomainGallery); err != nil {
+		t.Fatal(err)
+	}
 	req := httptest.NewRequest(http.MethodPost, "/api/images/tags", strings.NewReader(`{"path":"2026/08/a.png","tags":["studio"]}`))
 	req.Header.Set("Authorization", "Bearer local-dev-key")
 	rec := httptest.NewRecorder()
@@ -1027,6 +1030,11 @@ func TestNewControlOwnerRejectsWriteUnlessActiveAndFlag(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c0", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：注入的 Control 无持久化目录，这里显式设置临时目录并 Save。
+	application.Control.SetDir(t.TempDir())
+	if err := application.OwnerController.Save(control.DomainSettings); err != nil {
+		t.Fatal(err)
+	}
 	if !application.Control.CanWrite(control.DomainSettings) {
 		t.Fatal("active+go with flag on must be writable")
 	}
@@ -1057,6 +1065,9 @@ func TestNewControlOwnerRejectsWriteUnlessActiveAndFlag(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.OwnerController.Save(control.DomainSettings); err != nil {
 		t.Fatal(err)
 	}
 	flags[control.DomainSettings] = false
@@ -1318,6 +1329,11 @@ func TestNewInjectedJSONStorageUsesReaderAuthKeysPath(t *testing.T) {
 	if err := ctrl.Switch(control.DomainAuthUsers, "snap-c3a-path", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：注入的 Control 无持久化目录，这里显式设置临时目录并 Save。
+	mgr.SetDir(t.TempDir())
+	if err := ctrl.Save(control.DomainAuthUsers); err != nil {
+		t.Fatal(err)
+	}
 	if mgr == nil {
 		t.Fatal("control manager missing")
 	}
@@ -1406,6 +1422,9 @@ func TestNewWiresAccountGroupsSharedWithHTTPServer(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.OwnerController.Save(control.DomainAccounts); err != nil {
+		t.Fatal(err)
+	}
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -1464,6 +1483,9 @@ func TestNewInjectedJSONStorageUsesReaderAccountsPath(t *testing.T) {
 	// 写有效 marker 才允许 Go 写入。
 	writeStopProofMarker(t, wrongDir, control.DomainAccounts)
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3b-path", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.OwnerController.Save(control.DomainAccounts); err != nil {
 		t.Fatal(err)
 	}
 	req := httptest.NewRequest(http.MethodPost, "/api/accounts/group", strings.NewReader(`{"access_tokens":["tok-a"],"group_id":""}`))
@@ -1653,6 +1675,9 @@ func TestNewWiresAccountsRepositorySharedWithHTTPServer(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainAccounts, "snap-c3c", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.OwnerController.Save(control.DomainAccounts); err != nil {
+		t.Fatal(err)
+	}
 	do := func(method, path, body string) *httptest.ResponseRecorder {
 		t.Helper()
 		req := httptest.NewRequest(method, path, strings.NewReader(body))
@@ -1789,6 +1814,9 @@ func TestNewWiresLogsRepoSharedWithHTTPServer(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainLogs, "snap-c5b-app", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.OwnerController.Save(control.DomainLogs); err != nil {
+		t.Fatal(err)
+	}
 	req = httptest.NewRequest(http.MethodPost, "/api/logs/delete", strings.NewReader(`{"ids":["a"]}`))
 	req.Header.Set("Authorization", "Bearer local-dev-key")
 	rec = httptest.NewRecorder()
@@ -1898,6 +1926,9 @@ func TestNewWiresUsageRepoSharedWithHTTPServer(t *testing.T) {
 	// 切换 active+go（flag 已开）后 append 真实命中 channel_usage.json。
 	writeStopProofMarker(t, dataDir, control.DomainUsage)
 	if err := application.OwnerController.Switch(control.DomainUsage, "snap-c5c-app", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.OwnerController.Save(control.DomainUsage); err != nil {
 		t.Fatal(err)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/api/usage/append",
@@ -2145,6 +2176,9 @@ func TestNewStopProofGateDeniesAndAllowsSettingsWrite(t *testing.T) {
 	if err := application.OwnerController.Switch(control.DomainSettings, "snap-c61-no", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	if err := application.OwnerController.Save(control.DomainSettings); err != nil {
+		t.Fatal(err)
+	}
 	if application.Control.CanWrite(control.DomainSettings) {
 		t.Fatal("active+go+flag without stop proof must not be writable")
 	}
@@ -2258,6 +2292,9 @@ func TestNewProcessLockSecondWriterRejectsSettingsWrite(t *testing.T) {
 	}
 	writeStopProofMarker(t, dataDir, control.DomainSettings)
 	if err := application.OwnerController.Switch(control.DomainSettings, "snap-lock", "operator"); err != nil {
+		t.Fatal(err)
+	}
+	if err := application.OwnerController.Save(control.DomainSettings); err != nil {
 		t.Fatal(err)
 	}
 	do := func(method, path, body string) *httptest.ResponseRecorder {

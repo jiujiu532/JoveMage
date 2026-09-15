@@ -28,6 +28,17 @@ func allOff(domains []string) staticFlags {
 	return flags
 }
 
+// persistActive 持久化刚 Switch 的域。owner/data 原子切换：Switch 只推进内存
+// active+go，必须显式 Save 后 CanWrite/WithWrite 才允许数据写入。生产由运维在
+// activate 后显式调用；测试模拟该步骤。
+func persistActive(t *testing.T, mgr *Manager, domain string) {
+	t.Helper()
+	mgr.SetDir(t.TempDir())
+	if err := mgr.Save(domain); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestNewManagerRegistersDefaultDomainsReadOnly(t *testing.T) {
 	t.Parallel()
 	mgr := NewManager(DefaultDomains, allOff(DefaultDomains))
@@ -68,6 +79,7 @@ func TestManagerCanWriteRequiresActiveAndFlag(t *testing.T) {
 	if err := ctrl.Switch(DomainSettings, "snap-1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainSettings)
 	if !mgr.CanWrite(DomainSettings) {
 		t.Fatal("active+go with flag on must be writable")
 	}
@@ -127,6 +139,7 @@ func TestManagerWithWriteGate(t *testing.T) {
 	if err := ctrl.Switch(DomainAccounts, "snap-a", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainAccounts)
 	if err := write(); err != nil {
 		t.Fatalf("active WithWrite failed: %v", err)
 	}
@@ -173,6 +186,7 @@ func TestControllerSwitchAndRollbackCycle(t *testing.T) {
 	if err := ctrl.Switch(DomainProxy, "snap-p1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainProxy)
 	ds := mgr.DomainStatus(DomainProxy)
 	if ds.State != state.StateActive || ds.Owner != state.OwnerGo || !ds.CanWrite {
 		t.Fatalf("after switch = %s/%s canWrite=%v", ds.State, ds.Owner, ds.CanWrite)
@@ -491,6 +505,7 @@ func TestManagerStopProofPermissiveWhenNilProvider(t *testing.T) {
 	if err := ctrl.Switch(DomainUsage, "snap-perm", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainUsage)
 	if !mgr.CanWrite(DomainUsage) {
 		t.Fatal("nil provider must be permissive (writable after active+go+flag)")
 	}
@@ -511,6 +526,7 @@ func TestManagerStopProofGateDeniesWithoutMarker(t *testing.T) {
 	if err := ctrl.Switch(DomainSettings, "snap-sp1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainSettings)
 	if !mgr.Owner(DomainSettings).CanWrite() || !mgr.FlagEnabled(DomainSettings) {
 		t.Fatal("precondition: owner active+go and flag on")
 	}
@@ -555,6 +571,7 @@ func TestManagerStopProofGateAllowsWithValidMarker(t *testing.T) {
 	if err := ctrl.Switch(DomainAccounts, "snap-sp2", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainAccounts)
 
 	// 写入有效 marker：CanWrite 为真，callback 执行。
 	writeProofMarker(t, dir, DomainAccounts, "2026-08-28T11:00:00Z", 3600)

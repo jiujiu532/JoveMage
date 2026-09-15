@@ -156,6 +156,7 @@ func TestSettingsPostSuccessfulWriteWithOwnerActive(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 
 	rec := settingsPost(t, handler, "test-auth", `{"base_url":"http://new"}`)
@@ -184,6 +185,7 @@ func TestSettingsPostProxyPatchRefreshesRegistry(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, _ := settingsServer(t, `{"auth-key":"test-auth","proxy":"http://old:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://old-runtime:8080"}}`, mgr)
 
 	rec := settingsPost(t, handler, "test-auth", `{"proxy":"http://alice:new-secret@new:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://bob:runtime-secret@runtime:8080"}}`)
@@ -213,6 +215,7 @@ func TestSettingsPostFlatAndPatchWrapperDTO(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 
 	// 新 DTO：patch 包装 + expected_generation + idempotency_key。
@@ -245,6 +248,7 @@ func TestSettingsPostGenerationConflict(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 
 	// 第一次写入使 generation=1。
@@ -275,6 +279,7 @@ func TestSettingsPostValidationError(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","image_storage":{"enabled":false,"mode":"local"}}`, mgr)
 
 	rec := settingsPost(t, handler, "test-auth", `{"image_storage":{"enabled":true,"mode":"webdav"}}`)
@@ -332,6 +337,7 @@ func TestSettingsPostRestartRequiredApplyMode(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, _ := settingsServer(t, `{"auth-key":"test-auth"}`, mgr)
 	rec := settingsPost(t, handler, "test-auth", `{"firefly_enabled":true}`)
 	if rec.Code != http.StatusOK {
@@ -392,6 +398,7 @@ func TestSettingsPostEmptyPatchBypassesOwnerGate(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 	before, _ := os.ReadFile(path)
 
@@ -415,6 +422,7 @@ func TestSettingsPost500DoesNotEchoPath(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 
 	// 破坏写目标：把 config.json 换成同名目录，使原子替换必然失败（ReplaceError → 500）。
@@ -452,6 +460,7 @@ func TestSettingsPostFailsClosedAfterRestoreFailure(t *testing.T) {
 	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
 
 	// 把 config.json 换成同名目录：主写与恢复写都失败 → Store 持久 fail-closed。

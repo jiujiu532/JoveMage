@@ -41,6 +41,12 @@ var (
 	ErrClientTaskConflict = errors.New("client_task_id already used with a different request")
 	// ErrShuttingDown 表示 Manager 已进入关闭/排空流程，不再接受带 runner 的新任务。
 	ErrShuttingDown = errors.New("task manager is shutting down")
+	// ErrRecoverFailed 表示显式 durable checkpoint 恢复失败。此后 Manager 不得再作为
+	// 可写 owner 使用（不得静默降级为内存 Manager 继续 Submit/Restore/Cancel）。
+	ErrRecoverFailed = errors.New("task manager recovery failed")
+	// ErrDurablePersistFailed 表示 runner 已尝试把终态写入 durable 仓库但失败。
+	// Manager.run 不得再 Succeed/Fail/Stop，任务保持非终态，重启后按未完成明确终止。
+	ErrDurablePersistFailed = errors.New("task durable persist failed")
 )
 
 type Snapshot struct {
@@ -130,6 +136,13 @@ type SubmitOptions struct {
 	ClientFingerprint string
 	// Payload 是提交请求的业务负载，用于幂等指纹计算。
 	Payload any
+	// OnCommitted 是可选的原子回调：新任务已注册并持久化到 checkpoint 后、入队前
+	// 调用（仍在 m.mu 内）。回调返回错误时 Submit 回滚整个新任务（含 checkpoint），
+	// 保持 "先持久化、后可见" 的原子提交语义，不会留下半可见任务。
+	// 用于调用方在任务对外可见前追加额外 durable 持久化（例如图片任务的
+	// data/image_tasks.json）。回调内不得调用 Manager 其它会获取 m.mu 的方法
+	// （否则自死锁）。
+	OnCommitted func(Snapshot) error
 }
 
 type Handle struct {
@@ -251,6 +264,10 @@ type Manager struct {
 	shutdownDone chan struct{}
 	// terminalSink 是任务首次进入终态时的可选脱敏投影回调。
 	terminalSink TerminalSink
+	// recoverErr 记录最近一次显式 Recover 的失败原因。非 nil 时 Manager 对 durable
+	// checkpoint 的恢复未证明成功，Submit/Restore/RequestCancel/Persist 一律拒绝，
+	// 避免把损坏/未写回的 checkpoint 静默当成可写内存 Manager。
+	recoverErr error
 }
 
 type taskState struct {
@@ -286,6 +303,9 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.writeUnavailableLocked(); err != nil {
+		return Snapshot{}, err
+	}
 	if clientKey != "" {
 		if existingID := m.clientTasks[clientKey]; existingID != "" {
 			if existing, ok := m.tasks[existingID]; ok {
@@ -332,34 +352,53 @@ func (m *Manager) Submit(opts SubmitOptions, runner RunnerFunc) (Snapshot, error
 	m.pruneLocked()
 	if err := m.persistLocked(); err != nil {
 		// fail-closed：新任务必须先可持久化再对外可见，否则重启后会因丢失而重复创建。
-		delete(m.tasks, id)
-		if m.running[tier] == id {
-			delete(m.running, tier)
-		}
-		if clientKey != "" && m.clientTasks[clientKey] == id {
-			delete(m.clientTasks, clientKey)
-		}
+		// 首次 persist 失败时磁盘未提交该任务，只回滚内存，不必再写 checkpoint。
+		m.forgetTaskLocked(id, tier, clientKey)
 		return Snapshot{}, err
+	}
+	// 追加 durable 持久化：仍在 m.mu 内原子执行，失败则回滚整个新任务，避免任务
+	// 已可见但额外持久化缺失的分叉状态（例如图片任务的 data/image_tasks.json）。
+	if opts.OnCommitted != nil {
+		if err := opts.OnCommitted(cloneSnapshot(state.snapshot)); err != nil {
+			if persistErr := m.rollbackRegisteredLocked(id, tier, clientKey); persistErr != nil {
+				return Snapshot{}, errors.Join(err, persistErr)
+			}
+			return Snapshot{}, err
+		}
 	}
 	if runner != nil {
 		ctx, cancel := context.WithCancel(context.Background())
 		state.cancel = cancel
 		if err := m.enqueueLocked(ctx, id, runner); err != nil {
 			// fail-closed：入队失败（manager 正在关闭或任务 ctx 已取消）时回滚内存状态，
-			// 并把回滚结果尽力落盘，避免 checkpoint 与内存分叉。
-			delete(m.tasks, id)
-			if m.running[tier] == id {
-				delete(m.running, tier)
-			}
-			if clientKey != "" && m.clientTasks[clientKey] == id {
-				delete(m.clientTasks, clientKey)
-			}
+			// 并把回滚结果落盘。checkpoint 回写失败不得吞掉，否则会出现内存已回滚、
+			// 磁盘仍保留半提交任务，却只对外报告入队错误。
 			cancel()
-			_ = m.persistLocked()
+			if persistErr := m.rollbackRegisteredLocked(id, tier, clientKey); persistErr != nil {
+				return Snapshot{}, errors.Join(err, persistErr)
+			}
 			return Snapshot{}, err
 		}
 	}
 	return cloneSnapshot(state.snapshot), nil
+}
+
+// forgetTaskLocked 从内存去掉刚注册的任务与幂等映射。调用方必须持有 m.mu。
+func (m *Manager) forgetTaskLocked(id string, tier Tier, clientKey string) {
+	delete(m.tasks, id)
+	if m.running[tier] == id {
+		delete(m.running, tier)
+	}
+	if clientKey != "" && m.clientTasks[clientKey] == id {
+		delete(m.clientTasks, clientKey)
+	}
+}
+
+// rollbackRegisteredLocked 回滚已写入 checkpoint 但尚未对外提交完成的任务，并把
+// 回滚结果写回 checkpoint。调用方必须持有 m.mu。写回失败必须返回给调用方，不得吞掉。
+func (m *Manager) rollbackRegisteredLocked(id string, tier Tier, clientKey string) error {
+	m.forgetTaskLocked(id, tier, clientKey)
+	return m.persistLocked()
 }
 
 func (m *Manager) Start(id string) (Snapshot, error) {
@@ -389,6 +428,9 @@ func (m *Manager) Get(id string) (Snapshot, bool) {
 func (m *Manager) RequestCancel(id string) (Snapshot, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.writeUnavailableLocked(); err != nil {
+		return Snapshot{}, err
+	}
 	state, ok := m.tasks[id]
 	if !ok {
 		return Snapshot{}, ErrTaskNotFound
@@ -482,6 +524,9 @@ func (m *Manager) Restore(snapshot Snapshot) (Snapshot, error) {
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.writeUnavailableLocked(); err != nil {
+		return Snapshot{}, err
+	}
 	if !snapshot.Terminal() {
 		if existingID := m.running[tier]; existingID != "" && existingID != snapshot.TaskID {
 			if existing, ok := m.tasks[existingID]; ok && !existing.snapshot.Terminal() {
@@ -563,6 +608,10 @@ func (m *Manager) run(ctx context.Context, id string, runner RunnerFunc) {
 	err := runner(ctx, handle)
 	snap := handle.Snapshot()
 	if snap.Terminal() {
+		return
+	}
+	if errors.Is(err, ErrDurablePersistFailed) {
+		// durable 终态写失败：不得再 Succeed/Fail/Stop，保持非终态。
 		return
 	}
 	if snap.CancelRequested || errors.Is(err, context.Canceled) {

@@ -410,6 +410,11 @@ func activeManager(t *testing.T, domains ...string) *Manager {
 	if err := NewController(mgr, nil).Switch(domains[0], "snap-lock", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：active+go 必须先持久化才允许数据写入。
+	mgr.SetDir(t.TempDir())
+	if err := mgr.Save(domains[0]); err != nil {
+		t.Fatal(err)
+	}
 	return mgr
 }
 
@@ -518,6 +523,11 @@ func TestManagerWithWriteFileProcessLockCrossInstanceSerializes(t *testing.T) {
 		if err := NewController(mgr, nil).Switch(DomainSettings, "snap-x", "op"); err != nil {
 			t.Fatal(err)
 		}
+		// owner/data 原子切换：active+go 必须先持久化才允许数据写入。
+		mgr.SetDir(t.TempDir())
+		if err := mgr.Save(DomainSettings); err != nil {
+			t.Fatal(err)
+		}
 		return mgr
 	}
 	mgrA := mk()
@@ -562,6 +572,11 @@ func TestManagerWithWriteResourceSerializesSharedConfig(t *testing.T) {
 		mgr := NewManager([]string{DomainSettings, DomainProxy}, flags)
 		mgr.SetProcessLock(NewFileProcessLock(dir))
 		if err := NewController(mgr, nil).Switch(domain, "snap-shared", "op"); err != nil {
+			t.Fatal(err)
+		}
+		// owner/data 原子切换：active+go 必须先持久化才允许数据写入。
+		mgr.SetDir(t.TempDir())
+		if err := mgr.Save(domain); err != nil {
 			t.Fatal(err)
 		}
 		return mgr

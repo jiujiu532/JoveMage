@@ -16,19 +16,16 @@
 payload 驱动 Go client，断言下游 ChatEvent/错误/取消与下列期望一致：
 
     text_ok  -> 单个 EventDelta(text="Hello from ChatGPT fixture") + EventDone
-    sse_ok   -> Go parser 按当前行为产出 EventDelta("Hello,") -> EventDelta("from the SSE fixture")
+    sse_ok   -> Go parser 产出 EventDelta("Hello, ") -> EventDelta("from the SSE fixture")
                 -> EventEvent(server_ste_metadata) -> EventDone
-                已知 parity 分歧（Track A 需修）：Go `asString` 对 patch value 做 TrimSpace，
-                把 "Hello, " 裁成 "Hello,"，最终文本 "Hello,from the SSE fixture"；Python
-                baseline（apply_patch_op）保留空格，产出 "Hello, from the SSE fixture"。
-                ConversationID="conv-fixture-sse"
+                Go `patchValueString` 保留 patch value 的空格（与 Python baseline 一致），
+                最终文本 "Hello, from the SSE fixture"；ConversationID="conv-fixture-sse"
     blocked  -> client 返回 *Error{Kind: KindBlocked}
     slow     -> 外层 context deadline 后返回 context.DeadlineExceeded
     auth_error / quota_error / upstream_error
-             -> 当前 Go client 将 transport stream 错误包装为 KindTemporary/503。
-                这是已知分歧：Python baseline 会把 401 映射 invalid token、429 映射
-                insufficient_quota；Go client 目前未在 conversation stream 路径按
-                HTTP status 分类（Track A 需补齐）。
+             -> Go client 在 conversation stream 路径按上游 HTTP status 分类：
+                401 -> KindAuth、429 -> KindQuota(insufficient_quota)、5xx -> KindTemporary，
+                与 Python baseline 的 invalid token / insufficient_quota 映射对齐。
 
 约束：仅使用 stdlib + 本 fixture；只绑定 loopback；不访问真实外网；不运行
 Docker/数据库；不修改产品代码；不打开任何 Go flag。

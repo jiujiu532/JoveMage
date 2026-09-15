@@ -10,9 +10,23 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
+	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
+
+// persistOwnerAfterSwitch 在 Switch 后显式持久化 owner（owner/data 原子切换：
+// Switch 只推进内存 active+go，必须先 Save，CanWrite/HTTP 写入口才允许数据写入）。
+// 测试模拟运维在 activate 后的 Save 步骤；已有 dir 的管理器复用其目录。
+func persistOwnerAfterSwitch(t *testing.T, mgr *control.Manager, domain string) {
+	t.Helper()
+	if mgr.Dir() == "" {
+		mgr.SetDir(t.TempDir())
+	}
+	if err := mgr.Save(domain); err != nil {
+		t.Fatal(err)
+	}
+}
 
 func adminHandler(t *testing.T, raw map[string]any, accounts []map[string]any) http.Handler {
 	t.Helper()

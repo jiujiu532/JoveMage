@@ -51,6 +51,7 @@ func NewManagerWithCheckpoint(path string) (*Manager, error) {
 	m := NewManager()
 	m.SetCheckpointPath(path)
 	if _, err := m.Recover(); err != nil {
+		// fail-closed：不返回可写内存 Manager，调用方不得降级使用。
 		return nil, err
 	}
 	return m, nil
@@ -79,9 +80,20 @@ func (m *Manager) Persist() error {
 	return m.persistLocked()
 }
 
+// writeUnavailableLocked 在 durable Recover 失败后拒绝后续写路径。调用方必须持有 m.mu。
+func (m *Manager) writeUnavailableLocked() error {
+	if m == nil || m.recoverErr == nil {
+		return nil
+	}
+	return fmt.Errorf("%w: %v", ErrRecoverFailed, m.recoverErr)
+}
+
 // persistLocked 在持有 m.mu 的前提下把全部快照写入 checkpoint；路径为空时 no-op。
 // 使用 jsonio 原子写 + `.bak`，失败返回错误且不破坏已有 checkpoint。
 func (m *Manager) persistLocked() error {
+	if err := m.writeUnavailableLocked(); err != nil {
+		return err
+	}
 	if m.checkpointPath == "" {
 		return nil
 	}
@@ -117,20 +129,24 @@ func (m *Manager) Recover() (RecoverResult, error) {
 	path := m.checkpointPath
 	result := RecoverResult{Path: path}
 	if path == "" {
+		m.recoverErr = nil
 		return result, nil
 	}
 	var envelope checkpointEnvelope
 	status, readErr := jsonio.ReadJSON(path, &envelope)
 	if readErr != nil {
 		if jsonio.IsReadNotExist(readErr) {
+			m.recoverErr = nil
 			return result, nil
 		}
+		m.recoverErr = readErr
 		return result, fmt.Errorf("tasks: checkpoint recovery failed: %w", readErr)
 	}
 	result.Recovered = len(envelope.Tasks)
 	result.FromBackup = status.Recovered
 	result.Degraded = status.Recovered
 	if envelope.SchemaVersion != checkpointSchemaVersion {
+		m.recoverErr = fmt.Errorf("unsupported checkpoint schema_version %d", envelope.SchemaVersion)
 		return result, fmt.Errorf("tasks: unsupported checkpoint schema_version %d", envelope.SchemaVersion)
 	}
 	// 恢复是 replace 语义，不与旧内存状态合并；校验完成后才清空，读失败保持原状态。
@@ -162,10 +178,13 @@ func (m *Manager) Recover() (RecoverResult, error) {
 	if result.Interrupted > 0 {
 		// 将重启中断结果写回 checkpoint，避免每次重启重复解释旧 running 状态。
 		// 写回失败时恢复失败关闭，调用方不得继续把该 Manager 当作 durable owner。
+		m.recoverErr = nil
 		if err := m.persistLocked(); err != nil {
+			m.recoverErr = err
 			return result, fmt.Errorf("tasks: persist recovery result: %w", err)
 		}
 	}
+	m.recoverErr = nil
 	return result, nil
 }
 

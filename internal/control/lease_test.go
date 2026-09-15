@@ -57,6 +57,7 @@ func TestManagerLeaseExpiryDeniesWrite(t *testing.T) {
 	if err := ctrl.Switch(DomainSettings, "snap-lease", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainSettings)
 	if !mgr.CanWrite(DomainSettings) {
 		t.Fatal("precondition: fresh active owner with lease must be writable")
 	}
@@ -112,6 +113,7 @@ func TestControllerRenewLeaseRestoresWriteWithoutGenerationChange(t *testing.T) 
 	if err := ctrl.Switch(DomainSettings, "snap-lease", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistActive(t, mgr, DomainSettings)
 	gen := mgr.DomainStatus(DomainSettings).Generation
 
 	clock.advance(2 * time.Hour)

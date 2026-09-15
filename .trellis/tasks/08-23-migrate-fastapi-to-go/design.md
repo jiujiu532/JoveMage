@@ -15,7 +15,7 @@ Vue 管理台
               └── 可选 curl_cffi bridge
 ```
 
-当前项目整体替换进度约 50%～55%；Go 公共架构骨架约 85%；Go 正式生产 owner 切换约 30%～35%。C0 进程内 owner/control、C1 Settings 与 C2 Proxy 已完成实现和离线验证，但生产 flag 默认关闭；后续设计围绕 C3 Accounts/Auth Users 的可恢复本地写入，不能再用只读 API 数量代表整体迁移完成度。
+历史百分比（整体约 50%～55% / 骨架约 85% / 生产 owner 约 30%～35%）没有可复算分母，不作本轮完成度。C0–C5 控制面与 C6 部分 fencing 已落地，生产 flag 默认关闭，Python 仍是唯一生产 owner。下一已批准设计目标是「核心 Go 可操作候选版本」：把已有核心能力接到可启动组合根与现有 Vue，而不是扩张渠道或宣称 live switch。冻结见 `research/candidate-operable-version-2026-09-15.md` 与 PRD §4.2 / AC-M。
 
 ## 2. 目标包边界
 
@@ -120,6 +120,83 @@ serialize UTF-8 payload
 
 Task/Usage/Log/Media 的恢复不要求本阶段引入数据库；可以先采用本地 JSON/JSONL checkpoint 和临时目录 fixture。
 
+## 6. 核心可操作候选版本接线（2026-09-15 已批准）
+
+本里程碑的设计问题不是再增加 repository，而是让已有能力从「Options 可注入」变成「显式启动可到达、恢复失败可关闭、Vue 能走通或得到明确拒绝」。
+
+### 6.1 组合根与 CLI
+
+```text
+cmd/jovemage flags (default off)
+  → app.Options{DataDir, OwnerDir, StopProofDir, LeaseTTL,
+                TaskCheckpointPath?, ImageTasks?, Search?, ProbeRefresher?,
+                LifecycleSchedule?}
+  → internal/app.New
+       唯一 Control / Tasks / Gallery / Logs / Usage / Accounts
+       durable 请求失败 → 该写域 fail-closed
+  → httpapi.Server（只持注入指针）
+```
+
+- `cmd/jovemage/main.go` 当前只透传 config/data/owner/stop-proof/lease/listen/web/version。候选版本允许 **显式** 增加 checkpoint / image-tasks / search / lifecycle 开关，但默认值必须保持不装配、不创建生产文件。
+- `ImageTasks`、`Search`、`ProbeRefresher`、`LifecycleJobs` 继续默认 nil；未注入时 HTTP 返回既有 503/501，并给出稳定 `detail.code`（如 `write_not_enabled`），不得伪造额度或成功任务。
+- 组合根禁止从 `DataDir` 猜测 writer path。JSON 写路径必须来自 reader `Backend().Details` 或显式 Options。
+- handler 不得自建第二 Control、Tasks、Catalog、BlobStore、LogsDomain 或 UsageDomain。
+
+### 6.2 Checkpoint fail-closed
+
+当前实现（`internal/app/app.go`）：`TaskCheckpointPath` 非空且 `NewManagerWithCheckpoint` 失败时 warning，并保留普通内存 Manager。这违反候选版本合同。
+
+正确合同：
+
+```text
+未请求 durable → 内存 Manager，不创建文件
+显式请求 durable 且恢复成功 → 使用 recovered Manager
+显式请求 durable 且恢复失败 → 任务写域 unavailable
+                                 Submit/Cancel → 503
+                                 不入队 runner，不把中断任务报成功
+```
+
+工作区未提交 diff 若已改此语义，必须经轨道 1 审查后才算交付。
+
+### 6.3 一条图片链与 Gallery 共源
+
+```text
+POST /api/image-tasks/generations
+  → RequireIdentity
+  → ImageTaskRepository（注入的同一实例）
+  → Control.WithWrite(DomainImageTasks) 单 permit
+  → checkpoint 成功后再入队
+  → FakeImageProvider 产出确定性 bytes（≠ 真实上游）
+  → 写前复查 CanWrite
+  → BlobStore.Save → Catalog.Upsert（与 GET /api/images 同一 catalog/blob）
+  → 失败/取消尽力删 blob
+  → Python 状态投影 queued|running|success|error
+```
+
+- `FakeImageProvider` 只用于接线、size 一致性和 Vue 列表/图库；不得计入真实 ChatGPT/Firefly 图片迁移。
+- quota/resume-poll 保持 stub，响应不得假装远端额度。
+- Gallery tags/static 继续 C4 合同；blob delete/ZIP/compress/WebDAV 仍 Python-owned。
+- `logs.jsonl` 仅追加；`channel_usage.json` 仅裸数组；生产 `type=call` 与结算 scheduler 不由本链接管。
+
+### 6.4 ChatGPT 对话闭环
+
+沿用既有 Track A 调用链。候选版本要求：
+
+- 默认 flag/bridge 关闭不触网；本地 Python HTTP fixture + fake account 走真实 Go HTTP surface。
+- 非流式与 SSE 共用鉴权、选号、错误、观测；取消不发 `[DONE]`。
+- 不放宽 `chatgpt.AllowedUpstreamHosts()` 来迁就 fixture；fixture 必须走隔离入口。
+
+### 6.5 七域 / 九态 / 日志 usage 边界
+
+- 七域：settings、proxy、accounts、auth_users、gallery、logs、usage。默认 inactive+python+flag off；写必须 owner+flag+stop-proof+lease。
+- 九态观察：inactive / draining / active / rollback，各叠加重启恢复、lease 到期、显式续租。未 `Save` 的内存 active+go 不得写。
+- logs/usage durable fencing 已提交（`866cb38`、`48c20e8`）。管理删除/append/retention 保持 JSONL vs 裸数组；不得抢占 Python 生产 CallRecorder 或 retention scheduler。
+- checksum fencing 不能阻止不合作 writer 在校验后覆盖；stop-proof ≠ drain。逐域核验恢复与跨重启幂等。
+
+### 6.6 文件所有权与并行
+
+见 PRD §4.2 与 `research/candidate-operable-version-2026-09-15.md`。轨道 1 收口未提交代码 → 轨道 2 接线 → 轨道 3a/3b 并行业务增量 → 轨道 4 集成验收。C6-5 在本里程碑结束时仍阻断 live path。
+
 ## 7. Track A/Track B 本地运行时切片（2026-08）
 
 - `TaskManager` 以固定 worker pool 替代每任务裸 goroutine；submit 先持久化再入队，shutdown 停止接收新 runner 并有界 drain。checkpoint 同时保存 payload、client id/fingerprint，恢复时未完成任务明确终止，不猜测重放 provider。
@@ -129,7 +206,7 @@ Task/Usage/Log/Media 的恢复不要求本阶段引入数据库；可以先采�
 - `/api/accounts/probe` 是 admin-only、owner-gated 的本地四态探活切片；`ProbeRefresher` 只由调用方显式注入 fake/local probe，默认组合根为 nil。HTTP 采用两阶段边界：`PlanProbe` 在 owner/跨进程锁外读取快照并完成网络探活，`Commit` 在 `WithWrite(DomainAccounts)` 内仅执行短时 durable apply；Commit 按当前 stale 状态过滤已被并发更新的计划项。真实 scheduler/probe 不自动装配，避免默认访问上游。
 - `internal/app` 与 `internal/httpapi` 透传同一 `Tasks`、runner map、search provider、terminal sink、image task repository 和 probe refresher；handler 禁止自行创建第二个 manager/provider/writer。
 
-仍 deferred：真实 search/image/video provider、OAuth refresh/keepalive、定时 watcher/scheduler、`data/image_tasks.json` 全量 parity、WebDAV/R2、生产 owner/consumer 切换和 rollback evidence。
+仍 deferred：真实 search/image/video provider、OAuth refresh/keepalive、定时 watcher/scheduler、WebDAV/R2、生产 owner/consumer 切换和 rollback evidence。`data/image_tasks.json` durable store 存在于未提交工作区，轨道 1 审查前不计入已交付；即使合入，fake provider 也不等于真实媒体迁移。
 
 
 
@@ -509,3 +586,5 @@ solver 只保留独立服务边界：Go 负责 client、配置、health、timeou
 ## 9. 回滚与运维
 
 当前 Python 继续作为 fallback。每个切片必须能单独关闭 flag；Go 未配置 provider、storage 或 solver 时应安全降级，而不是悄悄访问真实网络。生产切换前必须完成本地 fake/fixture、临时目录、故障注入和对照测试；真实上游验收不得在本地默认执行。
+
+核心可操作候选版本通过后仍保持 Python owner 与 flag off。C6-5 未闭合前，禁止把 Go writer 指向生产 live `data/`。统一离线验证：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、相关 `py_compile`/fixture、`git diff --check`；不跑 Docker/数据库/外网。

@@ -57,6 +57,7 @@ func activeAuthUsersManager(t *testing.T) *control.Manager {
 	if err := ctrl.Switch(control.DomainAuthUsers, "snap-c3a", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAuthUsers)
 	return mgr
 }
 
@@ -370,6 +371,7 @@ func TestAuthUsersOwnerActiveFlagOff503(t *testing.T) {
 	if err := ctrl.Switch(control.DomainAuthUsers, "snap-c3a", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAuthUsers)
 	handler, _ := authUsersWriteServer(t, mgr, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/auth/users", "test-auth", `{"name":"K"}`)
 	if rec.Code != http.StatusServiceUnavailable {

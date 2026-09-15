@@ -62,6 +62,7 @@ func usageWriteHTTPFixture(t *testing.T, active bool, initial string) (http.Hand
 		if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-http-c5c", "operator"); err != nil {
 			t.Fatal(err)
 		}
+		persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
 	}
 	domain := usage.NewUsageDomain(mgr, usagePath)
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
@@ -149,12 +150,12 @@ func TestUsageWriteRoutesMethodNotAllowed(t *testing.T) {
 func TestUsageAppendMalformedBody(t *testing.T) {
 	handler, _, _ := usageWriteHTTPFixture(t, true, "")
 	cases := map[string]string{
-		"bad_json":        `{not-json`,
-		"non_object":      `[1,2,3]`,
-		"empty_body":      ``,
+		"bad_json":         `{not-json`,
+		"non_object":       `[1,2,3]`,
+		"empty_body":       ``,
 		"field_wrong_type": `{"trace_id":123,"channel":"c","account_id":"a","action":"chat","result":"success"}`,
-		"gen_wrong_type":  `{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success","expected_generation":"x"}`,
-		"idem_wrong_type": `{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success","idempotency_key":5}`,
+		"gen_wrong_type":   `{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success","expected_generation":"x"}`,
+		"idem_wrong_type":  `{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success","idempotency_key":5}`,
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -284,6 +285,7 @@ func TestUsageWriteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
 	if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-c5c-nil", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
 	nilRepoHandler := NewServer(Options{
 		Config: store, Storage: usageJSONPathlessReader{}, Control: mgr,
 	}).Handler()
@@ -366,6 +368,7 @@ func TestUsageWriteResponseHasNoSecret(t *testing.T) {
 	if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-c5c-500", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
 	errServer := NewServer(Options{
 		Config: store, Storage: storage.Memory{}, Control: mgr,
 		UsageRepo: &usageErrRepo{},

@@ -70,6 +70,7 @@ func activeAccountsManager(t *testing.T) *control.Manager {
 	if err := ctrl.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
 	return mgr
 }
 
@@ -197,6 +198,7 @@ func TestAccountGroupsOwnerActiveFlagOff503(t *testing.T) {
 	if err := ctrl.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
 	handler, _, _ := accountGroupsWriteServer(t, mgr, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
 	if rec.Code != http.StatusServiceUnavailable {

@@ -157,7 +157,16 @@ agg := map[string]any{
 - resource 临界区必须覆盖 strict reload → mutate → atomic write → read-back/checksum → generation commit；获取任一锁失败时 closure 不执行并 fail-closed。
 - 已验证：`go test ./... -count=1`、`go vet ./...`、`go build ./cmd/jovemage`、`git diff --check`。仍未完成跨进程 generation/checksum fencing、跨重启 idempotency、Python parity 与 live path 切换。
 
-#### C6.1.2 C3b 双文件崩溃窗口（安全对账边界）
+### C7 核心 Go 可操作候选版本：任务与图库安全边界
+
+- `WriterOwner.Switch` 只改变内存；必须在同一 domain 上成功 `Save` 后才设置 `persisted` 并允许 Go 写入口。未持久化、owner 非 Go、flag 关闭或 lease 失效均 fail-closed。
+- 显式 checkpoint 恢复失败不得降级为可写内存 `TaskManager`；提交、恢复、取消和持久化均拒绝，避免内存状态与磁盘状态分叉。终态 durable 写失败时任务保持非终态，不得虚报 completed/failed/cancelled。
+- ImageTask 候选装配必须显式同时提供 fake/local provider、catalog path 与 blob root；组合根不得从 `DataDir` 猜路径。ImageTaskDomain 与 Gallery 必须共享同一 `JSONCatalog`/`LocalBlobStore`，结果按 blob-before-catalog 提交，catalog 失败清理 blob。
+- fake provider 与 loopback Python fixture 仅用于离线验收，不代表真实 ChatGPT/Firefly provider；生产 allowlist 不加入 loopback，日志、错误、audit 与 checkpoint 投影必须脱敏 credential。
+
+**Required tests**：owner Switch/Save/restart 矩阵；checkpoint 损坏拒写；terminal persist failure 保持非终态；同源 `/api/images` 与 `/images/*`；catalog failure cleanup；路径穿越 404；默认未装配 503。
+
+### C6.1.1 共享资源级 ProcessLock（已完成基础切片）
 
 - `AccountGroupsRepository.Delete` 在解绑 `accounts.json` 之前，先原子写入同目录 `.account-groups.txn` intent marker；marker 只允许 schema、operation、归一化 group id、时间等元数据，不得保存 accounts/config 原文或凭据。
 - marker 的生命周期覆盖两文件窗口：accounts 解绑成功、config group 删除成功后清理；config 删除失败且 accounts 补偿恢复成功后清理；任意进程在清理前崩溃，下一次 `NewAccountsDomain` 必须检测 marker 并将整个 Accounts 域置为 unavailable，要求人工或后续显式 reconciler 对账，禁止自动猜测哪一文件是权威并继续写。

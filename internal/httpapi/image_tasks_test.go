@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -32,6 +33,7 @@ func newImageTaskTestServer(t *testing.T, storageReader storage.Reader) (http.Ha
 	if err := control.NewController(ctrl, nil).Switch(control.DomainImageTasks, "image-task-http", "test"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, ctrl, control.DomainImageTasks)
 	mgr := tasks.NewManager()
 	blobs, err := media.NewLocalBlobStore(t.TempDir())
 	if err != nil {
@@ -346,6 +348,85 @@ func TestAPIImageTaskMethodNotAllowed(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("DELETE generations = %d %s", rec.Code, rec.Body.String())
+	}
+}
+
+// newImageTaskDurableTestServer 装配启用 data/image_tasks.json 持久化的测试服务器，
+// 返回 handler 供跨重启 HTTP 闭环断言。
+func newImageTaskDurableTestServer(t *testing.T, path string, provider media.ImageProvider) http.Handler {
+	t.Helper()
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	store.SetVersion("0.9.1")
+	ctrl := control.NewManager([]string{control.DomainImageTasks}, controlFlags{control.DomainImageTasks: true})
+	if err := control.NewController(ctrl, nil).Switch(control.DomainImageTasks, "image-task-http", "test"); err != nil {
+		t.Fatal(err)
+	}
+	persistOwnerAfterSwitch(t, ctrl, control.DomainImageTasks)
+	mgr := tasks.NewManager()
+	blobs, err := media.NewLocalBlobStore(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog := media.NewMemoryCatalog()
+	domain := media.NewImageTaskDomain(ctrl, mgr, provider, blobs, catalog)
+	if _, err := domain.EnableDurable(path); err != nil {
+		t.Fatal(err)
+	}
+	return NewWithOptions(Options{
+		Config:     store,
+		Logger:     observability.NewLogger(nil),
+		Calls:      observability.NewCallRecorder(),
+		Storage:    storage.Memory{},
+		Control:    ctrl,
+		Tasks:      mgr,
+		ImageTasks: domain,
+	})
+}
+
+// TestAPIImageTaskDurableLoopAcrossRestart 验证 HTTP 闭环 + 跨重启持久化：第一次
+// 生命周期提交并完成，第二次生命周期（同一 data/image_tasks.json 路径）恢复出
+// success 任务，数据投影仍完整。
+func TestAPIImageTaskDurableLoopAcrossRestart(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "data", "image_tasks.json")
+	handler1 := newImageTaskDurableTestServer(t, path, &media.FakeImageProvider{Size: 512})
+
+	rec := postImageTaskGeneration(t, handler1, map[string]any{
+		"client_task_id": "dur-1", "prompt": "durable cat", "model": "gpt-image-2", "n": 1,
+	}, "test-auth")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("submit = %d %s", rec.Code, rec.Body.String())
+	}
+	item := pollImageTaskStatus(t, handler1, "dur-1", "test-auth")
+	if item["status"] != "success" || len(item["data"].([]any)) != 1 {
+		t.Fatalf("first lifecycle item = %#v", item)
+	}
+
+	// 模拟重启：新 handler 使用同一路径恢复。
+	handler2 := newImageTaskDurableTestServer(t, path, &media.FakeImageProvider{Size: 512})
+	req := httptest.NewRequest(http.MethodGet, "/api/image-tasks?ids=dur-1", nil)
+	req.Header.Set("Authorization", "Bearer test-auth")
+	rec2 := httptest.NewRecorder()
+	handler2.ServeHTTP(rec2, req)
+	if rec2.Code != http.StatusOK {
+		t.Fatalf("restart list = %d %s", rec2.Code, rec2.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec2.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("restart items = %#v", payload)
+	}
+	restarted, _ := items[0].(map[string]any)
+	if restarted["id"] != "dur-1" || restarted["status"] != "success" {
+		t.Fatalf("restarted = %#v", restarted)
+	}
+	if restartedData, ok := restarted["data"].([]any); !ok || len(restartedData) != 1 {
+		t.Fatalf("restarted data missing: %#v", restarted)
 	}
 }
 

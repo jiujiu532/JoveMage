@@ -283,6 +283,9 @@ func (m *Manager) writeGateReason(domain string) string {
 		if owner.LeaseExpired() {
 			return "owner lease expired"
 		}
+		if !owner.Persisted() {
+			return "owner state not persisted"
+		}
 		return "owner not active+go"
 	}
 	return ""
@@ -564,9 +567,11 @@ func (m *Manager) clearDegraded(domain string) {
 }
 
 // DomainStatus 是单个域 owner 的只读投影。CanWrite 与 Manager.CanWrite 一致
-// （含停止证明与写权租约 gate）；StopProof 是该域停止证明校验状态（permissive 表示
-// 未安装提供者）。LeaseExpired 反映 owner 写权租约是否已过期（fail-closed 观察点）。
-// ProcessLock 是跨进程排他锁提供者标签（permissive|file|custom），不含路径。
+// （含停止证明、写权租约与 owner 持久化 gate）；StopProof 是该域停止证明校验状态
+// （permissive 表示未安装提供者）。LeaseExpired 反映 owner 写权租约是否已过期
+// （fail-closed 观察点）。ProcessLock 是跨进程排他锁提供者标签
+// （permissive|file|custom），不含路径。Persisted 表示 owner 状态已可靠落盘
+// （owner/data 原子切换的耐久性观察点）。
 type DomainStatus struct {
 	Domain           string            `json:"domain"`
 	State            state.WriterState `json:"state"`
@@ -583,6 +588,7 @@ type DomainStatus struct {
 	LeaseTTLSeconds  int64             `json:"lease_ttl_seconds,omitempty"`
 	LeaseExpiresAt   time.Time         `json:"lease_expires_at,omitempty"`
 	LeaseExpired     bool              `json:"lease_expired,omitempty"`
+	Persisted        bool              `json:"persisted"`
 	Degraded         string            `json:"degraded,omitempty"`
 	UpdatedAt        time.Time         `json:"updated_at"`
 }
@@ -654,6 +660,7 @@ func domainStatus(owner *state.WriterOwner, flag bool, degraded error, rollbackW
 		LeaseTTLSeconds: st.LeaseTTLSeconds,
 		LeaseExpiresAt:  st.LeaseExpiresAt,
 		LeaseExpired:    st.LeaseExpired,
+		Persisted:       st.Persisted,
 		UpdatedAt:       st.UpdatedAt,
 	}
 	if ds.State == state.StateActive && rollbackWindow > 0 {
@@ -794,6 +801,10 @@ func (c *Controller) Save(domain string) error {
 
 // Switch 执行完整切换协议：Drain → MarkSnapshot → Activate。任何一步失败立即
 // 返回，状态停在已推进到的那一步（fail-closed，不会进入双写状态）。
+//
+// 注意：Switch 只推进内存状态。owner/data 原子切换要求运维在 Switch 成功后显式
+// 调用 Save 持久化 active+go 快照，CanWrite/WithWrite 才允许数据写入；未 Save 的
+// active+go 一律拒写（见 state.WriterOwner.persisted）。
 func (c *Controller) Switch(domain, snapshotID, actor string) error {
 	if err := c.Drain(domain, actor); err != nil {
 		return err

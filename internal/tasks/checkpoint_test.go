@@ -133,6 +133,99 @@ func TestManagerCheckpointBothCorruptFailClosed(t *testing.T) {
 	if len(mgr.Export()) != 0 {
 		t.Fatalf("fail-closed must not retain partial data, got %d", len(mgr.Export()))
 	}
+	// 显式 Recover 失败后不得静默降级为可写内存 Manager。
+	_, submitErr := mgr.Submit(SubmitOptions{Type: "media_generate", Total: 1, Tier: TierHeavy}, nil)
+	if !errors.Is(submitErr, ErrRecoverFailed) {
+		t.Fatalf("submit after recover failure = %v, want ErrRecoverFailed", submitErr)
+	}
+	if _, cancelErr := mgr.RequestCancel("missing"); !errors.Is(cancelErr, ErrRecoverFailed) {
+		t.Fatalf("cancel after recover failure = %v, want ErrRecoverFailed", cancelErr)
+	}
+	if persistErr := mgr.Persist(); !errors.Is(persistErr, ErrRecoverFailed) {
+		t.Fatalf("persist after recover failure = %v, want ErrRecoverFailed", persistErr)
+	}
+	constructed, constructErr := NewManagerWithCheckpoint(path)
+	if constructErr == nil || constructed != nil {
+		t.Fatalf("NewManagerWithCheckpoint must fail-closed, mgr=%v err=%v", constructed, constructErr)
+	}
+}
+
+// TestManagerRecoverPersistFailureMarksUnavailable 验证：中断结果写回 checkpoint
+// 失败时 Recover fail-closed，后续 Submit/Restore 一律拒绝。
+func TestManagerRecoverPersistFailureMarksUnavailable(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "tasks.json")
+	released := make(chan struct{})
+	started := make(chan struct{})
+	mgr := NewManager()
+	mgr.SetCheckpointPath(path)
+	if _, err := mgr.Submit(SubmitOptions{Type: "account_inspect", Total: 1, Tier: TierHeavy, ID: "running-1"}, blockingRunner(started, released)); err != nil {
+		t.Fatal(err)
+	}
+	waitChan(t, started)
+	if err := mgr.Persist(); err != nil {
+		t.Fatal(err)
+	}
+
+	recovered := NewManager()
+	recovered.SetCheckpointPath(path)
+	recovered.checkpointFn = func(context.Context, string, []Snapshot) error {
+		return errors.New("disk full")
+	}
+	if _, err := recovered.Recover(); err == nil {
+		t.Fatal("recover persist failure should fail")
+	}
+	_, submitErr := recovered.Submit(SubmitOptions{Type: "media_generate", Total: 1, Tier: TierLight}, nil)
+	if !errors.Is(submitErr, ErrRecoverFailed) {
+		t.Fatalf("submit after persist-recovery failure = %v", submitErr)
+	}
+	_, restoreErr := recovered.Restore(Snapshot{TaskID: "other", Type: "account_refresh", Tier: TierLight, Status: StatusCompleted})
+	if !errors.Is(restoreErr, ErrRecoverFailed) {
+		t.Fatalf("restore after persist-recovery failure = %v", restoreErr)
+	}
+	if _, cancelErr := recovered.RequestCancel("running-1"); !errors.Is(cancelErr, ErrRecoverFailed) {
+		t.Fatalf("cancel after persist-recovery failure = %v", cancelErr)
+	}
+	if persistErr := recovered.Persist(); !errors.Is(persistErr, ErrRecoverFailed) {
+		t.Fatalf("persist after persist-recovery failure = %v", persistErr)
+	}
+
+	close(released)
+	waitStatus(t, mgr, "running-1", StatusCompleted)
+}
+
+// TestManagerSubmitOnCommittedRollbackPersistErrorNotSwallowed 验证：OnCommitted 失败后
+// 回写 checkpoint 也失败时，Submit 必须同时返回业务错误与回写错误，不得只报业务错误。
+func TestManagerSubmitOnCommittedRollbackPersistErrorNotSwallowed(t *testing.T) {
+	mgr := NewManager()
+	mgr.SetCheckpointPath(filepath.Join(t.TempDir(), "tasks.json"))
+	writes := 0
+	rollbackPersistErr := errors.New("rollback persist failed")
+	mgr.checkpointFn = func(context.Context, string, []Snapshot) error {
+		writes++
+		if writes >= 2 {
+			return rollbackPersistErr
+		}
+		return nil
+	}
+	onCommittedErr := errors.New("durable persist failed")
+	runnerCalled := false
+	_, submitErr := mgr.Submit(SubmitOptions{
+		Type: "image_generation", Total: 1, Tier: TierLight, ID: "atomic-rollback",
+		ClientTaskID: "user-a:key-1", ClientFingerprint: "fp-1",
+		OnCommitted: func(Snapshot) error { return onCommittedErr },
+	}, func(context.Context, Handle) error {
+		runnerCalled = true
+		return nil
+	})
+	if !errors.Is(submitErr, onCommittedErr) || !errors.Is(submitErr, rollbackPersistErr) {
+		t.Fatalf("Submit err = %v, want join of OnCommitted and rollback persist errors", submitErr)
+	}
+	if runnerCalled {
+		t.Fatal("runner must not start after OnCommitted rollback")
+	}
+	if len(mgr.Export()) != 0 {
+		t.Fatalf("task not rolled back: %#v", mgr.Export())
+	}
 }
 
 // TestManagerClientTaskIDIdempotentRetry 验证同一 client_task_id + 相同指纹重试
@@ -277,11 +370,11 @@ func TestManagerPayloadRoundTrip(t *testing.T) {
 	mgr := NewManager()
 	mgr.SetCheckpointPath(path)
 	payload := map[string]any{
-		"prompt":   "a cat",
-		"model":    "gpt-image-2",
-		"n":        json.Number("2"),
-		"size":     "1024x1024",
-		"quality":  "hd",
+		"prompt":     "a cat",
+		"model":      "gpt-image-2",
+		"n":          json.Number("2"),
+		"size":       "1024x1024",
+		"quality":    "hd",
 		"resolution": "auto",
 	}
 	if _, err := mgr.Submit(SubmitOptions{Type: "image_generation", Total: 1, Tier: TierLight, ID: "payload-1", Payload: payload}, nil); err != nil {

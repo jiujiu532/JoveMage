@@ -105,6 +105,7 @@ func activeProbeManager(t *testing.T) *control.Manager {
 	if err := ctrl.Switch(control.DomainAccounts, "snap-probe", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
 	return mgr
 }
 
@@ -209,6 +210,7 @@ func TestAccountProbeOwnerActiveFlagOff503(t *testing.T) {
 	if err := ctrl.Switch(control.DomainAccounts, "snap-probe", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
 	handler, _ := probeServer(t, mgr, nil, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{}`)
 	if rec.Code != http.StatusServiceUnavailable {

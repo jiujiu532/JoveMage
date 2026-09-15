@@ -205,6 +205,10 @@ type ImageTaskDomain struct {
 	provider ImageProvider
 	blobs    BlobStore
 	catalog  Catalog
+
+	// durable 是 Python 兼容的 `data/image_tasks.json` 持久化仓库；nil 表示未启用
+	// 跨重启持久化（保持 Track B 既有纯内存行为）。由 EnableDurable 注入。
+	durable *ImageTaskStore
 }
 
 // NewImageTaskDomain 构造图片任务域。ctrl/tasks 为 nil 时提交 fail-closed（不创建
@@ -217,6 +221,59 @@ func NewImageTaskDomain(ctrl *control.Manager, taskManager *tasks.Manager, provi
 		blobs:    blobs,
 		catalog:  catalog,
 	}
+}
+
+// EnableDurable 启用 Python 兼容的 `data/image_tasks.json` 跨重启持久化并执行重启
+// 恢复：加载既有任务 → 未完成任务标记为 error（文案 "服务已重启，未完成的图片任务
+// 已中断"，与 Python 对齐）→ 全部任务恢复进 tasks.Manager（Restore）。恢复后对同一
+// client_task_id 的重试仍幂等返回既有任务。
+//
+// 调用时机：组合根在创建域后、对外提供 HTTP 前调用一次；path 为空串时 no-op 返回
+// 空结果。该路径不创建生产 data/ 目录，也不访问真实网络/数据库；路径由调用方注入。
+func (d *ImageTaskDomain) EnableDurable(path string) (ImageTaskRecoverResult, error) {
+	if d == nil {
+		return ImageTaskRecoverResult{}, &ImageTaskWriteNotEnabledError{}
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return ImageTaskRecoverResult{}, nil
+	}
+	if d.tasks == nil {
+		return ImageTaskRecoverResult{}, &ImageTaskWriteNotEnabledError{}
+	}
+	store, err := NewImageTaskStore(path)
+	if err != nil {
+		return ImageTaskRecoverResult{}, err
+	}
+	result, err := store.Recover()
+	if err != nil {
+		return ImageTaskRecoverResult{}, err
+	}
+	d.durable = store
+	for _, record := range store.All() {
+		snap := snapshotFromImageTaskRecord(record)
+		if _, err := d.tasks.Restore(snap); err != nil {
+			return result, &ImageTaskUnavailableError{Err: fmt.Errorf("image task restore failed: %w", err)}
+		}
+	}
+	return result, nil
+}
+
+// persistDurable 把快照投影为 durable 记录并写入持久化仓库。runner 在 owner gate
+// 之外执行，因此写前复查 owner gate（CanWrite）。durable 已启用时，gate 失效或
+// Upsert 失败都必须返回错误，调用方不得再 Succeed/Fail/Stop。durable 未启用时 no-op。
+func (d *ImageTaskDomain) persistDurable(owner string, snap tasks.Snapshot) error {
+	if d == nil || d.durable == nil {
+		return nil
+	}
+	if d.control == nil || !d.control.CanWrite(control.DomainImageTasks) {
+		return &ImageTaskWriteNotEnabledError{}
+	}
+	record := recordFromSnapshot(owner, snap)
+	if err := d.durable.Upsert(record); err != nil {
+		return err
+	}
+	return nil
 }
 
 // SubmitGeneration 提交一个文生图任务。client_task_id 是必填幂等键；同一 owner 重复
@@ -247,7 +304,14 @@ func (d *ImageTaskDomain) SubmitGeneration(ctx context.Context, actor ImageTaskA
 		ClientFingerprint: imageTaskFingerprint(owner, normReq),
 		Payload:           requestPayload(normReq),
 	}
-	runner := d.newRunner(normReq)
+	if d.durable != nil {
+		// 在 manager 锁内、任务入队前原子持久化 durable 记录；失败则整个 submit
+		// 回滚，保证 "先持久化、后可见" 的跨重启闭环。
+		opts.OnCommitted = func(snap tasks.Snapshot) error {
+			return d.durable.Upsert(recordFromSnapshot(owner, snap))
+		}
+	}
+	runner := d.newRunner(owner, normReq)
 	var snapshot tasks.Snapshot
 	gateErr := d.control.WithWrite(control.DomainImageTasks, ctx, func(ctx context.Context) error {
 		var innerErr error
@@ -379,31 +443,56 @@ func (d *ImageTaskDomain) normalizeRequest(req ImageGenerationRequest) (ImageGen
 	return out, nil
 }
 
-// newRunner 返回绑定本次请求的 tasks.RunnerFunc。runner 在 manager 后台 goroutine
-// 中执行：provider 生成 → 逐张 blob-before-catalog → 结果写入任务 Result。
-func (d *ImageTaskDomain) newRunner(req ImageGenerationRequest) tasks.RunnerFunc {
+// newRunner 返回绑定本次请求与 owner 的 tasks.RunnerFunc。runner 在 manager 后台
+// goroutine 中执行：provider 生成 → 逐张 blob-before-catalog → 结果写入任务 Result。
+// 每个终态路径（成功/失败/取消）都先写 durable 记录（write-ahead）再进入 manager
+// 终态，保证跨重启闭环：崩溃发生在 durable 写之后、manager 终态之前时，重启仍能
+// 从 durable 文件恢复出终态；反之（写之前崩溃）按未完成任务被明确终止。
+func (d *ImageTaskDomain) newRunner(owner string, req ImageGenerationRequest) tasks.RunnerFunc {
 	return func(ctx context.Context, task tasks.Handle) error {
+		finish := func(status tasks.Status, result map[string]any, message string, terminal func()) error {
+			if err := d.persistTerminal(owner, task, status, result, message); err != nil {
+				return fmt.Errorf("%w: %v", tasks.ErrDurablePersistFailed, err)
+			}
+			terminal()
+			return nil
+		}
 		provider := d.provider
 		if provider == nil {
-			return errors.New("image task provider is not configured")
+			message := "image task provider is not configured"
+			return finish(tasks.StatusFailed, nil, message, func() { task.Fail(message) })
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return finish(tasks.StatusCancelled, map[string]any{"stopped": true}, "", func() {
+				task.Stop(map[string]any{"stopped": true})
+			})
 		}
 		task.Bump(10, nil)
 		results, err := provider.Generate(ctx, req)
 		if err != nil {
-			return err
+			if errors.Is(err, context.Canceled) {
+				return finish(tasks.StatusCancelled, map[string]any{"stopped": true}, "", func() {
+					task.Stop(map[string]any{"stopped": true})
+				})
+			}
+			return finish(tasks.StatusFailed, nil, err.Error(), func() { task.Fail(err.Error()) })
 		}
 		if err := ctx.Err(); err != nil {
-			return err
+			return finish(tasks.StatusCancelled, map[string]any{"stopped": true}, "", func() {
+				task.Stop(map[string]any{"stopped": true})
+			})
 		}
 		task.Bump(60, nil)
 		data := make([]map[string]any, 0, len(results))
 		for _, result := range results {
 			rel, size, err := d.writeResult(ctx, task.ID(), req, result)
 			if err != nil {
-				return err
+				if errors.Is(err, context.Canceled) {
+					return finish(tasks.StatusCancelled, map[string]any{"stopped": true}, "", func() {
+						task.Stop(map[string]any{"stopped": true})
+					})
+				}
+				return finish(tasks.StatusFailed, nil, err.Error(), func() { task.Fail(err.Error()) })
 			}
 			data = append(data, map[string]any{
 				"url":  "/images/" + rel,
@@ -411,9 +500,25 @@ func (d *ImageTaskDomain) newRunner(req ImageGenerationRequest) tasks.RunnerFunc
 				"size": size,
 			})
 		}
-		task.Bump(100, map[string]any{"data": data, "produced": true, "count": len(data)})
-		return nil
+		result := map[string]any{"data": data, "produced": true, "count": len(data)}
+		task.Bump(100, result)
+		return finish(tasks.StatusCompleted, result, "", func() { task.Succeed(result) })
 	}
+}
+
+// persistTerminal 在任务进入终态前，先把构造的终态快照投影为 durable 记录写入
+// 持久化仓库（write-ahead：先持久化、后对 manager 可见）。任务快照来自 Handle，
+// 仅本地修改（handle.Snapshot 返回克隆，不改动 manager 状态）。失败时调用方不得
+// 再 Succeed/Fail/Stop。
+func (d *ImageTaskDomain) persistTerminal(owner string, task tasks.Handle, status tasks.Status, result map[string]any, message string) error {
+	snap := task.Snapshot()
+	snap.Status = status
+	if result != nil {
+		snap.Result = result
+	}
+	snap.Error = message
+	snap.UpdatedAt = time.Now().UTC()
+	return d.persistDurable(owner, snap)
 }
 
 // writeResult 执行单张结果的 blob-before-catalog 提交，返回 (rel, size)。

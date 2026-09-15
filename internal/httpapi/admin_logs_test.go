@@ -45,6 +45,7 @@ func logsWriteHTTPFixture(t *testing.T, active bool) (http.Handler, *logs.LogsDo
 		if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-http-c5b", "operator"); err != nil {
 			t.Fatal(err)
 		}
+		persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
 	}
 	domain := logs.NewLogsDomain(mgr, logsPath)
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
@@ -255,6 +256,7 @@ func TestLogsDeleteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
 	if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-c5b-nil", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
 	nilRepoHandler := NewServer(Options{
 		Config: store, Storage: storage.Memory{}, Control: mgr, LogsPath: filepath.Join(t.TempDir(), "logs.jsonl"),
 	}).Handler()
@@ -320,6 +322,7 @@ func TestLogsDeleteResponseHasNoSecret(t *testing.T) {
 	if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-c5b-500", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
 	errServer := NewServer(Options{
 		Config: store, Storage: storage.Memory{}, Control: mgr,
 		LogsRepo: &logsErrRepo{},

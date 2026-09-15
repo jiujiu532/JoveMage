@@ -19,10 +19,16 @@ func (f imageTaskDomainFlags) DomainEnabled(domain string) bool {
 }
 
 // imageTaskDomainForTest 创建激活 DomainImageTasks owner 的图片任务域。
+// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
+// CanWrite 才允许数据写入。
 func imageTaskDomainForTest(t *testing.T, mgr *tasks.Manager, provider ImageProvider, blobs BlobStore, catalog Catalog) *ImageTaskDomain {
 	t.Helper()
 	ctrl := control.NewManager([]string{control.DomainImageTasks}, imageTaskDomainFlags{control.DomainImageTasks: true})
 	if err := control.NewController(ctrl, nil).Switch(control.DomainImageTasks, "image-task-test", "test"); err != nil {
+		t.Fatal(err)
+	}
+	ctrl.SetDir(t.TempDir())
+	if err := ctrl.Save(control.DomainImageTasks); err != nil {
 		t.Fatal(err)
 	}
 	if mgr == nil {

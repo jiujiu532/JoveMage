@@ -48,6 +48,7 @@ func activeProxyManager(t *testing.T) *control.Manager {
 	if err := ctrl.Switch(control.DomainProxy, "snap-c2", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainProxy)
 	return mgr
 }
 

@@ -169,6 +169,15 @@ type WriterOwner struct {
 	// now 是可注入时钟（测试用）；nil 时用 time.Now。所有状态机时间戳与租约判断
 	// 都经过它，使 fake-clock 测试能统一推进时间。
 	now func() time.Time
+	// persisted 表示当前 owner 状态是否已可靠落盘（Save 成功）。它是 owner/data
+	// 原子切换的耐久性闸门：Activate 只把状态机推进到内存 active+go，数据写入必须
+	// 等 Save 成功持久化 active+go 快照后才允许（CanWrite/CanWriteOwner/
+	// WithWriteContext 均要求 persisted）。由此崩溃窗口被关闭——不可能出现"Go 已
+	// 提交数据但 owner 快照仍允许错误 writer"的状态：若进程在 Save 前崩溃，owner
+	// 文件仍是旧状态且没有任何 Go 数据写入；若 Save 后崩溃，重启从文件恢复
+	// active+go，Go 是唯一 writer。LoadOwner（从磁盘加载）置为 true；内存
+	// Activate/Restore 置为 false，必须显式 Save。
+	persisted bool
 }
 
 // NewWriterOwner 创建 inactive 状态的 owner；迁移前归属 Python writer。
@@ -286,6 +295,18 @@ func (o *WriterOwner) LeaseExpired() bool {
 	return o.leaseExpiredLocked(o.now())
 }
 
+// Persisted 报告当前 owner 状态是否已可靠落盘（Save 成功）。非 active 状态下
+// persisted 无写权语义，但仍投影供控制面观察。重启加载（LoadOwner）恒为 true；
+// 内存 Activate/Restore 后为 false，必须显式 Save 才允许数据写入。
+func (o *WriterOwner) Persisted() bool {
+	if o == nil {
+		return false
+	}
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.persisted
+}
+
 // leaseExpiredLocked 报告租约是否已过期；调用方必须持有 o.mu。
 func (o *WriterOwner) leaseExpiredLocked(now time.Time) bool {
 	if o.leaseTTL <= 0 {
@@ -334,6 +355,9 @@ func (o *WriterOwner) MarkSnapshot(snapshotID string) error {
 // Activate 启用 go writer。fail-closed：旧 writer 未停止或快照未完成时拒绝，
 // 状态保持不变。成功时若启用租约（leaseTTL>0）则建立写权租约（now+TTL）；
 // 之后租约过期写权自动 fail-closed，需显式 RenewLease。
+//
+// Activate 只推进内存状态：persisted 被清为 false，数据写入必须等显式 Save
+// 成功持久化 active+go 快照后才允许（见 persisted 字段注释）。
 func (o *WriterOwner) Activate() error {
 	o.mu.Lock()
 	defer o.mu.Unlock()
@@ -348,6 +372,7 @@ func (o *WriterOwner) Activate() error {
 	}
 	o.state = StateActive
 	o.owner = OwnerGo
+	o.persisted = false // 内存激活不等于耐久：数据写入前必须 Save
 	if o.leaseTTL > 0 {
 		o.leaseExpiresAt = o.now().UTC().Add(o.leaseTTL)
 	} else {
@@ -357,18 +382,21 @@ func (o *WriterOwner) Activate() error {
 	return nil
 }
 
-// CanWrite 报告 go writer 当前是否可写：只有 active + go 且写权租约未过期为真。
+// CanWrite 报告 go writer 当前是否可写：只有 active + go、写权租约未过期且当前
+// owner 状态已可靠落盘（persisted）时为真。persisted 要求确保 owner/data 原子
+// 切换：内存 active+go 但未 Save 时禁止数据写入，杜绝"Go 已提交数据但 owner
+// 快照仍允许错误 writer"的崩溃窗口。
 func (o *WriterOwner) CanWrite() bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.state == StateActive && o.owner == OwnerGo && !o.leaseExpiredLocked(o.now())
+	return o.state == StateActive && o.owner == OwnerGo && !o.leaseExpiredLocked(o.now()) && o.persisted
 }
 
 // CanWriteOwner 报告指定身份是否可写，供测试/审计使用。
 func (o *WriterOwner) CanWriteOwner(owner string) bool {
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	return o.state == StateActive && strings.TrimSpace(owner) == o.owner && !o.leaseExpiredLocked(o.now())
+	return o.state == StateActive && strings.TrimSpace(owner) == o.owner && !o.leaseExpiredLocked(o.now()) && o.persisted
 }
 
 // WriteDeniedError 表示写入被 owner 状态机拒绝（当前不是 active+go、写权租约过期，
@@ -391,11 +419,12 @@ func (e *WriteDeniedError) Error() string {
 	return base
 }
 
-// WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go 与写权租约，
-// 检查通过后执行 fn。fn 在锁内执行，因此并发 Rollback/Drain 会等待 fn 返回；若
-// 已处于 rollback/draining/inactive 或租约已过期，则返回 *WriteDeniedError 且不执行
-// fn。租约过期的 Reason 说明"owner lease expired"，与 HTTP 503 write_not_enabled
-// envelope 兼容。
+// WithWriteContext 在持有 owner 互斥锁的同一临界区内检查 active+go、写权租约与
+// owner 状态已落盘（persisted），检查通过后执行 fn。fn 在锁内执行，因此并发
+// Rollback/Drain 会等待 fn 返回；若已处于 rollback/draining/inactive、租约已过期
+// 或状态尚未持久化，则返回 *WriteDeniedError 且不执行 fn。租约过期的 Reason 说明
+// "owner lease expired"，未落盘的 Reason 说明 "owner state not persisted"，均与
+// HTTP 503 write_not_enabled envelope 兼容。
 // 注意：fn 内不得再调用本 owner 的加锁方法（如 CanWrite/Rollback/State），否则
 // 会死锁；fn 只应执行需要 owner 门控的写入动作。
 func (o *WriterOwner) WithWriteContext(ctx context.Context, fn func(context.Context) error) error {
@@ -415,6 +444,9 @@ func (o *WriterOwner) WithWriteContext(ctx context.Context, fn func(context.Cont
 	}
 	if o.leaseExpiredLocked(o.now()) {
 		return &WriteDeniedError{Domain: o.domain, State: o.state, Owner: o.owner, Reason: "owner lease expired"}
+	}
+	if !o.persisted {
+		return &WriteDeniedError{Domain: o.domain, State: o.state, Owner: o.owner, Reason: "owner state not persisted"}
 	}
 	return fn(ctx)
 }
@@ -456,6 +488,7 @@ func (o *WriterOwner) Rollback() error {
 	switch o.state {
 	case StateDraining, StateActive:
 		o.state = StateRollback
+		o.persisted = false            // 回滚后的状态必须重新 Save 才能作为下次切换基准确认
 		o.leaseExpiresAt = time.Time{} // 离开 active 即清除租约
 		o.updatedAt = o.now().UTC()
 		return nil
@@ -476,6 +509,7 @@ func (o *WriterOwner) Reset() error {
 	o.oldStopped = false
 	o.snapshotDone = false
 	o.snapshotID = ""
+	o.persisted = false // inactive 下无写权语义；下次激活仍需新的 Save
 	o.leaseExpiresAt = time.Time{}
 	o.updatedAt = o.now().UTC()
 	return nil
@@ -514,6 +548,7 @@ type OwnerStatus struct {
 	LeaseTTLSeconds int64       `json:"lease_ttl_seconds,omitempty"`
 	LeaseExpiresAt  time.Time   `json:"lease_expires_at,omitempty"`
 	LeaseExpired    bool        `json:"lease_expired,omitempty"`
+	Persisted       bool        `json:"persisted"`
 }
 
 // Status 返回 owner 的只读投影。
@@ -532,6 +567,7 @@ func (o *WriterOwner) Status() OwnerStatus {
 		LeaseTTLSeconds: int64(o.leaseTTL / time.Second),
 		LeaseExpiresAt:  o.leaseExpiresAt,
 		LeaseExpired:    o.leaseExpiredLocked(o.now()),
+		Persisted:       o.persisted,
 	}
 }
 
@@ -589,7 +625,13 @@ func (o *WriterOwner) Save(path string) error {
 	defer o.mu.Unlock()
 	snap := o.snapshotLocked()
 	saveWriteHook() // 测试接缝：仍持有 owner 锁，避免与 Rollback/Activate 交错
-	return jsonio.WriteJSON(context.Background(), path, snap, jsonio.WithBackup())
+	if err := jsonio.WriteJSON(context.Background(), path, snap, jsonio.WithBackup()); err != nil {
+		return err
+	}
+	// 只有落盘成功才标记持久化：此后 active+go 的数据写入才被 CanWrite/
+	// WithWriteContext 允许（owner/data 原子切换的耐久性证明）。
+	o.persisted = true
+	return nil
 }
 
 // Restore 从快照恢复 owner 状态。先严格校验状态不变量（ValidateOwnerSnapshot），
@@ -613,7 +655,11 @@ func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	if snap.Generation < o.generation {
 		return fmt.Errorf("state: %s generation rollback %d -> %d rejected", o.domain, o.generation, snap.Generation)
 	}
-	if snap.Generation == o.generation && !sameOwnerSemantics(snap, o.snapshotLocked()) {
+	// 幂等恢复：同 generation 且语义一致（sameOwnerSemantics 为真）。这种恢复不改变
+	// 任何可持久化字段，磁盘上的 owner 快照仍与内存一致，耐久性证明（persisted）
+	// 继续有效；任何其它恢复都会让磁盘状态过期，必须重新 Save 才允许数据写入。
+	idempotent := snap.Generation == o.generation && sameOwnerSemantics(snap, o.snapshotLocked())
+	if !idempotent && snap.Generation == o.generation {
 		return fmt.Errorf("state: %s same-generation restore %s/%s gen %d -> %s/%s gen %d rejected (fail-closed); reset or a new drain/snapshot cycle is required",
 			o.domain, o.state, o.owner, o.generation, snap.State, snap.Owner, snap.Generation)
 	}
@@ -627,6 +673,11 @@ func (o *WriterOwner) Restore(snap OwnerSnapshot) error {
 	o.updatedAt = snap.UpdatedAt
 	o.leaseTTL = time.Duration(snap.LeaseTTLSeconds) * time.Second
 	o.leaseExpiresAt = snap.LeaseExpiresAt
+	if !idempotent {
+		// 内存 Restore（非幂等）不构成耐久性证明：恢复后的状态必须显式 Save
+		// 才允许数据写入。幂等恢复不改变任何可持久化字段，保留原有 persisted。
+		o.persisted = false
+	}
 	return nil
 }
 
@@ -663,6 +714,7 @@ func LoadOwner(path string) (*WriterOwner, error) {
 		leaseTTL:       time.Duration(snap.LeaseTTLSeconds) * time.Second,
 		leaseExpiresAt: snap.LeaseExpiresAt,
 		now:            time.Now,
+		persisted:      true, // 从磁盘加载的状态已可靠落盘，构成耐久性证明
 	}
 	return owner, nil
 }

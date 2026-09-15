@@ -212,3 +212,86 @@ func waitStatus(t *testing.T, mgr *Manager, id string, want Status) {
 	snap, _ := mgr.Get(id)
 	t.Fatalf("task %s status = %s want %s", id, snap.Status, want)
 }
+
+func TestManagerSubmitOnCommittedRollsBackOnError(t *testing.T) {
+	mgr := NewManager()
+	called := 0
+	persistErr := errors.New("durable persist failed")
+	_, submitErr := mgr.Submit(SubmitOptions{
+		Type: "image_generation", Total: 1, Tier: TierLight, ID: "atomic-1",
+		ClientTaskID: "user-a:key-1", ClientFingerprint: "fp-1",
+		OnCommitted: func(snap Snapshot) error {
+			called++
+			if snap.TaskID != "atomic-1" || snap.Status != StatusRunning {
+				t.Fatalf("OnCommitted snapshot = %#v", snap)
+			}
+			return persistErr
+		},
+	}, func(ctx context.Context, task Handle) error {
+		return nil
+	})
+	if !errors.Is(submitErr, persistErr) {
+		t.Fatalf("Submit err = %v", submitErr)
+	}
+	if called != 1 {
+		t.Fatalf("OnCommitted called %d times", called)
+	}
+	// 回滚：内存与幂等映射都必须清空，任务不得可见。
+	if len(mgr.Export()) != 0 {
+		t.Fatalf("task not rolled back: %#v", mgr.Export())
+	}
+	if snap, ok := mgr.Get("atomic-1"); ok {
+		t.Fatalf("task still present: %#v", snap)
+	}
+}
+
+func TestManagerSubmitOnCommittedSucceedsBeforeEnqueue(t *testing.T) {
+	mgr := NewManager()
+	order := []string{}
+	_, err := mgr.Submit(SubmitOptions{
+		Type: "image_generation", Total: 1, Tier: TierLight, ID: "order-1",
+		OnCommitted: func(snap Snapshot) error {
+			// OnCommitted 在任务已注册（快照可投影）后、runner 入队前调用；
+			// 回调持 m.mu，不得再调用 Manager 其它取锁方法。
+			if snap.TaskID != "order-1" || snap.Status != StatusRunning {
+				t.Fatalf("OnCommitted snapshot = %#v", snap)
+			}
+			order = append(order, "oncommitted")
+			return nil
+		},
+	}, func(ctx context.Context, task Handle) error {
+		order = append(order, "runner")
+		return nil
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	waitStatus(t, mgr, "order-1", StatusCompleted)
+	if len(order) != 2 || order[0] != "oncommitted" || order[1] != "runner" {
+		t.Fatalf("call order = %#v", order)
+	}
+}
+
+func TestManagerDurablePersistFailureDoesNotFinish(t *testing.T) {
+	mgr := NewManager()
+	_, err := mgr.Submit(SubmitOptions{Type: "image_generation", Total: 1, Tier: TierLight, ID: "persist-fail"}, func(ctx context.Context, task Handle) error {
+		task.Bump(100, map[string]any{"produced": true})
+		return ErrDurablePersistFailed
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for time.Now().Before(deadline) {
+		snap, ok := mgr.Get("persist-fail")
+		if ok && snap.Progress == 100 && !snap.Terminal() {
+			return
+		}
+		if ok && snap.Terminal() {
+			t.Fatalf("task became terminal after durable persist failure: %+v", snap)
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+	snap, _ := mgr.Get("persist-fail")
+	t.Fatalf("task did not stay non-terminal: %+v", snap)
+}

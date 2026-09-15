@@ -3,6 +3,7 @@ package app
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net"
 	"net/http"
 	"net/url"
@@ -82,8 +83,18 @@ type Options struct {
 	//（DataDir 为空时为 data/go_migrate/process_locks）。仅在组合根创建 Manager 时生效。
 	ProcessLockDir string
 	// TaskCheckpointPath 覆盖任务 checkpoint 持久化路径；非空时组合根创建带恢复的
-	// tasks.Manager（Track B 最小可恢复闭环），默认不启用持久化。
+	// tasks.Manager（Track B 最小可恢复闭环），默认不启用持久化。显式路径恢复失败时
+	// New 直接返回错误，不得降级为可写内存 manager，以免覆盖损坏的 durable 文件。
 	TaskCheckpointPath string
+	// ImageProvider / ImageTaskCatalogPath / ImageTaskBlobRoot 是离线候选装配入口。
+	// 三者必须一起显式提供才会创建 ImageTaskDomain；禁止从 DataDir 猜测 catalog 或
+	// blob 路径，也不得默认装配 FakeImageProvider 或真实上游。
+	ImageProvider        media.ImageProvider
+	ImageTaskCatalogPath string
+	ImageTaskBlobRoot    string
+	// ProbeFor 是显式 quota probe 解析函数。非 nil 且 ProbeRefresher 未注入时，组合根
+	// 用当前 AccountPool / AccountsRepository 装配本地 ProbeRefresher；不得连接真实上游。
+	ProbeFor func(accounts.AccountSnapshot) (channels.QuotaProbe, bool)
 	// LeaseTTL 覆盖各域 owner 写权租约有效时长；<=0 时回退 go_migrate.lease_ttl_seconds
 	// 配置 / control.DefaultLeaseTTL。仅在组合根创建 Manager 时生效。
 	LeaseTTL time.Duration
@@ -228,21 +239,18 @@ func New(opts Options) (*App, error) {
 	}
 	taskManager := opts.Tasks
 	if taskManager == nil {
-		taskManager = tasks.NewManager()
 		// Track B：可选的任务 checkpoint 持久化/恢复。只在组合根显式传入路径时启用；
-		// 默认启动不创建任务 checkpoint 文件，也不改变既有内存行为。恢复失败时保留
-		// 磁盘文件原样（不清空可用数据），降级为普通内存 Manager 并记录 warning。
+		// 默认启动不创建任务 checkpoint 文件，也不改变既有内存行为。显式路径恢复失败
+		// 必须 fail-closed：拒绝启动，不得降级为可写内存 manager（否则后续 Persist
+		// 可能覆盖损坏的 durable 文件）。
 		if path := strings.TrimSpace(opts.TaskCheckpointPath); path != "" {
 			recovered, recoverErr := tasks.NewManagerWithCheckpoint(path)
 			if recoverErr != nil {
-				logger.Warning(map[string]any{
-					"event":  "task_checkpoint_recover_degraded",
-					"path":   path,
-					"reason": recoverErr.Error(),
-				})
-			} else {
-				taskManager = recovered
+				return nil, recoverErr
 			}
+			taskManager = recovered
+		} else {
+			taskManager = tasks.NewManager()
 		}
 	}
 	circuit := opts.Circuit
@@ -414,8 +422,13 @@ func New(opts Options) (*App, error) {
 			Clock:  lifecycle.RealClock{},
 		})
 	}
+	imageTasks, err := wireImageTasks(opts, gallery, controlManager, taskManager)
+	if err != nil {
+		return nil, err
+	}
+	probeRefresher := wireProbeRefresher(opts, accountPool, accountsRepo)
 	registerLifecycleJobs(logger, lifecycleRuntime, append(
-		lifecycleJobs(opts.LifecycleHooks, opts.LifecycleSchedule, opts.ProbeRefresher, controlManager, usageRepo),
+		lifecycleJobs(opts.LifecycleHooks, opts.LifecycleSchedule, probeRefresher, controlManager, usageRepo),
 		opts.LifecycleJobs...,
 	))
 	apiServer := httpapi.NewServer(httpapi.Options{
@@ -445,8 +458,8 @@ func New(opts Options) (*App, error) {
 		LogsRepo:         logsRepo,
 		LogsPath:         logsPath,
 		UsageRepo:        usageRepo,
-		ImageTasks:       opts.ImageTasks,
-		ProbeRefresher:   opts.ProbeRefresher,
+		ImageTasks:       imageTasks,
+		ProbeRefresher:   probeRefresher,
 		WebRoot:          opts.WebRoot,
 	})
 	return &App{
@@ -475,8 +488,8 @@ func New(opts Options) (*App, error) {
 		GalleryTags:       galleryTags,
 		LogsRepo:          logsRepo,
 		UsageRepo:         usageRepo,
-		ImageTasks:        opts.ImageTasks,
-		ProbeRefresher:    opts.ProbeRefresher,
+		ImageTasks:        imageTasks,
+		ProbeRefresher:    probeRefresher,
 		StopProof:         controlManager.StopProof(),
 		ProcessLock:       controlManager.ProcessLock(),
 		Lifecycle:         lifecycleRuntime,
@@ -591,6 +604,122 @@ func (f configControlFlags) DomainEnabled(domain string) bool {
 		return false
 	}
 	return f.store.GoWriteEnabled(domain)
+}
+
+// wireImageTasks 装配离线候选图片任务域。默认保持 nil（Python owner / flag-off）。
+// 显式注入 ImageTasks 优先；否则仅当 ImageProvider、catalog path 与 blob root 三者都
+// 显式提供时才创建 ImageTaskDomain。禁止从 DataDir 或已挂载 Gallery 猜测 writer path。
+func wireImageTasks(opts Options, gallery *media.Gallery, ctrl *control.Manager, taskManager *tasks.Manager) (media.ImageTaskRepository, error) {
+	if opts.ImageTasks != nil {
+		return opts.ImageTasks, nil
+	}
+	provider := opts.ImageProvider
+	catalogPath := strings.TrimSpace(opts.ImageTaskCatalogPath)
+	blobRoot := strings.TrimSpace(opts.ImageTaskBlobRoot)
+	if provider == nil && catalogPath == "" && blobRoot == "" {
+		return nil, nil
+	}
+	if provider == nil || catalogPath == "" || blobRoot == "" {
+		return nil, errors.New("image tasks candidate requires explicit ImageProvider, ImageTaskCatalogPath and ImageTaskBlobRoot")
+	}
+	catalog, catalogOK := galleryCatalog(gallery)
+	if catalogOK {
+		if !samePath(catalog.Path(), catalogPath) {
+			return nil, errors.New("image tasks catalog path must match the assembled gallery catalog")
+		}
+	} else {
+		opened, err := media.OpenJSONCatalog(catalogPath)
+		if err != nil {
+			return nil, fmt.Errorf("image tasks catalog: %w", err)
+		}
+		catalog = opened
+	}
+	var blobs media.BlobStore
+	if gallery != nil && gallery.Blobs != nil {
+		existing, ok := gallery.Blobs.(*media.LocalBlobStore)
+		if !ok {
+			return nil, errors.New("image tasks blob root requires a local gallery blob store")
+		}
+		if !samePath(existing.Root(), blobRoot) {
+			return nil, errors.New("image tasks blob root must match the assembled gallery blob store")
+		}
+		blobs = existing
+	} else {
+		created, err := media.NewLocalBlobStore(blobRoot)
+		if err != nil {
+			return nil, fmt.Errorf("image tasks blob root: %w", err)
+		}
+		blobs = created
+	}
+	return media.NewImageTaskDomain(ctrl, taskManager, provider, blobs, catalog), nil
+}
+
+func galleryCatalog(gallery *media.Gallery) (*media.JSONCatalog, bool) {
+	if gallery == nil {
+		return nil, false
+	}
+	catalog, ok := gallery.Catalog.(*media.JSONCatalog)
+	if !ok || catalog == nil || strings.TrimSpace(catalog.Path()) == "" {
+		return nil, false
+	}
+	return catalog, true
+}
+
+func samePath(a, b string) bool {
+	left, err := resolvePath(a)
+	if err != nil {
+		return false
+	}
+	right, err := resolvePath(b)
+	if err != nil {
+		return false
+	}
+	return left == right
+}
+
+func resolvePath(path string) (string, error) {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return "", err
+	}
+	abs = filepath.Clean(abs)
+	resolved, err := filepath.EvalSymlinks(abs)
+	if err != nil {
+		resolved = abs
+	} else {
+		resolved, err = filepath.Abs(resolved)
+		if err != nil {
+			return "", err
+		}
+		resolved = filepath.Clean(resolved)
+	}
+	if filepath.Separator == '\\' {
+		resolved = strings.ToLower(resolved)
+	}
+	return resolved, nil
+}
+
+// wireProbeRefresher 装配离线候选探活端口。显式 ProbeRefresher 优先；否则仅当调用方
+// 注入 ProbeFor 时用当前号池与可选 durable accounts repo 创建本地 refresher。默认 nil，
+// 不连接真实上游，也不从 DataDir 猜测账号路径。
+func wireProbeRefresher(opts Options, pool *accounts.Pool, durable accounts.AccountRepository) *accounts.ProbeRefresher {
+	if opts.ProbeRefresher != nil {
+		return opts.ProbeRefresher
+	}
+	if opts.ProbeFor == nil || pool == nil {
+		return nil
+	}
+	var probeRepo accounts.AccountProbeRepository
+	if durable != nil {
+		if repo, ok := durable.(accounts.AccountProbeRepository); ok {
+			probeRepo = repo
+		}
+	}
+	return &accounts.ProbeRefresher{
+		Pool:     pool,
+		Durable:  probeRepo,
+		ProbeFor: opts.ProbeFor,
+	}
 }
 
 // openMediaGallery 从 data 目录装配只读媒体核心：JSONCatalog 兼容旧 image_index.json、

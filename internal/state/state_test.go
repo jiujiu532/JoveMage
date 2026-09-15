@@ -152,6 +152,10 @@ func TestWriterOwnerStateMachine(t *testing.T) {
 	if err := owner.Activate(); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：内存 active+go 必须先持久化，CanWrite 才允许数据写入。
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatal(err)
+	}
 	if owner.State() != StateActive || owner.Owner() != OwnerGo || !owner.CanWrite() {
 		t.Fatalf("active = %s owner=%q canWrite=%v", owner.State(), owner.Owner(), owner.CanWrite())
 	}
@@ -263,12 +267,13 @@ func TestOwnerSnapshotPersistAndLoadRoundTrip(t *testing.T) {
 	_ = owner.Drain()
 	_ = owner.MarkSnapshot("snap-1")
 	_ = owner.Activate()
-	if !owner.CanWrite() {
-		t.Fatal("precondition: owner should be active")
-	}
 	path := filepath.Join(t.TempDir(), "owner.json")
+	// owner/data 原子切换：先持久化 active+go 快照，CanWrite 才允许数据写入。
 	if err := owner.Save(path); err != nil {
 		t.Fatal(err)
+	}
+	if !owner.CanWrite() {
+		t.Fatal("precondition: owner should be active")
 	}
 	loaded, err := LoadOwner(path)
 	if err != nil {
@@ -367,6 +372,9 @@ func TestOwnerRestoreGenerationNoRollback(t *testing.T) {
 	_ = owner.MarkSnapshot("snap-1") // gen 1
 	_ = owner.MarkSnapshot("snap-2") // gen 2
 	_ = owner.Activate()
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatal(err)
+	}
 	if owner.Generation() != 2 {
 		t.Fatalf("generation = %d", owner.Generation())
 	}
@@ -444,6 +452,10 @@ func TestWriterOwnerWithWriteGated(t *testing.T) {
 	if err := owner.Activate(); err != nil {
 		t.Fatal(err)
 	}
+	// owner/data 原子切换：active+go 必须持久化后才允许数据写入。
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatal(err)
+	}
 	if err := owner.WithWrite(fn); err != nil {
 		t.Fatal(err)
 	}
@@ -474,6 +486,10 @@ func TestWriterOwnerWithWriteBlocksRollback(t *testing.T) {
 		t.Fatal(err)
 	}
 	if err := owner.Activate(); err != nil {
+		t.Fatal(err)
+	}
+	// owner/data 原子切换：active+go 必须持久化后才允许数据写入。
+	if err := owner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
 		t.Fatal(err)
 	}
 
@@ -642,6 +658,9 @@ func TestRestoreSameGenerationDangerousStateRejected(t *testing.T) {
 	_ = activeOwner.Drain()
 	_ = activeOwner.MarkSnapshot("snap-2")
 	_ = activeOwner.Activate()
+	if err := activeOwner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatal(err)
+	}
 	if activeOwner.Generation() != 1 || activeOwner.State() != StateActive {
 		t.Fatalf("precondition: state=%s gen=%d", activeOwner.State(), activeOwner.Generation())
 	}
@@ -691,6 +710,11 @@ func TestRestoreSameGenerationDangerousStateRejected(t *testing.T) {
 	if err := activeOwner.Restore(newerActive); err != nil {
 		t.Fatalf("higher-generation restore must still succeed: %v", err)
 	}
+	// 更高 generation 的恢复改变了可持久化字段，耐久性证明失效；重新 Save 后
+	// active+go 才允许数据写入（owner/data 原子切换）。
+	if err := activeOwner.Save(filepath.Join(t.TempDir(), "owner.json")); err != nil {
+		t.Fatalf("persist restored owner: %v", err)
+	}
 	if activeOwner.Generation() != 3 || !activeOwner.CanWrite() {
 		t.Fatalf("owner should adopt newer active snapshot: gen=%d canWrite=%v", activeOwner.Generation(), activeOwner.CanWrite())
 	}
@@ -707,10 +731,14 @@ func TestSaveDoesNotPersistRolledBackActiveSnapshot(t *testing.T) {
 	if err := owner.Activate(); err != nil {
 		t.Fatal(err)
 	}
+	path := filepath.Join(t.TempDir(), "owner.json")
+	// 首次持久化后 CanWrite 才为真（owner/data 原子切换前置）。
+	if err := owner.Save(path); err != nil {
+		t.Fatal(err)
+	}
 	if !owner.CanWrite() {
 		t.Fatal("precondition: owner must be active+go")
 	}
-	path := filepath.Join(t.TempDir(), "owner.json")
 
 	inSave := make(chan struct{})
 	release := make(chan struct{})
@@ -827,8 +855,13 @@ func TestSaveConcurrentActivatePersistsConsistentState(t *testing.T) {
 	if err := <-activateDone; err != nil {
 		t.Fatalf("activate failed: %v", err)
 	}
-	if owner.State() != StateActive || !owner.CanWrite() {
-		t.Fatalf("owner should be active after save: %s canWrite=%v", owner.State(), owner.CanWrite())
+	// owner/data 原子切换：Save 捕获的是 draining（持锁时刻），Activate 之后内存
+	// active+go 尚未重新持久化，数据写入必须等新的 Save（耐久性证明）。
+	if owner.State() != StateActive {
+		t.Fatalf("owner should be active after save: %s", owner.State())
+	}
+	if owner.CanWrite() {
+		t.Fatal("active+go after concurrent save must not be writable until a post-activate Save persists active+go")
 	}
 	// 落盘内容是 draining（Save 持锁时刻的真实状态），不是激活后的 active。
 	loaded, err := LoadOwner(path)

@@ -29,6 +29,7 @@ func taskWriteHandler(t *testing.T, mgr *tasks.Manager, storageReader storage.Re
 	if err := control.NewController(ctrl, nil).Switch(control.DomainImageTasks, "task-test", "test"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, ctrl, control.DomainImageTasks)
 	if runners == nil {
 		runners = map[string]tasks.RunnerFunc{
 			"media_generate": func(ctx context.Context, task tasks.Handle) error {

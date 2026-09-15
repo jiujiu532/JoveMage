@@ -6,11 +6,11 @@
 
 ## 当前阶段判定
 
-- 整体 Python→Go 替换：约 50%～55%。
-- Go 公共架构骨架：约 85%。
-- Go 正式生产 owner 切换：约 30%～35%。
-- 当前完成：公共核心、只读管理面、ChatGPT shadow、Firefly fake conformance、curl_cffi bridge、Phase B writer framework、C0 进程内 owner/control、C1 Settings、C2 Proxy（commit `973eda8`）、C3a Auth Users（commit `fe07865`）、C3b Account Groups（commit `94d6d3e`）、C3c Accounts（commit `11acc59`）、C4 Gallery（本轮完成，commit 待生成）。
-- 当前未完成：C3+ 数据域正式切换、跨进程 fencing、后台 scheduler/worker、真实渠道切流、Go 原生 transport、Python 主后端下线。
+- 历史百分比（整体约 50%～55% / 骨架约 85% / 生产 owner 约 30%～35%）不可复算，不作本轮完成度。
+- 已完成（保留合同，不重做）：公共核心、只读管理面、ChatGPT shadow、Firefly fake conformance、curl_cffi bridge、Phase B writer framework、C0 进程内 owner/control、C1 Settings、C2 Proxy（`973eda8`）、C3a Auth Users（`fe07865`）、C3b Account Groups（`94d6d3e`）、C3c Accounts（`11acc59`）、C4 Gallery（`a32348b`）、C5 Logs/Usage 管理写、C6 部分 fencing（config/auth_keys/image_tags/logs/usage，含 `866cb38`/`48c20e8`）。
+- **本轮已批准执行口径**：核心 Go 可操作候选版本（PRD §4.2 / AC-M / `research/candidate-operable-version-2026-09-15.md`）。四条轨道：基线收口 → 运行接线 → 业务增量（ChatGPT + 一条图片链）→ 集成验收。
+- 明确未做且本轮不做：生产 live path、真实渠道/视频扩张、删除 Python fallback、默认开启 flag、Docker/数据库/外网。
+- HEAD `48c20e8`。工作区仍有 persisted owner gate、图片任务 durable、ChatGPT fixture 三组未提交改动；轨道 1 审查前不计入已交付。
 
 ## Phase 0 — 合同与基线（已完成/持续维护）
 
@@ -19,6 +19,58 @@
 - [x] 建立 writer ownership、feature flag、shadow、rollback 原则。
 - [x] 完成本地 bridge、Go、media、projection 和只读 API 离线测试。
 - [ ] 每新增跨层合同继续补充 golden fixture；不得用架构覆盖率替代生产替换进度。
+
+## 候选版本四轨道（本轮执行清单）
+
+规则：默认 safe-off；Python 仍是生产 owner；图片 fake ≠ 真 provider；Gallery 共源；logs 保持 JSONL、usage 保持裸数组；checkpoint 请求 durable 则恢复失败 fail-closed；不跑 Docker/数据库/外网。本规划轮次不改产品代码、不提交；后续实现轮次只提交任务相关源码且不 push。C6-5 继续阻断 live path。
+
+### 轨道 1 — 基线收口（串行最先）
+
+- [ ] 审查工作区三组未提交实现：persisted owner Save gate（`internal/control`/`internal/state`）、图片任务 durable（`internal/media/image_task_store*.go` 等）、ChatGPT fixture（`scripts/test_chatgpt_parity_fixture.py` / `internal/httpapi/chat_fixture_loop_test.go`）。
+- [ ] 只保留任务相关源码；工具目录、`jovemage.exe`、`.claude/` 等不入库。
+- [ ] 任务 Submit/终态若 checkpoint 落盘失败：回滚内存、不入队、不返回成功。
+- [ ] owner 必须先耐久 `Save` 才允许数据写；未 Save 的内存 active+go 拒写。
+- [ ] 未审查合入前禁止扩大 CLI/组合根接线。
+
+### 轨道 2 — 运行接线（依赖轨道 1）
+
+- [ ] `cmd/jovemage` 显式透传 checkpoint / image-tasks / search / lifecycle 等 Options；默认值全部关闭、不创建生产文件。
+- [ ] `internal/app` 保持单实例 Control/Tasks/Gallery/Logs/Usage；路径来自 reader details 或显式 Options，禁止 `DataDir` 猜测。
+- [ ] 未装配时 list/quota/generations/probe 返回稳定 503/501 与 `detail.code`，不伪造额度。
+- [ ] 显式请求 `TaskCheckpointPath` 且恢复失败：任务写域 fail-closed，不再 warning 后降级为内存 Manager 继续写。
+- [ ] 启动可观察：哪些域可用、哪些因 flag/owner/未装配/恢复失败被拒绝。
+
+### 轨道 3 — 业务增量（依赖轨道 2；3a/3b 可并行）
+
+#### 3a ChatGPT 对话
+
+- [ ] 本地 Python upstream fixture + fake account 走 Go `/v1/chat/completions` 与 `/v1/messages` HTTP surface。
+- [ ] 非流式 200 + 至少两帧 SSE；取消不发 `[DONE]`；4xx/5xx/无账号/bridge 关闭用既有 envelope。
+- [ ] 不放宽生产 host allowlist；默认 flag/bridge off 不触网。
+- [ ] 错误/log/audit/trace 无 token/cookie/Bearer/password/raw base64。
+
+#### 3b 一条图片生成链
+
+- [ ] submit → `FakeImageProvider` bytes → **同一 Gallery Catalog + BlobStore** → 任务终态；catalog size 等于 blob。
+- [ ] 失败/取消清理 blob；写前复查 `DomainImageTasks` gate。
+- [ ] quota/resume-poll 保持 stub 文案/行为，不假装真实额度。
+- [ ] 明确记录：fake ≠ 真实 ChatGPT/Firefly 图片 provider；视频/WebDAV/R2/scheduler 仍 Python-owned。
+
+### 轨道 4 — 集成验收（依赖轨道 2；可与轨道 3 后半并行）
+
+- [ ] 现有 Vue：Studio list/quota/generations、账号核心读写、图库 list/tags/static、日志列表/删除；走通或明确 503 原因。
+- [ ] 七域矩阵：settings/proxy/accounts/auth_users/gallery/logs/usage 的 flag-off 拒写、权限、文件形状、脱敏。
+- [ ] 九态：inactive/draining/active/rollback × 重启 / lease 到期 / 显式续租；未 Save 不得写。
+- [ ] 统一离线入口一次跑完：
+  ```bash
+  go test ./... -count=1
+  go vet ./...
+  go build ./cmd/jovemage
+  python -m py_compile scripts/curl_cffi_bridge.py
+  python -m unittest discover -s scripts -p '*test*.py' -v
+  git diff --check
+  ```
+- [ ] 产出声明：AC-M1–AC-M10 证据索引；本里程碑 **不满足 C6-5**，禁止 live path。
 
 ## Phase A — 公共核心、只读和 shadow（已完成）
 
@@ -187,7 +239,7 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 
 - [x] 增加可外部证明的 Python writer 停止契约（按域 stop-proof marker/deployment gate）；`CanWrite`/`WithWrite` 同时满足 `active+go`、flag enabled、停止证明有效，缺任一项均拒写且无文件/generation/内存副作用。当前 marker 是部署证明，不等价于跨进程锁。
 - [x] 增加跨进程排他 fencing 基础切片：`ProcessLock.Acquire(ctx, resource)` 支持资源键；Settings/Proxy/Account Groups 对共享 `config.json` 使用同一 canonical resource，并保留旧 domain lock 兼容；非 domain 资源使用 opaque hash。Acquire 使用 staging marker + 原子 rename，stale takeover/release 使用 rename-to-discard、nonce 二次校验与 bounded retry；共享 resource race stress 在 Windows 重复运行通过。不宣称阻止不合作 Python writer 或完成 stale generation fencing。
-- [~] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage；Accounts 已有试点，其他域仍待接入。config 域 C6-P1 sidecar 已接入：Settings/Proxy/Account Groups 共享 `<config.json>.generation.json` checksum 基线（settings/proxy 独立 generation），写前 stale 校验、写后原子提交、重启恢复、`.bak` 损坏恢复与 sidecar 提交失败 fail-closed 均已回归（`internal/config/fencing.go` + 规格 C6.1.3）。auth_keys 首个独立域已接入 prepared journal + checksum marker + 有界 secret-free idempotency 恢复（`internal/auth/fencing.go`）；image_tags 已按同一协议接入（`internal/media/gallery_fencing.go`）：`<image_tags.json>.generation.json` marker + `.generation.journal.json` prepared journal，写前 primary checksum stale 校验（外部改写返回 `StaleGalleryTagsError` → HTTP 409 `stale_gallery_tags`，不覆盖外部数据）、重启恢复 generation 与有界 idempotency（marker 只存 opaque key/actor/fingerprint 与标量结果，不含 rel/tag/路径）、journal baseline 回滚与候选补齐、marker/journal 损坏或 checksum 不可证明一律 fail-closed。logs/channel_usage 仍待接入。
+- [~] 完成跨进程持久化 generation/checksum fencing，覆盖 config/accounts/auth_keys/image_tags/logs/channel_usage。已接入：config sidecar（C6.1.3）、accounts 试点、auth_keys journal+marker、image_tags（`3296b1b`）、logs/usage（`866cb38`）及 usage validate 修复（`48c20e8`）。诚实边界：checksum 不能阻止不合作 writer 在校验后覆盖；stop-proof ≠ 真实 drain；跨重启幂等与多文件自动 reconcile 仍须逐域核验，不得推断全域完成。不得再把“logs/usage fencing 待接入”列为新工作。
 - [x] 增加 owner lease/timeout 与可注入 fake clock；lease 过期后 `CanWrite=false`、写入 fail-closed，续期不推进 data generation；回滚/重启不会自动续租，过期必须显式续期。
 - [x] owner Switch/Activate、rollback 与 lease 状态具备重启一致性；新增 persisted durability gate：未 Save 的内存 active+go 拒绝任何数据写，Save 后才放行；崩溃前未 Save 重启保持 Python/inactive，耐久 Save 后重启恢复 Go owner。跨重启审计持久化仍 deferred。
 - [x] 提供不含 secret 的 admin-only control status/运维观测面（`GET /api/admin/control/status`），显示 owner、flag、lease/rollback deadline、stop-proof、degraded/unavailable 状态；响应不暴露原始路径、请求体或 credential。审计持久化仍待后续。
@@ -226,14 +278,16 @@ C6 不是新的 live writer 切换；它是 C0-C5 的离线总验收闸门。未
 - [x] bounded worker pool：懒启动、固定 worker 数、queued cancel、shutdown/drain、`ErrShuttingDown` 的 503 映射。
 - [x] 任务终态 Usage/Logs 脱敏投影：completed/failed 写 usage，cancelled 仅写取消日志；回调在锁外执行。
 - [x] 专用 `ImageTaskDomain` 与 `/api/image-tasks*` 本地闭环：owner-scoped 幂等、fake provider、blob-before-catalog、失败/取消清理和 Python 状态投影；quota/resume-poll 明确为安全 stub。
-- [x] `data/image_tasks.json` 本地 durable repository：主备原子写、strict reload、unknown 字段保留、queued/running 跨重启转 error、HTTP submit→完成→新 handler 恢复闭环。
+- [x] `data/image_tasks.json` 本地 durable repository 代码存在于工作区（`internal/media/image_task_store.go` 等，未提交）：主备原子写、strict reload、unknown 字段保留、queued/running 跨重启转 error。**轨道 1 审查前不计入已交付**；合入后仍须 Gallery 共源与 fail-closed 恢复，且 fake ≠ 真 provider。
 - [x] Track A quota/freshness/probe 本地切片：四态 probe、stale batch、durable accounts 回写、admin `/api/accounts/probe`、默认 nil/flag-off fail-closed；已拆分为锁外 `PlanProbe` + owner-gated 短临界区 `Commit`，并在提交前过滤已不再 stale 的旧计划，避免长时间占用 accounts 锁及并发覆盖。
 
-### Track B 当前仍未完成
+### Track B 当前仍未完成（本里程碑只收口标注项）
 
-- [ ] `data/image_tasks.json` 完整 Python durable repository、真实 provider、视频 runtime、WebDAV/R2、scheduler/cleanup。
-- [ ] account watcher、OAuth refresh/keepalive、真实 quota/probe refresh、Firefly reconcile。
-- [ ] 每类 task 的生产 consumer 切换、proxy lease 释放全链路及 live Python drain 证明。
+- [ ] **候选版本**：显式启动路径装配 ImageTasks；checkpoint 恢复失败 fail-closed；结果写入与 Gallery 共源 catalog/blob；Vue Studio 路径或明确 503。
+- [ ] `data/image_tasks.json` 完整 Python durable parity（审查合入后仍要对齐字段/retention）。
+- [ ] 真实 provider、视频 runtime、WebDAV/R2、scheduler/cleanup（**本里程碑 out of scope**）。
+- [ ] account watcher、OAuth refresh/keepalive、真实 quota/probe refresh、Firefly reconcile（out of scope）。
+- [ ] 每类 task 的生产 consumer 切换、proxy lease 释放全链路及 live Python drain 证明（C6-5 阻断）。
 
 ## Phase E — ChatGPT 生产流量切换
 
@@ -306,3 +360,5 @@ git diff --check
 ```
 
 Docker/Compose/Podman 和数据库只做静态/配置检查，不在本地执行或安装。
+
+候选版本额外约束：上述命令是轨道 4 的统一入口，一次跑完；禁止用分散包测试代替全量离线门。本里程碑文档更新本身不提交、不改产品代码。

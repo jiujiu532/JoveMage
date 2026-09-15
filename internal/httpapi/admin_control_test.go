@@ -173,9 +173,17 @@ func TestControlStatusShapeAndReadOnlyNoSideEffects(t *testing.T) {
 	if err := control.NewController(mgr, nil).Switch(control.DomainSettings, "snap-status", "operator"); err != nil {
 		t.Fatal(err)
 	}
+	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
 	before := mgr.DomainStatus(control.DomainSettings)
 	if !before.CanWrite || before.Generation != 1 {
 		t.Fatalf("precondition: active+go settings must be writable, got %+v", before)
+	}
+	// 严格只读：status GET 前后 owner 目录文件集合必须一致（不新增、不删除、不改写）。
+	// owner/data 原子切换要求 active+go 已落盘，因此目录在 GET 前已有 owner 文件；
+	// 断言的是 GET 本身不产生任何目录副作用。
+	beforeEntries, err := os.ReadDir(ownerDir)
+	if err != nil {
+		t.Fatal(err)
 	}
 	handler := controlStatusHandler(t, store, mgr)
 
@@ -243,13 +251,18 @@ func TestControlStatusShapeAndReadOnlyNoSideEffects(t *testing.T) {
 		t.Fatalf("inactive domain must not expose rollback_deadline: %#v", logs)
 	}
 
-	// 严格只读：owner 目录不新增文件、不修改既有文件。
-	entries, err := os.ReadDir(ownerDir)
+	// 严格只读：status GET 不新增/删除/改写 owner 目录中的任何文件。
+	afterEntries, err := os.ReadDir(ownerDir)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 0 {
-		t.Fatalf("status GET created owner files: %v", entries)
+	if len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("status GET mutated owner dir: before=%v after=%v", beforeEntries, afterEntries)
+	}
+	for i := range beforeEntries {
+		if beforeEntries[i].Name() != afterEntries[i].Name() || beforeEntries[i].IsDir() != afterEntries[i].IsDir() {
+			t.Fatalf("status GET mutated owner dir: before=%v after=%v", beforeEntries, afterEntries)
+		}
 	}
 
 	// 第二次 GET：generation / lease / rollback deadline 不变（不续租、不推进）。

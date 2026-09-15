@@ -222,8 +222,10 @@ func TestLocalProjectionSinkWritesUsageAndLogs(t *testing.T) {
 	}
 	waitTerminalStatus(t, mgr, "sink-files", StatusCompleted)
 
-	// 终态状态先于 sink 落盘可见，等待本地文件出现后再断言内容。
+	// 终态状态先于 sink 落盘可见，等待两个本地文件都出现后再断言内容（sink 先写
+	// usage 再写 logs，仅等 usage 会读到尚不存在的 logs）。
 	waitForFile(t, usagePath)
+	waitForFile(t, logsPath)
 	raw, err := os.ReadFile(usagePath)
 	if err != nil {
 		t.Fatal(err)
