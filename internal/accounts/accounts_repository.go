@@ -1,24 +1,15 @@
 package accounts
 
-// 本文件实现 Phase C3c Accounts 域写核心（共享 AccountsDomain 的 accounts
-// transaction mutex + DomainAccounts generation/idempotency + 同步本地管理写入）。
+// 本文件实现 Accounts 域写核心（共享 AccountsDomain 的 accounts transaction mutex +
+// DomainAccounts generation/idempotency + 同步本地管理写入 + 乐观版本续期持久化）。
 //
-// 覆盖旧 Vue 兼容的同步路由：POST /api/accounts（create/import）、
-// POST /api/accounts/update（patch）、POST /api/accounts/batch-update（status 批量）、
-// DELETE /api/accounts（批量删除）。`as_task=true` 由 HTTP 层拒绝（task_owner_python），
-// 本仓库不创建任何 Go task，也不访问网络（refresh:true 只本地保存 + refresh_deferred）。
-//
-// 安全约束：
-//   - idempotency record 只保存脱敏/标量字段，绝不缓存 Items/raw credential/proxy；
-//     replay 从当前严格 reload 重建 admin items。
-//   - create/import 按 access_token 去重；Firefly 稳定身份发生 credential 变化时拒绝；
-//     cookie-only Firefly 返回 network_refresh_required，不访问 Adobe；重复-only 请求是成功 no-op。
-//   - update 使用字段存在语义；显式字段值未变化是成功 no-op；masked cookie/proxy
-//     只有与当前 raw 投影精确相等时保留 raw，任何其它 masked 输入均拒绝。
-//   - batch errors 最多 50 条且只使用 opaque account identity，不回显 token 前缀。
-//   - 写响应 item(s) 使用 storage.AdminProjectAccounts：只恢复顶层 access_token，
-//     refresh/id token、cookie 等其余 credential 递归 [REDACTED]。
-//   - 不执行「限流自动删除」或 Firefly token alias 轮换（Python owner 行为）。
+// 安全与渠道边界（R1, R11, R13）：
+//   - 仅允许保留渠道（chatgpt [web/codex/chatgpt]、vivify、igly）；显式传入已删除旧渠道
+//     或未知渠道一律返回 *ValidationError，绝不静默回落。
+//   - 支持 vivify 与 igly 的已有账号通过 session_token、cookie 或 access_token 导入与管理，
+//     保持原渠道归属不跨渠道误改写；顶层 access_token 为空时派生稳定不透明
+//     token:<sha256前10位> 写入 id；已登录单管理员账号投影（AdminProjectAccounts）支持按需
+//     查看四类上游凭据原文，通用投影/日志/错误/幂等记录仍严格脱敏。
 
 import (
 	"context"
@@ -35,7 +26,6 @@ import (
 )
 
 // AccountCreateInput 是 POST /api/accounts 的 DTO（HTTP 层解析 body 后传入）。
-// Refresh 语义：Go 永不访问网络，已有 access token 本地保存并标记 deferred。
 type AccountCreateInput struct {
 	Tokens      []string
 	Accounts    []map[string]any
@@ -44,22 +34,35 @@ type AccountCreateInput struct {
 }
 
 // AccountUpdateInput 是 POST /api/accounts/update 的 DTO。指针字段区分「未传」与
-// 显式设置；AccessToken 是必填定位键。Quota 为严格整数（HTTP 层已校验）。
+// 显式设置；定位键优先使用 ID（若显式传入），否则使用 AccessToken（支持原始 token 或
+// 派生的不透明 token:<10hex> ID）。当同时传入 ID 与 NewAccessToken 时支持原地替换 access_token。
 type AccountUpdateInput struct {
-	AccessToken string
-	Type        *string
-	SourceType  *string
-	Status      *string
-	Quota       *int
-	Proxy       *string
-	GroupID     *string
-	Cookie      *string
+	ID             string
+	AccessToken    string
+	NewAccessToken *string
+	RefreshToken   *string
+	Type           *string
+	SourceType     *string
+	ChannelID      *string
+	Status         *string
+	Quota          *int
+	Proxy          *string
+	GroupID        *string
+	Cookie         *string
+	SessionToken   *string
 }
 
-// hasAnyField 报告除 access_token 外是否还有任何更新字段。
+func (u AccountUpdateInput) lookupKey() string {
+	if id := strings.TrimSpace(u.ID); id != "" {
+		return id
+	}
+	return strings.TrimSpace(u.AccessToken)
+}
+
 func (u AccountUpdateInput) hasAnyField() bool {
-	return u.Type != nil || u.SourceType != nil || u.Status != nil || u.Quota != nil ||
-		u.Proxy != nil || u.GroupID != nil || u.Cookie != nil
+	return u.NewAccessToken != nil || u.RefreshToken != nil ||
+		u.Type != nil || u.SourceType != nil || u.ChannelID != nil || u.Status != nil ||
+		u.Quota != nil || u.Proxy != nil || u.GroupID != nil || u.Cookie != nil || u.SessionToken != nil
 }
 
 // AccountDeleteInput 是 DELETE /api/accounts 的 DTO。
@@ -68,15 +71,13 @@ type AccountDeleteInput struct {
 }
 
 // AccountBatchUpdateInput 是 POST /api/accounts/batch-update 的 DTO。
-// Action 优先于 Status；两者都空时返回 400。
 type AccountBatchUpdateInput struct {
 	AccessTokens []string
 	Status       string
 	Action       string
 }
 
-// AccountResult 是一次 C3c accounts 写的结果投影。CommitMeta 被平铺为
-// generation / current_generation / previous_generation / idempotent / degraded。
+// AccountResult 是一次 accounts 写的结果投影。
 type AccountResult struct {
 	CommitMeta
 	Item            map[string]any   `json:"item,omitempty"`
@@ -90,24 +91,35 @@ type AccountResult struct {
 	Updated         int              `json:"updated,omitempty"`
 }
 
-// AccountRepository 是 C3c 组合根对 HTTP 暴露的写端口。
+// ErrAccountNotFound 表示目标账号不存在（与 *NotFoundError 同源，可直接按 404 映射）。
+var ErrAccountNotFound = &NotFoundError{Message: "account not found"}
+
+// AccountClearCooldownResult 是一次原子清除账号冷却、人工验证暂停与限流态的结果投影。
+type AccountClearCooldownResult struct {
+	CommitMeta
+	AccountID   string         `json:"account_id"`
+	ChannelID   string         `json:"channel_id"`
+	IsCodex     bool           `json:"is_codex"`
+	ClearedDisk bool           `json:"cleared_disk"`
+	ClearedPool bool           `json:"cleared_pool"`
+	Item        map[string]any `json:"item,omitempty"`
+}
+
+// AccountRepository 是组合根对 HTTP 暴露的写端口。
 type AccountRepository interface {
 	Generation() uint64
 	Create(context.Context, AccountCreateInput, WriteMeta, Actor) (AccountResult, error)
 	Update(context.Context, AccountUpdateInput, WriteMeta, Actor) (AccountResult, error)
 	Delete(context.Context, AccountDeleteInput, WriteMeta, Actor) (AccountResult, error)
 	BatchUpdate(context.Context, AccountBatchUpdateInput, WriteMeta, Actor) (AccountResult, error)
+	ClearCooldown(context.Context, string, Actor) (AccountClearCooldownResult, error)
 }
 
-// AccountsRepository 是 accounts.json 的 C3c 写仓库。embed 共享 AccountsDomain，
-// 与 C3b AccountGroupsRepository 共用同一把 transaction mutex / generation /
-// idempotency / unavailable 状态。owner gate 由调用方统一施加。
+// AccountsRepository 是 accounts.json 的持久化写仓库。
 type AccountsRepository struct {
 	*AccountsDomain
 }
 
-// NewAccountsRepository 用共享 AccountsDomain 构造 C3c 仓库。组合根必须把同一
-// domain 实例同时传给 C3b/C3c，确保共享状态。
 func NewAccountsRepository(domain *AccountsDomain) *AccountsRepository {
 	if domain == nil {
 		domain = NewAccountsDomain(nil, nil, "", nil, nil)
@@ -115,12 +127,7 @@ func NewAccountsRepository(domain *AccountsDomain) *AccountsRepository {
 	return &AccountsRepository{AccountsDomain: domain}
 }
 
-// Create 导入/创建账号：对 tokens 与 accounts 去重并规范化，写入 accounts.json。
-//   - refresh:true 永不访问网络：已有 access token 本地保存，refreshed=0，
-//     refresh_deferred=true（非旁路 token 存在时）。
-//   - cookie-only Firefly（无 access token）→ 不访问 Adobe，整体无有效 token 时
-//     返回 400 network_refresh_required；有其它有效 token 时记入 errors。
-//   - 写响应 items 使用 AdminProjectAccounts（仅顶层 access_token 可见）。
+// Create 导入/创建已有账号：去重并规范化后原子写入 accounts.json。
 func (r *AccountsRepository) Create(ctx context.Context, input AccountCreateInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.AccountsDomain == nil {
 		return AccountResult{}, errors.New("accounts: nil AccountsRepository")
@@ -152,14 +159,11 @@ func (r *AccountsRepository) Create(ctx context.Context, input AccountCreateInpu
 	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
 		return AccountResult{}, &GenerationConflictError{Domain: "accounts", Expected: *meta.ExpectedGeneration, Current: prevGen}
 	}
-	entries, normalizeErrors, fireflyCookieOnly, normalizeErr := buildCreatePayloads(input.Tokens, input.Accounts)
+	entries, normalizeErrors, normalizeErr := buildCreatePayloads(input.Tokens, input.Accounts)
 	if normalizeErr != nil {
 		return AccountResult{}, normalizeErr
 	}
 	if len(entries) == 0 {
-		if fireflyCookieOnly {
-			return AccountResult{}, &ValidationError{Message: "network_refresh_required"}
-		}
 		return AccountResult{}, &ValidationError{Message: "tokens is required"}
 	}
 	if err := r.validateCreateEntries(entries); err != nil {
@@ -170,21 +174,14 @@ func (r *AccountsRepository) Create(ctx context.Context, input AccountCreateInpu
 	skipped := 0
 	addedEntries := make([]createPayloadEntry, 0, len(entries))
 	for _, entry := range entries {
-		if indexAccountByToken(items, entry.token) >= 0 {
+		if accountExistsInItems(next, entry) {
 			skipped++
 			continue
-		}
-		if stableID := fireflyStableIdentity(entry.payload); stableID != "" {
-			if existingToken := findFireflyCredentialByIdentity(next, stableID); existingToken != "" && existingToken != entry.token {
-				return AccountResult{}, &ValidationError{Message: "credential_rotation_required"}
-			}
 		}
 		next = append(next, cloneAccountItem(entry.payload))
 		addedEntries = append(addedEntries, entry)
 		added++
 	}
-	// 真正 no-op 不触碰磁盘、不 reconcile Pool、不推进 generation，也不占用
-	// idempotency key。这样客户端可在补充新账号后复用同一个 key 完成真实提交。
 	if added == 0 {
 		result := AccountResult{
 			Added:     0,
@@ -238,15 +235,22 @@ func (r *AccountsRepository) Create(ctx context.Context, input AccountCreateInpu
 	return r.finishLocked(ctx, prevGen, "create_accounts", fp, key, actor.ID, result, rec, true, readback)
 }
 
-// Update 按 access_token 定位并覆盖显式字段，保留未触及 credential/unknown/运行
-// 统计字段。masked cookie/proxy 只有与当前 raw 投影精确相等时按未传处理；任何其它
-// masked 输入返回 400 masked_value_requires_full_replacement。未提供 patch 字段返回 400；
-// 显式字段与当前值相同是成功 no-op，不写盘、不推进 generation。不执行限流自动删除。
+func accountExistsInItems(items []map[string]any, entry createPayloadEntry) bool {
+	if entry.token != "" && indexAccountByToken(items, entry.token) >= 0 {
+		return true
+	}
+	if entry.identity != "" && indexAccountByToken(items, entry.identity) >= 0 {
+		return true
+	}
+	return false
+}
+
+// Update 按 id / access_token 或稳定不透明账号 ID 定位并覆盖显式字段。
 func (r *AccountsRepository) Update(ctx context.Context, input AccountUpdateInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.AccountsDomain == nil {
 		return AccountResult{}, errors.New("accounts: nil AccountsRepository")
 	}
-	token := strings.TrimSpace(input.AccessToken)
+	token := input.lookupKey()
 	if token == "" {
 		return AccountResult{}, &ValidationError{Message: "access_token is required"}
 	}
@@ -279,9 +283,8 @@ func (r *AccountsRepository) Update(ctx context.Context, input AccountUpdateInpu
 		return AccountResult{}, &NotFoundError{Message: "account not found"}
 	}
 	current := items[idx]
-	if NormalizeSourceType(cleanAccountString(current["source_type"])) == "firefly" &&
-		cleanAccountString(current["access_token"]) == "" && cleanAccountString(current["cookie"]) != "" {
-		return AccountResult{}, &ValidationError{Message: "network_refresh_required"}
+	if err := r.validateAccountItemChannel(cleanAccountString(current["source_type"]), cleanAccountString(current["channel_id"])); err != nil {
+		return AccountResult{}, err
 	}
 	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
 		return AccountResult{}, &GenerationConflictError{Domain: "accounts", Expected: *meta.ExpectedGeneration, Current: prevGen}
@@ -304,6 +307,7 @@ func (r *AccountsRepository) Update(ctx context.Context, input AccountUpdateInpu
 		result.PreviousGeneration = prevGen
 		return result, nil
 	}
+	nextItem["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
 	next := cloneAccountItems(items)
 	next[idx] = nextItem
 	readback, degraded, err := r.commitAccountsLocked(ctx, next, prevItems, prevExists)
@@ -322,15 +326,14 @@ func (r *AccountsRepository) Update(ctx context.Context, input AccountUpdateInpu
 		Actor:       actor.ID,
 		Fingerprint: fp,
 		Op:          "update_account",
-		AccountID:   opaqueAccountID(cleanAccountString(current["access_token"])),
+		AccountID:   accountReplayID(nextItem),
 		Updated:     1,
 		Degraded:    degraded,
 	}
 	return r.finishLocked(ctx, prevGen, "update_account", fp, key, actor.ID, result, rec, true, readback)
 }
 
-// Delete 按 access_token/id/user_id 批量删除账号。无匹配时返回当前 items 且不推进
-// generation（不写盘）；有删除时写 accounts.json 并推进 generation、reconcile pool。
+// Delete 按 access_token/id/account_id/user_id 或派生不透明 Identity 批量删除账号。
 func (r *AccountsRepository) Delete(ctx context.Context, input AccountDeleteInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.AccountsDomain == nil {
 		return AccountResult{}, errors.New("accounts: nil AccountsRepository")
@@ -373,9 +376,16 @@ func (r *AccountsRepository) Delete(ctx context.Context, input AccountDeleteInpu
 		if item == nil {
 			continue
 		}
-		if removeSet[cleanAccountString(item["access_token"])] ||
+		matched := removeSet[cleanAccountString(item["access_token"])] ||
 			removeSet[cleanAccountString(item["id"])] ||
-			removeSet[cleanAccountString(item["user_id"])] {
+			removeSet[cleanAccountString(item["account_id"])] ||
+			removeSet[cleanAccountString(item["user_id"])]
+		if !matched {
+			if snap, ok := SnapshotFromRaw(item); ok && removeSet[snap.Identity()] {
+				matched = true
+			}
+		}
+		if matched {
 			removed++
 			continue
 		}
@@ -413,8 +423,6 @@ func (r *AccountsRepository) Delete(ctx context.Context, input AccountDeleteInpu
 }
 
 // BatchUpdate 批量写 status：action 优先（enable/disable/reset），否则使用已知 status。
-// 缺失 token 只以 opaque identity 记入 errors（最多 50 条）；只统计实际变更，全部
-// matched account 已是目标 status 时不写盘、不推进 generation。
 func (r *AccountsRepository) BatchUpdate(ctx context.Context, input AccountBatchUpdateInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.AccountsDomain == nil {
 		return AccountResult{}, errors.New("accounts: nil AccountsRepository")
@@ -460,7 +468,11 @@ func (r *AccountsRepository) BatchUpdate(ctx context.Context, input AccountBatch
 		idx := indexAccountByToken(items, token)
 		if idx < 0 {
 			if len(errs) < 50 {
-				errs = append(errs, opaqueAccountID(token)+" not found")
+				errID := token
+				if !strings.HasPrefix(errID, "token:") {
+					errID = opaqueAccountID(token)
+				}
+				errs = append(errs, errID+" not found")
 			}
 			continue
 		}
@@ -504,23 +516,170 @@ func (r *AccountsRepository) BatchUpdate(ctx context.Context, input AccountBatch
 	return r.finishLocked(ctx, prevGen, "batch_update_accounts", fp, key, actor.ID, result, rec, true, readback)
 }
 
-// ProbeCommitResult 是一次探活批量落盘的结果投影。CommitMeta 被平铺为
-// generation / current_generation / previous_generation / degraded。
-type ProbeCommitResult struct {
-	CommitMeta
-	Updated  int
-	NotFound []string
-	Errors   []string
+// ClearCooldown 在单一 AccountsDomain.mu 事务锁内原子清除指定账号的磁盘持久化限流/验证/冷却字段与号池内存冷却态，
+// 严格遵守单向锁序（d.mu -> pool.mu），杜绝并发写 Reconcile 插队导致的 ABA Lost Update，且写盘失败绝不吞错返回伪 200。
+func (r *AccountsRepository) ClearCooldown(ctx context.Context, accountID string, actor Actor) (AccountClearCooldownResult, error) {
+	var zero AccountClearCooldownResult
+	if r == nil || r.AccountsDomain == nil {
+		return zero, errors.New("accounts: nil AccountsRepository")
+	}
+	target := strings.TrimSpace(accountID)
+	if target == "" {
+		return zero, &ValidationError{Message: "account_id is required"}
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if r.unavailableErr != nil {
+		return zero, &UnavailableError{Err: fmt.Errorf("repository unavailable: %w", r.unavailableErr)}
+	}
+	items, prevExists, err := r.reloadAccountsLocked()
+	if err != nil {
+		return zero, err
+	}
+	prevGen := r.gen
+
+	idx := indexAccountByProbeIdentity(items, target)
+	if idx < 0 {
+		idx = indexAccountByToken(items, target)
+	}
+	if idx < 0 && strings.HasPrefix(target, "token:") {
+		idx = indexAccountByOpaqueCredentialHash(items, target)
+	}
+	if idx < 0 {
+		return zero, ErrAccountNotFound
+	}
+
+	current := items[idx]
+	snap, snapOK := SnapshotFromRaw(current)
+	canonicalID := target
+	if snapOK && snap.Identity() != "" {
+		canonicalID = snap.Identity()
+	}
+
+	nextItem := cloneAccountItem(current)
+	clearedDisk := false
+	wasLimited := IsLimitedStatus(cleanAccountString(nextItem["status"]))
+	if wasLimited {
+		nextItem["status"] = StatusNormal
+		clearedDisk = true
+	}
+	wasKnownZero := !asBool(nextItem["image_quota_unknown"]) && asInt(nextItem["quota"]) <= 0 && cleanAccountString(nextItem["last_remote_checked_at"]) != ""
+	if wasLimited || wasKnownZero {
+		if _, exists := nextItem["last_remote_checked_at"]; exists {
+			delete(nextItem, "last_remote_checked_at")
+			if wasKnownZero {
+				clearedDisk = true
+			}
+		}
+	}
+	for _, field := range []string{
+		"verification_required",
+		"verification_reason",
+		"verification_set_at",
+		"restore_at",
+		"quota_reset_at",
+		"rate_limited_until",
+		"cooldown_until",
+		"last_image_cooldown_reason",
+		"last_upload_cooldown_reason",
+	} {
+		if _, exists := nextItem[field]; exists {
+			delete(nextItem, field)
+			clearedDisk = true
+		}
+	}
+
+	metaOut := CommitMeta{
+		Generation:         prevGen,
+		CurrentGeneration:  prevGen,
+		PreviousGeneration: prevGen,
+	}
+	latestItem := current
+	if clearedDisk {
+		prevItems := cloneAccountItems(items)
+		next := cloneAccountItems(items)
+		nextItem["updated_at"] = time.Now().UTC().Format(time.RFC3339Nano)
+		next[idx] = nextItem
+		readback, degraded, commitErr := r.commitAccountsLocked(ctx, next, prevItems, prevExists)
+		if commitErr != nil {
+			return zero, commitErr
+		}
+		fp := domainFingerprint(actor.ID, "clear_cooldown", map[string]any{"account_id": canonicalID})
+		rec := accountIdemRecord{
+			Actor:       actor.ID,
+			Fingerprint: fp,
+			Op:          "clear_cooldown",
+			AccountID:   canonicalID,
+			Updated:     1,
+			Degraded:    degraded,
+		}
+		metaOut, err = r.AccountsDomain.commitSideEffectsLocked(ctx, prevGen, "clear_cooldown", fp, "", actor.ID, rec, true, readback)
+		if err != nil {
+			return zero, err
+		}
+		latestItem = nextItem
+		if idx < len(readback) && readback[idx] != nil {
+			latestItem = readback[idx]
+		}
+	}
+
+	// 仍在 d.mu 保护下清理号池内存状态（单向锁序 d.mu -> pool.mu），杜绝并发写 Reconcile 插队逆转。
+	clearedPool := false
+	channelID := ""
+	isCodex := false
+	if snapOK {
+		channelID = snap.ChannelID
+		isCodex = snap.IsCodex
+	}
+	if r.pool != nil {
+		clearedPool = r.pool.ClearAccountCooldownNoPersist(canonicalID)
+		if latestSnap, ok := r.pool.GetAccount(canonicalID); ok {
+			canonicalID = latestSnap.Identity()
+			channelID = latestSnap.ChannelID
+			isCodex = latestSnap.IsCodex
+		}
+	}
+
+	projected := storage.AdminProjectAccounts([]map[string]any{latestItem})
+	var itemOut map[string]any
+	if len(projected) > 0 {
+		itemOut = projected[0]
+		if canonicalID != "" {
+			itemOut["id"] = canonicalID
+		}
+	}
+
+	return AccountClearCooldownResult{
+		CommitMeta:  metaOut,
+		AccountID:   canonicalID,
+		ChannelID:   channelID,
+		IsCodex:     isCodex,
+		ClearedDisk: clearedDisk,
+		ClearedPool: clearedPool,
+		Item:        itemOut,
+	}, nil
 }
 
-// ApplyProbeResults 批量把探活结果落盘到 accounts.json（仅 credential-free 标量字段：
-// status / quota / image_quota_unknown / restore_at 与 last_remote_check_* 痕迹），
-// 一次推进 accounts generation 并原地 reconcile 号池。
-//
-//   - 按 opaque identity（token:/cookie: SHA-256 前缀）匹配账号；未命中的 identity
-//     记入 NotFound/Errors（最多 50 条），不阻断其余账号提交。
-//   - 不写 idempotency 记录：每次都是新的远端观察，但同 generation 冲突仍拒绝。
-//   - owner gate（active+go 且 flag 开启）由 HTTP 层 control.Manager.WithWrite 施加。
+// ProbeCommitResult 是一次探活批量落盘的结果投影。
+type ProbeCommitResult struct {
+	CommitMeta
+	Updated           int
+	AppliedIdentities []string
+	SkippedStale      []string
+	NotFound          []string
+	Errors            []string
+}
+
+// ApplyProbeResults 批量把探活结果落盘到 accounts.json，推进 generation 并原地 reconcile 号池。
+// 写回前在域写锁内重新比对每条账号的凭据快照指纹：若探活期间凭据已更新/替换，则直接丢弃
+// 该陈旧探活结果，绝不覆盖新账号状态与额度。
 func (r *AccountsRepository) ApplyProbeResults(ctx context.Context, updates []ProbeApply, meta WriteMeta, actor Actor, now time.Time) (ProbeCommitResult, error) {
 	var zero ProbeCommitResult
 	if r == nil || r.AccountsDomain == nil {
@@ -552,6 +711,8 @@ func (r *AccountsRepository) ApplyProbeResults(ctx context.Context, updates []Pr
 	}
 	next := cloneAccountItems(items)
 	updated := 0
+	appliedIdentities := make([]string, 0, len(updates))
+	skippedStale := make([]string, 0)
 	notFound := make([]string, 0, min(len(updates), 50))
 	errs := make([]string, 0, min(len(updates), 50))
 	for _, update := range updates {
@@ -570,15 +731,31 @@ func (r *AccountsRepository) ApplyProbeResults(ctx context.Context, updates []Pr
 			}
 			continue
 		}
-		nextItem := snapshotToRaw(ApplyTransition(current, update.Transition, now))
-		if update.RestoreAt != "" {
-			nextItem["restore_at"] = update.RestoreAt
+		// 写锁内重新核对账号凭据快照指纹：若凭据已变更，丢弃陈旧探活结果，防止覆盖新状态与额度。
+		if update.ExpectedCredDigest != "" && AccountProbeCredentialFingerprint(current) != update.ExpectedCredDigest {
+			skippedStale = append(skippedStale, update.Identity)
+			continue
+		}
+		transition := update.Transition
+		if transition.RestoreAt == "" && strings.TrimSpace(update.RestoreAt) != "" {
+			transition.RestoreAt = strings.TrimSpace(update.RestoreAt)
+		}
+		nextItem := snapshotToRaw(ApplyTransition(current, transition, now))
+		if strings.TrimSpace(update.RestoreAt) != "" {
+			nextItem["restore_at"] = strings.TrimSpace(update.RestoreAt)
 		}
 		next[idx] = nextItem
+		appliedIdentities = append(appliedIdentities, update.Identity)
 		updated++
 	}
 	if updated == 0 {
-		result := ProbeCommitResult{Updated: 0, NotFound: notFound, Errors: errs}
+		result := ProbeCommitResult{
+			Updated:           0,
+			AppliedIdentities: appliedIdentities,
+			SkippedStale:      skippedStale,
+			NotFound:          notFound,
+			Errors:            errs,
+		}
 		result.Generation = prevGen
 		result.CurrentGeneration = prevGen
 		result.PreviousGeneration = prevGen
@@ -602,16 +779,178 @@ func (r *AccountsRepository) ApplyProbeResults(ctx context.Context, updates []Pr
 		return zero, err
 	}
 	return ProbeCommitResult{
-		CommitMeta: metaOut,
-		Updated:    updated,
-		NotFound:   notFound,
-		Errors:     errs,
+		CommitMeta:        metaOut,
+		Updated:           updated,
+		AppliedIdentities: appliedIdentities,
+		SkippedStale:      skippedStale,
+		NotFound:          notFound,
+		Errors:            errs,
 	}, nil
 }
 
-// snapshotToRaw 把 AccountSnapshot 转回 raw map，用于把 ApplyTransition 的结果写回
-// accounts.json item。保留原始 Fields（unknown 字段），并显式回写已知标量
-// （status/quota/image_quota_unknown/last_remote_checked_at）。不新增 channel_id。
+// ApplyRefreshResult 在持有域写锁下核对起始凭据指纹与当前状态（乐观版本保护），
+// 安全写回已有账号的授权续期结果并原地 reconcile 号池。
+func (r *AccountsRepository) ApplyRefreshResult(ctx context.Context, apply RefreshApply, now time.Time) (RefreshCommitResult, error) {
+	var zero RefreshCommitResult
+	if r == nil || r.AccountsDomain == nil {
+		return zero, errors.New("accounts: nil AccountsRepository")
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	items, prevExists, err := r.reloadAccountsLocked()
+	if err != nil {
+		return zero, err
+	}
+	prevGen := r.gen
+	idx := indexAccountByProbeIdentity(items, apply.Identity)
+	if idx < 0 {
+		idx = indexAccountByToken(items, apply.Identity)
+	}
+	if idx < 0 {
+		return RefreshCommitResult{
+			CommitMeta: CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+			Conflict:   true,
+			Reason:     "account was deleted before refresh write-back",
+		}, nil
+	}
+	current, ok := SnapshotFromRaw(items[idx])
+	if !ok {
+		return RefreshCommitResult{
+			CommitMeta: CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+			Conflict:   true,
+			Reason:     "account snapshot is no longer valid",
+		}, nil
+	}
+	if IsDisabledAccount(current) {
+		return RefreshCommitResult{
+			CommitMeta:      CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+			Conflict:        true,
+			SkippedDisabled: true,
+			Reason:          "account was disabled during refresh",
+		}, nil
+	}
+	if apply.ExpectedCredDigest != "" && AccountCredentialDigest(current) != apply.ExpectedCredDigest {
+		return RefreshCommitResult{
+			CommitMeta: CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+			Conflict:   true,
+			Reason:     "account credentials changed concurrently",
+		}, nil
+	}
+
+	// 临时网络故障/超时/5xx：绝不删除健康账号，也不修改其 status 或配额。
+	if apply.Kind == RefreshOutcomeTemporaryError {
+		return RefreshCommitResult{
+			CommitMeta: CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+		}, nil
+	}
+
+	prevItems := cloneAccountItems(items)
+	next := cloneAccountItems(items)
+	nextItem := cloneAccountItem(items[idx])
+
+	switch apply.Kind {
+	case RefreshOutcomeUpdated:
+		// 在轮换 access_token/session_token 前固化稳定不透明 ID，防止后续查找身份漂移。
+		if cleanAccountString(nextItem["id"]) == "" {
+			nextItem["id"] = current.Identity()
+		}
+		if tok := strings.TrimSpace(apply.NewAccessToken); tok != "" {
+			nextItem["access_token"] = tok
+		}
+		if rt := strings.TrimSpace(apply.NewRefreshToken); rt != "" {
+			nextItem["refresh_token"] = rt
+		}
+		sessTok := strings.TrimSpace(apply.NewSessionToken)
+		if sessTok == "" && ChannelIDOf(current.SourceType, current.ChannelID) == "vivify" {
+			sessTok = strings.TrimSpace(apply.NewAccessToken)
+		}
+		if sessTok != "" {
+			applySessionTokenToFields(nextItem, sessTok)
+		}
+		if idTok := strings.TrimSpace(apply.NewIDToken); idTok != "" {
+			nextItem["id_token"] = idTok
+		}
+		if accID := strings.TrimSpace(apply.NewAccountID); accID != "" && !looksLikeCredentialID(accID) {
+			nextItem["account_id"] = accID
+		}
+		tokenReplaced := strings.TrimSpace(apply.NewAccessToken) != ""
+		syncChatGPTAccountMetadata(nextItem, tokenReplaced, tokenReplaced)
+		if apply.NewImageQuotaUnknown != nil {
+			nextItem["image_quota_unknown"] = *apply.NewImageQuotaUnknown
+		}
+		curStatus := cleanAccountString(nextItem["status"])
+		if apply.NewQuota != nil {
+			q := *apply.NewQuota
+			if q < 0 {
+				q = 0
+			}
+			nextItem["quota"] = q
+			nextItem["last_remote_checked_at"] = now.Format(time.RFC3339Nano)
+			unknown := asBool(nextItem["image_quota_unknown"])
+			if !unknown && q == 0 {
+				if !IsDeadStatus(curStatus) {
+					nextItem["status"] = StatusLimited
+				}
+			} else if IsLimitedStatus(curStatus) || curStatus == StatusAbnormal || curStatus == StatusInvalid {
+				nextItem["status"] = StatusNormal
+			}
+		} else if curStatus == StatusAbnormal || curStatus == StatusInvalid {
+			nextItem["status"] = StatusNormal
+		}
+		nextItem["last_refresh_at"] = now.Format(time.RFC3339Nano)
+		delete(nextItem, "last_refresh_error")
+
+	case RefreshOutcomeInvalidated:
+		// 仅明确不可恢复的凭据失效才标记为「异常」（绝不删除账号，也不永久设为「禁用」）。
+		nextItem["status"] = StatusAbnormal
+		nextItem["last_refresh_attempt_at"] = now.Format(time.RFC3339Nano)
+		nextItem["last_refresh_error"] = SanitizeReason(firstNonEmptyTrim(apply.DiagnosticError, "credential permanently invalidated"))
+
+	default:
+		return RefreshCommitResult{
+			CommitMeta: CommitMeta{Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen},
+		}, nil
+	}
+
+	next[idx] = nextItem
+	readback, degraded, err := r.commitAccountsLocked(ctx, next, prevItems, prevExists)
+	if err != nil {
+		return zero, err
+	}
+	fp := domainFingerprint("system:refresher", "apply_refresh_result", map[string]any{
+		"identity": current.Identity(),
+		"kind":     string(apply.Kind),
+	})
+	rec := accountIdemRecord{
+		Actor:       "system:refresher",
+		Fingerprint: fp,
+		Op:          "apply_refresh_result",
+		AccountID:   current.Identity(),
+		Updated:     1,
+		Degraded:    degraded,
+	}
+	metaOut, err := r.AccountsDomain.commitSideEffectsLocked(ctx, prevGen, "apply_refresh_result", fp, "", "system:refresher", rec, true, readback)
+	if err != nil {
+		return zero, err
+	}
+	return RefreshCommitResult{
+		CommitMeta: metaOut,
+		Updated:    true,
+	}, nil
+}
+
 func snapshotToRaw(snapshot AccountSnapshot) map[string]any {
 	raw := cloneMap(snapshot.Fields)
 	if raw == nil {
@@ -629,13 +968,32 @@ func snapshotToRaw(snapshot AccountSnapshot) map[string]any {
 	}
 	raw["quota"] = snapshot.Quota
 	raw["image_quota_unknown"] = snapshot.ImageQuotaUnknown
+	if ChannelIDOf(snapshot.SourceType, snapshot.ChannelID) == "chatgpt" {
+		raw["is_codex"] = snapshot.IsCodex
+	}
+	if strings.TrimSpace(snapshot.DailyImageDate) != "" {
+		raw["daily_image_date"] = strings.TrimSpace(snapshot.DailyImageDate)
+		raw["daily_image_count"] = snapshot.DailyImageCount
+	}
 	if !snapshot.LastRemoteChecked.IsZero() {
 		raw["last_remote_checked_at"] = snapshot.LastRemoteChecked.UTC().Format(time.RFC3339Nano)
+	}
+	if snapshot.VerificationRequired {
+		raw["verification_required"] = true
+		if reason := SanitizeReason(snapshot.VerificationReason); reason != "" {
+			raw["verification_reason"] = reason
+		}
+		if !snapshot.VerificationSetAt.IsZero() {
+			raw["verification_set_at"] = snapshot.VerificationSetAt.UTC().Format(time.RFC3339Nano)
+		}
+	} else {
+		delete(raw, "verification_required")
+		delete(raw, "verification_reason")
+		delete(raw, "verification_set_at")
 	}
 	return raw
 }
 
-// indexAccountByProbeIdentity 返回 items 中 opaque identity 匹配的索引；不存在返回 -1。
 func indexAccountByProbeIdentity(items []map[string]any, identity string) int {
 	for i, item := range items {
 		if item == nil {
@@ -649,8 +1007,33 @@ func indexAccountByProbeIdentity(items []map[string]any, identity string) int {
 	return -1
 }
 
-// probeFingerprint 构造 ApplyProbeResults 的 canonical fingerprint 载荷（只含
-// opaque identity 与脱敏标量，不落盘明文凭据）。
+// indexAccountByOpaqueCredentialHash 兜底按凭据派生的不透明 token:<10hex> ID 查找磁盘账号。
+func indexAccountByOpaqueCredentialHash(items []map[string]any, key string) int {
+	want := strings.TrimSpace(key)
+	if !strings.HasPrefix(want, "token:") {
+		return -1
+	}
+	for i, item := range items {
+		if item == nil {
+			continue
+		}
+		tok := cleanAccountString(item["access_token"])
+		if tok == "" {
+			tok = cleanAccountString(item["accessToken"])
+		}
+		if tok != "" && opaqueAccountID(tok) == want {
+			return i
+		}
+		if sess := rawSessionToken(item); sess != "" && opaqueAccountID(sess) == want {
+			return i
+		}
+		if ck := rawCookie(item); ck != nil && nonEmptyCredentialValue(ck) && opaqueCookieID(ck) == want {
+			return i
+		}
+	}
+	return -1
+}
+
 func probeFingerprint(updates []ProbeApply) []map[string]any {
 	out := make([]map[string]any, 0, len(updates))
 	for _, update := range updates {
@@ -669,8 +1052,6 @@ func probeFingerprint(updates []ProbeApply) []map[string]any {
 	return out
 }
 
-// finishLocked 在 C3c 成功提交后推进共享 generation、写 idempotency 记录、原地刷新
-// Proxy registry、按需 reconcile AccountPool。结果投影使用 C3c 的 AccountResult。
 func (r *AccountsRepository) finishLocked(ctx context.Context, prevGen uint64, op, fp, idemKey, actorID string, result AccountResult, rec accountIdemRecord, reconcile bool, readback []map[string]any) (AccountResult, error) {
 	meta, err := r.AccountsDomain.commitSideEffectsLocked(ctx, prevGen, op, fp, idemKey, actorID, rec, reconcile, readback)
 	if err != nil {
@@ -680,8 +1061,6 @@ func (r *AccountsRepository) finishLocked(ctx context.Context, prevGen uint64, o
 	return result, nil
 }
 
-// replayIdemLocked 重建一次 C3c 幂等重放的完整 public result，保留原 commit
-// generation 并附加 current generation 与 idempotent 标记。调用方必须已持有 d.mu。
 func (r *AccountsRepository) replayIdemLocked(rec *accountIdemRecord) (AccountResult, error) {
 	if rec == nil {
 		return AccountResult{}, errors.New("accounts: nil idempotency record")
@@ -695,8 +1074,6 @@ func (r *AccountsRepository) replayIdemLocked(rec *accountIdemRecord) (AccountRe
 	return result, nil
 }
 
-// replayResultLocked 从当前严格 accounts.json 重建 admin items，并恢复记录中的
-// 标量 counts/errors 与原 commit generation。绝不使用缓存的历史 Items。
 func (r *AccountsRepository) replayResultLocked(rec accountIdemRecord) (AccountResult, error) {
 	items, _, err := r.reloadAccountsLocked()
 	if err != nil {
@@ -735,7 +1112,6 @@ func (r *AccountsRepository) replayResultLocked(rec accountIdemRecord) (AccountR
 	case "batch_update_accounts":
 		result.Items = projected
 	case "delete_accounts":
-		// 对齐 Python delete 同步路径：return_items=False，items 始终为空列表。
 		result.Items = []map[string]any{}
 	default:
 		return AccountResult{}, fmt.Errorf("accounts: unknown idempotency op %q", rec.Op)
@@ -747,117 +1123,174 @@ func accountReplayID(item map[string]any) string {
 	if item == nil {
 		return ""
 	}
-	if token := cleanAccountString(item["access_token"]); token != "" {
-		return opaqueAccountID(token)
-	}
 	if snapshot, ok := SnapshotFromRaw(item); ok {
 		return snapshot.Identity()
 	}
-	return ""
+	if token := cleanAccountString(item["access_token"]); token != "" {
+		return opaqueAccountID(token)
+	}
+	return cleanAccountString(item["id"])
 }
 
-// createPayloadEntry 是去重后的 create 载荷（token + 规范化 payload）。
 type createPayloadEntry struct {
-	token   string
-	payload map[string]any
+	dedupKey string
+	token    string
+	identity string
+	payload  map[string]any
 }
 
-// buildCreatePayloads 合并 tokens 与 accounts，按 access_token 去重并规范化。
-// 返回保序条目、normalize 错误（如 cookie-only Firefly）以及是否有 cookie-only
-// Firefly（用于整体 400 network_refresh_required 判定）。
-func buildCreatePayloads(tokens []string, accounts []map[string]any) ([]createPayloadEntry, []string, bool, error) {
+// buildCreatePayloads 合并 tokens 与 accounts，校验渠道合法性，支持 ChatGPT token 以及
+// Vivify / igly 的 session_token、cookie 或 access_token 导入，保持原渠道归属。
+func buildCreatePayloads(tokens []string, accounts []map[string]any) ([]createPayloadEntry, []string, error) {
 	deduped := map[string]map[string]any{}
 	order := make([]string, 0)
-	var normalizeErrors []string
-	fireflyCookieOnly := false
-	add := func(token string, payload map[string]any) {
-		token = strings.TrimSpace(token)
-		if token == "" {
+
+	addEntry := func(dedupKey string, payload map[string]any) {
+		dedupKey = strings.TrimSpace(dedupKey)
+		if dedupKey == "" {
 			return
 		}
-		if existing, ok := deduped[token]; ok {
+		if existing, ok := deduped[dedupKey]; ok {
 			merged := cloneAccountItem(existing)
 			for key, value := range payload {
 				merged[key] = value
 			}
-			merged["access_token"] = token
-			deduped[token] = merged
+			deduped[dedupKey] = merged
 			return
 		}
-		payload["access_token"] = token
-		deduped[token] = payload
-		order = append(order, token)
+		deduped[dedupKey] = payload
+		order = append(order, dedupKey)
 	}
+
 	for _, rawToken := range tokens {
 		text := strings.TrimSpace(rawToken)
 		if text == "" {
 			continue
 		}
-		add(text, map[string]any{"source_type": "web"})
+		if looksMaskedCredential(text) {
+			return nil, nil, &ValidationError{Message: "masked_value_requires_full_replacement"}
+		}
+		addEntry("tok:"+text, map[string]any{
+			"access_token": text,
+			"source_type":  "web",
+		})
 	}
+
 	for _, item := range accounts {
 		if item == nil {
 			continue
 		}
 		payload := cloneAccountItem(item)
 		if err := validateCreatePayloadTypes(payload); err != nil {
-			return nil, nil, false, err
+			return nil, nil, err
 		}
-		if looksMaskedCredential(cleanAccountString(payload["cookie"])) || looksMaskedCredential(cleanAccountString(payload["proxy"])) {
-			return nil, nil, false, &ValidationError{Message: "masked_value_requires_full_replacement"}
+
+		rawSource := cleanAccountString(payload["source_type"])
+		rawChannel := cleanAccountString(payload["channel_id"])
+		sourceType, channelID, validChannel := ResolveAccountSourceAndChannel(rawSource, rawChannel)
+		if !validChannel {
+			if rawChannel != "" && (!IsRetainedChannelID(rawChannel) || IsDeletedChannelID(rawChannel)) {
+				return nil, nil, &ValidationError{Message: fmt.Sprintf("unsupported channel_id: %s", rawChannel)}
+			}
+			return nil, nil, &ValidationError{Message: fmt.Sprintf("unknown source_type: %s", rawSource)}
 		}
+
+		if looksMaskedCredential(cleanAccountString(payload["access_token"])) ||
+			looksMaskedCredential(cleanAccountString(payload["accessToken"])) ||
+			looksMaskedCredential(cleanAccountString(payload["refresh_token"])) ||
+			looksMaskedCredential(cleanAccountString(payload["session_token"])) ||
+			looksMaskedCredential(cleanAccountString(payload["sessionToken"])) ||
+			looksMaskedCredential(canonicalCookie(rawCookie(payload))) ||
+			looksMaskedCredential(cleanAccountString(payload["proxy"])) {
+			return nil, nil, &ValidationError{Message: "masked_value_requires_full_replacement"}
+		}
+
 		if rawProxy := cleanAccountString(payload["proxy"]); rawProxy != "" {
 			normalized, err := normalizeAccountProxyValue(rawProxy)
 			if err != nil {
-				return nil, nil, false, err
+				return nil, nil, err
 			}
 			payload["proxy"] = normalized
 		}
+
 		token := cleanAccountString(payload["access_token"])
 		if token == "" {
 			token = cleanAccountString(payload["accessToken"])
-			delete(payload, "accessToken")
 		}
-		sourceType := NormalizeSourceType(cleanAccountString(payload["source_type"]))
-		if sourceType == "firefly" && token == "" {
-			// cookie-only Firefly：Go 不访问 Adobe，记入错误。
-			if cleanAccountString(payload["cookie"]) != "" {
-				fireflyCookieOnly = true
-				if len(normalizeErrors) < 50 {
-					normalizeErrors = append(normalizeErrors, "network_refresh_required")
-				}
-			}
-			continue
+		delete(payload, "accessToken")
+
+		sessionTok := rawSessionToken(payload)
+		delete(payload, "sessionToken")
+		if sessionTok != "" {
+			payload["session_token"] = sessionTok
 		}
-		if token == "" {
-			return nil, nil, false, &ValidationError{Message: "access_token is required"}
-		}
-		payload["access_token"] = token
-		if sourceType == "firefly" {
-			payload["source_type"] = "firefly"
-			if cleanAccountString(payload["type"]) == "" {
-				payload["type"] = "firefly"
+
+		cookie := rawCookie(payload)
+		hasCookie := nonEmptyCredentialValue(cookie)
+
+		if channelID == "chatgpt" {
+			if token == "" {
+				return nil, nil, &ValidationError{Message: "access_token is required"}
 			}
 		} else {
-			payload["source_type"] = sourceType
+			// vivify / igly 允许通过 session_token、cookie 或 access_token 导入已有账号。
+			if token == "" && sessionTok == "" && !hasCookie {
+				return nil, nil, &ValidationError{Message: fmt.Sprintf("%s account requires session_token, cookie, or access_token", channelID)}
+			}
 		}
-		add(token, payload)
+
+		payload["source_type"] = sourceType
+		if rawChannel != "" {
+			payload["channel_id"] = channelID
+		}
+		if token != "" {
+			payload["access_token"] = token
+		} else {
+			delete(payload, "access_token")
+		}
+
+		snap, ok := SnapshotFromRaw(payload)
+		if !ok || snap.Identity() == "" {
+			return nil, nil, &ValidationError{Message: "account credential is required"}
+		}
+		if token == "" {
+			// 无顶层 access_token 时写入派生的稳定不透明 token:<sha256前10位> ID，
+			// 绝不把 session_token 或 cookie 明文填入 access_token。
+			payload["id"] = snap.Identity()
+		}
+
+		dedupKey := "id:" + snap.Identity()
+		if token != "" {
+			dedupKey = "tok:" + token
+		}
+		addEntry(dedupKey, payload)
 	}
+
 	out := make([]createPayloadEntry, 0, len(order))
-	for _, token := range order {
-		normalized := normalizeAccountForCreate(deduped[token])
+	for _, key := range order {
+		normalized := normalizeAccountForCreate(deduped[key])
 		if normalized == nil {
 			continue
 		}
-		out = append(out, createPayloadEntry{token: token, payload: normalized})
+		snap, ok := SnapshotFromRaw(normalized)
+		if !ok {
+			continue
+		}
+		out = append(out, createPayloadEntry{
+			dedupKey: key,
+			token:    cleanAccountString(normalized["access_token"]),
+			identity: snap.Identity(),
+			payload:  normalized,
+		})
 	}
-	return out, normalizeErrors, fireflyCookieOnly, nil
+	return out, nil, nil
 }
 
-// validateCreatePayloadTypes 在规范化前严格校验 C3c 可写字段，防止 asString/asInt 将
-// 错误类型、负数或小数静默归零/吞掉。unknown 字段仍原样保留。
 func validateCreatePayloadTypes(payload map[string]any) error {
-	for _, field := range []string{"access_token", "accessToken", "type", "source_type", "status", "proxy", "group_id"} {
+	for _, field := range []string{
+		"access_token", "accessToken", "refresh_token", "session_token", "sessionToken",
+		"type", "source_type", "channel_id", "status", "proxy", "group_id",
+	} {
 		value, ok := payload[field]
 		if !ok || value == nil {
 			continue
@@ -906,27 +1339,47 @@ func strictNonNegativeInt(value any) (int, bool) {
 	return int(parsed), true
 }
 
-// normalizeAccountForCreate 对齐 Python _normalize_account：默认 type=free、
-// status=正常、source_type=web、quota 非负 int、image_quota_unknown bool、保留
-// unknown 字段、created_at 缺失时填充。token 缺失返回 nil。
 func normalizeAccountForCreate(payload map[string]any) map[string]any {
 	if payload == nil {
 		return nil
 	}
-	token := cleanAccountString(payload["access_token"])
-	if token == "" {
+	sourceType, channelID, ok := ResolveAccountSourceAndChannel(
+		cleanAccountString(payload["source_type"]),
+		cleanAccountString(payload["channel_id"]),
+	)
+	if !ok {
 		return nil
 	}
+
 	item := cloneAccountItem(payload)
 	delete(item, "accessToken")
-	item["access_token"] = token
-	sourceType := NormalizeSourceType(cleanAccountString(item["source_type"]))
+	delete(item, "sessionToken")
+
+	token := cleanAccountString(item["access_token"])
+	sessionTok := rawSessionToken(item)
+	cookie := rawCookie(item)
+	if token == "" && sessionTok == "" && !nonEmptyCredentialValue(cookie) {
+		return nil
+	}
+	if token != "" {
+		item["access_token"] = token
+	} else {
+		delete(item, "access_token")
+	}
+	if sessionTok != "" {
+		item["session_token"] = sessionTok
+	}
+
 	item["source_type"] = sourceType
+	if _, hasChannel := item["channel_id"]; hasChannel {
+		item["channel_id"] = channelID
+	}
+	syncChatGPTAccountMetadata(item, false, false)
 	if cleanAccountString(item["type"]) == "" {
-		if sourceType == "firefly" {
-			item["type"] = "firefly"
-		} else {
+		if channelID == "chatgpt" {
 			item["type"] = "free"
+		} else {
+			item["type"] = channelID
 		}
 	}
 	if cleanAccountString(item["status"]) == "" {
@@ -949,10 +1402,19 @@ func normalizeAccountForCreate(payload map[string]any) map[string]any {
 	if value, ok := item["group_id"]; ok {
 		item["group_id"] = strings.TrimSpace(cleanAccountString(value))
 	}
-	// 创建路径没有「当前 raw」可供逐账号精确比较，任何 masked credential 都必须
-	// 显式拒绝，不能丢弃后继续提交（会让客户端误以为 credential 已保存）。
-	if looksMaskedCredential(cleanAccountString(item["cookie"])) || looksMaskedCredential(cleanAccountString(item["proxy"])) {
+
+	if looksMaskedCredential(token) ||
+		looksMaskedCredential(cleanAccountString(item["refresh_token"])) ||
+		looksMaskedCredential(sessionTok) ||
+		looksMaskedCredential(canonicalCookie(cookie)) ||
+		looksMaskedCredential(cleanAccountString(item["proxy"])) {
 		return nil
+	}
+
+	if token == "" {
+		if snap, ok := SnapshotFromRaw(item); ok && snap.Identity() != "" {
+			item["id"] = snap.Identity()
+		}
 	}
 	return item
 }
@@ -960,7 +1422,7 @@ func normalizeAccountForCreate(payload map[string]any) map[string]any {
 func (r *AccountsRepository) validateCreateEntries(entries []createPayloadEntry) error {
 	for _, entry := range entries {
 		item := entry.payload
-		if err := r.validateSourceType(cleanAccountString(item["source_type"])); err != nil {
+		if err := r.validateAccountItemChannel(cleanAccountString(item["source_type"]), cleanAccountString(item["channel_id"])); err != nil {
 			return err
 		}
 		if status := cleanAccountString(item["status"]); status != "" && !IsKnownStatus(status) {
@@ -976,13 +1438,18 @@ func (r *AccountsRepository) validateCreateEntries(entries []createPayloadEntry)
 	return nil
 }
 
-func (r *AccountsRepository) validateSourceType(source string) error {
-	channelID := ChannelIDOf(NormalizeSourceType(source), "")
-	if r.channels == nil {
+func (r *AccountsRepository) validateAccountItemChannel(rawSource, rawChannel string) error {
+	_, channelID, ok := ResolveAccountSourceAndChannel(rawSource, rawChannel)
+	if !ok || !IsRetainedChannelID(channelID) || IsDeletedChannelID(channelID) {
+		if rawChannel != "" && (!IsRetainedChannelID(rawChannel) || IsDeletedChannelID(rawChannel)) {
+			return &ValidationError{Message: "unknown channel_id"}
+		}
 		return &ValidationError{Message: "unknown source_type"}
 	}
-	if _, ok := r.channels.Get(channelID); !ok {
-		return &ValidationError{Message: "unknown source_type"}
+	if r.channels != nil {
+		if _, exists := r.channels.Get(channelID); !exists {
+			return &ValidationError{Message: "unknown source_type"}
+		}
 	}
 	return nil
 }
@@ -1036,9 +1503,6 @@ func (r *AccountsRepository) validateProxyReference(value string) error {
 	return nil
 }
 
-// applyAccountUpdate 把显式字段应用到 next 的克隆；projected 是 current 的 admin
-// 投影（用于 masked round-trip 比较）。返回是否有实际改动；masked proxy 部分编辑
-// 返回 ValidationError。
 func (r *AccountsRepository) applyAccountUpdate(next, projected map[string]any, input AccountUpdateInput) (bool, error) {
 	changed := false
 	if input.Type != nil {
@@ -1048,16 +1512,54 @@ func (r *AccountsRepository) applyAccountUpdate(next, projected map[string]any, 
 			changed = true
 		}
 	}
-	if input.SourceType != nil {
-		value := NormalizeSourceType(*input.SourceType)
-		if err := r.validateSourceType(value); err != nil {
+
+	if input.SourceType != nil || input.ChannelID != nil {
+		targetSource := cleanAccountString(next["source_type"])
+		targetChannel := cleanAccountString(next["channel_id"])
+		if input.SourceType != nil {
+			targetSource = strings.TrimSpace(*input.SourceType)
+			if targetSource == "" {
+				return false, &ValidationError{Message: "unknown source_type"}
+			}
+			// 若未同时传 channel_id，清除旧 channel_id 以按新 source_type 严格解析。
+			if input.ChannelID == nil {
+				targetChannel = ""
+			}
+		}
+		if input.ChannelID != nil {
+			targetChannel = strings.TrimSpace(*input.ChannelID)
+			if targetChannel == "" {
+				return false, &ValidationError{Message: "unknown channel_id"}
+			}
+			if input.SourceType == nil && ChannelIDOf(targetSource, "") != strings.ToLower(targetChannel) {
+				targetSource = ""
+			}
+		}
+		resolvedSource, resolvedChannel, ok := ResolveAccountSourceAndChannel(targetSource, targetChannel)
+		if !ok {
+			if input.ChannelID != nil {
+				return false, &ValidationError{Message: "unknown channel_id"}
+			}
+			return false, &ValidationError{Message: "unknown source_type"}
+		}
+		if err := r.validateAccountItemChannel(resolvedSource, resolvedChannel); err != nil {
 			return false, err
 		}
-		if cleanAccountString(next["source_type"]) != value {
-			next["source_type"] = value
+		if cleanAccountString(next["source_type"]) != resolvedSource {
+			next["source_type"] = resolvedSource
+			changed = true
+		}
+		if input.ChannelID != nil {
+			if cleanAccountString(next["channel_id"]) != resolvedChannel {
+				next["channel_id"] = resolvedChannel
+				changed = true
+			}
+		} else if _, had := next["channel_id"]; had && cleanAccountString(next["channel_id"]) != resolvedChannel {
+			next["channel_id"] = resolvedChannel
 			changed = true
 		}
 	}
+
 	if input.Status != nil {
 		value := NormalizeStatus(*input.Status)
 		if !IsKnownStatus(value) {
@@ -1109,11 +1611,40 @@ func (r *AccountsRepository) applyAccountUpdate(next, projected map[string]any, 
 			changed = true
 		}
 	}
+	if input.NewAccessToken != nil {
+		req := strings.TrimSpace(*input.NewAccessToken)
+		projectedAccess := strings.TrimSpace(cleanAccountString(projected["access_token"]))
+		if req != "" && req == projectedAccess {
+			// masked round-trip
+		} else if looksMaskedCredential(req) {
+			return false, &ValidationError{Message: "masked_value_requires_full_replacement"}
+		} else if cleanAccountString(next["access_token"]) != req {
+			if cleanAccountString(next["id"]) == "" {
+				if snap, ok := SnapshotFromRaw(next); ok && snap.Identity() != "" {
+					next["id"] = snap.Identity()
+				}
+			}
+			next["access_token"] = req
+			changed = true
+		}
+	}
+	if input.RefreshToken != nil {
+		req := strings.TrimSpace(*input.RefreshToken)
+		projectedRefresh := strings.TrimSpace(cleanAccountString(projected["refresh_token"]))
+		if req != "" && req == projectedRefresh {
+			// masked round-trip
+		} else if looksMaskedCredential(req) {
+			return false, &ValidationError{Message: "masked_value_requires_full_replacement"}
+		} else if cleanAccountString(next["refresh_token"]) != req {
+			next["refresh_token"] = req
+			changed = true
+		}
+	}
 	if input.Cookie != nil {
 		req := strings.TrimSpace(*input.Cookie)
 		projectedCookie := strings.TrimSpace(cleanAccountString(projected["cookie"]))
 		if req != "" && req == projectedCookie {
-			// masked round-trip：只有与当前 raw 投影精确相等才保留 raw 值。
+			// masked round-trip
 		} else if looksMaskedCredential(req) {
 			return false, &ValidationError{Message: "masked_value_requires_full_replacement"}
 		} else if cleanAccountString(next["cookie"]) != req {
@@ -1121,7 +1652,53 @@ func (r *AccountsRepository) applyAccountUpdate(next, projected map[string]any, 
 			changed = true
 		}
 	}
+	if input.SessionToken != nil {
+		req := strings.TrimSpace(*input.SessionToken)
+		projectedSession := strings.TrimSpace(cleanAccountString(projected["session_token"]))
+		if req != "" && req == projectedSession {
+			// masked round-trip
+		} else if looksMaskedCredential(req) {
+			return false, &ValidationError{Message: "masked_value_requires_full_replacement"}
+		} else if cleanAccountString(next["session_token"]) != req {
+			next["session_token"] = req
+			delete(next, "sessionToken")
+			changed = true
+		}
+	}
+	if err := validateUpdatedAccountCredentials(next); err != nil {
+		return false, err
+	}
+	if changed && (input.NewAccessToken != nil || input.SourceType != nil || input.ChannelID != nil) {
+		tokenReplaced := input.NewAccessToken != nil
+		resetIfUnclaimed := tokenReplaced || input.SourceType != nil
+		syncChatGPTAccountMetadata(next, tokenReplaced, resetIfUnclaimed)
+	}
 	return changed, nil
+}
+
+// validateUpdatedAccountCredentials 确保更新后的账号记录仍然持有目标渠道所需的非空有效凭据：
+// 禁止把仅有 cookie/session_token 的账号改为 chatgpt/web/codex，也禁止通过更新清空账号的唯一有效凭据。
+func validateUpdatedAccountCredentials(item map[string]any) error {
+	_, channelID, ok := ResolveAccountSourceAndChannel(
+		cleanAccountString(item["source_type"]),
+		cleanAccountString(item["channel_id"]),
+	)
+	if !ok || !IsRetainedChannelID(channelID) {
+		return &ValidationError{Message: "unknown source_type"}
+	}
+	token := cleanAccountString(item["access_token"])
+	if channelID == "chatgpt" {
+		if token == "" {
+			return &ValidationError{Message: "chatgpt account requires non-empty access_token"}
+		}
+		return nil
+	}
+	sessionTok := rawSessionToken(item)
+	hasCookie := nonEmptyCredentialValue(rawCookie(item))
+	if token == "" && sessionTok == "" && !hasCookie {
+		return &ValidationError{Message: fmt.Sprintf("%s account requires at least one valid credential", channelID)}
+	}
+	return nil
 }
 
 func looksMaskedCredential(value string) bool {
@@ -1132,31 +1709,6 @@ func looksMaskedCredential(value string) bool {
 	lower := strings.ToLower(text)
 	return strings.Contains(lower, "[redacted]") || strings.Contains(text, "***") ||
 		strings.Contains(text, "…") || strings.HasSuffix(text, "...")
-}
-
-// fireflyStableIdentity 返回 Firefly token 轮换时仍稳定的身份。不同 credential 命中
-// 同一 account_id/user_id 时 C3 必须拒绝，交回具备网络校验与 alias 能力的 Python owner。
-func fireflyStableIdentity(item map[string]any) string {
-	if NormalizeSourceType(cleanAccountString(item["source_type"])) != "firefly" {
-		return ""
-	}
-	if id := cleanAccountString(item["account_id"]); id != "" {
-		return id
-	}
-	return cleanAccountString(item["user_id"])
-}
-
-func findFireflyCredentialByIdentity(items []map[string]any, identity string) string {
-	identity = strings.TrimSpace(identity)
-	if identity == "" {
-		return ""
-	}
-	for _, item := range items {
-		if fireflyStableIdentity(item) == identity {
-			return cleanAccountString(item["access_token"])
-		}
-	}
-	return ""
 }
 
 func normalizeAccountProxyValue(value string) (string, error) {
@@ -1189,15 +1741,22 @@ func normalizeStoredProxy(value string) string {
 	return normalized
 }
 
-// updateFingerprintPayload 构造 update 的 canonical fingerprint 载荷（只参与
-// 校验和计算，不落盘明文）。
 func updateFingerprintPayload(input AccountUpdateInput) map[string]any {
-	payload := map[string]any{"access_token": input.AccessToken}
+	payload := map[string]any{"access_token": input.lookupKey()}
+	if input.NewAccessToken != nil {
+		payload["new_access_token"] = *input.NewAccessToken
+	}
+	if input.RefreshToken != nil {
+		payload["refresh_token"] = *input.RefreshToken
+	}
 	if input.Type != nil {
 		payload["type"] = *input.Type
 	}
 	if input.SourceType != nil {
 		payload["source_type"] = *input.SourceType
+	}
+	if input.ChannelID != nil {
+		payload["channel_id"] = *input.ChannelID
 	}
 	if input.Status != nil {
 		payload["status"] = *input.Status
@@ -1214,11 +1773,12 @@ func updateFingerprintPayload(input AccountUpdateInput) map[string]any {
 	if input.Cookie != nil {
 		payload["cookie"] = *input.Cookie
 	}
+	if input.SessionToken != nil {
+		payload["session_token"] = *input.SessionToken
+	}
 	return payload
 }
 
-// resolveBatchStatus 对齐 Python _resolve_status_action：action 优先，否则由
-// status 反推。两者都空返回 400。
 func resolveBatchStatus(action, status string) (string, error) {
 	switch strings.ToLower(strings.TrimSpace(action)) {
 	case "enable":
@@ -1238,18 +1798,18 @@ func resolveBatchStatus(action, status string) (string, error) {
 	return target, nil
 }
 
-// hasNonBypassToken 报告去重后的 create 载荷里是否有非旁路（可 ChatGPT 刷新）token。
+// hasNonBypassToken 报告新增账号中是否含有可 OAuth 续期的默认 ChatGPT 渠道账号。
 func hasNonBypassToken(entries []createPayloadEntry) bool {
 	for _, entry := range entries {
 		source := NormalizeSourceType(cleanAccountString(entry.payload["source_type"]))
-		if source != "firefly" && source != "vivify" {
+		channelID := ChannelIDOf(source, cleanAccountString(entry.payload["channel_id"]))
+		if channelID == "chatgpt" {
 			return true
 		}
 	}
 	return false
 }
 
-// uniqueTokens 保序去空白去重字符串切片（对齐 Python _unique_tokens）。
 func uniqueTokens(values []string) []string {
 	seen := map[string]bool{}
 	out := make([]string, 0, len(values))
@@ -1264,5 +1824,8 @@ func uniqueTokens(values []string) []string {
 	return out
 }
 
-var _ AccountRepository = (*AccountsRepository)(nil)
-var _ AccountProbeRepository = (*AccountsRepository)(nil)
+var (
+	_ AccountRepository      = (*AccountsRepository)(nil)
+	_ AccountProbeRepository = (*AccountsRepository)(nil)
+	_ AccountRefreshStore    = (*AccountsRepository)(nil)
+)

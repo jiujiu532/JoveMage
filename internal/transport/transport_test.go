@@ -51,16 +51,6 @@ func TestSplitSSEPayloadsIgnoresComments(t *testing.T) {
 	}
 }
 
-func TestDeferredTransportsStayUnimplemented(t *testing.T) {
-	t.Parallel()
-	if _, err := (UnimplementedCurlAdapter{}).Do(context.Background(), Request{}); !errors.Is(err, ErrCurlAdapterDeferred) {
-		t.Fatalf("curl = %v", err)
-	}
-	if _, err := (UnimplementedGoTLS{}).Stream(context.Background(), Request{}); !errors.Is(err, ErrGoTLSDeferred) {
-		t.Fatalf("tls = %v", err)
-	}
-}
-
 func TestPayloadStreamHonorsDelayCancel(t *testing.T) {
 	t.Parallel()
 	stream := NewPayloadStreamWithDelay(time.Second, []string{"slow"})

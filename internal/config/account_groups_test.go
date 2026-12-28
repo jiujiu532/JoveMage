@@ -39,6 +39,9 @@ func TestUpsertAccountGroupWritesToConfig(t *testing.T) {
 	if _, err := os.Stat(path + ".bak"); err != nil {
 		t.Fatalf("backup missing after upsert: %v", err)
 	}
+	if _, err := os.Stat(path + ".generation.json"); !os.IsNotExist(err) {
+		t.Fatalf("account groups write must not create .generation.json sidecar: %v", err)
+	}
 }
 
 func TestUpsertAccountGroupSlugIDAndLegacyProxyGroupID(t *testing.T) {

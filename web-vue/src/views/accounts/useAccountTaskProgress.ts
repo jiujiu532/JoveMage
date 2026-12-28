@@ -1,7 +1,6 @@
 import { computed, onUnmounted, ref, type Ref } from 'vue'
 import {
   accountsApi,
-  type AccountActiveTask,
   type AccountInspectResult,
   type AccountTaskTier,
   type AccountTaskType,
@@ -35,7 +34,6 @@ export type TrackedAccountTask = {
   cancelRequested: boolean
   error: string
   result: Record<string, unknown> | null
-  /** 顶栏条是否可见（failed 常驻；completed/stopped 约 5s 淡出） */
   stripVisible: boolean
   fading: boolean
 }
@@ -52,13 +50,11 @@ type StartRemoteOptions = {
   tier: AccountTaskTier
   type?: AccountTaskType
   total?: number
-  /** 提交后是否立即弹窗；恢复挂接时 false */
   openModal?: boolean
 }
 
 /**
- * 账号页统一任务进度：双档位顶栏条 + 可最小化进度窗 + active 恢复 + 终态收场。
- * 档位与状态映射见 .trellis/spec/backend/account-bulk-unified-task/05-progress-ui.md
+ * 账号页统一任务进度：支持本地同步分批进度（导入 / 批量更新 / 探活）与任务轮询。
  */
 export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
   const { loadData, clearSelection, setError } = options
@@ -77,17 +73,14 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
         return
       }
       if (localProgressOpen.value) {
-        // 最小化本地进度：只关窗保留 busy
         localProgressOpen.value = false
         return
       }
       remoteModalOpen.value = false
     },
   })
-  /** 非统一任务的本地快操作（如绑定分组/导入）占用底栏 busy */
   const localBusy = ref(false)
   const localBusyLabel = ref('')
-  /** 本地进度（导入等前端分批，不占后端档位锁） */
   const localProgress = ref<{
     title: string
     total: number
@@ -104,7 +97,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
   const handledTerminal = new Set<string>()
 
   const modalTask = computed(() => {
-    // 本地进度窗打开时优先展示本地任务（导入等）
     if (localProgressOpen.value && localProgress.value) {
       const lp = localProgress.value
       return {
@@ -112,7 +104,7 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
         type: 'local_mutation',
         tier: 'light' as AccountTaskTier,
         title: lp.title,
-        status: lp.done ? (lp.error ? 'failed' : 'completed') : (lp.stopRequested ? 'running' : 'running'),
+        status: lp.done ? (lp.error ? 'failed' : 'completed') : 'running',
         uiStatus: (lp.error
           ? 'failed'
           : lp.done
@@ -157,7 +149,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     localBusyLabel.value = busy ? label : ''
   }
 
-  /** 打开本地进度窗（导入等前端分批） */
   function openLocalProgress(title: string, total: number) {
     localStopRequested.value = false
     localProgress.value = {
@@ -236,13 +227,10 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     })
   })
 
-  const visibleStrips = computed(() => (
-    // 顶栏常驻两条：重量 + 轻量；无任务时只返回 tier，组件显示「无任务」空态
-    [
-      heavyTask.value || ({ tier: 'heavy' as AccountTaskTier, isEmpty: true }),
-      lightTask.value || ({ tier: 'light' as AccountTaskTier, isEmpty: true }),
-    ]
-  ))
+  const visibleStrips = computed(() => [
+    heavyTask.value || ({ tier: 'heavy' as AccountTaskTier, isEmpty: true }),
+    lightTask.value || ({ tier: 'light' as AccountTaskTier, isEmpty: true }),
+  ])
 
   function slotOf(tier: AccountTaskTier): Ref<TrackedAccountTask | null> {
     return tier === 'light' ? lightTask : heavyTask
@@ -265,11 +253,11 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
   }
 
   function mapTask(
-    snapshot: TaskStatus | AccountActiveTask,
+    snapshot: TaskStatus,
     base?: Partial<TrackedAccountTask>,
   ): TrackedAccountTask {
     const type = String(
-      (snapshot as TaskStatus).task_type
+      snapshot.task_type
       || snapshot.type
       || base?.type
       || 'account_task',
@@ -279,11 +267,11 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     const uiStatus = resolveTaskUiStatus({
       status: snapshot.status,
       cancel_requested: cancelRequested,
-      error: (snapshot as TaskStatus).error,
+      error: snapshot.error,
     })
-    const errorText = String((snapshot as TaskStatus).error || base?.error || '')
-    const result = ((snapshot as TaskStatus).result && typeof (snapshot as TaskStatus).result === 'object')
-      ? (snapshot as TaskStatus).result as Record<string, unknown>
+    const errorText = String(snapshot.error || base?.error || '')
+    const result = (snapshot.result && typeof snapshot.result === 'object')
+      ? snapshot.result
       : (base?.result || null)
 
     return {
@@ -324,7 +312,7 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     try {
       await loadData({ silentErrorToast: true })
     } catch {
-      // 终态刷新失败不阻断 UI
+      // ignore
     }
 
     if (isDeleteTaskType(task.type)) {
@@ -334,14 +322,9 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     if (task.uiStatus === 'stopped') {
       toast.warning(`已停止，已处理 ${task.progress}/${task.total || '?'}`)
     } else if (task.uiStatus === 'failed') {
-      const message = task.error || '任务失败'
-      toast.error(message)
-    } else if (task.uiStatus === 'completed') {
-      if (isInspectTaskType(task.type)) {
-        // 巡检：不自动霸屏摘要；由调用方可选打开摘要
-      } else {
-        toast.success(`${task.title}完成（${task.progress}/${task.total || task.progress}）`)
-      }
+      toast.error(task.error || '任务失败')
+    } else if (task.uiStatus === 'completed' && !isInspectTaskType(task.type)) {
+      toast.success(`${task.title}完成（${task.progress}/${task.total || task.progress}）`)
     }
 
     scheduleStripFade(task.tier, task.uiStatus)
@@ -354,7 +337,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     if (!current) return
 
     if (uiStatus === 'failed') {
-      // 失败条不自动消失
       slot.value = { ...current, stripVisible: true, fading: false }
       return
     }
@@ -388,14 +370,12 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
       }
     } catch (error) {
       const message = normalizeErrorMessage(error)
-      // 任务不存在：可能服务重启
       if (/not found|404/i.test(message)) {
         const slot = slotOf(tier)
         if (slot.value?.taskId === current.taskId) {
           slot.value = null
           clearPoll(tier)
           if (modalOpen.value && modalTier.value === tier) modalOpen.value = false
-          toast.warning('上次任务已中断')
         }
         return
       }
@@ -444,34 +424,9 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     ensurePolling(tier)
   }
 
-  /** 将 active 接口返回的任务挂到顶栏（不自动弹窗） */
-  function attachActiveTask(active: AccountActiveTask, titleHint?: string) {
-    const tier = (String(active.tier) === 'light' ? 'light' : 'heavy') as AccountTaskTier
-    const type = String(active.type || 'account_task')
-    startRemoteTask({
-      taskId: active.task_id,
-      title: titleHint || `${taskTypeLabel(type)}任务`,
-      tier,
-      type,
-      total: active.total,
-      openModal: false,
-    })
-    // 用 active 快照覆盖一次进度
-    applySnapshot(tier, mapTask(active, slotOf(tier).value || undefined))
-    ensurePolling(tier)
-  }
-
+  /** Go 单体同步写架构无需挂载异步任务恢复请求 */
   async function restoreActiveTasks() {
-    try {
-      const active = await accountsApi.fetchActiveAccountTasks()
-      if (active.heavy) attachActiveTask(active.heavy)
-      if (active.light) attachActiveTask(active.light)
-    } catch (error) {
-      // active 接口未就绪时静默；不影响页面
-      if (!/404|not found/i.test(normalizeErrorMessage(error))) {
-        // 其它错误也不阻塞进页
-      }
-    }
+    return
   }
 
   function openModalForTier(tier: AccountTaskTier) {
@@ -501,7 +456,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     if (task && !isTerminalUiStatus(task.uiStatus)) return
     remoteModalOpen.value = false
     if (task && task.uiStatus !== 'failed') {
-      // 关闭终态后按淡出规则处理条
       scheduleStripFade(task.tier, task.uiStatus)
     }
   }
@@ -544,18 +498,10 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     await requestStop(task.tier)
   }
 
-  /**
-   * 提交任务后的统一入口：409 冲突 toast，成功则跟踪进度。
-   * submit() 应返回 { task_id, total?, type? }
-   */
   async function submitAndTrack(opts: {
     title: string
     tier: AccountTaskTier
     type: AccountTaskType
-    /**
-     * 返回 task_id 开始轮询；
-     * 若调用方已在 submit 内同步降级完成，可返回空 task_id（不弹窗、不轮询）。
-     */
     submit: () => Promise<{ task_id: string; total?: number; type?: string }>
     openModal?: boolean
   }): Promise<boolean> {
@@ -563,7 +509,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
       const started = await opts.submit()
       const taskId = String(started.task_id || '').trim()
       if (!taskId) {
-        // 同步降级路径：业务已在 submit 内完成
         return true
       }
       startRemoteTask({
@@ -586,7 +531,6 @@ export function useAccountTaskProgress(options: UseAccountTaskProgressOptions) {
     }
   }
 
-  /** 巡检结果摘要（从终态 result 读） */
   function readInspectResult(task: TrackedAccountTask | null): (AccountInspectResult & { scopeText?: string }) | null {
     if (!task || !isInspectTaskType(task.type) || !task.result) return null
     return task.result as AccountInspectResult

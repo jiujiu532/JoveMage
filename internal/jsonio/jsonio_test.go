@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 )
 
@@ -602,5 +603,107 @@ func TestIsReadNotExistDistinguishesMissingFromCorrupt(t *testing.T) {
 	}
 	if _, err := ReadJSON(partial, &out); IsReadNotExist(err) {
 		t.Fatal("corrupt backup with missing primary must not be treated as not-exist")
+	}
+}
+
+func TestReplaceFileBindMountBusyOrExdevFallback(t *testing.T) {
+	for _, simErr := range []error{
+		&os.LinkError{Op: "rename", Err: syscall.EBUSY},
+		&os.LinkError{Op: "rename", Err: syscall.EXDEV},
+	} {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(target, []byte(`{"auth-key":"old"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		oldFallback := windowsReplaceFallback
+		windowsReplaceFallback = false
+		oldRename := renameFile
+		renameFile = func(src, dst string) error {
+			if dst == target {
+				return simErr
+			}
+			return os.Rename(src, dst)
+		}
+		err := WriteJSON(context.Background(), target, map[string]any{"admin_password_hash": "pbkdf2_sha256$100000$aa$bb"}, WithBackup(), WithSync())
+		renameFile = oldRename
+		windowsReplaceFallback = oldFallback
+		if err != nil {
+			t.Fatalf("WriteJSON on single-file bind mount (%v) failed: %v", simErr, err)
+		}
+		var got map[string]any
+		if _, readErr := ReadJSON(target, &got); readErr != nil {
+			t.Fatalf("read back after bind-mount write: %v", readErr)
+		}
+		if got["admin_password_hash"] != "pbkdf2_sha256$100000$aa$bb" {
+			t.Fatalf("unexpected content after bind-mount fallback: %#v", got)
+		}
+		assertNoTmp(t, dir)
+	}
+}
+
+func TestOverwriteMountedRegularFilePropagatesSyncError(t *testing.T) {
+	dir := t.TempDir()
+	target := filepath.Join(dir, "config.json")
+	tmp := filepath.Join(dir, ".config.json.tmp")
+	if err := os.WriteFile(target, []byte(`{"v":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(tmp, []byte(`{"v":2}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	injectedSyncErr := errors.New("injected fsync io error")
+	oldSync := syncFile
+	syncFile = func(*os.File) error { return injectedSyncErr }
+	defer func() { syncFile = oldSync }()
+
+	err := overwriteMountedRegularFile(tmp, target, 0o600)
+	if !errors.Is(err, injectedSyncErr) {
+		t.Fatalf("expected sync error to be propagated, got %v", err)
+	}
+}
+
+func TestReplaceFileBindMountFallbackReturnsSyncError(t *testing.T) {
+	for _, simErr := range []error{
+		&os.LinkError{Op: "rename", Err: syscall.EBUSY},
+		&os.LinkError{Op: "rename", Err: syscall.EXDEV},
+	} {
+		dir := t.TempDir()
+		target := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(target, []byte(`{"auth-key":"old"}`), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		injectedSyncErr := errors.New("injected bind-mount fsync failure")
+
+		oldFallback := windowsReplaceFallback
+		windowsReplaceFallback = false
+		oldRename := renameFile
+		oldSync := syncFile
+		renameFile = func(src, dst string) error {
+			if dst == target {
+				return simErr
+			}
+			return os.Rename(src, dst)
+		}
+		syncFile = func(*os.File) error { return injectedSyncErr }
+
+		err := WriteJSON(context.Background(), target, map[string]any{"auth-key": "new"}, WithSync())
+
+		syncFile = oldSync
+		renameFile = oldRename
+		windowsReplaceFallback = oldFallback
+
+		if err == nil {
+			t.Fatalf("expected WriteJSON to fail when bind-mount fallback Sync fails (%v)", simErr)
+		}
+		var replaceErr *ReplaceError
+		if !errors.As(err, &replaceErr) {
+			t.Fatalf("expected *ReplaceError, got %T: %v", err, err)
+		}
+		if !errors.Is(err, injectedSyncErr) {
+			t.Fatalf("expected wrapped sync error (%v), got %v", injectedSyncErr, err)
+		}
+		assertNoTmp(t, dir)
 	}
 }

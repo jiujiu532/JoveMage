@@ -15,6 +15,16 @@ const (
 	TypeAll   MediaType = "all"
 )
 
+// 图库本地与远端（P4 WebDAV）副本状态契约常量。
+const (
+	ReplicaStatusAvailable    = "available"
+	ReplicaStatusMissingLocal = "missing_local"
+	ReplicaStatusPendingSync  = "pending_sync"
+	ReplicaStatusSynced       = "synced"
+	ReplicaStatusSyncFailed   = "sync_failed"
+	ReplicaStatusExpired      = "expired"
+)
+
 var (
 	imageExts = map[string]struct{}{".png": {}, ".jpg": {}, ".jpeg": {}, ".webp": {}, ".gif": {}, ".bmp": {}}
 	videoExts = map[string]struct{}{".mp4": {}, ".webm": {}, ".mov": {}, ".m4v": {}}
@@ -47,10 +57,23 @@ type MediaMetadata struct {
 	Expired          bool           `json:"expired"`
 	ExpiresInSeconds *int64         `json:"expires_in_seconds"`
 	Tags             []string       `json:"tags"`
-	Storage          string         `json:"storage"`
-	Local            bool           `json:"local"`
-	WebDAV           bool           `json:"webdav"`
-	RemoteURL        string         `json:"remote_url,omitempty"`
+	Storage                string         `json:"storage"`
+	Local                  bool           `json:"local"`
+	WebDAV                 bool           `json:"webdav"`
+	RemoteURL              string         `json:"-"`
+	ReplicaStatus          string         `json:"replica_status,omitempty"`
+	StagingPath            string         `json:"-"`
+	StagingAvailable       bool           `json:"staging_available"`
+	WebDAVNodeID           string         `json:"webdav_node_id,omitempty"`
+	WebDAVNodeDisabled     bool           `json:"webdav_node_disabled,omitempty"`
+	RemoteObjectPath       string         `json:"-"`
+	FirstVerifiedAtS       *int64         `json:"-"`
+	FirstVerifiedAt        string         `json:"first_verified_at,omitempty"`
+	LocalExpired           bool           `json:"local_expired"`
+	RemoteExpired          bool           `json:"remote_expired"`
+	LastSyncError          string         `json:"last_sync_error,omitempty"`
+	RemoteExpiresInSeconds *int64         `json:"remote_expires_in_seconds,omitempty"`
+	SHA256                 string         `json:"sha256,omitempty"`
 	Width            *int           `json:"width,omitempty"`
 	Height           *int           `json:"height,omitempty"`
 	ChannelID        string         `json:"channel_id,omitempty"`

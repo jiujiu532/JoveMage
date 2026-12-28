@@ -2,8 +2,8 @@ package httpapi
 
 // 本文件实现 Track A quota/freshness/probe 的 HTTP 切片：POST /api/accounts/probe。
 //
-// 语义对齐 Python account_service.evaluate_account_pool(refresh_stale=True)：
-//   - admin-only，Bearer；非 /v1 错误使用 detail envelope。
+// 语义对齐账号池额度探活刷新：
+//   - 仅管理员会话 Cookie + CSRF/同源校验；非 /v1 错误使用 detail envelope。
 //   - owner gate：control.Manager.WithWrite(control.DomainAccounts, ...)，
 //     Control 未装配 / owner 未 active+go / flag 关闭时返回 503 write_not_enabled；
 //     ProbeRefresher 未装配时同样 503 write_not_enabled。
@@ -14,7 +14,6 @@ package httpapi
 // 不触发任务执行或持久化任务记录。
 
 import (
-	"context"
 	"fmt"
 	"io"
 	"net/http"
@@ -22,10 +21,9 @@ import (
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 // handleAPIAccountProbe 处理 POST /api/accounts/probe。
@@ -34,14 +32,8 @@ func (s *Server) handleAPIAccountProbe(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
-	}
-	actor := accounts.Actor{ID: ""}
-	if identity != nil {
-		actor.ID = identity.ID
 	}
 	opts, parseErr := parseAccountProbeBody(r)
 	if parseErr != nil {
@@ -51,35 +43,29 @@ func (s *Server) handleAPIAccountProbe(w http.ResponseWriter, r *http.Request) {
 	if !s.probeWriteReady(w, r) {
 		return
 	}
-	// 网络探活必须在 owner/跨进程写锁之外执行；只有最终 JSON 提交进入短写窗口。
+	// 网络探活在持久写锁之外执行；只有最终 JSON 提交进入短写窗口。
 	plan, planErr := s.ProbeRefresher.PlanProbe(r.Context(), opts)
 	if planErr != nil {
-		s.handleAccountsGateError(w, r, planErr)
+		s.writeAccountsUpdateError(w, r, planErr)
 		return
 	}
-	var result accounts.ProbeRefreshResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.ProbeRefresher.Commit(ctx, plan)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountsGateError(w, r, gateErr)
+	result, commitErr := s.ProbeRefresher.Commit(r.Context(), plan)
+	if commitErr != nil {
+		s.writeAccountsUpdateError(w, r, commitErr)
 		return
 	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, probeRefreshPayload(result))
 }
 
-// probeWriteReady 校验探活入口可用的 owner 前提；不满足时写出错误并返回 false。
+// probeWriteReady 校验探活入口可用的前提；不满足时写出错误并返回 false。
 func (s *Server) probeWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.ProbeRefresher == nil {
+	if s == nil || s.ProbeRefresher == nil {
+		if s != nil && s.domainNotReady(storage.DomainAccounts) {
+			s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
+			return false
+		}
 		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
 			"账号探活刷新未启用：ProbeRefresher 未装配", nil)
-		return false
-	}
-	if s.Control == nil || s.Control.Owner(control.DomainAccounts) == nil {
-		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"账号探活刷新未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
 		return false
 	}
 	return true

@@ -1,133 +1,277 @@
-﻿import { defineStore } from 'pinia'
+import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 import { authApi } from '@/api/auth'
-import { getAuthToken } from '@/api/client'
-import type { AuthStatusResponse } from '@/types/api'
-
-type AuthRole = 'admin' | 'user' | ''
-
-function normalizeRole(value: unknown): AuthRole {
-  const role = String(value || '').trim().toLowerCase()
-  return role === 'admin' || role === 'user' ? role : ''
-}
+import {
+  bumpSessionEpoch,
+  clearCsrfToken,
+  getCsrfToken,
+  getSessionEpoch,
+  setCsrfToken,
+} from '@/api/client'
+import type {
+  AuthStatusResponse,
+  SetupDatabaseView,
+  SetupSubmitRequest,
+} from '@/types/api'
 
 export const useAuthStore = defineStore('auth', () => {
   const isLoggedIn = ref(false)
   const isLoading = ref(false)
-  const role = ref<AuthRole>('')
-  const subjectId = ref('')
-  const name = ref('')
-  /** 密钥渠道白名单；null = 全部渠道（admin 亦为 null） */
-  const allowedChannels = ref<string[] | null>(null)
+  const isLoggingIn = ref(false)
+  const isLoggingOut = ref(false)
+  const csrfToken = ref('')
+  const version = ref('')
   const lastCheckedAt = ref(0)
+  const hasCheckedOnce = ref(false)
+  const needsSetup = ref(false)
+  const setupInterrupted = ref(false)
+  const setupChecked = ref(false)
+  const setupDatabase = ref<SetupDatabaseView | null>(null)
+  const isPasswordChangeInFlight = ref(false)
   const AUTH_CACHE_MS = 60000
   let checkPromise: Promise<boolean> | null = null
+  let checkSeq = 0
+  let logoutSeq = 0
+  let setupCheckPromise: Promise<boolean> | null = null
+  let setupCheckSeq = 0
 
-  const isAdmin = computed(() => role.value === 'admin')
-  const isUser = computed(() => role.value === 'user')
+  /** 单管理员架构下登录即唯一管理员 */
+  const isAdmin = computed(() => isLoggedIn.value)
 
-  /** 渠道是否在当前密钥白名单内；null（不限）/admin → 恒 true */
-  function isChannelAllowed(channelId: string): boolean {
-    if (isAdmin.value) return true
-    const allowed = allowedChannels.value
-    if (!allowed || !allowed.length) return true
-    return allowed.includes(channelId)
-  }
-
-  function normalizeAllowedChannels(value: unknown): string[] | null {
-    if (!Array.isArray(value)) return null
-    const list = value.map((item) => String(item || '').trim().toLowerCase()).filter(Boolean)
-    return list.length ? list : null
+  function syncClientCsrfFromStore() {
+    if (isLoggedIn.value && csrfToken.value) {
+      setCsrfToken(csrfToken.value)
+    } else {
+      clearCsrfToken()
+    }
   }
 
   function applyStatus(status: AuthStatusResponse | undefined | null) {
-    isLoggedIn.value = Boolean(status?.authenticated)
-    role.value = isLoggedIn.value ? normalizeRole(status?.role) : ''
-    subjectId.value = isLoggedIn.value ? String(status?.subject_id || '') : ''
-    name.value = isLoggedIn.value ? String(status?.name || '') : ''
-    allowedChannels.value = isLoggedIn.value ? normalizeAllowedChannels(status?.allowed_channels) : null
+    const authed = Boolean(status?.authenticated)
+    isLoggedIn.value = authed
+    if (authed) {
+      const nextCsrf = String(status?.csrf_token || '').trim()
+      csrfToken.value = nextCsrf
+      setCsrfToken(nextCsrf)
+      version.value = String(status?.version || '').trim()
+    } else {
+      csrfToken.value = ''
+      version.value = ''
+      clearCsrfToken()
+    }
+  }
+
+  function resetLocalIdentityState() {
+    isLoggedIn.value = false
+    csrfToken.value = ''
+    version.value = ''
+    lastCheckedAt.value = 0
+    hasCheckedOnce.value = false
+    checkPromise = null
+    clearCsrfToken()
   }
 
   function clearIdentity() {
-    isLoggedIn.value = false
-    role.value = ''
-    subjectId.value = ''
-    name.value = ''
-    allowedChannels.value = null
+    bumpSessionEpoch()
+    resetLocalIdentityState()
   }
 
-  // 登录
   async function login(password: string) {
     isLoading.value = true
+    isLoggingIn.value = true
+    isLoggingOut.value = false
+    // 登录开始即推进会话代次，使此前旧会话迟到的 401 或过期 checkAuth 探测自动失效
+    const loginEpoch = bumpSessionEpoch()
+    clearCsrfToken()
+    checkPromise = null
     try {
-      await authApi.login({ password })
-      const status = await authApi.checkAuth()
-      applyStatus(status)
-      lastCheckedAt.value = Date.now()
+      const loginResp = await authApi.login({ password })
+      if (loginEpoch !== getSessionEpoch()) {
+        syncClientCsrfFromStore()
+        return false
+      }
+      // 登录提交返回后再次推进代次，确保登录在途期间发起的并发 checkAuth 过期响应无法覆写新会话
+      const postLoginEpoch = bumpSessionEpoch()
+      checkPromise = null
+      applyStatus(loginResp)
+      if (isLoggedIn.value && (!csrfToken.value || !version.value)) {
+        const status = await authApi.checkAuth()
+        if (postLoginEpoch !== getSessionEpoch()) {
+          syncClientCsrfFromStore()
+          return false
+        }
+        applyStatus(status)
+      }
+      if (isLoggedIn.value) {
+        hasCheckedOnce.value = true
+        lastCheckedAt.value = Date.now()
+      }
       return isLoggedIn.value
     } catch (error) {
-      clearIdentity()
+      if (loginEpoch === getSessionEpoch()) {
+        clearIdentity()
+      } else {
+        syncClientCsrfFromStore()
+      }
       throw error
     } finally {
+      isLoggingIn.value = false
       isLoading.value = false
     }
   }
 
-  // 登出
   async function logout() {
+    if (isLoggingOut.value) return
+    const logoutCsrf = csrfToken.value || getCsrfToken()
+    const wasLoggedIn = isLoggedIn.value
+    const myLogoutSeq = ++logoutSeq
+    isLoggingOut.value = true
+    // 立即推进代次并清空本地身份与全局 CSRF：
+    // 1. 此前在途请求的迟到 401 因代次过期自动丢弃；
+    // 2. 登出在途期间任何并发轮询不携带旧 CSRF 且由 isLoggingOut 阻止抢跳带 redirect 登录页；
+    // 3. 通过显式 logoutCsrf 保证本次 /auth/logout 仍能通过后端 CSRF 校验。
+    const logoutEpoch = bumpSessionEpoch()
+    resetLocalIdentityState()
     try {
-      await authApi.logout()
+      if (wasLoggedIn) {
+        await authApi.logout(logoutCsrf)
+      }
+    } catch {
+      // 会话已过期或网络断开时仍保持本地退出状态
     } finally {
-      clearIdentity()
-      lastCheckedAt.value = 0
+      if (logoutSeq === myLogoutSeq) {
+        isLoggingOut.value = false
+      }
+      // 仅当会话代次未前进（未在慢登出期间建立新会话）时再次确保清理，绝不抹除新会话与新 CSRF
+      if (logoutEpoch === getSessionEpoch()) {
+        resetLocalIdentityState()
+      }
     }
   }
 
-  // 检查登录状态
-  async function checkAuth() {
-    if (!getAuthToken()) {
+  async function changePassword(currentPassword: string, newPassword: string) {
+    // 标记改密在途：若后端吊销会话瞬间并发轮询先返回 401，强制跳转无 redirect 登录页（design.md §2.4），
+    // 同时不影响 /api/auth/password 本身返回 invalid_credentials 时停留在弹窗重试。
+    isPasswordChangeInFlight.value = true
+    try {
+      await authApi.changePassword({
+        current_password: currentPassword,
+        new_password: newPassword,
+      })
       clearIdentity()
-      lastCheckedAt.value = 0
-      checkPromise = null
-      return false
+    } finally {
+      isPasswordChangeInFlight.value = false
     }
+  }
+
+  async function checkAuth(force = false) {
     const now = Date.now()
-    if (now - lastCheckedAt.value < AUTH_CACHE_MS) {
+    if (!force && hasCheckedOnce.value && now - lastCheckedAt.value < AUTH_CACHE_MS) {
       return isLoggedIn.value
     }
-    if (checkPromise) {
+    if (!force && checkPromise) {
       return checkPromise
     }
-    try {
-      checkPromise = (async () => {
+
+    const probeEpoch = getSessionEpoch()
+    const myCheckSeq = ++checkSeq
+    const pending = (async () => {
+      try {
         const status = await authApi.checkAuth()
+        // 探测在途期间若正在登录或发生登出、改密、401 失效导致代次变化，严禁恢复旧身份或污染 CSRF
+        if (isLoggingIn.value || probeEpoch !== getSessionEpoch()) {
+          syncClientCsrfFromStore()
+          return isLoggedIn.value
+        }
         applyStatus(status)
+        hasCheckedOnce.value = true
         lastCheckedAt.value = Date.now()
         return isLoggedIn.value
-      })()
-      return await checkPromise
-    } catch (error) {
+      } catch {
+        // 登录在途并发 checkAuth 失败绝不调用 clearIdentity() 推进 sessionEpoch，防止破坏正在成功的登录
+        if (!isLoggingIn.value && probeEpoch === getSessionEpoch()) {
+          clearIdentity()
+        } else {
+          syncClientCsrfFromStore()
+        }
+        return isLoggedIn.value
+      } finally {
+        if (checkSeq === myCheckSeq) {
+          checkPromise = null
+        }
+      }
+    })()
+
+    checkPromise = pending
+    return await pending
+  }
+
+  async function checkSetup(force = false) {
+    // 已探测过则直接复用当前状态，避免路由守卫与安装页挂载重复请求 /auth/setup；
+    // 显式 force=true 时重新向后端核实最新状态。
+    if (!force && setupChecked.value) {
+      return needsSetup.value
+    }
+    if (!force && setupCheckPromise) {
+      return setupCheckPromise
+    }
+
+    const mySetupSeq = ++setupCheckSeq
+    const pending = (async () => {
+      try {
+        const status = await authApi.getSetupStatus()
+        needsSetup.value = Boolean(status?.needs_setup)
+        setupInterrupted.value = Boolean(status?.interrupted)
+        setupDatabase.value = needsSetup.value ? (status?.database ?? null) : null
+        setupChecked.value = true
+        return needsSetup.value
+      } catch {
+        // 探测异常时不误导跳转安装页，交由后续登录或错误提示处理。
+        return needsSetup.value
+      } finally {
+        if (setupCheckSeq === mySetupSeq) {
+          setupCheckPromise = null
+        }
+      }
+    })()
+
+    setupCheckPromise = pending
+    return await pending
+  }
+
+  async function completeSetup(payload: SetupSubmitRequest) {
+    isLoading.value = true
+    try {
+      await authApi.completeSetup(payload)
+      needsSetup.value = false
+      setupInterrupted.value = false
+      setupChecked.value = true
+      setupDatabase.value = null
       clearIdentity()
-      lastCheckedAt.value = 0
-      return false
     } finally {
-      checkPromise = null
+      isLoading.value = false
     }
   }
 
   return {
     isLoggedIn,
     isLoading,
-    role,
-    subjectId,
-    name,
-    allowedChannels,
+    isLoggingIn,
+    isLoggingOut,
+    csrfToken,
+    version,
     isAdmin,
-    isUser,
-    isChannelAllowed,
+    needsSetup,
+    setupInterrupted,
+    setupChecked,
+    setupDatabase,
+    isPasswordChangeInFlight,
     login,
     logout,
+    changePassword,
     checkAuth,
+    checkSetup,
+    completeSetup,
     clearIdentity,
   }
 })

@@ -13,7 +13,6 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/channels/chatgpt"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -23,9 +22,8 @@ import (
 func probeEnvNoop(string) (string, bool) { return "", false }
 
 // probeServer 构造带 ProbeRefresher 的 handler。accountsList 非空时同时装配 durable
-// AccountsRepository（JSON 后端）。probe 为 nil 时用 chatgpt.MeQuotaProbe + fake
-// transport（fakeMe 路由 /me 与 /conversation/init）。
-func probeServer(t *testing.T, mgr *control.Manager, accountsList []map[string]any, fakeMe func(transport.Request) transport.Response) (http.Handler, *config.Store) {
+// AccountsRepository（JSON 后端）。fakeMe 非 nil 时用 chatgpt.MeQuotaProbe + fake transport。
+func probeServer(t *testing.T, accountsList []map[string]any, fakeMe func(transport.Request) transport.Response) (http.Handler, *config.Store) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(`{"auth-key":"test-auth"}`), 0o644); err != nil {
@@ -73,7 +71,6 @@ func probeServer(t *testing.T, mgr *control.Manager, accountsList []map[string]a
 		Calls:          observability.NewCallRecorder(),
 		Storage:        reader,
 		Channels:       channels.Default(),
-		Control:        mgr,
 		Accounts:       pool,
 		Proxy:          registry,
 		ProbeRefresher: refresher,
@@ -81,14 +78,12 @@ func probeServer(t *testing.T, mgr *control.Manager, accountsList []map[string]a
 	return h, store
 }
 
-// noopQuotaProbe 恒 unreachable（测试空 probe 场景）。
 type noopQuotaProbe struct{}
 
 func (noopQuotaProbe) Probe(context.Context, map[string]any) (channels.QuotaProbeResult, error) {
 	return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable}, nil
 }
 
-// chatgptProbeResolver 只把 chatgpt 渠道账号解析到 probe。
 func chatgptProbeResolver(p channels.QuotaProbe) func(accounts.AccountSnapshot) (channels.QuotaProbe, bool) {
 	return func(snap accounts.AccountSnapshot) (channels.QuotaProbe, bool) {
 		if snap.ChannelID != "chatgpt" {
@@ -98,20 +93,9 @@ func chatgptProbeResolver(p channels.QuotaProbe) func(accounts.AccountSnapshot) 
 	}
 }
 
-func activeProbeManager(t *testing.T) *control.Manager {
-	t.Helper()
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{control.DomainAccounts: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainAccounts, "snap-probe", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
-	return mgr
-}
-
 func TestAccountProbeSuccessClosedLoop(t *testing.T) {
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	handler, _ := probeServer(t, activeProbeManager(t),
+	handler, _ := probeServer(t,
 		[]map[string]any{
 			{"access_token": "tok-a", "source_type": "web", "status": "正常", "quota": 5,
 				"last_remote_checked_at": now.Add(-10 * time.Minute).Format(time.RFC3339Nano)},
@@ -149,7 +133,7 @@ func TestAccountProbeSuccessClosedLoop(t *testing.T) {
 }
 
 func TestAccountProbeRequireAdmin(t *testing.T) {
-	handler, _ := probeServer(t, activeProbeManager(t), nil, nil)
+	handler, _ := probeServer(t, nil, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "", `{}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("status = %d", rec.Code)
@@ -157,7 +141,7 @@ func TestAccountProbeRequireAdmin(t *testing.T) {
 }
 
 func TestAccountProbeMethodNotAllowed(t *testing.T) {
-	handler, _ := probeServer(t, activeProbeManager(t), nil, nil)
+	handler, _ := probeServer(t, nil, nil)
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete} {
 		rec := authUsersRequest(t, handler, method, "/api/accounts/probe", "test-auth", `{}`)
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -166,8 +150,8 @@ func TestAccountProbeMethodNotAllowed(t *testing.T) {
 	}
 }
 
-func TestAccountProbeMalformedJSON400BeforeGate(t *testing.T) {
-	handler, _ := probeServer(t, control.NewManager(nil, controlFlags{}), nil, nil)
+func TestAccountProbeMalformedJSON400(t *testing.T) {
+	handler, _ := probeServer(t, nil, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{bad json`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -178,40 +162,17 @@ func TestAccountProbeMalformedJSON400BeforeGate(t *testing.T) {
 	}
 }
 
-func TestAccountProbeControlNil503(t *testing.T) {
-	// Control 未装配 → 503 write_not_enabled。
-	handler, _ := probeServer(t, nil, nil, nil)
-	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	detail := decodeAuthResult(t, rec)["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("code = %#v", detail)
-	}
-}
-
-func TestAccountProbeOwnerInactive503(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{})
-	handler, _ := probeServer(t, mgr, nil, nil)
-	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	detail := decodeAuthResult(t, rec)["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("code = %#v", detail)
-	}
-}
-
-func TestAccountProbeOwnerActiveFlagOff503(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainAccounts, "snap-probe", "operator"); err != nil {
+func TestAccountProbeNilRefresher503(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
-	handler, _ := probeServer(t, mgr, nil, nil)
+	handler := NewWithOptions(Options{
+		Config:  store,
+		Logger:  observability.NewLogger(nil),
+		Calls:   observability.NewCallRecorder(),
+		Storage: storage.Memory{},
+	})
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -224,8 +185,7 @@ func TestAccountProbeOwnerActiveFlagOff503(t *testing.T) {
 
 func TestAccountProbeSourceTypeFilterAndBatchSize(t *testing.T) {
 	now := time.Date(2026, 8, 28, 12, 0, 0, 0, time.UTC)
-	// 3 个过期账号但 batch_size=1 → 只探 1 个。
-	handler, _ := probeServer(t, activeProbeManager(t),
+	handler, _ := probeServer(t,
 		[]map[string]any{
 			{"access_token": "tok-1", "source_type": "web", "status": "正常", "quota": 1,
 				"last_remote_checked_at": now.Add(-10 * time.Minute).Format(time.RFC3339Nano)},
@@ -253,7 +213,7 @@ func TestAccountProbeSourceTypeFilterAndBatchSize(t *testing.T) {
 }
 
 func TestAccountProbeInvalidSourceType400(t *testing.T) {
-	handler, _ := probeServer(t, activeProbeManager(t), nil, nil)
+	handler, _ := probeServer(t, nil, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/probe", "test-auth", `{"source_type":123}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -265,10 +225,8 @@ func TestAccountProbeInvalidSourceType400(t *testing.T) {
 }
 
 func TestAccountProbeHeadNoBody(t *testing.T) {
-	// HEAD 不是合法方法 → 405，不写 body。
-	handler, _ := probeServer(t, activeProbeManager(t), nil, nil)
-	req := httptest.NewRequest(http.MethodHead, "/api/accounts/probe", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	handler, _ := probeServer(t, nil, nil)
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, "/api/accounts/probe", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {

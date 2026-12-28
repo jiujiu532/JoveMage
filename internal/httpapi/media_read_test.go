@@ -78,18 +78,17 @@ func TestMediaGalleryRequiresAdmin(t *testing.T) {
 		t.Fatalf("non-v1 envelope missing detail: %#v", payload)
 	}
 
-	// 普通 user 密钥 → 403。
+	// 应用 API Key → 401。
 	req = httptest.NewRequest(http.MethodGet, "/api/images", nil)
 	req.Header.Set("Authorization", "Bearer sk-user")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 管理员密钥 → 200。
-	req = httptest.NewRequest(http.MethodGet, "/api/images", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	// 管理员会话 Cookie → 200。
+	req = newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -100,8 +99,7 @@ func TestMediaGalleryRequiresAdmin(t *testing.T) {
 func TestMediaGalleryReturnsGalleryResponse(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/images", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
@@ -155,8 +153,7 @@ func TestMediaGalleryQueryFilters(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
 	doGet := func(query string) media.GalleryResponse {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/images?"+query, nil)
-		req.Header.Set("Authorization", "Bearer test-admin")
+		req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images?"+query, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -184,8 +181,7 @@ func TestMediaGalleryQueryFilters(t *testing.T) {
 
 func TestMediaGalleryLimitsAndInvalidQueryParams(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/images?limit=1000&offset=-5&media_type=video", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images?limit=1000&offset=-5&media_type=video", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -205,8 +201,7 @@ func TestMediaGalleryLimitsAndInvalidQueryParams(t *testing.T) {
 
 func TestMediaGalleryLimitZeroReturnsAll(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/images?limit=0", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images?limit=0", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -223,8 +218,7 @@ func TestMediaGalleryLimitZeroReturnsAll(t *testing.T) {
 
 func TestMediaGalleryHeadHasNoBody(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
-	req := httptest.NewRequest(http.MethodHead, "/api/images", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodHead, "/api/images", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -241,8 +235,7 @@ func TestMediaGalleryHeadHasNoBody(t *testing.T) {
 func TestMediaGalleryMethodNotAllowed(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := httptest.NewRequest(method, "/api/images", nil)
-		req.Header.Set("Authorization", "Bearer test-admin")
+		req := newAdminAuthedRequest(t, handler, "test-admin", method, "/api/images", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -264,8 +257,7 @@ func TestMediaGalleryEmptyWhenUnconfigured(t *testing.T) {
 		Storage: storage.Memory{},
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/images", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -343,18 +335,17 @@ func TestMediaImageTagsRequiresAdmin(t *testing.T) {
 		t.Fatalf("non-v1 envelope missing detail: %#v", payload)
 	}
 
-	// 普通 user 密钥 → 403。
+	// 应用 API Key → 401。
 	req = httptest.NewRequest(http.MethodGet, "/api/images/tags", nil)
 	req.Header.Set("Authorization", "Bearer sk-user")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 管理员密钥 → 200。
-	req = httptest.NewRequest(http.MethodGet, "/api/images/tags", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	// 管理员会话 → 200。
+	req = newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/tags", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -364,8 +355,7 @@ func TestMediaImageTagsRequiresAdmin(t *testing.T) {
 
 func TestMediaImageTagsReturnsSortedUniqueTags(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil) // galleryFixture 有 tags: studio/keep
-	req := httptest.NewRequest(http.MethodGet, "/api/images/tags", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/tags", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -409,8 +399,7 @@ func TestMediaImageTagsEmptyWhenUnconfigured(t *testing.T) {
 		Calls:   observability.NewCallRecorder(),
 		Storage: storage.Memory{},
 	})
-	req := httptest.NewRequest(http.MethodGet, "/api/images/tags", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/tags", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -424,8 +413,7 @@ func TestMediaImageTagsEmptyWhenUnconfigured(t *testing.T) {
 
 func TestMediaImageTagsHeadAndMethodNotAllowed(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
-	req := httptest.NewRequest(http.MethodHead, "/api/images/tags", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodHead, "/api/images/tags", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -436,8 +424,7 @@ func TestMediaImageTagsHeadAndMethodNotAllowed(t *testing.T) {
 	}
 
 	for _, method := range []string{http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := httptest.NewRequest(method, "/api/images/tags", nil)
-		req.Header.Set("Authorization", "Bearer test-admin")
+		req := newAdminAuthedRequest(t, handler, "test-admin", method, "/api/images/tags", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -461,11 +448,10 @@ func TestMediaImageStorageRequiresAdmin(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-user")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
-	req = httptest.NewRequest(http.MethodGet, "/api/images/storage", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req = newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/storage", nil)
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -477,8 +463,7 @@ func TestMediaImageStorageReportsCountAndSize(t *testing.T) {
 	gallery, imagesDir := storageGalleryFixture(t)
 	handler := galleryTestHandler(t, nil, gallery)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/images/storage", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/storage", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -532,8 +517,7 @@ func TestMediaImageStorageEmptyWhenUnconfigured(t *testing.T) {
 		Calls:   observability.NewCallRecorder(),
 		Storage: storage.Memory{},
 	})
-	req := httptest.NewRequest(http.MethodGet, "/api/images/storage", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodGet, "/api/images/storage", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -552,8 +536,7 @@ func TestMediaImageStorageEmptyWhenUnconfigured(t *testing.T) {
 
 func TestMediaImageStorageHeadAndMethodNotAllowed(t *testing.T) {
 	handler := galleryTestHandler(t, nil, nil)
-	req := httptest.NewRequest(http.MethodHead, "/api/images/storage", nil)
-	req.Header.Set("Authorization", "Bearer test-admin")
+	req := newAdminAuthedRequest(t, handler, "test-admin", http.MethodHead, "/api/images/storage", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -567,8 +550,7 @@ func TestMediaImageStorageHeadAndMethodNotAllowed(t *testing.T) {
 	}
 
 	for _, method := range []string{http.MethodPost, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := httptest.NewRequest(method, "/api/images/storage", nil)
-		req.Header.Set("Authorization", "Bearer test-admin")
+		req := newAdminAuthedRequest(t, handler, "test-admin", method, "/api/images/storage", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {

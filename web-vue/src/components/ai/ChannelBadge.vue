@@ -37,23 +37,14 @@ import {
 } from '@/config/channels'
 
 const props = withDefaults(defineProps<{
-  /** 渠道 id，如 firefly / chatgpt */
+  /** 渠道 id：chatgpt / vivify / igly / unknown */
   channel: string
-  /** 显示名称（默认 true） */
   showName?: boolean
-  /** 显示图标（默认 true） */
   showIcon?: boolean
-  /** 显示色点（默认 true；仅旁路渠道） */
   showDot?: boolean
   size?: 'xs' | 'sm'
-  /**
-   * 主体默认渠道默认不渲染；设 true 时强制显示中性样式
-   *（用于需要写明「ChatGPT」的场景，如 Tab 外的说明文案旁）
-   */
   force?: boolean
-  /** 更紧凑：仅色点+图标，无内边距 */
   compact?: boolean
-  /** 覆盖展示名；默认取描述符 name，Firefly 可用短名 */
   label?: string
 }>(), {
   showName: true,
@@ -70,20 +61,23 @@ const descriptor = computed<ChannelDescriptor | undefined>(() => getChannel(prop
 const shouldColor = computed(() => shouldBadgeChannel(descriptor.value))
 
 const visible = computed(() => {
-  if (!descriptor.value) return false
+  if (props.channel === 'unknown') return props.force
+  if (!descriptor.value) return Boolean(props.force && props.channel)
   if (shouldColor.value) return true
   return props.force
 })
 
 const displayName = computed(() => {
   if (props.label) return props.label
-  if (!descriptor.value) return ''
-  // 列表/徽标用短名，避免 "Adobe Firefly" 过长
-  if (descriptor.value.id === 'firefly') return 'Firefly'
-  return descriptor.value.name
+  if (props.channel === 'unknown') return '未知渠道'
+  if (!descriptor.value) return props.channel
+  return descriptor.value.short_name || descriptor.value.name
 })
 
-const titleText = computed(() => descriptor.value?.name || props.channel)
+const titleText = computed(() => {
+  if (props.channel === 'unknown') return '未知或已移除渠道'
+  return descriptor.value?.name || props.channel
+})
 
 const colorStyleVars = computed(() => {
   if (!shouldColor.value || !descriptor.value) return undefined

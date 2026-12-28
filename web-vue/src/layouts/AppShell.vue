@@ -1,4 +1,4 @@
-﻿<template>
+<template>
   <div class="shell-root flex h-[100dvh] min-h-0 flex-col">
     <div class="flex min-h-0 flex-1 flex-col lg:flex-row">
       <div
@@ -52,19 +52,19 @@
           </p>
           <div class="space-y-1">
             <RouterLink
-              v-for="item in visibleMenuItems"
-              :key="item.path"
-              :to="item.path"
+              v-for="item in PRIMARY_NAV_PAGES"
+              :key="item.name"
+              :to="navLinkTarget(item)"
               class="group flex items-center overflow-hidden rounded-sm border border-transparent py-1.5 text-sm font-medium transition-colors"
-              :class="navItemClass(item.path)"
-              :title="isSidebarRail ? item.label : undefined"
-              @mouseenter="prefetchRouteView(item.path)"
-              @focus="prefetchRouteView(item.path)"
+              :class="navItemClass(item.parentNav!)"
+              :title="isSidebarRail ? item.title : undefined"
+              @mouseenter="prefetchNavView(item.parentNav!)"
+              @focus="prefetchNavView(item.parentNav!)"
               @click="handleNavClick"
             >
               <span
                 class="nav-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border transition-all duration-200 ease-out"
-                :class="navIconClass(item.path)"
+                :class="navIconClass(item.parentNav!)"
               >
                 <svg aria-hidden="true" viewBox="0 0 24 24" class="h-[18px] w-[18px]" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                   <path :d="item.icon" />
@@ -73,30 +73,31 @@
               <span
                 v-if="!isSidebarRail"
                 class="nav-label flex-1 min-w-0 truncate font-[family-name:var(--font-display)] tracking-wide transition-all duration-200"
-              >{{ item.label }}</span>
+              >{{ item.title }}</span>
             </RouterLink>
           </div>
-          <div v-if="visibleUtilityMenuItems.length" class="mt-4 border-t-2 border-border pt-3">
+          <div v-if="UTILITY_NAV_PAGES.length" class="mt-4 border-t-2 border-border pt-3">
             <p
               v-if="!isSidebarRail"
               class="bh-kicker px-3 pb-2"
             >
-              工具
+              诊断与文档
             </p>
             <div class="space-y-1">
               <RouterLink
-                v-for="item in visibleUtilityMenuItems"
-                :key="item.path"
-                :to="item.path"
+                v-for="item in UTILITY_NAV_PAGES"
+                :key="item.name"
+                :to="navLinkTarget(item)"
                 class="group flex items-center overflow-hidden rounded-sm border border-transparent py-1.5 text-sm font-medium transition-colors"
-                :class="navItemClass(item.path)"
-                :title="isSidebarRail ? item.label : undefined"
-                @mouseenter="prefetchRouteView(item.path)"
-                @focus="prefetchRouteView(item.path)"
+                :class="navItemClass(item.parentNav!)"
+                :title="isSidebarRail ? item.title : undefined"
+                @mouseenter="prefetchNavView(item.parentNav!)"
+                @focus="prefetchNavView(item.parentNav!)"
+                @click="handleNavClick"
               >
                 <span
                   class="nav-icon inline-flex h-9 w-9 shrink-0 items-center justify-center rounded-sm border transition-all duration-200 ease-out"
-                  :class="navIconClass(item.path)"
+                  :class="navIconClass(item.parentNav!)"
                 >
                   <svg aria-hidden="true" viewBox="0 0 24 24" class="h-[18px] w-[18px]" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round">
                     <path :d="item.icon" />
@@ -105,7 +106,7 @@
                 <span
                   v-if="!isSidebarRail"
                   class="nav-label flex-1 min-w-0 truncate font-[family-name:var(--font-display)] tracking-wide transition-all duration-200"
-                >{{ item.label }}</span>
+                >{{ item.title }}</span>
               </RouterLink>
             </div>
           </div>
@@ -121,13 +122,13 @@
               size="sm"
               variant="outline"
               block
+              :disabled="authStore.isLoggingOut"
               root-class="justify-center rounded-sm text-muted-foreground"
               @click="handleLogout"
             >
-              退出登录
+              {{ authStore.isLoggingOut ? '退出中...' : '退出登录' }}
             </Button>
             <Button
-              v-if="!isImmersivePage"
               size="xs"
               variant="outline"
               icon-only
@@ -157,7 +158,6 @@
         ></div>
 
         <header
-          v-if="!isImmersivePage"
           class="shell-header flex min-w-0 shrink-0 items-center justify-between gap-2 border-b border-border bg-card px-3 py-3 sm:gap-3 sm:px-4 sm:py-4 lg:gap-4 lg:px-10 lg:py-5"
         >
           <div class="flex min-w-0 items-center gap-2 sm:gap-3">
@@ -237,16 +237,6 @@
               </svg>
             </Button>
             <Button
-              v-if="canvasHref"
-              size="sm"
-              variant="outline"
-              root-class="hidden sm:inline-flex"
-              @click="openInfiniteCanvas"
-              title="打开外部无限画布"
-            >
-              画布
-            </Button>
-            <Button
               size="sm"
               variant="outline"
               icon-only
@@ -273,13 +263,34 @@
               size="sm"
               variant="outline"
               icon-only
-              v-if="authStore.isAdmin"
+              root-class="shell-header-icon-btn"
+              @click="openPasswordModal"
+              title="修改管理员密码"
+              aria-label="修改管理员密码"
+            >
+              <svg
+                aria-hidden="true"
+                viewBox="0 0 24 24"
+                class="h-[18px] w-[18px]"
+                fill="none"
+                stroke="currentColor"
+                stroke-width="1.8"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              >
+                <rect x="4" y="11" width="16" height="10" rx="1.5" />
+                <path d="M8 11V7a4 4 0 0 1 8 0v4" />
+              </svg>
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              icon-only
               root-class="shell-header-icon-btn"
               @click="openUpdateDialog"
-              :title="`版本 ${versionButtonText}，查看更新`"
-              :aria-label="`版本 ${versionButtonText}，查看更新`"
+              :title="`版本 ${versionButtonText}，查看版本说明`"
+              :aria-label="`版本 ${versionButtonText}，查看版本说明`"
             >
-              <!-- GitHub Mark：版本 / 更新 -->
               <svg
                 aria-hidden="true"
                 viewBox="0 0 24 24"
@@ -293,13 +304,11 @@
               size="sm"
               variant="outline"
               icon-only
-              v-if="authStore.isAdmin"
               root-class="shell-header-icon-btn"
               @click="openApiInfo"
-              title="接口信息"
-              aria-label="接口信息"
+              title="接口接入速览"
+              aria-label="接口接入速览"
             >
-              <!-- 代码括号：接口 -->
               <svg
                 aria-hidden="true"
                 viewBox="0 0 24 24"
@@ -317,45 +326,15 @@
           </div>
         </header>
 
-        <!-- immersive：仅移动端保留极简汉堡，lg 无顶栏 -->
-        <header
-          v-else
-          class="shell-header shell-header--immersive flex shrink-0 items-center gap-2 border-b border-border bg-card px-3 py-2 lg:hidden"
-        >
-          <Button
-            size="xs"
-            variant="outline"
-            icon-only
-            root-class="shrink-0"
-            @click="isSidebarOpen = true"
-            aria-label="打开导航"
-          >
-            <svg aria-hidden="true" viewBox="0 0 24 24" class="h-5 w-5" fill="currentColor">
-              <path d="M4 6h16v2H4V6zm0 5h16v2H4v-2zm0 5h16v2H4v-2z" />
-            </svg>
-          </Button>
-          <p class="truncate text-sm font-semibold tracking-tight text-foreground">
-            {{ currentPageTitle }}
-          </p>
-        </header>
-
-        <div
-          class="shell-content relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-background"
-          :class="isImmersivePage || isStudioLayoutPage
-            ? (isImmersivePage ? 'p-0' : 'px-3 pb-4 pt-3 lg:px-6 lg:pb-6 lg:pt-5')
-            : 'px-3 pb-6 pt-4 lg:px-10 lg:pb-10 lg:pt-10'"
-        >
+        <div class="shell-content relative min-h-0 flex-1 overflow-x-hidden overflow-y-auto bg-background px-3 pb-6 pt-4 lg:px-10 lg:pb-10 lg:pt-10">
           <RouterView v-slot="{ Component, route: currentRoute }">
             <Suspense :timeout="120">
               <template #default>
-                <div
-                  class="route-view-content"
-                  :class="isStudioLayoutPage ? 'h-full min-h-0' : ''"
-                >
+                <div class="route-view-content">
                   <KeepAlive :include="cachedRouteNames" :max="cachedRouteMax">
                     <component
                       :is="Component"
-                      :key="String(currentRoute.name || currentRoute.path)"
+                      :key="resolveShellKey(currentRoute)"
                     />
                   </KeepAlive>
                 </div>
@@ -373,26 +352,15 @@
         </div>
       </main>
     </div>
-    <ConfirmDialog
-      :open="confirmDialog.open.value"
-      :title="confirmDialog.title.value"
-      :message="confirmDialog.message.value"
-      :confirm-text="confirmDialog.confirmText.value"
-      :cancel-text="confirmDialog.cancelText.value"
-      @confirm="confirmDialog.confirm"
-      @cancel="confirmDialog.cancel"
-    />
+
     <ApiInfoModal
       :open="isApiInfoOpen"
       :api-base-url="apiBaseUrl"
       :api-sdk-url="apiSdkUrl"
-      :api-full-url="apiFullUrl"
-      :api-key-display="apiKeyDisplay"
-      :current-auth-token="currentAuthToken"
-      :supported-chat-models="supportedChatModels"
       :supported-image-models="supportedImageModels"
       @close="isApiInfoOpen = false"
     />
+
     <ReleaseNotesModal
       :open="isUpdateDialogOpen"
       :current-version-label="currentVersionLabel"
@@ -404,40 +372,148 @@
       @check-updates="checkForUpdates(true)"
       @open-release-page="openReleasePage"
     />
+
+    <ModalShell
+      :open="isPasswordModalOpen"
+      max-width="28rem"
+      :z-index="110"
+      panel-class="p-6"
+      close-on-backdrop
+      @close="closePasswordModal"
+    >
+      <ModalHeader
+        title="修改管理员密码"
+        subtitle="更新后当前及历史管理员会话将立即失效，需使用新密码重新登录。"
+        title-class="ui-subsection-title"
+        :bordered="false"
+        flush
+        @close="closePasswordModal"
+      />
+      <form class="mt-4 space-y-4" @submit.prevent="submitPasswordChange">
+        <div class="space-y-1.5">
+          <label class="ui-field-label" for="admin-current-password">当前管理员密码</label>
+          <Input
+            id="admin-current-password"
+            v-model="passwordForm.currentPassword"
+            type="password"
+            autocomplete="current-password"
+            placeholder="输入当前管理员密码"
+            :disabled="isChangingPassword"
+          />
+        </div>
+        <div class="space-y-1.5">
+          <label class="ui-field-label" for="admin-new-password">新管理员密码</label>
+          <Input
+            id="admin-new-password"
+            v-model="passwordForm.newPassword"
+            type="password"
+            autocomplete="new-password"
+            placeholder="至少 8 位且不能与当前密码相同"
+            :disabled="isChangingPassword"
+          />
+        </div>
+        <div class="space-y-1.5">
+          <label class="ui-field-label" for="admin-confirm-password">确认新密码</label>
+          <Input
+            id="admin-confirm-password"
+            v-model="passwordForm.confirmPassword"
+            type="password"
+            autocomplete="new-password"
+            placeholder="再次输入新管理员密码"
+            :disabled="isChangingPassword"
+          />
+        </div>
+        <ModalFooter class="mt-6" :bordered="false" flush>
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            :disabled="isChangingPassword"
+            @click="closePasswordModal"
+          >
+            取消
+          </Button>
+          <Button
+            type="submit"
+            size="sm"
+            variant="primary"
+            :disabled="isChangingPassword || !passwordForm.currentPassword || !passwordForm.newPassword || !passwordForm.confirmPassword"
+          >
+            {{ isChangingPassword ? '提交中...' : '确认修改并重登' }}
+          </Button>
+        </ModalFooter>
+      </form>
+    </ModalShell>
+
+    <!-- 全局确认弹层：供各页面与 composable 的 useConfirmDialog() 统一挂载 -->
+    <AppConfirmDialog
+      :open="confirmDialog.open.value"
+      :title="confirmDialog.title.value"
+      :message="confirmDialog.message.value"
+      :confirm-text="confirmDialog.confirmText.value"
+      :cancel-text="confirmDialog.cancelText.value"
+      @confirm="confirmDialog.confirm()"
+      @cancel="confirmDialog.cancel()"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { RouterLink, RouterView, useRoute, useRouter } from 'vue-router'
-import { settingsApi } from '@/api/settings'
-import { getAuthToken } from '@/api/client'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import {
+  RouterLink,
+  RouterView,
+  useRoute,
+  useRouter,
+  type RouteLocationNormalizedLoaded,
+} from 'vue-router'
+import { Button, Input } from 'nanocat-ui'
 import { useSettingsStore } from '@/stores/settings'
 import { useAuthStore } from '@/stores/auth'
 import { useModelCatalog } from '@/composables/useModelCatalog'
-import { Button } from 'nanocat-ui'
-import ConfirmDialog from '@/components/ui/AppConfirmDialog.vue'
 import BauhausBrandMark from '@/components/ui/BauhausBrandMark.vue'
+import AppConfirmDialog from '@/components/ui/AppConfirmDialog.vue'
+import ModalFooter from '@/components/ai/ModalFooter.vue'
+import ModalHeader from '@/components/ai/ModalHeader.vue'
+import ModalShell from '@/components/ai/ModalShell.vue'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import ApiInfoModal from '@/components/shell/ApiInfoModal.vue'
 import ReleaseNotesModal from '@/components/shell/ReleaseNotesModal.vue'
 import { useAppVersion } from '@/composables/useAppVersion'
 import { useChannels } from '@/composables/useChannels'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
-import { useMediaQuery } from '@/composables/useMediaQuery'
-import { MQ } from '@/lib/breakpoints'
+import { useToast } from '@/composables/useToast'
+import { onForcedSessionCleanup, runWithForcedNavigationBypass } from '@/composables/useUnsavedGuard'
 import { getBooleanPreference, preferenceKeys, setBooleanPreference } from '@/lib/preferences'
 import { applyThemeMode, getStoredThemeMode, setStoredThemeMode, type ThemeMode } from '@/lib/theme'
-import type { Settings } from '@/types/api'
+import {
+  CACHED_CONSOLE_VIEW_NAMES,
+  getConsoleLoaderByNav,
+  getPageByName,
+  PRIMARY_NAV_PAGES,
+  UTILITY_NAV_PAGES,
+  type ConsolePageName,
+  type PageDefinition,
+} from '@/router/pages'
 
 const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const settingsStore = useSettingsStore()
+const toast = useToast()
+const confirmDialog = useConfirmDialog()
+
 const isSidebarOpen = ref(false)
 const isSidebarCollapsed = ref(false)
-const confirmDialog = useConfirmDialog()
 const isApiInfoOpen = ref(false)
+const isPasswordModalOpen = ref(false)
+const isChangingPassword = ref(false)
+const passwordForm = reactive({
+  currentPassword: '',
+  newPassword: '',
+  confirmPassword: '',
+})
+
 const {
   isUpdateDialogOpen,
   isCheckingUpdate,
@@ -451,216 +527,120 @@ const {
   openUpdateDialog,
   openReleasePage,
 } = useAppVersion()
-const currentAuthToken = ref('')
-const thirdPartyApps = ref<Settings['third_party_apps'] | null>(null)
+
 const themeMode = ref<ThemeMode>(getStoredThemeMode())
 const isRoutePending = ref(false)
 const pendingRouteTitle = ref('')
-const cachedRouteNames = ['Studio', 'Dashboard']
+const cachedRouteNames = [...CACHED_CONSOLE_VIEW_NAMES]
 const cachedRouteMax = cachedRouteNames.length
 const themeOptions: { label: string; value: ThemeMode }[] = [
   { label: '浅色', value: 'light' },
   { label: '深色', value: 'dark' },
   { label: '系统', value: 'system' },
 ]
+
 const {
-  chatModels: supportedChatModels,
   imageModels: supportedImageModels,
   loadModelCatalog,
 } = useModelCatalog(() => settingsStore.settings)
 const { loadChannels } = useChannels()
 
-const menuItems = [
-  {
-    path: '/',
-    label: '概览中心',
-    // 四宫格仪表盘
-    icon: 'M4 4h6v6H4zM14 4h6v6h-6zM4 14h6v6H4zM14 14h6v6h-6z',
-  },
-  {
-    path: '/monitor',
-    label: '实时监控',
-    // 心跳/脉冲线
-    icon: 'M3 12h4l2.5-6 4 12 2.5-6h5',
-  },
-  {
-    path: '/studio',
-    label: '对话画图',
-    // 气泡 + 画笔
-    icon: 'M4 5h13a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H9l-4 3.5V15H4a2 2 0 0 1-2-2V7a2 2 0 0 1 2-2zm10 8 5-5M13 16l2 2 5-5-2-2z',
-  },
-  {
-    path: '/accounts',
-    label: '账号管理',
-    // 用户 + 小徽章
-    icon: 'M12 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM5 20c0-3.3 3.1-5.5 7-5.5s7 2.2 7 5.5',
-  },
-  {
-    path: '/register',
-    label: '注册账号',
-    // 用户加号
-    icon: 'M10 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3.5 20c0-3.3 2.9-5.5 6.5-5.5 1.5 0 2.9.4 4 1.1M18 14v6M15 17h6',
-  },
-  {
-    path: '/logs',
-    label: '日志管理',
-    // 列表行
-    icon: 'M8 6h13M8 12h13M8 18h13M3.5 6h.5M3.5 12h.5M3.5 18h.5',
-  },
-  {
-    path: '/gallery',
-    label: '图片管理',
-    // 图片（山+太阳）
-    icon: 'M4 5h16a1 1 0 0 1 1 1v12a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zm4 4.5A1.5 1.5 0 1 0 8 6.5a1.5 1.5 0 0 0 0 3zM3 17l5-4 4 3 4-4 5 4',
-  },
-  {
-    path: '/proxy',
-    label: '代理管理',
-    // 盾牌 + 锁孔
-    icon: 'M12 3l7 3v5c0 4.5-3 8-7 9.5C8 19 5 15.5 5 11V6zm0 6.5a1.5 1.5 0 0 1 1 2.8V15h-2v-2.7a1.5 1.5 0 0 1 1-2.8z',
-  },
-  {
-    path: '/settings',
-    label: '系统设置',
-    // 齿轮
-    icon: 'M12 15a3 3 0 1 0 0-6 3 3 0 0 0 0 6zm7.5-3a7.6 7.6 0 0 0-.1-1.2l2-1.5-2-3.4-2.3 1a7.7 7.7 0 0 0-2-1.2L14.5 3h-5l-.6 2.7a7.7 7.7 0 0 0-2 1.2l-2.3-1-2 3.4 2 1.5a7.6 7.6 0 0 0 0 2.4l-2 1.5 2 3.4 2.3-1a7.7 7.7 0 0 0 2 1.2l.6 2.7h5l.6-2.7a7.7 7.7 0 0 0 2-1.2l2.3 1 2-3.4-2-1.5c.06-.4.1-.8.1-1.2z',
-  },
-]
-
-const utilityMenuItems = [
-  {
-    path: '/debug',
-    label: '调试中心',
-    // 扳手 + 螺丝刀（工具）
-    icon: 'M14.5 6.5a4 4 0 0 0-5.6 5L4 16.4V20h3.6l4.9-4.9a4 4 0 0 0 5-5.6l-2.8 2.8-2.1-2.1zM17 3l4 4-1.5 1.5-4-4z',
-  },
-]
-
-const routeTitleMap: Record<string, string> = {
-  dashboard: '概览中心',
-  accounts: '账号管理',
-  logs: '日志管理',
-  gallery: '图片管理',
-  proxy: '代理管理',
-  register: '注册账号',
-  settings: '系统设置',
-  debug: '调试中心',
-  monitor: '实时监控',
-  docs: '文档教程',
-  studio: '对话画图',
-}
-
-const visibleMenuItems = computed(() => {
-  if (authStore.isUser) {
-    return menuItems.filter(item => item.path === '/studio')
+function navLinkTarget(page: PageDefinition) {
+  if (page.name === 'settings') {
+    return { name: 'settings-basic' as const }
   }
-  return menuItems
-})
-
-const visibleUtilityMenuItems = computed(() => (authStore.isAdmin ? utilityMenuItems : []))
-
-const currentPageTitle = computed(() => {
-  const routeName = String(route.name || '')
-  const item = [...visibleMenuItems.value, ...visibleUtilityMenuItems.value].find(item => isNavActive(item.path))
-  return item?.label || routeTitleMap[routeName] || '概览中心'
-})
-
-function titleForRoute(name: unknown, path: string) {
-  const routeName = String(name || '')
-  const item = [...menuItems, ...utilityMenuItems].find((menuItem) => menuItem.path === path)
-  return item?.label || routeTitleMap[routeName] || '页面'
+  return { name: page.name }
 }
 
-/** Studio 等沉浸路由：仅 <lg 隐藏壳顶栏；PC 保留完整侧栏+顶栏 */
-const isNarrowShell = useMediaQuery(MQ.notDesktop)
-const isStudioLayoutPage = computed(() => Boolean(route.meta.immersive))
-const isImmersivePage = computed(() => isStudioLayoutPage.value && isNarrowShell.value)
+function resolveShellKey(
+  currentRoute: Pick<RouteLocationNormalizedLoaded, 'name' | 'path' | 'meta'>,
+): string {
+  const metaShellKey = typeof currentRoute.meta?.shellKey === 'string' ? currentRoute.meta.shellKey : ''
+  if (metaShellKey) return metaShellKey
+  const page = getPageByName(currentRoute.name)
+  if (page?.shellKey) return page.shellKey
+  return String(currentRoute.name || currentRoute.path)
+}
+
+function resolvePageTitle(
+  target: { name?: unknown; meta?: Record<string, unknown> },
+  fallback = '概览中心',
+): string {
+  const metaTitle = target.meta?.pageTitle
+  if (typeof metaTitle === 'string' && metaTitle) {
+    return metaTitle
+  }
+  const page = getPageByName(target.name)
+  if (page?.pageTitle) {
+    return page.pageTitle
+  }
+  return fallback
+}
+
+const currentPageTitle = computed(() => resolvePageTitle(route, '概览中心'))
+
 const isSidebarRail = computed(() => isSidebarCollapsed.value)
 const sidebarStyle = computed(() => ({
   '--sidebar-width': isSidebarRail.value ? '4rem' : '16rem',
 }))
 
 const navItemBaseClass = computed(() => isSidebarRail.value ? 'px-2 justify-center gap-0' : 'px-2.5 gap-3')
-const activeNavPathSet = computed(() => {
-  const name = String(route.name || '')
-  const currentPath = route.path
-  return new Set(
-    [...visibleMenuItems.value, ...visibleUtilityMenuItems.value]
-      .filter((item) => isRoutePathActive(item.path, name, currentPath))
-      .map((item) => item.path),
-  )
+
+const activeParentNav = computed<ConsolePageName | ''>(() => {
+  const metaParent = route.meta?.parentNav
+  if (typeof metaParent === 'string' && metaParent) {
+    return metaParent as ConsolePageName
+  }
+  const page = getPageByName(route.name)
+  return page?.parentNav || ''
 })
 
-function isRoutePathActive(path: string, name: string, currentPath: string) {
-  const normalized = path.replace(/^\/+/, '')
-  if (!normalized) return name === 'dashboard' || currentPath === '/'
-  return currentPath === path || name === normalized
-}
+const isNavActive = (navName: ConsolePageName) => activeParentNav.value === navName
 
-const isNavActive = (path: string) => {
-  return activeNavPathSet.value.has(path)
-}
-
-const navItemClass = (path: string) => {
+const navItemClass = (navName: ConsolePageName) => {
   const base = navItemBaseClass.value
-  if (isNavActive(path)) {
+  if (isNavActive(navName)) {
     return `${base} nav-item--active rounded-sm border-y-transparent border-r-transparent bg-[color-mix(in_srgb,var(--bauhaus-blue)_12%,transparent)] font-semibold text-foreground`
   }
   return `${base} rounded-sm border-transparent text-muted-foreground hover:bg-secondary hover:text-foreground`
 }
 
-const navIconClass = (path: string) => {
-  if (isNavActive(path)) {
+const navIconClass = (navName: ConsolePageName) => {
+  if (isNavActive(navName)) {
     return 'border-[var(--bauhaus-blue)] bg-[var(--bauhaus-blue)] text-white'
   }
   return 'border-border bg-card text-muted-foreground group-hover:border-foreground/28 group-hover:text-foreground'
 }
 
-
+// 业务接口展示维持对外 `/v1` 原契约，不把管理台挂载子路径混入 `/v1` 业务地址。
 const apiBaseUrl = computed(() => {
-  const raw = settingsStore.settings?.basic?.base_url
-    || import.meta.env.VITE_API_URL
-    || window.location.origin
-  return raw.replace(/\/$/, '')
+  const configured = String(settingsStore.settings?.basic?.base_url || '').trim()
+  if (configured) return configured.replace(/\/+$/, '')
+  const envApi = String(import.meta.env.VITE_API_URL || '').trim()
+  if (envApi && /^https?:\/\//i.test(envApi)) {
+    return envApi.replace(/\/+$/, '')
+  }
+  return window.location.origin.replace(/\/+$/, '')
 })
 
 const apiSdkUrl = computed(() => `${apiBaseUrl.value}/v1`)
-const apiFullUrl = computed(() => `${apiBaseUrl.value}/v1/chat/completions`)
-const apiKeyDisplay = computed(() => currentAuthToken.value || '未登录')
-const activeThirdPartyApps = computed(() => settingsStore.settings?.third_party_apps || thirdPartyApps.value)
-const canvasHref = computed(() => {
-  const canvas = activeThirdPartyApps.value?.infinite_canvas
-  const token = getAuthToken()
-  if (!canvas?.enabled || !canvas.url.trim() || !token) return ''
-  return buildThirdPartyHref(canvas.url, apiBaseUrl.value, token)
-})
-const themeButtonText = computed(() => themeOptions.find(option => option.value === themeMode.value)?.label || '系统')
+const themeButtonText = computed(() => themeOptions.find((option) => option.value === themeMode.value)?.label || '系统')
 const themeButtonTitle = computed(() => `当前主题：${themeButtonText.value}，点击切换`)
 const routePendingText = computed(() => `正在打开${pendingRouteTitle.value || currentPageTitle.value}`)
+
 let systemThemeMedia: MediaQueryList | null = null
 let routePendingTimer: number | null = null
 let stopRoutePendingBeforeEach: (() => void) | null = null
 let stopRoutePendingAfterEach: (() => void) | null = null
 let stopRoutePendingError: (() => void) | null = null
-const prefetchedRoutePaths = new Set<string>()
-const routeViewLoaders: Record<string, () => Promise<unknown>> = {
-  '/': () => import('@/views/Dashboard.vue'),
-  '/accounts': () => import('@/views/Accounts.vue'),
-  '/logs': () => import('@/views/Logs.vue'),
-  '/gallery': () => import('@/views/Gallery.vue'),
-  '/monitor': () => import('@/views/Monitor.vue'),
-  '/proxy': () => import('@/views/Proxy.vue'),
-  '/settings': () => import('@/views/Settings.vue'),
-  '/register': () => import('@/views/Register.vue'),
-  '/debug': () => import('@/views/DebugCenter.vue'),
-  '/studio': () => import('@/views/Studio.vue'),
-}
+let removeForcedCleanupListener: (() => void) | null = null
+const prefetchedNavNames = new Set<ConsolePageName>()
 
 watch(
   () => route.path,
   () => {
     isSidebarOpen.value = false
-  }
+  },
 )
 
 watch(isSidebarOpen, (open) => {
@@ -680,29 +660,19 @@ function handleSidebarEscape(event: KeyboardEvent) {
   }
 }
 
-function buildThirdPartyHref(appUrl: string, baseUrl: string, apiKey: string) {
-  const url = appUrl.trim()
-  try {
-    const target = new URL(url)
-    target.searchParams.set('apiKey', apiKey)
-    target.searchParams.set('baseUrl', baseUrl)
-    return target.toString()
-  } catch {
-    return `${url}${url.includes('?') ? '&' : '?'}apiKey=${encodeURIComponent(apiKey)}&baseUrl=${encodeURIComponent(baseUrl)}`
-  }
-}
-
 function refreshPage() {
   window.location.reload()
 }
 
 async function handleLogout() {
-  await authStore.logout()
-  await router.replace({ name: 'login' })
+  if (authStore.isLoggingOut) return
+  await runWithForcedNavigationBypass(async () => {
+    await authStore.logout()
+    await router.replace({ name: 'login' })
+  })
 }
 
 async function openApiInfo() {
-  currentAuthToken.value = getAuthToken()
   isApiInfoOpen.value = true
   if (!settingsStore.settings && !settingsStore.isLoading) {
     await settingsStore.loadSettings()
@@ -710,16 +680,54 @@ async function openApiInfo() {
   await loadModelCatalog()
 }
 
-async function openInfiniteCanvas() {
-  if (!canvasHref.value) return
-  const ok = await confirmDialog.ask({
-    title: '打开无限画布',
-    message: '即将打开外部画布，并附带当前接口地址和当前调用密钥。是否继续？',
-    confirmText: '打开',
-    cancelText: '取消',
-  })
-  if (ok) {
-    window.open(canvasHref.value, '_blank', 'noopener,noreferrer')
+function clearPasswordForm() {
+  passwordForm.currentPassword = ''
+  passwordForm.newPassword = ''
+  passwordForm.confirmPassword = ''
+}
+
+function openPasswordModal() {
+  clearPasswordForm()
+  isPasswordModalOpen.value = true
+}
+
+function closePasswordModal() {
+  if (isChangingPassword.value) return
+  clearPasswordForm()
+  isPasswordModalOpen.value = false
+}
+
+async function submitPasswordChange() {
+  const current = passwordForm.currentPassword
+  const next = passwordForm.newPassword
+  const confirm = passwordForm.confirmPassword
+  if (!current || !next) return
+  if (next.length < 8) {
+    toast.error('新管理员密码长度至少为 8 位。')
+    return
+  }
+  if (next !== confirm) {
+    toast.error('两次输入的新密码不一致。')
+    return
+  }
+  if (next === current) {
+    toast.error('新管理员密码不能与当前密码相同。')
+    return
+  }
+
+  isChangingPassword.value = true
+  try {
+    await authStore.changePassword(current, next)
+    isPasswordModalOpen.value = false
+    clearPasswordForm()
+    toast.success('管理员密码已更新，请使用新密码重新登录。')
+    await runWithForcedNavigationBypass(async () => {
+      await router.replace({ name: 'login' })
+    })
+  } catch (error: any) {
+    toast.error(error?.message || '修改管理员密码失败。')
+  } finally {
+    isChangingPassword.value = false
   }
 }
 
@@ -729,7 +737,7 @@ function setThemeMode(mode: ThemeMode) {
 }
 
 function cycleThemeMode() {
-  const index = themeOptions.findIndex(option => option.value === themeMode.value)
+  const index = themeOptions.findIndex((option) => option.value === themeMode.value)
   const next = themeOptions[(index + 1) % themeOptions.length]
   setThemeMode(next.value)
 }
@@ -746,26 +754,12 @@ function setupSystemThemeListener() {
   systemThemeMedia.addEventListener('change', handleSystemThemeChange)
 }
 
-async function loadThirdPartyApps() {
-  try {
-    thirdPartyApps.value = await settingsApi.getThirdPartyApps()
-  } catch {
-    thirdPartyApps.value = null
-  }
-}
-
-function normalizedRoutePath(path: string) {
-  if (!path || path === '/') return '/'
-  return `/${path.replace(/^\/+/, '').split(/[?#]/)[0]}`
-}
-
-function prefetchRouteView(path: string) {
-  const normalizedPath = normalizedRoutePath(path)
-  const loader = routeViewLoaders[normalizedPath]
-  if (!loader || prefetchedRoutePaths.has(normalizedPath)) return
-  prefetchedRoutePaths.add(normalizedPath)
+function prefetchNavView(navName: ConsolePageName) {
+  const loader = getConsoleLoaderByNav(navName)
+  if (!loader || prefetchedNavNames.has(navName)) return
+  prefetchedNavNames.add(navName)
   void loader().catch(() => {
-    prefetchedRoutePaths.delete(normalizedPath)
+    prefetchedNavNames.delete(navName)
   })
 }
 
@@ -791,8 +785,9 @@ function startRoutePending(title: string) {
 
 function setupRoutePendingGuards() {
   stopRoutePendingBeforeEach = router.beforeEach((to, from) => {
-    if (to.fullPath !== from.fullPath) {
-      startRoutePending(titleForRoute(to.name, to.path))
+    // 仅在跨顶层外壳视图切换时亮起进度条，避免同页翻页或设置/密钥 onBeforeRouteUpdate 未保存确认期间进度条误亮空转
+    if (resolveShellKey(to) !== resolveShellKey(from)) {
+      startRoutePending(resolvePageTitle(to, '页面'))
     }
     return true
   })
@@ -818,23 +813,30 @@ onMounted(() => {
   applyThemeMode(themeMode.value)
   setupSystemThemeListener()
   setupRoutePendingGuards()
+  removeForcedCleanupListener = onForcedSessionCleanup(() => {
+    isPasswordModalOpen.value = false
+    isApiInfoOpen.value = false
+    isSidebarOpen.value = false
+    clearPasswordForm()
+    stopRoutePending()
+  })
   document.addEventListener('keydown', handleSidebarEscape)
   void loadCurrentVersion()
-  void loadThirdPartyApps()
-  // 渠道描述符：壳层挂载时拉一次，失败回落本地默认表
   if (authStore.isLoggedIn) {
     void loadChannels()
   }
 })
 
 onBeforeUnmount(() => {
+  confirmDialog.cancel(true)
+  removeForcedCleanupListener?.()
+  removeForcedCleanupListener = null
   systemThemeMedia?.removeEventListener('change', handleSystemThemeChange)
   systemThemeMedia = null
   document.removeEventListener('keydown', handleSidebarEscape)
   document.body.style.overflow = ''
   teardownRoutePendingGuards()
 })
-
 </script>
 
 <style scoped>
@@ -878,14 +880,8 @@ onBeforeUnmount(() => {
     padding-top: max(1.25rem, env(safe-area-inset-top, 0px));
     padding-right: max(2.5rem, env(safe-area-inset-right, 0px));
   }
-
-  .shell-header--immersive {
-    display: none;
-  }
 }
 
-/* ========== 侧栏导航切换动效 ========== */
-/* 选中项：左侧指示条滑入 + 整体轻移，图标缩放上色 */
 .group {
   position: relative;
 }

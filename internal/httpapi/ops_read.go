@@ -1,20 +1,23 @@
 package httpapi
 
 import (
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/channels"
+	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
-// 本文件实现管理台日志/监控/usage 只读 API 切片（admin-only，Bearer，非 /v1 使用 detail envelope）。
+// 本文件实现管理台日志/监控/usage 只读 API 切片（仅管理员会话 Cookie，非 /v1 使用 detail envelope）。
 // 所有 handler 只读：只读取内存 logger / CallRecorder / UsageLedger 与 storage reader，
 // 不写入 accounts/auth_keys/channel_usage/config/任何 data/ 文件，不产生持久化 writer。
 //
@@ -43,18 +46,114 @@ const (
 	opsMonitorCapacity = 1000
 )
 
-// adminReadOnly 是 ops_read 系列 handler 的公共前导：只允许 GET/HEAD 且要求 admin Bearer。
+var (
+	errInvalidChannelFilter   = errors.New("invalid channel filter")
+	errDuplicateChannelFilter = errors.New("duplicate channel filter")
+)
+
+// parseOptionalAdminChannelFilter 解析管理端只读列表（/api/logs、/api/images）的可选 channel 参数：
+//   - 省略、"" 或 "all"（忽略纯 ASCII 大小写与普通 ASCII 首尾空格）表示不限制渠道；
+//   - 仅允许保留规范渠道（channels.TargetRetainedChannelIDs：chatgpt / vivify / igly）；
+//   - 重复提供 channel、含任何非可打印 ASCII（含 C0/C1 控制字符、非 ASCII 空白、非法 UTF-8 或非 ASCII 字母）、
+//     非法转义或未知渠道值返回错误，禁止静默放宽或回显用户输入。
+func parseOptionalAdminChannelFilter(rawURL *url.URL) (string, error) {
+	if rawURL == nil || rawURL.RawQuery == "" {
+		return "", nil
+	}
+	var (
+		seen   int
+		rawVal string
+	)
+	rest := rawURL.RawQuery
+	for rest != "" {
+		part, next, _ := strings.Cut(rest, "&")
+		rest = next
+		if part == "" {
+			continue
+		}
+		rawKey, valPart, hasEq := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		if key != "channel" {
+			continue
+		}
+		seen++
+		if seen > 1 {
+			return "", errDuplicateChannelFilter
+		}
+		if !hasEq {
+			rawVal = ""
+			continue
+		}
+		unescaped, err := url.QueryUnescape(valPart)
+		if err != nil {
+			return "", errInvalidChannelFilter
+		}
+		rawVal = unescaped
+	}
+	if seen == 0 {
+		return "", nil
+	}
+	// 严格仅允许可打印 ASCII（0x20..0x7E），彻底拦截 C0/C1 控制字符（如 %C2%85）、
+	// 非 ASCII 空白（如 %C2%A0/%E2%80%A8/%E3%80%80）、非法 UTF-8 与非 ASCII 变体（如 %C4%B0）。
+	for i := 0; i < len(rawVal); i++ {
+		if rawVal[i] < 0x20 || rawVal[i] >= 0x7f {
+			return "", errInvalidChannelFilter
+		}
+	}
+	normalized := asciiToLower(strings.Trim(rawVal, " "))
+	if normalized == "" || normalized == "all" {
+		return "", nil
+	}
+	for _, allowed := range channels.TargetRetainedChannelIDs {
+		if normalized == allowed {
+			return normalized, nil
+		}
+	}
+	return "", errInvalidChannelFilter
+}
+
+// asciiToLower 对纯 ASCII 字符串执行小写化，避免 Unicode 折叠语义分叉。
+func asciiToLower(s string) string {
+	hasUpper := false
+	for i := 0; i < len(s); i++ {
+		if s[i] >= 'A' && s[i] <= 'Z' {
+			hasUpper = true
+			break
+		}
+	}
+	if !hasUpper {
+		return s
+	}
+	buf := make([]byte, len(s))
+	for i := 0; i < len(s); i++ {
+		b := s[i]
+		if b >= 'A' && b <= 'Z' {
+			b += 'a' - 'A'
+		}
+		buf[i] = b
+	}
+	return string(buf)
+}
+
+func channelFilterErrorMessage(err error) string {
+	if errors.Is(err, errDuplicateChannelFilter) {
+		return "channel 参数不允许重复提供"
+	}
+	return "无效的 channel 参数，仅支持 all、chatgpt、vivify、igly"
+}
+
+// adminReadOnly 是 ops_read 系列 handler 的公共前导：只允许 GET/HEAD 且要求有效管理员会话 Cookie。
 // 返回 false 时错误响应已写出，调用方应立即返回。
 func (s *Server) adminReadOnly(w http.ResponseWriter, r *http.Request) bool {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r)
 		return false
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
-		return false
-	}
-	return true
+	_, ok := s.requireAdmin(w, r)
+	return ok
 }
 
 // parseListPage 解析统一分页参数 limit/offset，应用默认值与上限。
@@ -164,22 +263,97 @@ func runtimeLogSearchable(record observability.Record, search string) bool {
 	return strings.Contains(haystack, search)
 }
 
-// handleAPILogs 兼容 Python GET /api/logs：优先读取明确注入的 logs.jsonl 文件，文件
-// 缺失时回退到内存 CallRecorder；两种来源均投影为 {id,time,type,summary,detail}，支持 Python list_page 的
-// type/start_date/end_date/status/endpoint/model/account/conversation_id/search 筛选。
-// 只读：不创建或修改 logs.jsonl、data/ 其它文件；空文件视为已存在并优先返回空结果。
+// handleAPILogs 兼容 Python GET /api/logs：
+//   - SQL 模式下若 LogsRepo 实现 logs.LogQueryRepository，直接走索引分页查询 jm_call_logs，
+//     数据库故障如实返回 503，绝不以空结果遮蔽错误；
+//   - JSON 模式下优先读取明确注入的 logs.jsonl 文件，文件缺失时回退到内存 CallRecorder。
 func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	if !s.adminReadOnly(w, r) {
 		return
 	}
+	var logsRepo any
+	if s != nil {
+		s.runtimeMu.RLock()
+		logsRepo = s.LogsRepo
+		s.runtimeMu.RUnlock()
+	}
+	if logsRepo == nil && strings.TrimSpace(s.LogsPath) == "" && s.domainNotReady(storage.DomainLogs) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainLogs)
+		return
+	}
+	channelFilter, chErr := parseOptionalAdminChannelFilter(r.URL)
+	if chErr != nil {
+		s.writeLogsError(w, r, http.StatusBadRequest, "invalid_channel", channelFilterErrorMessage(chErr), nil)
+		return
+	}
 	query := r.URL.Query()
-	if s != nil && strings.TrimSpace(s.LogsPath) != "" {
-		if raw, present := storage.ReadJSONLLogs(s.LogsPath); present {
-			writeJSONLLogsPage(w, r, raw, query)
+	offset, limit := parseListPage(query, opsLogsDefaultLimit, opsLogsMaxLimit)
+
+	if s != nil {
+		if sqlLogs, ok := logsRepo.(logs.LogQueryRepository); ok && sqlLogs != nil {
+			pageRes, err := sqlLogs.QueryLogs(r.Context(), logs.LogQuery{
+				Type:           strings.TrimSpace(query.Get("type")),
+				Channel:        channelFilter,
+				StartDate:      strings.TrimSpace(query.Get("start_date")),
+				EndDate:        strings.TrimSpace(query.Get("end_date")),
+				Status:         strings.ToLower(strings.TrimSpace(query.Get("status"))),
+				Endpoint:       strings.TrimSpace(query.Get("endpoint")),
+				Model:          strings.TrimSpace(query.Get("model")),
+				Account:        strings.TrimSpace(query.Get("account")),
+				ConversationID: strings.TrimSpace(query.Get("conversation_id")),
+				Search:         strings.TrimSpace(query.Get("search")),
+				Limit:          limit,
+				Offset:         offset,
+			})
+			if err != nil {
+				s.writeLogsError(w, r, http.StatusServiceUnavailable, "logs_read_failed", "调用日志查询失败，请检查数据库连接后重试", nil)
+				return
+			}
+			items := pageRes.Items
+			if items == nil {
+				items = []map[string]any{}
+			}
+			facets := pageRes.Facets
+			if facets == nil {
+				facets = map[string]map[string]int{"statuses": {}, "endpoints": {}, "models": {}, "accounts": {}}
+			}
+			stats := pageRes.Stats
+			if stats == nil {
+				stats = map[string]int{"total": pageRes.Total, "success": 0, "failed": 0, "limited": 0, "image": 0}
+			}
+			protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+				"items":        items,
+				"total":        pageRes.Total,
+				"limit":        limit,
+				"offset":       offset,
+				"has_more":     pageRes.HasMore,
+				"facets_scope": "sql",
+				"stats_scope":  "sql",
+				"total_scope":  "sql",
+				"facets": map[string]any{
+					"statuses":  facets["statuses"],
+					"endpoints": facets["endpoints"],
+					"models":    facets["models"],
+					"accounts":  facets["accounts"],
+				},
+				"stats": map[string]any{
+					"total":   stats["total"],
+					"success": stats["success"],
+					"failed":  stats["failed"],
+					"limited": stats["limited"],
+					"image":   stats["image"],
+				},
+			})
 			return
 		}
 	}
-	offset, limit := parseListPage(query, opsLogsDefaultLimit, opsLogsMaxLimit)
+
+	if s != nil && strings.TrimSpace(s.LogsPath) != "" {
+		if raw, present := storage.ReadJSONLLogs(s.LogsPath); present {
+			writeJSONLLogsPage(w, r, raw, query, channelFilter)
+			return
+		}
+	}
 
 	calls := newestFirstCallInfos(s.calls().Snapshot())
 	filtered := make([]map[string]any, 0, len(calls))
@@ -191,7 +365,7 @@ func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	}
 	stats := map[string]int{"total": 0, "success": 0, "failed": 0, "limited": 0, "image": 0}
 	for _, call := range calls {
-		if !matchesCallLog(call, query) {
+		if !matchesCallLog(call, query, channelFilter) {
 			continue
 		}
 		filtered = append(filtered, callLogItem(call))
@@ -234,13 +408,13 @@ func (s *Server) handleAPILogs(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-func writeJSONLLogsPage(w http.ResponseWriter, r *http.Request, raw []map[string]any, query url.Values) {
+func writeJSONLLogsPage(w http.ResponseWriter, r *http.Request, raw []map[string]any, query url.Values, channelFilter string) {
 	ordered := newestFirstLogMaps(raw)
 	filtered := make([]map[string]any, 0, len(ordered))
 	facets := map[string]map[string]int{"statuses": {}, "endpoints": {}, "models": {}, "accounts": {}}
 	stats := map[string]int{"total": 0, "success": 0, "failed": 0, "limited": 0, "image": 0}
 	for _, item := range ordered {
-		if !matchesJSONLog(item, query) {
+		if !matchesJSONLog(item, query, channelFilter) {
 			continue
 		}
 		filtered = append(filtered, projectJSONLog(item))
@@ -317,8 +491,26 @@ func isLogLimited(values ...string) bool {
 	return false
 }
 
-func matchesJSONLog(item map[string]any, query url.Values) bool {
+// jsonLogChannelID 仅从结构化 channel / channel_id 字段提取归属，不依据模型或摘要猜测。
+func jsonLogChannelID(item map[string]any) string {
+	for _, candidate := range []string{
+		logText(item, "channel"),
+		logText(item, "channel_id"),
+		logString(item, "channel"),
+		logString(item, "channel_id"),
+	} {
+		if normalized := strings.ToLower(strings.TrimSpace(candidate)); normalized != "" {
+			return normalized
+		}
+	}
+	return ""
+}
+
+func matchesJSONLog(item map[string]any, query url.Values, channelFilter string) bool {
 	if value := strings.TrimSpace(query.Get("type")); value != "" && logString(item, "type") != value {
+		return false
+	}
+	if channelFilter != "" && jsonLogChannelID(item) != channelFilter {
 		return false
 	}
 	day := logString(item, "time")
@@ -392,8 +584,11 @@ func accumulateJSONLogStats(item map[string]any, facets map[string]map[string]in
 }
 
 // 但内存 CallInfo 只含非敏感 IdentityID，因此匹配 key_id/identity_id 投影。
-func matchesCallLog(call observability.CallInfo, query url.Values) bool {
+func matchesCallLog(call observability.CallInfo, query url.Values, channelFilter string) bool {
 	if typeFilter := strings.TrimSpace(query.Get("type")); typeFilter != "" && typeFilter != "call" {
+		return false
+	}
+	if channelFilter != "" && strings.ToLower(strings.TrimSpace(call.ChannelID)) != channelFilter {
 		return false
 	}
 	startDate := strings.TrimSpace(query.Get("start_date"))
@@ -591,6 +786,10 @@ func (s *Server) handleAPIUsage(w http.ResponseWriter, r *http.Request) {
 	if !s.adminReadOnly(w, r) {
 		return
 	}
+	if s.UsageRepo == nil && s.domainNotReady(storage.DomainChannelUsage) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainChannelUsage)
+		return
+	}
 	query := r.URL.Query()
 	offset, limit := parseListPage(query, opsUsageDefaultLimit, opsUsageMaxLimit)
 	entries := s.ledger().Query(usage.Query{
@@ -622,15 +821,24 @@ func (s *Server) handleAPIUsage(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleAPIChannelUsage 读取 storage reader（JSON 快照）的 channel_usage 原始记录，
-// 经 storage.ProjectRecord 脱敏后返回，支持 channel/operation/trace_id/account_id/from/to 筛选。
+type sqlUsageQueryRepo interface {
+	Query(ctx context.Context, q storage.UsageQuery) ([]map[string]any, error)
+}
+
+// handleAPIChannelUsage 读取渠道用量记录：
+//   - SQL 模式下若 UsageRepo 实现 Query，直接走索引查询 jm_channel_usage 并脱敏投影，出错返回 503；
+//   - JSON 模式下读取 storage reader 快照。
 func (s *Server) handleAPIChannelUsage(w http.ResponseWriter, r *http.Request) {
 	if !s.adminReadOnly(w, r) {
 		return
 	}
+	if s.UsageRepo == nil && s.domainNotReady(storage.DomainChannelUsage) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainChannelUsage)
+		return
+	}
 	query := r.URL.Query()
 	offset, limit := parseListPage(query, opsUsageDefaultLimit, opsUsageMaxLimit)
-	records := s.storage().QueryChannelUsage(storage.UsageQuery{
+	usageQuery := storage.UsageQuery{
 		AccountID: strings.TrimSpace(query.Get("account_id")),
 		TraceID:   strings.TrimSpace(query.Get("trace_id")),
 		Channel:   strings.TrimSpace(query.Get("channel")),
@@ -638,7 +846,24 @@ func (s *Server) handleAPIChannelUsage(w http.ResponseWriter, r *http.Request) {
 		From:      parseFloatPtr(query, "from"),
 		To:        parseFloatPtr(query, "to"),
 		Limit:     storage.MaxUsageLimit,
-	})
+	}
+
+	var records []map[string]any
+	if s != nil {
+		s.runtimeMu.RLock()
+		usageRepo := s.UsageRepo
+		s.runtimeMu.RUnlock()
+		if sqlUsage, ok := usageRepo.(sqlUsageQueryRepo); ok && sqlUsage != nil {
+			var err error
+			records, err = sqlUsage.Query(r.Context(), usageQuery)
+			if err != nil {
+				s.writeUsageError(w, r, http.StatusServiceUnavailable, "usage_read_failed", "渠道用量查询失败，请检查数据库连接后重试", nil)
+				return
+			}
+		} else {
+			records = s.storage().QueryChannelUsage(usageQuery)
+		}
+	}
 	start := offset
 	if start > len(records) {
 		start = len(records)

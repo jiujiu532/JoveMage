@@ -2,16 +2,10 @@ package transport
 
 import (
 	"context"
-	"errors"
 	"io"
 	"strings"
 	"sync"
 	"time"
-)
-
-var (
-	ErrCurlAdapterDeferred = errors.New("curl_cffi transport adapter is deferred to a later slice")
-	ErrGoTLSDeferred       = errors.New("go tls/http2 transport is deferred to slice 7")
 )
 
 // PayloadStream 按序吐出 SSE data payload，供 FakeTransport 使用。

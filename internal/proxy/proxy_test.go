@@ -224,7 +224,7 @@ func TestSelectorStrategiesAndCooldown(t *testing.T) {
 	if !ok || skipped.NodeID != "b" {
 		t.Fatalf("cooldown skip = %+v ok=%v", skipped, ok)
 	}
-	other, ok := selector.Select(rr, Isolation{Channel: "firefly", Resource: "image"})
+	other, ok := selector.Select(rr, Isolation{Channel: "vivify", Resource: "image"})
 	if !ok || other.NodeID != "a" {
 		t.Fatalf("health isolation leaked: %+v", other)
 	}
@@ -828,4 +828,138 @@ func TestRuntimeStatusDefaultReferenceWinsOverRuntime(t *testing.T) {
 	if !status.HasProxy || strings.Contains(status.EgressKey, "dave:token") {
 		t.Fatalf("status = %#v egress_key=%q", status, status.EgressKey)
 	}
+}
+
+func TestResolverAccountGroupUnavailableFailClosedEvenWhenDefaultIsDirect(t *testing.T) {
+	assertFailClosed := func(t *testing.T, label string, core *Core, opts ResolveOptions) {
+		t.Helper()
+		profile := core.Resolver.Resolve(opts)
+		if !profile.RequiresProxy() {
+			t.Fatalf("%s: expected RequiresProxy()==true, got %+v", label, profile)
+		}
+		if profile.IsExplicitDirect() {
+			t.Fatalf("%s: must NOT fall back to explicit direct, got %+v", label, profile)
+		}
+		if !profile.UnresolvedTerminal() {
+			t.Fatalf("%s: expected UnresolvedTerminal()==true, got %+v", label, profile)
+		}
+		proxyURL, reqProxy, err := profile.TransportProxy()
+		if err == nil || !reqProxy || proxyURL != "" {
+			t.Fatalf("%s: TransportProxy() = (%q, %v, %v), want error and requireProxy=true", label, proxyURL, reqProxy, err)
+		}
+		if !errors.Is(err, ErrProxyUnavailable) || !errors.Is(err, ErrProxyRequired) {
+			t.Fatalf("%s: expected ErrProxyUnavailable/ErrProxyRequired, got %v", label, err)
+		}
+		if _, leaseErr := core.Leases.Acquire(context.Background(), AcquireOptions{Resolve: opts}); !errors.Is(leaseErr, ErrNoProxyNode) {
+			t.Fatalf("%s: LeaseManager.Acquire expected ErrNoProxyNode, got %v", label, leaseErr)
+		}
+	}
+
+	// (a) 账号组绑定了不可用代理组 + 默认出口为空 -> 拒绝出站
+	t.Run("account_group_unavailable_empty_default", func(t *testing.T) {
+		core := newTestCore(t)
+		mustGroup(t, core, Group{
+			ID:      "disabled-pool",
+			Enabled: BoolPtr(false),
+			Nodes:   []Node{{ID: "n1", URL: "http://n1:8080"}},
+		})
+		core.Registry.SetAccountGroup(AccountGroup{ID: "sales", Proxy: "group:disabled-pool"})
+		core.Registry.SetDefaultReference("")
+		assertFailClosed(t, "empty default", core, ResolveOptions{Account: AccountRef{GroupID: "sales"}, Upstream: true})
+	})
+
+	// (b) 账号组绑定了不可用代理组/配置/全节点冷却 + 默认出口为显式 "direct" -> 同样必须 fail-closed 拒绝出站
+	t.Run("account_group_unavailable_explicit_direct_default", func(t *testing.T) {
+		now := time.Date(2026, 12, 23, 6, 0, 0, 0, time.UTC)
+		core := NewCore()
+		t.Cleanup(func() { core.Leases.Close() })
+		core.Health = NewHealthTracker(HealthConfig{Cooldown: 5 * time.Minute, Now: func() time.Time { return now }})
+		core.Selector = NewSelector(core.Health, func() time.Time { return now })
+		core.Resolver = NewResolver(core.Registry, core.Selector)
+		core.Leases = NewLeaseManager(core.Resolver, func() time.Time { return now })
+
+		mustGroup(t, core, Group{
+			ID:    "cool-pool",
+			Nodes: []Node{{ID: "n1", URL: "http://n1:8080"}},
+		})
+		iso := Isolation{Channel: "chatgpt", Resource: "image"}
+		core.Health.RecordFailure("cool-pool", "n1", iso, 100, "timeout")
+
+		mustNamed(t, core, NamedProfile{ID: "off-profile", Proxy: "http://off:8080", Enabled: BoolPtr(false)})
+		core.Registry.SetDefaultReference(SourceDirect)
+
+		// 1. 代理组全节点冷却
+		core.Registry.SetAccountGroup(AccountGroup{ID: "g-cool", Proxy: "group:cool-pool"})
+		assertFailClosed(t, "cooled group + default direct", core, ResolveOptions{
+			Account:   AccountRef{GroupID: "g-cool"},
+			Isolation: iso,
+			Upstream:  true,
+		})
+
+		// 2. 代理组不存在
+		core.Registry.SetAccountGroup(AccountGroup{ID: "g-missing", Proxy: "group:does-not-exist"})
+		assertFailClosed(t, "missing group + default direct", core, ResolveOptions{
+			Account:  AccountRef{GroupID: "g-missing"},
+			Upstream: true,
+		})
+
+		// 3. 命名代理配置禁用
+		core.Registry.SetAccountGroup(AccountGroup{ID: "g-profile", Proxy: "profile:off-profile"})
+		assertFailClosed(t, "disabled profile + default direct", core, ResolveOptions{
+			Account:  AccountRef{GroupID: "g-profile"},
+			Upstream: true,
+		})
+
+		// 4. 下层级 explicit 为 direct 时，同样不得覆盖高层级账号组的强制代理约束
+		assertFailClosed(t, "missing group + explicit direct + default direct", core, ResolveOptions{
+			Account:  AccountRef{GroupID: "g-missing"},
+			Explicit: SourceDirect,
+			Upstream: true,
+		})
+	})
+
+	// (c) 高层级账号组代理不可用，但下层级 explicit 或 default 是有效代理 -> 允许经由有效代理承接
+	t.Run("account_group_unavailable_falls_back_to_valid_lower_proxy", func(t *testing.T) {
+		core := newTestCore(t)
+		core.Registry.SetAccountGroup(AccountGroup{ID: "sales", Proxy: "group:missing"})
+		core.Registry.SetDefaultReference(SourceDirect)
+
+		viaExplicit := core.Resolver.Resolve(ResolveOptions{
+			Account:  AccountRef{GroupID: "sales"},
+			Explicit: "http://explicit-backup:8080",
+			Upstream: true,
+		})
+		proxyURL, reqProxy, err := viaExplicit.TransportProxy()
+		if err != nil || !reqProxy || proxyURL != "http://explicit-backup:8080" {
+			t.Fatalf("explicit valid proxy fallback = (%q, %v, %v), profile=%+v", proxyURL, reqProxy, err, viaExplicit)
+		}
+
+		// 若 explicit 是 direct 但 default 有有效代理，则跳过 explicit direct 由 default 有效代理承接
+		core.Registry.SetDefaultReference("http://default-backup:9090")
+		viaDefault := core.Resolver.Resolve(ResolveOptions{
+			Account:  AccountRef{GroupID: "sales"},
+			Explicit: SourceDirect,
+			Upstream: true,
+		})
+		proxyURL, reqProxy, err = viaDefault.TransportProxy()
+		if err != nil || !reqProxy || proxyURL != "http://default-backup:9090" {
+			t.Fatalf("default valid proxy fallback = (%q, %v, %v), profile=%+v", proxyURL, reqProxy, err, viaDefault)
+		}
+	})
+
+	// (d) 高层级账号组自身显式指定 direct -> 正常直连放行
+	t.Run("account_group_explicit_direct_still_allows_direct", func(t *testing.T) {
+		core := newTestCore(t)
+		core.Registry.SetAccountGroup(AccountGroup{ID: "direct-group", Proxy: SourceDirect})
+		core.Registry.SetDefaultReference("http://default:9090")
+
+		profile := core.Resolver.Resolve(ResolveOptions{
+			Account:  AccountRef{GroupID: "direct-group"},
+			Upstream: true,
+		})
+		proxyURL, reqProxy, err := profile.TransportProxy()
+		if err != nil || reqProxy || proxyURL != "" || !profile.IsExplicitDirect() {
+			t.Fatalf("explicit direct account group = (%q, %v, %v), profile=%+v", proxyURL, reqProxy, err, profile)
+		}
+	})
 }

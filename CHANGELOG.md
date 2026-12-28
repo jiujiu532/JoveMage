@@ -2,6 +2,12 @@
 
 ## Unreleased
 
++ [重构] 全面迁移至纯 Go 单进程多渠道图片生成网关（v2 架构），移除 Python 运行时与自动注册链路，保留 ChatGPT / Vivify / igly 三渠道与单管理员会话 + 独立 API 密钥双轨鉴权
++ [新增] ChatGPT 渠道支持后台热配置统一对外生图模型名（默认 `gpt-image-2.6`）、上游 Web / Codex 模型参数、Codex 生图超时与单号每日生图软上限
++ [新增] 自动读取账号 JWT `client_id` 识别 Web / Codex 账号，并在 API 密钥中支持可选 `allowed_routes`（自动分流 / 仅 Web / 仅 Codex）线路授权
++ [新增] 五类上游异常分级与上传/生图双轨动态冷却、人机风控待验证暂停，以及账号管理一键解除冷却能力
++ [新增] 同版本 `jovemage-v2` 离线快照备份与隔离空目录校验恢复、强制出口代理 fail-closed 与 `pending_verification` 断连待核验保护
+
 ## 0.9.1 - 2026-08-18
 
 + [移除] 删除无主项目依赖的 `gptimage2-openai` 与 `gptimage2plus-openai` 独立 Go 代理目录

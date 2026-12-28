@@ -4,7 +4,18 @@
       <PanelHeader title="图片管理">
         <template #actions>
           <Button size="sm" variant="outline" :disabled="isLoading" @click="openStorageModal">
-            存储管理
+            <span>存储管理</span>
+            <span
+              v-if="syncBadgeSummary"
+              class="ml-1.5 rounded-sm px-1.5 py-0.5 text-[10px] font-semibold"
+              :class="syncBadgeSummary.tone === 'danger'
+                ? 'bg-rose-500/15 text-rose-600 dark:text-rose-300'
+                : syncBadgeSummary.tone === 'warning'
+                  ? 'bg-amber-500/15 text-amber-700 dark:text-amber-300'
+                  : 'bg-sky-500/15 text-sky-700 dark:text-sky-300'"
+            >
+              {{ syncBadgeSummary.label }}
+            </span>
           </Button>
           <Button size="sm" variant="outline" :disabled="isLoading" @click="refreshAll">
             {{ isLoading ? '刷新中...' : '刷新' }}
@@ -23,74 +34,184 @@
           placeholder="搜索文件名、路径、标签"
           block
           root-class="gallery-filter-search"
-          @update:model-value="searchQuery = $event"
+          @update:model-value="handleSearchInput"
         />
         <div class="gallery-filter-field gallery-filter-field--channel">
           <GroupedSelectMenu
-            v-model="channelFilter"
+            :model-value="channelFilter"
             :options="channelFilterOptions"
             placeholder="全部渠道"
             selected-indicator="none"
             aria-label="渠道筛选"
+            @update:model-value="handleChannelChange"
           />
         </div>
         <div class="gallery-filter-field gallery-filter-field--tag">
           <GroupedSelectMenu
-            v-model="tagFilter"
+            :model-value="tagFilter"
             :options="tagOptions"
             placeholder="全部标签"
             selected-indicator="none"
+            @update:model-value="handleTagFilterChange"
           />
         </div>
         <DateRangeInputs
-          v-model:start="startDate"
-          v-model:end="endDate"
+          :start="startDate"
+          :end="endDate"
           class="gallery-date-range"
           input-root-class="gallery-date-input"
+          @update:start="handleStartDateChange"
+          @update:end="handleEndDateChange"
         />
       </FilterToolbar>
     </PagePanel>
 
-    <PagePanel flush>
-      <div class="gallery-content-toolbar">
-        <div class="flex min-w-0 items-center gap-3">
-          <Checkbox
-            :model-value="allVisibleSelected"
-            :disabled="files.length === 0 || isLoading"
-            @update:model-value="toggleSelectAllVisible"
-          />
-          <div class="min-w-0">
-            <p class="ui-section-kicker">当前视图</p>
-            <p class="mt-1 text-xs text-muted-foreground">{{ paginationSummary }}</p>
+    <!-- P6 一次性内存交接：任务结果定位视图（不写入 URL，不遍历图库分页） -->
+    <PagePanel v-if="focusedTaskId" class="space-y-4 border-2 border-[var(--bauhaus-blue)]">
+      <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="min-w-0 space-y-1.5">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="ui-section-kicker">任务结果定位视图</span>
+            <code class="font-mono text-xs font-bold text-foreground">{{ focusedTaskId }}</code>
+            <ChannelBadge v-if="focusedTaskDetail?.item.channel_id" :channel="focusedTaskDetail.item.channel_id" size="xs" force />
+            <MetaChip v-if="focusedTaskDetail?.item.line_id" size="xs" tone="muted">
+              {{ focusedTaskDetail.item.line_id }}
+            </MetaChip>
+            <MetaChip v-if="focusedTaskDetail?.item.model" size="xs" tone="muted">
+              {{ focusedTaskDetail.item.model }}
+            </MetaChip>
+          </div>
+          <div v-if="focusedTaskDetail" class="flex flex-wrap items-center gap-1.5">
+            <StateBadge
+              :tone="generationStateMeta(focusedTaskDetail.item.generation_state || focusedTaskDetail.item.status).tone"
+              size="xs"
+              shape="rounded"
+              :bordered="false"
+            >
+              生成：{{ generationStateMeta(focusedTaskDetail.item.generation_state || focusedTaskDetail.item.status).label }}
+            </StateBadge>
+            <StateBadge
+              :tone="settlementStateMeta(focusedTaskDetail.settlement.state).tone"
+              size="xs"
+              shape="rounded"
+              :bordered="false"
+            >
+              计量：{{ settlementStateMeta(focusedTaskDetail.settlement.state).label }}
+            </StateBadge>
+            <span class="text-xs text-muted-foreground">
+              共 {{ focusedTaskDetail.artifacts.length }} 张关联产物（无需翻找图库分页；刷新后恢复普通图库视图）
+            </span>
           </div>
         </div>
+        <div class="flex flex-wrap items-center gap-2 shrink-0">
+          <Button
+            size="xs"
+            variant="outline"
+            :disabled="focusedTaskLoading"
+            @click="loadFocusedTask(focusedTaskId, focusedImageIndex)"
+          >
+            {{ focusedTaskLoading ? '加载中...' : '刷新任务结果' }}
+          </Button>
+          <Button size="xs" variant="primary" @click="closeTaskFocus">
+            返回原图库列表
+          </Button>
+        </div>
+      </div>
 
-        <ActionRow class="gallery-content-actions" gap="tight" mobile-stretch>
-          <Button
-            size="xs"
-            variant="outline"
-            :disabled="selectedCount === 0 || batchBusy"
-            @click="handleBatchDownload"
+      <PageLoadingState
+        v-if="focusedTaskLoading && !focusedTaskDetail"
+        compact
+        dashed
+        title="正在按任务号定位授权结果"
+        description="按需读取该任务的已核验产物与副本状态..."
+      />
+
+      <div
+        v-else-if="focusedTaskError"
+        class="rounded-sm border-2 border-[var(--bauhaus-red)] bg-[hsl(var(--tone-error-bg))] p-3.5 text-xs text-foreground"
+        role="alert"
+      >
+        <p class="font-bold text-[hsl(var(--tone-error-foreground))]">无法加载任务结果</p>
+        <p class="mt-1 leading-5">{{ focusedTaskError }}</p>
+      </div>
+
+      <StateBlock
+        v-else-if="focusedTaskDetail && focusedTaskDetail.artifacts.length === 0"
+        compact
+        dashed
+        title="该任务暂无图库产物"
+        description="该任务未保存可见图片产物、已失败或所有产物记录已不可见。"
+      />
+
+      <div v-else-if="focusedTaskDetail" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+        <article
+          v-for="art in focusedTaskDetail.artifacts"
+          :key="`focus-${art.image_index}-${art.rel || 'empty'}`"
+          class="flex flex-col overflow-hidden rounded-sm border border-border bg-card"
+          :class="{ 'ring-2 ring-[var(--bauhaus-blue)]': focusedImageIndex === art.image_index }"
+        >
+          <button
+            type="button"
+            class="flex aspect-square w-full items-center justify-center overflow-hidden bg-muted/30 text-left disabled:cursor-not-allowed"
+            :disabled="!art.readable || !art.url"
+            @click="openFocusedArtifactPreview(art)"
           >
-            批量下载
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            :disabled="selectedCount === 0 || batchBusy"
-            @click="handleDeleteSelected"
-          >
-            批量删除
-          </Button>
-          <Button
-            size="xs"
-            variant="ghost"
-            :disabled="selectedCount === 0 || batchBusy"
-            @click="clearSelection"
-          >
-            取消选择
-          </Button>
-        </ActionRow>
+            <img
+              v-if="art.readable && (art.thumbnail_url || art.url) && !isBroken(art.rel || `focus-${art.image_index}`)"
+              :src="art.thumbnail_url || art.url"
+              :alt="`任务 ${focusedTaskId} 第 ${art.image_index + 1} 张`"
+              class="h-full w-full object-contain"
+              @error="(event) => handleImageError(event, art.rel || `focus-${art.image_index}`)"
+            />
+            <div v-else class="flex flex-col items-center gap-1.5 px-4 text-center text-xs text-muted-foreground">
+              <Icon :icon="art.webdav_node_disabled ? 'lucide:server-off' : 'lucide:image-off'" class="h-8 w-8 opacity-60" />
+              <span class="font-medium text-foreground">{{ artifactStatusMeta(art).label }}</span>
+              <span class="text-[11px] leading-4">{{ artifactStatusMeta(art).hint }}</span>
+            </div>
+          </button>
+          <div class="flex flex-1 flex-col justify-between gap-2 p-2.5 text-xs">
+            <div class="space-y-1">
+              <div class="flex items-center justify-between gap-1.5">
+                <span class="font-mono font-bold text-foreground">图 #{{ art.image_index + 1 }}</span>
+                <StateBadge :tone="artifactStatusMeta(art).tone" size="xs" shape="rounded" :bordered="false">
+                  {{ artifactStatusMeta(art).label }}
+                </StateBadge>
+              </div>
+              <p class="text-[11px] text-muted-foreground">
+                <span v-if="art.width && art.height">{{ art.width }}×{{ art.height }}</span>
+                <span v-if="art.size && art.size > 0"> · {{ formatSize(art.size) }}</span>
+                <span v-if="art.webdav_node_id"> · 节点 {{ art.webdav_node_id }}</span>
+              </p>
+            </div>
+            <div class="flex items-center gap-1.5 pt-1">
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="!art.readable || !art.url"
+                @click="openFocusedArtifactPreview(art)"
+              >
+                预览
+              </Button>
+              <Button
+                size="xs"
+                variant="outline"
+                :disabled="!art.readable || !art.url"
+                @click="downloadFocusedArtifact(art)"
+              >
+                下载
+              </Button>
+            </div>
+          </div>
+        </article>
+      </div>
+    </PagePanel>
+
+    <PagePanel flush>
+      <div class="gallery-content-toolbar">
+        <div class="min-w-0">
+          <p class="ui-section-kicker">当前视图</p>
+          <p class="mt-1 text-xs text-muted-foreground">{{ paginationSummary }}</p>
+        </div>
       </div>
 
       <PageLoadingState
@@ -117,9 +238,9 @@
             v-for="file in files"
             :key="file.path"
             :file="file"
-            :selected="isSelected(file.path)"
             :previewable="canPreviewFile(file)"
             :copied="copiedFileKey === file.path"
+            :retrying="Boolean(retryingPaths[file.path])"
             :image-url="getFileUrl(file.thumbnail_url || file.url)"
             :storage-label="storageLabel(file)"
             :size-label="formatSize(file.size)"
@@ -127,23 +248,24 @@
             :time-remaining="file.expires_in_seconds !== null ? formatTimeRemaining(file.expires_in_seconds) : ''"
             :channel-id="resolveGalleryChannelId(file)"
             @preview="openPreview"
-            @select="(item, checked) => toggleSelect(item.path, checked)"
             @image-error="(event, item) => handleImageError(event, item.path)"
             @copy="copyFileLink"
             @edit-tags="openTagEditor"
             @download="downloadFile"
-            @delete="handleDelete"
             @tag-click="setTagFilter"
+            @retry-sync="retrySingleFile"
           />
         </div>
 
         <ListPagination
-          v-model:page="currentPage"
-          v-model:page-size="pageSize"
+          :page="currentPage"
+          :page-size="pageSize"
           :total-count="totalItems"
           :page-size-options="galleryPageSizeOptions"
           unit="张图片"
           :disabled="isLoading"
+          @update:page="handlePageChange"
+          @update:page-size="handlePageSizeChange"
         />
       </div>
     </PagePanel>
@@ -153,10 +275,14 @@
       :image-url="previewFile ? getFileUrl(previewFile.url) : ''"
       :size-label="previewFile ? formatSize(previewFile.size) : ''"
       :copied="Boolean(previewFile && copiedFileKey === previewFile.path)"
+      :show-tag-action="lightboxShowTagAction"
+      :show-retry-action="lightboxShowRetryAction"
+      :retrying="Boolean(previewFile && retryingPaths[previewFile.path])"
       @close="closePreview"
       @download="downloadFile"
       @copy="copyFileLink"
       @edit-tags="openTagEditor"
+      @retry-sync="retrySingleFile"
     />
 
     <GalleryTagEditorModal
@@ -173,185 +299,88 @@
       @update:draft="tagDraft = $event"
     />
 
-    <SelectionBulkBar
-      :selected-count="selectedCount"
-      :summary-text="`已选择 ${selectedCount} 张图片`"
-      density="compact"
-    >
-      <Button size="xs" variant="outline" :disabled="batchBusy" @click="handleBatchDownload">下载 zip</Button>
-      <Button size="xs" variant="outline" :disabled="batchBusy" @click="handleDeleteSelected">删除</Button>
-      <Button size="xs" variant="ghost" :disabled="batchBusy" @click="clearSelection">取消</Button>
-    </SelectionBulkBar>
-
-    <OperationProgressModal
-      :open="operationProgress.open"
-      :title="operationProgress.title"
-      :subtitle="operationProgress.subtitle"
-      :total="operationProgress.total"
-      :current="operationProgress.current"
-      :status-label="operationProgress.statusLabel"
-      :message="operationProgress.message"
-      :error="operationProgress.error"
-      :busy="operationProgress.busy"
-      @close="operationProgress.open = false"
-    />
-
-    <ModalShell
+    <GalleryStorageModal
       :open="isStorageModalOpen"
-      max-width="38rem"
-      close-on-backdrop
+      :storage-stats="storageStats"
+      :total-items="totalItems"
+      :total-size="totalSize"
+      :total-count-all="counts.all"
       @close="closeStorageModal"
-    >
-      <div class="gallery-storage-modal">
-        <header class="gallery-storage-header">
-          <div>
-            <p class="ui-section-kicker">磁盘与图库</p>
-            <h3>存储管理</h3>
-            <p>查看图片占用、磁盘剩余空间，并执行简单清理。</p>
-          </div>
-          <Button size="sm" variant="ghost" icon-only aria-label="关闭存储管理" @click="closeStorageModal">
-            <Icon icon="lucide:x" class="h-4 w-4" />
-          </Button>
-        </header>
-
-        <ModalBody density="normal">
-          <div v-if="storageActionError" class="gallery-storage-alert is-error">
-            <Icon icon="lucide:circle-alert" class="h-4 w-4" />
-            <span>{{ storageActionError }}</span>
-          </div>
-          <div v-else-if="storageActionMessage" class="gallery-storage-alert is-success">
-            <Icon icon="lucide:circle-check" class="h-4 w-4" />
-            <span>{{ storageActionMessage }}</span>
-          </div>
-
-          <div class="gallery-storage-grid">
-            <div class="gallery-storage-card">
-              <span>磁盘总量</span>
-              <strong>{{ storageStats ? formatMb(storageStats.disk_total_mb) : '-' }}</strong>
-            </div>
-            <div class="gallery-storage-card">
-              <span>已用空间</span>
-              <strong>{{ storageStats ? formatMb(storageStats.disk_used_mb) : '-' }}</strong>
-            </div>
-            <div class="gallery-storage-card">
-              <span>剩余空间</span>
-              <strong>{{ storageStats ? formatMb(storageStats.disk_free_mb) : '-' }}</strong>
-            </div>
-            <div class="gallery-storage-card">
-              <span>图库占用</span>
-              <strong>{{ storageStats ? formatSize(storageStats.image_size_bytes) : formatSize(totalSize) }}</strong>
-            </div>
-          </div>
-
-          <div class="gallery-storage-meter" aria-label="磁盘使用率">
-            <div class="gallery-storage-meter__bar">
-              <span :style="{ width: storageUsageBarWidth }"></span>
-            </div>
-            <div class="gallery-storage-meter__meta">
-              <span>磁盘使用率</span>
-              <strong>{{ storageUsagePercent }}</strong>
-            </div>
-          </div>
-
-          <div class="gallery-storage-summary">
-            <div>
-              <span>图库文件</span>
-              <strong>{{ storageStats ? `${storageStats.image_count} 个` : `${counts.all} 个` }}</strong>
-            </div>
-            <div>
-              <span>当前筛选结果</span>
-              <strong>{{ totalItems }} 个 / {{ formatSize(totalSize) }}</strong>
-            </div>
-          </div>
-
-          <div class="gallery-storage-target">
-            <div>
-              <span>按目标剩余空间清理</span>
-              <p>输入希望保留的磁盘剩余空间，系统会从旧图片开始清理。</p>
-            </div>
-            <Input
-              :model-value="targetFreeMb"
-              type="number"
-              min="1"
-              placeholder="500"
-              root-class="gallery-storage-target-input"
-              @update:model-value="targetFreeMb = String($event)"
-            />
-            <div class="gallery-storage-target-actions">
-              <Button size="sm" variant="ghost" :disabled="isStorageBusy" @click="handleCleanupToTarget(true)">
-                预估
-              </Button>
-              <Button size="sm" variant="outline" :disabled="isStorageBusy" @click="handleCleanupToTarget(false)">
-                清理到目标
-              </Button>
-            </div>
-          </div>
-        </ModalBody>
-
-        <ModalFooter align="between" compact>
-          <Button size="sm" variant="ghost" :disabled="isStorageBusy" @click="refreshStorageStats">
-            {{ isStorageBusy ? '处理中...' : '刷新统计' }}
-          </Button>
-          <div class="gallery-storage-actions">
-            <Button size="sm" variant="outline" :disabled="isStorageBusy" @click="handleCompressStorage">
-              压缩图片
-            </Button>
-            <Button size="sm" variant="outline" :disabled="isStorageBusy" @click="handleCleanupExpired">
-              清理过期
-            </Button>
-          </div>
-        </ModalFooter>
-      </div>
-    </ModalShell>
+      @storage-updated="storageStats = $event"
+      @sync-status-updated="syncStatusSummary = $event"
+      @gallery-changed="loadGallery"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
+import { useRoute, useRouter } from 'vue-router'
 import { Icon } from '@iconify/vue'
+import { getSessionEpoch, type ApiClientError } from '@/api/client'
 import {
   galleryApi,
   resolveGalleryFileUrl,
   type GalleryFile,
   type ImageStorageStats,
+  type MediaSyncStatus,
 } from '@/api/gallery'
-import { Button, Checkbox, Input } from 'nanocat-ui'
-import ActionRow from '@/components/ai/ActionRow.vue'
+import {
+  artifactStatusMeta,
+  artifactToGalleryFile,
+  generationStateMeta,
+  imageTasksApi,
+  settlementStateMeta,
+  type ImageTaskArtifactView,
+  type ImageTaskDetailItem,
+  type ImageTaskDetailResponse,
+} from '@/api/imageTasks'
+import { Button, Input } from 'nanocat-ui'
+import ChannelBadge from '@/components/ai/ChannelBadge.vue'
 import DateRangeInputs from '@/components/ai/DateRangeInputs.vue'
 import FilterToolbar from '@/components/ai/FilterToolbar.vue'
 import GalleryImageCard from '@/components/ai/GalleryImageCard.vue'
 import ListPagination from '@/components/ai/ListPagination.vue'
+import MetaChip from '@/components/ai/MetaChip.vue'
 import MetricStrip from '@/components/ai/MetricStrip.vue'
-import ModalBody from '@/components/ai/ModalBody.vue'
-import ModalFooter from '@/components/ai/ModalFooter.vue'
-import ModalShell from '@/components/ai/ModalShell.vue'
 import PageLoadingState from '@/components/ai/PageLoadingState.vue'
 import PagePanel from '@/components/ai/PagePanel.vue'
 import PanelHeader from '@/components/ai/PanelHeader.vue'
-import SelectionBulkBar from '@/components/ai/SelectionBulkBar.vue'
+import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import { useBrokenMedia } from '@/composables/useBrokenMedia'
 import { useClipboard } from '@/composables/useClipboard'
-import { useConfirmDialog } from '@/composables/useConfirmDialog'
+import {
+  createLatestRequestGuard,
+  isRequestCanceledError,
+  useListRouteState,
+  type UseListRouteStateReturn,
+} from '@/composables/useListRouteState'
 import { usePagedList } from '@/composables/usePagedList'
-import { useSelectionSet } from '@/composables/useSelectionSet'
 import { useToast } from '@/composables/useToast'
+import { onForcedSessionCleanup } from '@/composables/useUnsavedGuard'
 import {
   buildChannelFilterOptions,
-  channelOfModel,
+  channelShortName,
+  getChannel,
+  resolvePublicChannelId,
   useChannelRegistry,
 } from '@/config/channels'
-import { downloadUrlAsFile, saveBlob } from '@/lib/downloads'
+import { downloadUrlAsFile } from '@/lib/downloads'
+import { formatReplicaDuration, resolveReplicaState, sanitizeSyncError } from '@/lib/mediaReplica'
+import { consumeOpsHandoff } from '@/lib/opsHandoff'
 import { preferenceKeys } from '@/lib/preferences'
+import { isValidCalendarDate, type ChannelFilterValue } from '@/router/query'
 
 const GalleryLightbox = defineAsyncComponent(() => import('@/components/ai/GalleryLightbox.vue'))
 const GalleryTagEditorModal = defineAsyncComponent(() => import('@/components/ai/GalleryTagEditorModal.vue'))
-const OperationProgressModal = defineAsyncComponent(() => import('@/components/ai/OperationProgressModal.vue'))
+const GalleryStorageModal = defineAsyncComponent(() => import('@/components/ai/GalleryStorageModal.vue'))
 
 const toast = useToast()
 const { copy } = useClipboard()
-const confirmDialog = useConfirmDialog()
+const route = useRoute()
+const router = useRouter()
 const { isBroken, markBroken: handleImageError, reset: resetBrokenImages } = useBrokenMedia()
 
 const files = ref<GalleryFile[]>([])
@@ -359,76 +388,73 @@ const totalSize = ref(0)
 const isLoading = ref(true)
 const hasLoadedOnce = ref(false)
 const galleryLoadError = ref('')
-const batchBusy = ref(false)
 const isTagSaving = ref(false)
 const previewFile = ref<GalleryFile | null>(null)
+/** 当前灯箱预览是否来自 focusedTaskDetail 且未匹配到含完整标签的当前页 GalleryFile */
+const previewFromFocusedTask = ref(false)
+/** 当前聚焦任务预览产物是否具备真实 rel 路径（无合法 rel 时禁止发起重试补传） */
+const previewArtifactHasRel = ref(true)
 const tagEditorFile = ref<GalleryFile | null>(null)
+
+const lightboxShowTagAction = computed(() => (
+  Boolean(previewFile.value) && !previewFromFocusedTask.value
+))
+const lightboxShowRetryAction = computed(() => (
+  Boolean(previewFile.value)
+  && (!previewFromFocusedTask.value || previewArtifactHasRel.value)
+))
 const tagDraft = ref('')
 const copiedFileKey = ref('')
+/** 页内内存筛选（不写入 URL，历史回放时复位） */
 const tagFilter = ref('all')
-/** 渠道筛选：all | chatgpt | firefly；前端按文件名/标签/模型字段推断 */
-const channelFilter = ref('all')
 const searchQuery = ref('')
+/** URL 同步筛选：all | chatgpt | vivify | igly */
+const channelFilter = ref<ChannelFilterValue>('all')
 const startDate = ref('')
 const endDate = ref('')
-const galleryPageSizeOptions = [24, 48, 96] as const
+const galleryPageSizeOptions = [24, 48, 96]
 const {
   page: currentPage,
   pageSize,
   pageCount,
   totalCount: totalItems,
-  resetToFirst,
 } = usePagedList({
   defaultPageSize: 24,
   pageSizeOptions: galleryPageSizeOptions,
   preferenceKey: preferenceKeys.galleryPageSize,
   mode: 'page',
+  routeControlled: true,
 })
-const counts = ref({ all: 0, image: 0, video: 0, music: 0 })
+const counts = ref({ all: 0, image: 0 })
 const allTags = ref<string[]>([])
 const storageStats = ref<ImageStorageStats | null>(null)
+const syncStatusSummary = ref<MediaSyncStatus | null>(null)
 const isStorageModalOpen = ref(false)
-const isStorageBusy = ref(false)
-const storageActionMessage = ref('')
-const storageActionError = ref('')
-const targetFreeMb = ref('500')
-const operationProgress = reactive({
-  open: false,
-  title: '',
-  subtitle: '',
-  total: 0,
-  current: 0,
-  statusLabel: '已处理',
-  message: '',
-  error: '',
-  busy: false,
-})
+const retryingPaths = reactive<Record<string, boolean>>({})
 
 const channelRegistry = useChannelRegistry()
 const channelFilterOptions = computed(() => {
   void channelRegistry.value
-  return buildChannelFilterOptions({ allLabel: '全部渠道' })
+  const options = buildChannelFilterOptions({ allLabel: '全部渠道' })
+  if (channelFilter.value !== 'all' && !options.some((item) => item.value === channelFilter.value)) {
+    const descriptor = getChannel(channelFilter.value)
+    if (descriptor) {
+      options.push({ label: channelShortName(descriptor), value: descriptor.id })
+    }
+  }
+  return options
 })
 
 /**
- * 从画廊文件推断渠道：优先后端 channel 字段，其次 model 前缀，
- * 再看 tags / 文件名里是否含 firefly- 命名空间。
+ * 读取画廊文件的持久化结构化渠道归属（与后端服务端 channel 筛选口径严格一致）：
+ * 仅以 file.channel_id / channel / source_type 为准，不依据文件名、标签或模型猜测覆盖。
  */
 function resolveGalleryChannelId(file: GalleryFile | null | undefined): string {
   if (!file) return ''
-  const raw = file as GalleryFile & { channel?: string; model?: string; source_type?: string }
-  const explicit = String(raw.channel || raw.source_type || '').trim().toLowerCase()
-  if (explicit && explicit !== 'all') {
-    if (explicit === 'firefly' || explicit.startsWith('firefly')) return 'firefly'
-    if (explicit === 'chatgpt') return 'chatgpt'
-  }
-  const model = String(raw.model || '').trim()
-  if (model) return channelOfModel(model)
-  const haystack = [file.filename, file.path, ...(file.tags || [])].join(' ').toLowerCase()
-  if (haystack.includes('firefly-') || haystack.includes('firefly_') || /(^|[^a-z])firefly([^a-z]|$)/.test(haystack)) {
-    return 'firefly'
-  }
-  return 'chatgpt'
+  const raw = file as GalleryFile & { channel?: string; source_type?: string }
+  const candidate = file.channel_id || raw.channel || raw.source_type
+  const resolved = resolvePublicChannelId(candidate)
+  return resolved !== 'unknown' ? resolved : ''
 }
 
 const tagOptions = computed(() => [
@@ -437,328 +463,382 @@ const tagOptions = computed(() => [
 ])
 
 const paginationSummary = computed(() => `第 ${currentPage.value} / ${pageCount.value} 页，共 ${totalItems.value} 张`)
-const {
-  selected: selectedPaths,
-  selectedCount,
-  allVisibleSelected,
-  isSelected,
-  toggle: toggleSelect,
-  toggleAllVisible: toggleSelectAllVisible,
-  clear: clearSelection,
-  prune: pruneSelectionIds,
-} = useSelectionSet<string>({
-  getVisibleIds: () => files.value.map((file) => file.path),
-})
 const draftTags = computed(() => parseTags(tagDraft.value))
-const storageUsagePercent = computed(() => {
-  const stats = storageStats.value
-  if (!stats || stats.disk_total_mb <= 0) return '-'
-  const percent = Math.min(100, Math.max(0, (stats.disk_used_mb / stats.disk_total_mb) * 100))
-  return `${percent.toFixed(1)}%`
+const syncBadgeSummary = computed<{ label: string; tone: 'danger' | 'warning' | 'info' } | null>(() => {
+  const status = syncStatusSummary.value
+  if (!status) return null
+  if (status.paused) {
+    return { label: '队列已暂停', tone: 'warning' }
+  }
+  if (status.failed > 0) {
+    return { label: `${status.failed} 失败`, tone: 'danger' }
+  }
+  const active = status.pending + status.running + status.cleanup_staging
+  if (active > 0) {
+    return { label: `${active} 同步中`, tone: 'info' }
+  }
+  return null
 })
-const storageUsageBarWidth = computed(() => (storageUsagePercent.value === '-' ? '0%' : storageUsagePercent.value))
-let latestLoadToken = 0
+
+const requestGuard = createLatestRequestGuard()
+const taskFocusRequestGuard = createLatestRequestGuard()
+const focusedTaskId = ref('')
+const focusedImageIndex = ref<number | null>(null)
+const focusedTaskDetail = ref<ImageTaskDetailResponse | null>(null)
+const focusedTaskLoading = ref(false)
+const focusedTaskError = ref('')
 let copyResetTimer: number | null = null
 let searchTimer: number | null = null
+
+function firstStringValue(value: string | string[] | null | undefined): string {
+  if (Array.isArray(value)) return String(value[0] ?? '').trim()
+  return String(value ?? '').trim()
+}
+
+function normalizeChannelFilter(value: string | string[] | null | undefined): ChannelFilterValue {
+  const lower = firstStringValue(value).toLowerCase()
+  if (lower === 'chatgpt' || lower === 'vivify' || lower === 'igly') return lower
+  return 'all'
+}
+
+function cancelSearchTimer() {
+  if (searchTimer !== null) {
+    window.clearTimeout(searchTimer)
+    searchTimer = null
+  }
+}
+
+function stopAllTimersAndRequests() {
+  cancelSearchTimer()
+  if (copyResetTimer !== null) {
+    window.clearTimeout(copyResetTimer)
+    copyResetTimer = null
+  }
+  requestGuard.cancel()
+  taskFocusRequestGuard.cancel()
+  isLoading.value = false
+  focusedTaskLoading.value = false
+}
+
+function resetPreviewState() {
+  previewFile.value = null
+  previewFromFocusedTask.value = false
+  previewArtifactHasRel.value = true
+}
+
+function setFocusedArtifactPreview(
+  artifact: ImageTaskArtifactView,
+  taskItem: ImageTaskDetailItem,
+) {
+  const cleanRel = String(artifact.rel || '').trim()
+  const matchedInPage = cleanRel
+    ? files.value.find((item) => fileIdentityKey(item) === cleanRel) || null
+    : null
+  if (matchedInPage) {
+    previewFile.value = matchedInPage
+    previewFromFocusedTask.value = false
+    previewArtifactHasRel.value = true
+    return
+  }
+  previewFile.value = artifactToGalleryFile(artifact, taskItem)
+  previewFromFocusedTask.value = true
+  previewArtifactHasRel.value = Boolean(cleanRel)
+}
+
+async function loadFocusedTask(taskId: string, imageIndex: number | null = null) {
+  const cleanId = String(taskId || '').trim()
+  if (!cleanId) return
+  focusedTaskId.value = cleanId
+  focusedImageIndex.value = imageIndex
+  focusedTaskDetail.value = null
+  focusedTaskError.value = ''
+  resetPreviewState()
+
+  const handle = taskFocusRequestGuard.begin()
+  focusedTaskLoading.value = true
+  try {
+    const res = await imageTasksApi.getImageTaskDetail(cleanId, { signal: handle.signal })
+    if (!handle.isCurrent()) return
+    // 防御性校验：返回的任务号必须与当前定位请求精确一致，不匹配时拒绝展示并报错
+    if (res.item?.task_id !== cleanId) {
+      focusedTaskDetail.value = null
+      resetPreviewState()
+      focusedTaskError.value = '返回的任务号与当前定位请求不一致，已拒绝展示。'
+      return
+    }
+    focusedTaskDetail.value = res
+    // 若交接指定了图片序号且该产物可读，自动打开灯箱直接定位目标图片
+    if (typeof imageIndex === 'number') {
+      const targetArt = res.artifacts.find((art) => art.image_index === imageIndex)
+      if (targetArt && targetArt.readable && targetArt.url) {
+        setFocusedArtifactPreview(targetArt, res.item)
+      }
+    }
+  } catch (err: unknown) {
+    if (!handle.isCurrent() || handle.signal.aborted || isRequestCanceledError(err)) {
+      return
+    }
+    resetPreviewState()
+    const apiErr = err as ApiClientError | undefined
+    if (apiErr?.status === 404) {
+      focusedTaskError.value = '未找到该图片任务，可能已被清理或不属于当前可见任务历史。'
+    } else if (apiErr?.status === 403 || apiErr?.status === 409) {
+      focusedTaskError.value = apiErr.message || '该任务归属校验冲突或无权查看，已拒绝展示。'
+    } else {
+      focusedTaskError.value = apiErr?.message || '读取任务结果失败，请稍后重试。'
+    }
+  } finally {
+    if (handle.isCurrent()) {
+      focusedTaskLoading.value = false
+    }
+  }
+}
+
+function consumeGalleryHandoffIfAny() {
+  if (route.name !== 'gallery') return
+  const handoff = consumeOpsHandoff('gallery_task', getSessionEpoch())
+  if (!handoff) return
+  void loadFocusedTask(
+    handoff.taskId,
+    typeof handoff.imageIndex === 'number' ? handoff.imageIndex : null,
+  )
+}
+
+function openFocusedArtifactPreview(artifact: ImageTaskArtifactView) {
+  if (!artifact.readable || !artifact.url || !focusedTaskDetail.value) return
+  focusedImageIndex.value = artifact.image_index
+  setFocusedArtifactPreview(artifact, focusedTaskDetail.value.item)
+}
+
+async function downloadFocusedArtifact(artifact: ImageTaskArtifactView) {
+  if (!artifact.readable || !artifact.url || !focusedTaskDetail.value) return
+  await downloadFile(artifactToGalleryFile(artifact, focusedTaskDetail.value.item))
+}
+
+function closeTaskFocus() {
+  taskFocusRequestGuard.cancel()
+  focusedTaskLoading.value = false
+  focusedTaskId.value = ''
+  focusedImageIndex.value = null
+  focusedTaskDetail.value = null
+  focusedTaskError.value = ''
+  resetPreviewState()
+}
 
 function getFileUrl(url: string) {
   return resolveGalleryFileUrl(url)
 }
 
-async function loadGallery() {
-  const loadToken = ++latestLoadToken
+function fileIdentityKey(file: GalleryFile): string {
+  const rawRel = (file as GalleryFile & { rel?: string }).rel
+  return String(rawRel || file.path || '').trim()
+}
+
+let routeState!: UseListRouteStateReturn<'gallery'>
+
+async function loadGallery(options?: { clearOnError?: boolean }) {
+  cancelSearchTimer()
+  const handle = requestGuard.begin()
   isLoading.value = true
   galleryLoadError.value = ''
   try {
     const [data, tags] = await Promise.all([
-      galleryApi.getFiles({
-        page: Number(pageSize.value) ? currentPage.value : 1,
-        page_size: Number(pageSize.value),
-        media_type: 'all',
-        tag: tagFilter.value,
-        search: searchQuery.value,
-        start_date: startDate.value,
-        end_date: endDate.value,
-      }),
-      galleryApi.getTags().catch(() => allTags.value),
+      galleryApi.getFiles(
+        {
+          page: currentPage.value,
+          page_size: pageSize.value,
+          media_type: 'all',
+          channel: channelFilter.value !== 'all' ? channelFilter.value : undefined,
+          tag: tagFilter.value,
+          search: searchQuery.value,
+          start_date: startDate.value,
+          end_date: endDate.value,
+        },
+        { signal: handle.signal },
+      ),
+      galleryApi.getTags({ signal: handle.signal }).catch(() => allTags.value),
     ])
-    if (loadToken !== latestLoadToken) return
-    const channelId = String(channelFilter.value || 'all').trim().toLowerCase()
-    const nextFiles = (!channelId || channelId === 'all')
-      ? data.files
-      : data.files.filter((file) => resolveGalleryChannelId(file) === channelId)
-    files.value = nextFiles
+    if (!handle.isCurrent()) return
+
+    // 渠道筛选已下推至服务端 /api/images，直接使用后端分页结果、总数、总占用与有效页码
+    files.value = data.files
+    if (previewFile.value) {
+      const previewKey = fileIdentityKey(previewFile.value)
+      if (previewKey) {
+        const refreshedPreview = data.files.find((item) => fileIdentityKey(item) === previewKey)
+        if (refreshedPreview) {
+          previewFile.value = refreshedPreview
+          previewFromFocusedTask.value = false
+          previewArtifactHasRel.value = true
+        }
+      }
+    }
     totalSize.value = data.total_size
-    // 渠道过滤时 total 以当前页过滤结果为弱提示
-    totalItems.value = (!channelId || channelId === 'all') ? data.total : nextFiles.length
+    totalItems.value = data.total
     counts.value = data.counts
     currentPage.value = data.page
     allTags.value = tags || []
     resetBrokenImages()
-    pruneSelectionIds(files.value.map((file) => file.path))
-    void galleryApi.getStorage()
+
+    const reconcile = await routeState.reconcileTotal(data.total, {
+      serverReturnedPage: data.total === 0 ? 1 : data.page,
+    })
+    if (!handle.isCurrent()) return
+    if (reconcile.corrected) {
+      currentPage.value = reconcile.targetPage
+    }
+
+    void galleryApi.getStorage({ signal: handle.signal })
       .then((storage) => {
-        if (loadToken === latestLoadToken) storageStats.value = storage || null
+        if (handle.isCurrent()) storageStats.value = storage || null
+      })
+      .catch(() => undefined)
+    void galleryApi.getSyncStatus(undefined, { signal: handle.signal })
+      .then((status) => {
+        if (handle.isCurrent()) syncStatusSummary.value = status || null
       })
       .catch(() => undefined)
   } catch (error: any) {
-    if (loadToken !== latestLoadToken) return
+    if (!handle.isCurrent() || handle.signal.aborted || isRequestCanceledError(error)) {
+      return
+    }
+    if (options?.clearOnError) {
+      files.value = []
+      totalItems.value = 0
+      totalSize.value = 0
+    }
     galleryLoadError.value = error?.message || '加载图片管理失败'
     toast.error(galleryLoadError.value, '加载失败')
   } finally {
-    if (loadToken === latestLoadToken) {
+    if (handle.isCurrent()) {
       isLoading.value = false
       hasLoadedOnce.value = true
     }
   }
 }
 
-async function refreshAll() {
-  await loadGallery()
-}
-
-async function refreshStorageStats(options: { lock?: boolean } = {}) {
-  const shouldLock = options.lock !== false
-  if (shouldLock) isStorageBusy.value = true
-  storageActionError.value = ''
-  try {
-    storageStats.value = await galleryApi.getStorage()
-  } catch (error: any) {
-    storageActionError.value = error?.message || '刷新存储统计失败'
-    toast.error(storageActionError.value, '刷新失败')
-  } finally {
-    if (shouldLock) isStorageBusy.value = false
-  }
-}
-
-function openStorageModal() {
-  isStorageModalOpen.value = true
-  storageActionMessage.value = ''
-  storageActionError.value = ''
-  void refreshStorageStats()
-}
-
-function closeStorageModal() {
-  if (isStorageBusy.value) return
-  isStorageModalOpen.value = false
-}
-
-async function handleCompressStorage() {
-  const confirmed = await confirmDialog.ask({
-    title: '压缩图片',
-    message: '将尝试压缩本地图片以释放空间。该操作可能需要一点时间，确定继续吗？',
-    confirmText: '开始压缩',
-    cancelText: '取消',
-  })
-  if (!confirmed) return
-
-  isStorageBusy.value = true
-  storageActionMessage.value = '正在压缩图片...'
-  storageActionError.value = ''
-  try {
-    const result = await galleryApi.compressStorage()
-    storageActionMessage.value = `压缩完成：处理 ${Number(result.compressed || 0)} 张，节省 ${formatSize(Number(result.saved_bytes || 0))}。`
-    toast.success(storageActionMessage.value, '压缩完成')
-    await Promise.all([refreshStorageStats({ lock: false }), loadGallery()])
-  } catch (error: any) {
-    storageActionError.value = error?.message || '压缩图片失败'
-    toast.error(storageActionError.value, '压缩失败')
-  } finally {
-    isStorageBusy.value = false
-  }
-}
-
-async function handleCleanupExpired() {
-  const confirmed = await confirmDialog.ask({
-    title: '清理过期图片',
-    message: '将删除图库中已过期的图片记录和文件。此操作不可恢复，确定继续吗？',
-    confirmText: '清理过期',
-    cancelText: '取消',
-  })
-  if (!confirmed) return
-
-  isStorageBusy.value = true
-  storageActionMessage.value = '正在清理过期图片...'
-  storageActionError.value = ''
-  try {
-    const result = await galleryApi.cleanupExpired()
-    storageActionMessage.value = result.message || `已清理 ${Number(result.deleted || 0)} 张过期图片。`
-    toast.success(storageActionMessage.value, '清理完成')
-    await Promise.all([refreshStorageStats({ lock: false }), loadGallery()])
-  } catch (error: any) {
-    storageActionError.value = error?.message || '清理过期图片失败'
-    toast.error(storageActionError.value, '清理失败')
-  } finally {
-    isStorageBusy.value = false
-  }
-}
-
-async function handleCleanupToTarget(dryRun: boolean) {
-  const target = Number(targetFreeMb.value)
-  if (!Number.isFinite(target) || target < 1) {
-    storageActionError.value = '请输入有效的目标剩余空间。'
-    toast.error(storageActionError.value, '参数错误')
-    return
-  }
-
-  const normalizedTarget = Math.floor(target)
-  if (!dryRun) {
-    const confirmed = await confirmDialog.ask({
-      title: '清理到目标空间',
-      message: `将从旧图片开始清理，直到磁盘剩余空间尽量达到 ${formatMb(normalizedTarget)}。此操作不可恢复，确定继续吗？`,
-      confirmText: '开始清理',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-  }
-
-  isStorageBusy.value = true
-  storageActionMessage.value = dryRun ? '正在预估可清理图片...' : '正在清理到目标剩余空间...'
-  storageActionError.value = ''
-  try {
-    const result = await galleryApi.cleanupToTarget(normalizedTarget, dryRun)
-    const removed = Number(result.removed || 0)
-    const freedLabel = formatMb(Number(result.freed_mb || 0))
-    const currentLabel = formatMb(Number(result.current_free_mb || 0))
-    const targetLabel = formatMb(Number(result.target_free_mb || normalizedTarget))
-    if (dryRun) {
-      storageActionMessage.value = removed > 0
-        ? `预估会清理 ${removed} 张，预计释放 ${freedLabel}。当前剩余 ${currentLabel} / 目标 ${targetLabel}。`
-        : `无需清理：当前剩余 ${currentLabel}，已达到目标 ${targetLabel}。`
-      toast.success(storageActionMessage.value, '预估完成')
-      await refreshStorageStats({ lock: false })
-    } else {
-      storageActionMessage.value = removed > 0
-        ? `已清理 ${removed} 张，释放 ${freedLabel}。当前剩余 ${currentLabel} / 目标 ${targetLabel}。`
-        : `没有需要清理的图片。当前剩余 ${currentLabel} / 目标 ${targetLabel}。`
-      toast.success(storageActionMessage.value, '清理完成')
-      await Promise.all([refreshStorageStats({ lock: false }), loadGallery()])
+routeState = useListRouteState({
+  policy: 'gallery',
+  route,
+  router,
+  preferenceKey: preferenceKeys.galleryPageSize,
+  onChange: async (nextState, meta) => {
+    cancelSearchTimer()
+    if (meta.source === 'pop') {
+      searchQuery.value = ''
+      tagFilter.value = 'all'
     }
-  } catch (error: any) {
-    storageActionError.value = error?.message || '按目标剩余空间清理失败'
-    toast.error(storageActionError.value, '清理失败')
-  } finally {
-    isStorageBusy.value = false
-  }
+    channelFilter.value = nextState.channel
+    startDate.value = nextState.startDate
+    endDate.value = nextState.endDate
+    currentPage.value = nextState.page
+    pageSize.value = nextState.pageSize
+    await loadGallery({
+      clearOnError: meta.filtersChanged || meta.pageChanged || meta.pageSizeChanged,
+    })
+  },
+})
+
+function handleChannelChange(value: string | string[]) {
+  const nextChannel = normalizeChannelFilter(value)
+  if (channelFilter.value === nextChannel) return
+  void routeState.setFilters({ channel: nextChannel })
 }
 
-function resetAndLoad() {
-  if (currentPage.value !== 1) {
-    resetToFirst()
+function handleStartDateChange(value: string) {
+  const nextStart = String(value || '').trim()
+  if (nextStart && !isValidCalendarDate(nextStart)) return
+  if (nextStart === startDate.value) return
+  const nextEnd = nextStart && endDate.value && nextStart > endDate.value ? '' : endDate.value
+  void routeState.setFilters({ startDate: nextStart, endDate: nextEnd })
+}
+
+function handleEndDateChange(value: string) {
+  const nextEnd = String(value || '').trim()
+  if (nextEnd && !isValidCalendarDate(nextEnd)) return
+  if (nextEnd === endDate.value) return
+  const nextStart = nextEnd && startDate.value && startDate.value > nextEnd ? '' : startDate.value
+  void routeState.setFilters({ startDate: nextStart, endDate: nextEnd })
+}
+
+function handlePageChange(nextPage: number) {
+  void routeState.setPage(nextPage)
+}
+
+function handlePageSizeChange(nextSize: number) {
+  void routeState.setPageSize(nextSize)
+}
+
+function handleSearchInput(value: string) {
+  const next = String(value ?? '')
+  if (searchQuery.value === next) return
+  searchQuery.value = next
+  cancelSearchTimer()
+  searchTimer = window.setTimeout(() => {
+    searchTimer = null
+    if (currentPage.value > 1) {
+      void routeState.setPage(1)
+      return
+    }
+    void loadGallery()
+  }, 250)
+}
+
+function handleTagFilterChange(value: string | string[]) {
+  const next = firstStringValue(value) || 'all'
+  if (tagFilter.value === next) return
+  tagFilter.value = next
+  cancelSearchTimer()
+  if (currentPage.value > 1) {
+    void routeState.setPage(1)
     return
   }
   void loadGallery()
 }
 
-async function handleDelete(file: GalleryFile) {
-  const confirmed = await confirmDialog.ask({
-    title: '确认删除',
-    message: `确定要删除 ${file.filename} 吗？此操作不可恢复。`,
-    confirmText: '删除',
-    cancelText: '取消',
-  })
-  if (!confirmed) return
+async function refreshAll() {
+  await loadGallery()
+}
 
-  batchBusy.value = true
-  operationProgress.open = true
-  operationProgress.title = '删除图片'
-  operationProgress.subtitle = file.filename
-  operationProgress.total = 1
-  operationProgress.current = 0
-  operationProgress.statusLabel = '已提交'
-  operationProgress.message = '正在提交删除请求...'
-  operationProgress.error = ''
-  operationProgress.busy = true
+function openStorageModal() {
+  isStorageModalOpen.value = true
+}
+
+function closeStorageModal() {
+  isStorageModalOpen.value = false
+}
+
+async function retrySingleFile(file: GalleryFile) {
+  if (!file?.path || retryingPaths[file.path]) return
+  if (previewFromFocusedTask.value && previewFile.value?.path === file.path && !previewArtifactHasRel.value) {
+    return
+  }
+  retryingPaths[file.path] = true
   try {
-    await galleryApi.deleteFile(file.path)
-    operationProgress.current = 1
-    operationProgress.statusLabel = '已处理'
-    operationProgress.message = '删除完成，正在刷新列表...'
-    toggleSelect(file.path, false)
-    if (previewFile.value?.path === file.path) closePreview()
-    if (tagEditorFile.value?.path === file.path) closeTagEditor()
-    if (files.value.length === 1 && currentPage.value > 1) {
-      currentPage.value -= 1
-    } else {
-      await loadGallery()
+    const res = await galleryApi.retrySync({ rels: [file.path] })
+    if (res.retried === 0) {
+      toast.warning('当前没有可重试的失败任务，请检查对应节点是否已启用')
+      void loadGallery()
+      return
     }
-    toast.success(`已删除 ${file.filename}`, '删除成功')
-    operationProgress.message = '图片已删除'
+    // 仅在服务端确认重新入队后更新卡片与预览状态为待补传，随后刷新列表与同步摘要
+    files.value = files.value.map((item) => (
+      item.path === file.path
+        ? { ...item, replica_status: 'pending_sync', last_sync_error: '' }
+        : item
+    ))
+    if (previewFile.value?.path === file.path) {
+      previewFile.value = { ...previewFile.value, replica_status: 'pending_sync', last_sync_error: '' }
+    }
+    toast.success('已重新提交补传任务')
+    void loadGallery()
+    if (focusedTaskId.value) {
+      void loadFocusedTask(focusedTaskId.value)
+    }
   } catch (error: any) {
-    operationProgress.error = error?.message || '删除图片失败'
-    toast.error(operationProgress.error, '删除失败')
+    toast.error(sanitizeSyncError(error?.message) || '重试补传失败', '重试失败')
   } finally {
-    batchBusy.value = false
-    operationProgress.busy = false
-  }
-}
-
-async function handleDeleteSelected() {
-  const paths = Array.from(selectedPaths.value)
-  if (!paths.length) return
-  const confirmed = await confirmDialog.ask({
-    title: '批量删除',
-    message: `确定要删除已选择的 ${paths.length} 张图片吗？此操作不可恢复。`,
-    confirmText: '删除',
-    cancelText: '取消',
-  })
-  if (!confirmed) return
-
-  batchBusy.value = true
-  operationProgress.open = true
-  operationProgress.title = '批量删除图片'
-  operationProgress.subtitle = `已选择 ${paths.length} 张`
-  operationProgress.total = paths.length
-  operationProgress.current = 0
-  operationProgress.statusLabel = '已提交'
-  operationProgress.message = '正在提交批量删除请求...'
-  operationProgress.error = ''
-  operationProgress.busy = true
-  try {
-    const result = await galleryApi.deleteFiles(paths)
-    operationProgress.current = Number(result.removed || 0)
-    operationProgress.statusLabel = '已处理'
-    operationProgress.message = '删除完成，正在刷新列表...'
-    clearSelection()
-    await loadGallery()
-    toast.success(`已删除 ${Number(result.removed || 0)} 张图片。`, '删除成功')
-    operationProgress.message = `已删除 ${Number(result.removed || 0)} 张图片`
-  } catch (error: any) {
-    operationProgress.error = error?.message || '批量删除失败'
-    toast.error(operationProgress.error, '删除失败')
-  } finally {
-    batchBusy.value = false
-    operationProgress.busy = false
-  }
-}
-
-async function handleBatchDownload() {
-  const paths = Array.from(selectedPaths.value)
-  if (!paths.length) return
-  batchBusy.value = true
-  operationProgress.open = true
-  operationProgress.title = '批量下载图片'
-  operationProgress.subtitle = `已选择 ${paths.length} 张`
-  operationProgress.total = paths.length
-  operationProgress.current = 0
-  operationProgress.statusLabel = '已提交'
-  operationProgress.message = '正在打包 ZIP...'
-  operationProgress.error = ''
-  operationProgress.busy = true
-  try {
-    const blob = await galleryApi.downloadZip(paths)
-    operationProgress.current = paths.length
-    operationProgress.statusLabel = '已处理'
-    operationProgress.message = 'ZIP 已生成，正在启动下载...'
-    saveBlob(blob, `images_${new Date().toISOString().slice(0, 19).replace(/:/g, '-')}.zip`)
-    toast.success(`已打包 ${paths.length} 张图片。`, '下载已开始')
-    operationProgress.message = `已打包 ${paths.length} 张图片`
-  } catch (error: any) {
-    operationProgress.error = error?.message || '批量下载失败'
-    toast.error(operationProgress.error, '下载失败')
-  } finally {
-    batchBusy.value = false
-    operationProgress.busy = false
+    delete retryingPaths[file.path]
   }
 }
 
@@ -774,7 +854,15 @@ async function downloadFile(file: GalleryFile) {
 async function copyFileLink(file: GalleryFile | null) {
   if (!file) return
   const url = getFileUrl(file.url)
-  const ok = await copy(url, {
+  if (!url) {
+    copiedFileKey.value = ''
+    toast.error('当前图片地址无效，无法复制。')
+    return
+  }
+  const copyUrl = url.startsWith('/') && !url.startsWith('//') && typeof window !== 'undefined' && window.location?.origin
+    ? new URL(url, window.location.origin).toString()
+    : url
+  const ok = await copy(copyUrl, {
     success: '图片链接已复制。',
     error: '复制链接失败。',
   })
@@ -794,13 +882,19 @@ async function copyFileLink(file: GalleryFile | null) {
 
 function openPreview(file: GalleryFile) {
   previewFile.value = file
+  previewFromFocusedTask.value = false
+  previewArtifactHasRel.value = true
 }
 
 function closePreview() {
-  previewFile.value = null
+  resetPreviewState()
 }
 
 function openTagEditor(file: GalleryFile) {
+  // 来自聚焦任务且未匹配到当前图库页完整标签的数据，禁止编辑以防空 tags 覆写清空原标签
+  if (previewFromFocusedTask.value && previewFile.value?.path === file.path) {
+    return
+  }
   tagEditorFile.value = file
   tagDraft.value = file.tags.join(', ')
 }
@@ -853,8 +947,7 @@ function toggleDraftTag(tag: string) {
 }
 
 function setTagFilter(tag: string) {
-  tagFilter.value = tag
-  resetAndLoad()
+  handleTagFilterChange(tag)
 }
 
 function formatSize(bytes: number): string {
@@ -865,17 +958,8 @@ function formatSize(bytes: number): string {
   return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`
 }
 
-function formatMb(value: number): string {
-  return formatSize(Number(value || 0) * 1024 * 1024)
-}
-
 function formatTimeRemaining(seconds: number): string {
-  if (seconds <= 0) return '已过期'
-  const d = Math.floor(seconds / 86400)
-  const h = Math.floor((seconds % 86400) / 3600)
-  const m = Math.floor((seconds % 3600) / 60)
-  if (d > 0) return `${d}天 ${h}小时`
-  return h > 0 ? `${h}h ${m}m` : `${m}m`
+  return formatReplicaDuration(seconds)
 }
 
 function formatDimensions(file: GalleryFile): string {
@@ -883,53 +967,48 @@ function formatDimensions(file: GalleryFile): string {
 }
 
 function storageLabel(file: GalleryFile): string {
-  if (file.storage === 'both') return '本地+云'
-  if (file.storage === 'webdav') return '云端'
-  return '本地'
+  return resolveReplicaState(file).label
 }
 
 function canPreviewFile(file: GalleryFile): boolean {
-  return file.size > 128 && !isBroken(file.path)
+  const replica = resolveReplicaState(file)
+  if (replica.isUnavailable) return false
+  return (file.size > 0 || (file.size === 0 && replica.hasReadableRemote)) && !isBroken(file.path)
 }
 
-watch([tagFilter, channelFilter, startDate, endDate, pageSize], () => {
-  resetAndLoad()
-})
 const galleryMetricItems = computed(() => [
   // 蓝 / 红 / 黄(可读 warning-strong) / ink；iconBg 透明保留（! 压过 MetricStrip tone 底），描边由组件 2px ink 统一
   { label: '当前视图', value: totalItems.value, icon: 'lucide:image', iconClass: '!text-[var(--bauhaus-blue)]', iconBgClass: '!bg-transparent' },
-  { label: '图库总量', value: storageStats.value ? storageStats.value.image_count : counts.value.all, icon: 'lucide:archive', iconClass: '!text-[var(--bauhaus-red)]', iconBgClass: '!bg-transparent' },
+  {
+    label: '图库总量',
+    value: storageStats.value?.catalog_count ?? Math.max(counts.value.all, storageStats.value?.image_count ?? 0),
+    icon: 'lucide:archive',
+    iconClass: '!text-[var(--bauhaus-red)]',
+    iconBgClass: '!bg-transparent',
+  },
   { label: '当前占用', value: formatSize(totalSize.value), icon: 'lucide:database', iconClass: '!text-[hsl(var(--tone-warning-strong))]', iconBgClass: '!bg-transparent' },
   { label: '磁盘剩余', value: storageStats.value ? formatSize(storageStats.value.disk_free_mb * 1024 * 1024) : '-', icon: 'lucide:hard-drive', iconClass: '!text-[var(--bauhaus-ink)]', iconBgClass: '!bg-transparent' },
 ])
 
-watch(searchQuery, () => {
-  if (searchTimer !== null) {
-    window.clearTimeout(searchTimer)
-  }
-  searchTimer = window.setTimeout(() => {
-    searchTimer = null
-    resetAndLoad()
-  }, 250)
-})
-
-watch(currentPage, () => {
-  void loadGallery()
-})
+watch(
+  () => route.fullPath,
+  () => {
+    consumeGalleryHandoffIfAny()
+  },
+)
 
 onMounted(() => {
-  void loadGallery()
+  consumeGalleryHandoffIfAny()
+})
+
+const removeForcedCleanup = onForcedSessionCleanup(() => {
+  stopAllTimersAndRequests()
+  closeTaskFocus()
 })
 
 onBeforeUnmount(() => {
-  if (copyResetTimer !== null) {
-    window.clearTimeout(copyResetTimer)
-    copyResetTimer = null
-  }
-  if (searchTimer !== null) {
-    window.clearTimeout(searchTimer)
-    searchTimer = null
-  }
+  removeForcedCleanup()
+  stopAllTimersAndRequests()
 })
 </script>
 
@@ -1000,175 +1079,6 @@ onBeforeUnmount(() => {
   border-radius: 0;
 }
 
-.gallery-storage-modal {
-  background: hsl(var(--card));
-}
-
-.gallery-storage-header {
-  display: flex;
-  align-items: flex-start;
-  justify-content: space-between;
-  gap: 16px;
-  border-bottom: 1px solid hsl(var(--border));
-  padding: 16px 20px 14px;
-}
-
-.gallery-storage-header h3 {
-  margin-top: 4px;
-  color: hsl(var(--foreground));
-  font-size: 1.05rem;
-  font-weight: 700;
-}
-
-.gallery-storage-header p:last-child {
-  margin-top: 4px;
-  color: hsl(var(--muted-foreground));
-  font-size: 0.8125rem;
-}
-
-.gallery-storage-alert {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
-  margin-bottom: 12px;
-  border-radius: var(--radius);
-  padding: 10px 12px;
-  font-size: 0.8125rem;
-  line-height: 1.5;
-}
-
-.gallery-storage-alert.is-error {
-  border: 1px solid hsl(var(--tone-error-border) / 0.45);
-  background: hsl(var(--tone-error-bg));
-  color: hsl(var(--tone-error-foreground));
-}
-
-.gallery-storage-alert.is-success {
-  border: 1px solid hsl(var(--tone-success-border) / 0.45);
-  background: hsl(var(--tone-success-bg));
-  color: hsl(var(--tone-success-foreground));
-}
-
-.gallery-storage-grid {
-  display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 10px;
-}
-
-.gallery-storage-card {
-  min-width: 0;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--radius);
-  background: hsl(var(--muted) / 0.24);
-  padding: 12px;
-}
-
-.gallery-storage-card span,
-.gallery-storage-summary span {
-  display: block;
-  color: hsl(var(--muted-foreground));
-  font-size: 0.75rem;
-}
-
-.gallery-storage-card strong,
-.gallery-storage-summary strong {
-  display: block;
-  margin-top: 4px;
-  color: hsl(var(--foreground));
-  font-size: 1rem;
-  font-weight: 700;
-}
-
-.gallery-storage-meter {
-  margin-top: 14px;
-  border: 1px solid hsl(var(--border));
-  border-radius: var(--radius);
-  padding: 12px;
-}
-
-.gallery-storage-meter__bar {
-  height: 8px;
-  overflow: hidden;
-  border-radius: 999px;
-  background: hsl(var(--muted));
-}
-
-.gallery-storage-meter__bar span {
-  display: block;
-  height: 100%;
-  border-radius: inherit;
-  background: hsl(var(--primary));
-  transition: width 0.2s ease;
-}
-
-.gallery-storage-meter__meta,
-.gallery-storage-summary {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-}
-
-.gallery-storage-meter__meta {
-  margin-top: 8px;
-  color: hsl(var(--muted-foreground));
-  font-size: 0.75rem;
-}
-
-.gallery-storage-meter__meta strong {
-  color: hsl(var(--foreground));
-}
-
-.gallery-storage-summary {
-  margin-top: 12px;
-  border-radius: var(--radius);
-  background: hsl(var(--secondary) / 0.42);
-  padding: 12px;
-}
-
-.gallery-storage-target {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 7.5rem auto;
-  align-items: end;
-  gap: 10px;
-  margin-top: 12px;
-  border: 1px dashed hsl(var(--border));
-  border-radius: var(--radius);
-  background: hsl(var(--muted) / 0.18);
-  padding: 12px;
-}
-
-.gallery-storage-target span {
-  display: block;
-  color: hsl(var(--foreground));
-  font-size: 0.8125rem;
-  font-weight: 700;
-}
-
-.gallery-storage-target p {
-  margin-top: 4px;
-  color: hsl(var(--muted-foreground));
-  font-size: 0.75rem;
-  line-height: 1.45;
-}
-
-:deep(.gallery-storage-target-input) {
-  min-width: 0;
-}
-
-.gallery-storage-target-actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
-.gallery-storage-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-  gap: 8px;
-}
-
 .image-grid {
   display: grid;
   grid-template-columns: repeat(auto-fill, minmax(168px, 1fr));
@@ -1186,36 +1096,6 @@ onBeforeUnmount(() => {
     align-items: stretch;
     border-radius: var(--gallery-radius);
   }
-
-  .gallery-storage-grid {
-    grid-template-columns: 1fr;
-  }
-
-  .gallery-storage-summary {
-    flex-direction: column;
-    align-items: stretch;
-  }
-
-  .gallery-storage-target {
-    grid-template-columns: 1fr;
-  }
-
-  .gallery-storage-target-actions {
-    justify-content: stretch;
-  }
-
-  .gallery-storage-target-actions > * {
-    flex: 1 1 auto;
-  }
-
-  .gallery-storage-actions {
-    width: 100%;
-  }
-
-  .gallery-storage-actions > * {
-    flex: 1 1 auto;
-  }
-
 }
 
 @media (max-width: 420px) {

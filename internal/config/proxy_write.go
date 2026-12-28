@@ -105,7 +105,12 @@ func (s *Store) UpsertProxyProfile(ctx context.Context, input proxy.ProfileInput
 // DeleteProxyProfile 删除命名 profile；被账号/账号组/默认出口等引用时返回
 // *proxy.ReferenceError（400/409）。accounts 用于引用保护扫描。
 func (s *Store) DeleteProxyProfile(ctx context.Context, id string, accounts []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
-	return s.proxyDeleteLocked(ctx, id, "profile", accounts, meta, actor)
+	return s.proxyDeleteLocked(ctx, id, "profile", accounts, nil, meta, actor)
+}
+
+// DeleteProxyProfileWithAccountGroups 删除命名 profile，并把外部 SQL 托管的 accountGroups 一并纳入引用保护扫描（W5）。
+func (s *Store) DeleteProxyProfileWithAccountGroups(ctx context.Context, id string, accounts []map[string]any, accountGroups []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
+	return s.proxyDeleteLocked(ctx, id, "profile", accounts, accountGroups, meta, actor)
 }
 
 // UpsertProxyGroup 创建或更新 proxy group（create_only 时已存在返回 400）。
@@ -131,7 +136,12 @@ func (s *Store) UpsertProxyGroup(ctx context.Context, input proxy.GroupInput, me
 
 // DeleteProxyGroup 删除 proxy group；被引用时返回 *proxy.ReferenceError。
 func (s *Store) DeleteProxyGroup(ctx context.Context, id string, accounts []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
-	return s.proxyDeleteLocked(ctx, id, "group", accounts, meta, actor)
+	return s.proxyDeleteLocked(ctx, id, "group", accounts, nil, meta, actor)
+}
+
+// DeleteProxyGroupWithAccountGroups 删除 proxy group，并把外部 SQL 托管的 accountGroups 一并纳入引用保护扫描（W5）。
+func (s *Store) DeleteProxyGroupWithAccountGroups(ctx context.Context, id string, accounts []map[string]any, accountGroups []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
+	return s.proxyDeleteLocked(ctx, id, "group", accounts, accountGroups, meta, actor)
 }
 
 // ProxyProfiles 返回最新 raw 的 proxy_profiles 列表（admin 编辑回显）。读取与 Settings
@@ -181,11 +191,6 @@ func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, crea
 	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
 		return ProxyUpdateResult{}, &GenerationConflictError{Domain: "proxy", Expected: *meta.ExpectedGeneration, Current: prevGen}
 	}
-	// C6-P1：幂等重放 / expected_generation 冲突已提前返回；即将真实写 config.json
-	// 前必须过 fencing 校验（外部改写/stale checksum 拒绝）。
-	if err := s.checkConfigFencingLocked(); err != nil {
-		return ProxyUpdateResult{}, err
-	}
 	raw := s.loadRaw()
 	keyName := "proxy_profiles"
 	if kind == "group" {
@@ -204,12 +209,25 @@ func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, crea
 		return ProxyUpdateResult{}, &ProxyValidationError{Message: fmt.Sprintf("proxy %s already exists", kind)}
 	}
 	next := make([]any, 0, len(items)+1)
+	var matchedExisting map[string]any
 	for _, existing := range items {
 		if cleanString(existing["id"]) == itemID {
-			item = mergeProxyItem(existing, item)
+			matchedExisting = existing
+			resolved, resolveErr := preserveMaskedProxyItemCredentials(existing, item, kind)
+			if resolveErr != nil {
+				return ProxyUpdateResult{}, resolveErr
+			}
+			item = mergeProxyItem(existing, resolved)
 			continue
 		}
 		next = append(next, existing)
+	}
+	if matchedExisting == nil {
+		resolved, resolveErr := preserveMaskedProxyItemCredentials(nil, item, kind)
+		if resolveErr != nil {
+			return ProxyUpdateResult{}, resolveErr
+		}
+		item = resolved
 	}
 	next = append(next, item)
 	nextData := cloneMap(raw)
@@ -230,7 +248,7 @@ func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, crea
 }
 
 // proxyDeleteLocked 在写锁内执行 delete + 引用保护。
-func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
+func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts []map[string]any, extraAccountGroups []map[string]any, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
 	if s == nil {
 		return ProxyUpdateResult{}, errors.New("config: nil store cannot delete proxy")
 	}
@@ -267,11 +285,22 @@ func (s *Store) proxyDeleteLocked(ctx context.Context, id, kind string, accounts
 	if meta.ExpectedGeneration != nil && *meta.ExpectedGeneration != prevGen {
 		return ProxyUpdateResult{}, &GenerationConflictError{Domain: "proxy", Expected: *meta.ExpectedGeneration, Current: prevGen}
 	}
-	if err := proxy.CheckDeleteReference(s.loadRaw(), accounts, kind, normalized); err != nil {
-		return ProxyUpdateResult{}, err
+	checkRaw := s.loadRaw()
+	if len(extraAccountGroups) > 0 {
+		mergedRaw := cloneMap(checkRaw)
+		if mergedRaw == nil {
+			mergedRaw = map[string]any{}
+		}
+		groupsAny := make([]any, 0, len(extraAccountGroups))
+		for _, g := range extraAccountGroups {
+			if g != nil {
+				groupsAny = append(groupsAny, g)
+			}
+		}
+		mergedRaw["account_groups"] = groupsAny
+		checkRaw = mergedRaw
 	}
-	// C6-P1：即将真实写 config.json 前过 fencing 校验（外部改写/stale checksum 拒绝）。
-	if err := s.checkConfigFencingLocked(); err != nil {
+	if err := proxy.CheckDeleteReference(checkRaw, accounts, kind, normalized); err != nil {
 		return ProxyUpdateResult{}, err
 	}
 	raw := s.loadRaw()
@@ -364,12 +393,6 @@ func (s *Store) writeProxyFile(ctx context.Context, nextData map[string]any, pre
 	}
 	s.storeRaw(readback)
 	s.proxyGen = prevGen + 1
-	s.configChecksum = readChecksum
-	// C6-P1：config.json 已原子提交并 read-back/checksum 验证通过，原子提交 fencing
-	// sidecar。sidecar 失败是持久 fail-closed。
-	if err := s.persistConfigFencingLocked(); err != nil {
-		return ProxyUpdateResult{}, s.fencingPersistFailLocked(err)
-	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}
@@ -426,6 +449,68 @@ func mergeProxyItem(existing, normalized map[string]any) map[string]any {
 		merged[key] = value
 	}
 	return merged
+}
+
+// preserveMaskedProxyItemCredentials 处理管理台编辑代理节点/分组时原样提交脱敏 `[REDACTED]@` URL 的 round-trip：
+//   - 若与既有同 ID 条目（或组内同 ID / 同掩码节点）的脱敏结果一致，保留磁盘原始未脱敏凭据 URL；
+//   - 若新建条目或修改了宿主机/端口却仍携带 `[REDACTED]@`，返回 400 ProxyValidationError 要求提供完整凭据。
+func preserveMaskedProxyItemCredentials(existing, incoming map[string]any, kind string) (map[string]any, error) {
+	cloned := cloneMap(incoming)
+	if kind == "profile" {
+		rawURL := cleanString(cloned["proxy"])
+		if strings.Contains(rawURL, "[REDACTED]@") {
+			if existing != nil {
+				prevURL := cleanString(existing["proxy"])
+				if proxy.MaskProxyCredentials(prevURL) == rawURL {
+					cloned["proxy"] = prevURL
+					return cloned, nil
+				}
+			}
+			return nil, &ProxyValidationError{Message: "代理地址包含脱敏凭据，必须提供完整新代理地址"}
+		}
+		return cloned, nil
+	}
+
+	rawNodes := rawProxyList(cloned["nodes"])
+	if len(rawNodes) == 0 {
+		return cloned, nil
+	}
+	var prevNodes []map[string]any
+	if existing != nil {
+		prevNodes = rawProxyList(existing["nodes"])
+	}
+	nextNodes := make([]any, 0, len(rawNodes))
+	for _, node := range rawNodes {
+		nodeCopy := cloneMap(node)
+		nodeURL := cleanString(nodeCopy["url"])
+		if strings.Contains(nodeURL, "[REDACTED]@") {
+			nodeID := cleanString(nodeCopy["id"])
+			restored := ""
+			for _, prev := range prevNodes {
+				prevURL := cleanString(prev["url"])
+				if cleanString(prev["id"]) == nodeID && proxy.MaskProxyCredentials(prevURL) == nodeURL {
+					restored = prevURL
+					break
+				}
+			}
+			if restored == "" {
+				for _, prev := range prevNodes {
+					prevURL := cleanString(prev["url"])
+					if proxy.MaskProxyCredentials(prevURL) == nodeURL {
+						restored = prevURL
+						break
+					}
+				}
+			}
+			if restored == "" {
+				return nil, &ProxyValidationError{Message: "代理节点地址包含脱敏凭据，必须提供完整新代理地址"}
+			}
+			nodeCopy["url"] = restored
+		}
+		nextNodes = append(nextNodes, nodeCopy)
+	}
+	cloned["nodes"] = nextNodes
+	return cloned, nil
 }
 
 // rawProxyList 把 raw config 的 list 值归一化为 map 列表。

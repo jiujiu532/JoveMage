@@ -23,6 +23,7 @@ import (
 	"strings"
 	"sync"
 	"sync/atomic"
+	"syscall"
 )
 
 const (
@@ -38,10 +39,11 @@ var (
 	writeSeq  atomic.Uint64
 	pathLocks sync.Map // map[string]*sync.Mutex，WriteJSON 按路径互斥
 
-	// renameFile / removeFile 是 os.Rename / os.Remove 的间接层，供故障注入测试
-	// 在 replaceFile 的 Windows 回退路径上模拟 rename 失败。
+	// renameFile / removeFile / syncFile 是底层文件操作的间接层，供故障注入测试
+	// 在 replaceFile 的 Windows 回退或单文件挂载回退路径上模拟失败。
 	renameFile = os.Rename
 	removeFile = os.Remove
+	syncFile   = func(f *os.File) error { return f.Sync() }
 	// windowsReplaceFallback 控制 replaceFile 的"先移开旧文件再替换"回退。仅
 	// Windows 默认开启（rename-over-existing 可能因目标被短暂占用失败）；测试可
 	// 显式开启以在任何平台验证故障注入。
@@ -216,6 +218,23 @@ func replaceFile(tmp, target string) error {
 	if renameErr == nil {
 		return nil
 	}
+	// Linux Docker 单文件挂载（如 - ./config.json:/app/config.json）下目标路径本身是 VFS 挂载点，
+	// rename(tmp, target) 会返回 EBUSY 或 EXDEV。若目标确认为已存在的普通文件，回退为原地截断写入 + fsync，
+	// 避免配置更新/改密失败触发 Store 永久 503 fail-closed；若回退写入或 fsync 失败，必须返回真实错误不得静默吞掉。
+	if isBindMountRenameError(renameErr) {
+		if info, statErr := os.Lstat(target); statErr == nil && info.Mode().IsRegular() {
+			if copyErr := overwriteMountedRegularFile(tmp, target, info.Mode().Perm()); copyErr == nil {
+				_ = removeFile(tmp)
+				return nil
+			} else {
+				return &ReplaceError{
+					Temp:   tmp,
+					Target: target,
+					Err:    fmt.Errorf("bind-mount overwrite fallback failed after %v: %w", renameErr, copyErr),
+				}
+			}
+		}
+	}
 	if !windowsReplaceFallback {
 		return &ReplaceError{Temp: tmp, Target: target, Err: renameErr}
 	}
@@ -244,6 +263,38 @@ func replaceFile(tmp, target string) error {
 	// 成功替换：移除 aside。失败只留下孤立 aside，不丢新主文件。
 	_ = removeFile(aside)
 	return nil
+}
+
+func isBindMountRenameError(err error) bool {
+	return errors.Is(err, syscall.EBUSY) || errors.Is(err, syscall.EXDEV)
+}
+
+func overwriteMountedRegularFile(tmp, target string, perm os.FileMode) error {
+	payload, err := os.ReadFile(tmp)
+	if err != nil {
+		return err
+	}
+	if perm == 0 {
+		perm = DefaultPerm
+	}
+	f, err := os.OpenFile(target, os.O_WRONLY|os.O_TRUNC, perm)
+	if err != nil {
+		return err
+	}
+	n, werr := f.Write(payload)
+	if werr == nil && n != len(payload) {
+		werr = io.ErrShortWrite
+	}
+	if werr == nil {
+		if syncErr := syncFile(f); syncErr != nil {
+			werr = syncErr
+		}
+	}
+	cerr := f.Close()
+	if werr != nil {
+		return werr
+	}
+	return cerr
 }
 
 func lockPath(path string) func() {

@@ -11,7 +11,6 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -25,11 +24,6 @@ func taskWriteHandler(t *testing.T, mgr *tasks.Manager, storageReader storage.Re
 		t.Fatal(err)
 	}
 	store.SetVersion("0.9.1")
-	ctrl := control.NewManager([]string{control.DomainImageTasks}, controlFlags{control.DomainImageTasks: true})
-	if err := control.NewController(ctrl, nil).Switch(control.DomainImageTasks, "task-test", "test"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, ctrl, control.DomainImageTasks)
 	if runners == nil {
 		runners = map[string]tasks.RunnerFunc{
 			"media_generate": func(ctx context.Context, task tasks.Handle) error {
@@ -45,7 +39,6 @@ func taskWriteHandler(t *testing.T, mgr *tasks.Manager, storageReader storage.Re
 		Storage: storageReader,
 		Tasks:   mgr,
 		Runners: runners,
-		Control: ctrl,
 	})
 }
 
@@ -55,11 +48,8 @@ func postTaskJSON(t *testing.T, handler http.Handler, path string, body map[stri
 	if err != nil {
 		t.Fatal(err)
 	}
-	req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader(raw))
+	req := newAdminAuthedRequest(t, handler, authKey, http.MethodPost, path, bytes.NewReader(raw))
 	req.Header.Set("Content-Type", "application/json")
-	if authKey != "" {
-		req.Header.Set("Authorization", "Bearer "+authKey)
-	}
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
@@ -74,7 +64,7 @@ func decodeBody(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 	return payload
 }
 
-func TestAPITaskSubmitOwnerGate(t *testing.T) {
+func TestAPITaskSubmitNilManagerReturns503(t *testing.T) {
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -82,21 +72,17 @@ func TestAPITaskSubmitOwnerGate(t *testing.T) {
 	store.SetVersion("0.9.1")
 	runner := map[string]tasks.RunnerFunc{"media_generate": func(context.Context, tasks.Handle) error { return nil }}
 
-	// Control 未装配必须拒绝，不创建任务。
-	mgr := tasks.NewManager()
-	h := NewWithOptions(Options{Config: store, Logger: observability.NewLogger(nil), Calls: observability.NewCallRecorder(), Tasks: mgr, Runners: runner})
-	rec := postTaskJSON(t, h, "/api/tasks", map[string]any{"type": "media_generate"}, "test-auth")
-	if rec.Code != http.StatusServiceUnavailable || len(mgr.Export()) != 0 {
-		t.Fatalf("nil control status=%d body=%s tasks=%d", rec.Code, rec.Body.String(), len(mgr.Export()))
+	srv := NewServer(Options{Config: store, Logger: observability.NewLogger(nil), Calls: observability.NewCallRecorder(), Runners: runner})
+	srv.Tasks = nil
+	rec := postTaskJSON(t, srv.Handler(), "/api/tasks", map[string]any{"type": "media_generate"}, "test-auth")
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil tasks manager status=%d body=%s", rec.Code, rec.Body.String())
 	}
-
-	// owner inactive / flag off 同样拒绝，不触发 runner。
-	ctrl := control.NewManager([]string{control.DomainImageTasks}, controlFlags{})
-	mgr = tasks.NewManager()
-	h = NewWithOptions(Options{Config: store, Logger: observability.NewLogger(nil), Calls: observability.NewCallRecorder(), Tasks: mgr, Runners: runner, Control: ctrl})
-	rec = postTaskJSON(t, h, "/api/tasks", map[string]any{"type": "media_generate"}, "test-auth")
-	if rec.Code != http.StatusServiceUnavailable || len(mgr.Export()) != 0 {
-		t.Fatalf("inactive owner status=%d body=%s tasks=%d", rec.Code, rec.Body.String(), len(mgr.Export()))
+	cancelReq := newAdminAuthedRequest(t, srv.Handler(), "test-auth", http.MethodPost, "/api/tasks/x/cancel", nil)
+	cancelRec := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(cancelRec, cancelReq)
+	if cancelRec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("nil tasks manager cancel status=%d body=%s", cancelRec.Code, cancelRec.Body.String())
 	}
 }
 
@@ -138,14 +124,14 @@ func TestAPITaskSubmitRequiresAdminBearerOnly(t *testing.T) {
 		t.Fatalf("unauth status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 普通 user → 403。
+	// 应用 API Key → 401。
 	userStore := storage.Memory{AuthKeys: []map[string]any{
-		{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true},
+		{"id": "user-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "enabled": true},
 	}}
 	handler = taskWriteHandler(t, tasks.NewManager(), userStore, nil)
 	rec = postTaskJSON(t, handler, "/api/tasks", map[string]any{"type": "x"}, "sk-user-live")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -166,7 +152,7 @@ func TestAPITaskSubmitValidation(t *testing.T) {
 
 	// malformed body → 400。
 	req := httptest.NewRequest(http.MethodPost, "/api/tasks", bytes.NewReader([]byte("{not-json")))
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusBadRequest {
@@ -252,7 +238,7 @@ func TestAPITaskCancelContract(t *testing.T) {
 	handler := taskWriteHandler(t, mgr, nil, nil)
 
 	req := httptest.NewRequest(http.MethodPost, "/api/tasks/cancel-me/cancel", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -276,7 +262,7 @@ func TestAPITaskCancelContract(t *testing.T) {
 		time.Sleep(5 * time.Millisecond)
 	}
 	req = httptest.NewRequest(http.MethodPost, "/api/tasks/cancel-me/cancel", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec2 := httptest.NewRecorder()
 	handler.ServeHTTP(rec2, req)
 	if rec2.Code != http.StatusNotFound {
@@ -285,7 +271,7 @@ func TestAPITaskCancelContract(t *testing.T) {
 
 	// 404 未知任务。
 	req = httptest.NewRequest(http.MethodPost, "/api/tasks/missing/cancel", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec3 := httptest.NewRecorder()
 	handler.ServeHTTP(rec3, req)
 	if rec3.Code != http.StatusNotFound {
@@ -297,7 +283,7 @@ func TestAPITaskCancelMethodNotAllowedAndAuth(t *testing.T) {
 	handler := taskWriteHandler(t, tasks.NewManager(), nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks/x/cancel", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -342,7 +328,7 @@ func TestAPITaskSubmitFakeMediaLoop(t *testing.T) {
 	var result map[string]any
 	for time.Now().Before(deadline) {
 		req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+taskID, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		attachAdminSession(t, handler, req, "test-auth")
 		rec2 := httptest.NewRecorder()
 		handler.ServeHTTP(rec2, req)
 		if rec2.Code == http.StatusOK {
@@ -400,7 +386,7 @@ func TestAPITaskSubmitFakeMediaLoopWritesBlob(t *testing.T) {
 	var result map[string]any
 	for time.Now().Before(deadline) {
 		req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+taskID, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		attachAdminSession(t, handler, req, "test-auth")
 		rec2 := httptest.NewRecorder()
 		handler.ServeHTTP(rec2, req)
 		if rec2.Code == http.StatusOK {
@@ -440,8 +426,7 @@ func pollTaskStatus(t *testing.T, handler http.Handler, id, authKey string) stri
 	t.Helper()
 	deadline := time.Now().Add(2 * time.Second)
 	for time.Now().Before(deadline) {
-		req := httptest.NewRequest(http.MethodGet, "/api/tasks/"+id, nil)
-		req.Header.Set("Authorization", "Bearer "+authKey)
+		req := newAdminAuthedRequest(t, handler, authKey, http.MethodGet, "/api/tasks/"+id, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code == http.StatusOK {

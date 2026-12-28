@@ -8,13 +8,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
@@ -25,9 +22,8 @@ var errGalleryBodyTooLarge = errors.New("请求体超过 4 MiB 限制")
 // handleMediaImageTagsSet 处理 POST /api/images/tags。它保持 Python `{ok,tags}`
 // 成功形状，并附加 generation/idempotency/degraded 元数据；唯一落盘者是 GalleryDomain。
 func (s *Server) handleMediaImageTagsSet(w http.ResponseWriter, r *http.Request) {
-	identity, authErr := auth.RequireAdmin(s.Config, r, s.storage())
-	if authErr != nil {
-		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	path, tags, meta, err := parseGallerySetTags(r)
@@ -69,9 +65,8 @@ func (s *Server) handleMediaImageTagByName(w http.ResponseWriter, r *http.Reques
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, authErr := auth.RequireAdmin(s.Config, r, s.storage())
-	if authErr != nil {
-		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	meta, err := parseGalleryDeleteMeta(r)
@@ -106,18 +101,16 @@ func (s *Server) handleMediaImageTagByName(w http.ResponseWriter, r *http.Reques
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
-// galleryTagsWriteReady 只判断装配/后端能力；active+go 与 feature flag 判断由
-// GalleryDomain 内部唯一 WithWrite 调用完成，防止 HTTP 与 domain 双重获取 owner permit。
+// galleryTagsWriteReady 判断装配与后端能力。
 func (s *Server) galleryTagsWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s == nil || s.Control == nil || s.Control.Owner(control.DomainGallery) == nil {
-		s.writeGalleryError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Gallery 标签写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
-		return false
-	}
-	if s.GalleryTags != nil {
+	if s != nil && s.GalleryTags != nil {
 		return true
 	}
-	if !storage.JSONCompatible(s.storage().Backend().Type) {
+	if s != nil && s.domainNotReady(storage.DomainGallery) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainGallery)
+		return false
+	}
+	if s != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
 		s.writeGalleryError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
 			"Gallery 标签写入仅支持 JSON 存储后端", nil)
 		return false
@@ -162,11 +155,6 @@ func (s *Server) writeGalleryWriteError(w http.ResponseWriter, r *http.Request, 
 	var disabled *media.GalleryWriteNotEnabledError
 	if errors.As(err, &disabled) {
 		s.writeGalleryError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "Gallery 标签写入未启用", nil)
-		return
-	}
-	var denied *state.WriteDeniedError
-	if errors.As(err, &denied) {
-		s.writeGalleryError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "Gallery 标签写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
 		return
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

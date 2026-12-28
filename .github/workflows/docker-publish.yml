@@ -23,7 +23,7 @@ env:
 jobs:
   docker:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -34,11 +34,10 @@ jobs:
         run: |
           set -euo pipefail
           v_file=$(tr -d '[:space:]' < VERSION)
-          v_py=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
           v_js=$(node -p "require('./web-vue/package.json').version")
-          echo "VERSION=$v_file pyproject=$v_py package.json=$v_js"
-          [ -n "$v_file" ] && [ "$v_file" = "$v_py" ] && [ "$v_file" = "$v_js" ] \
-            || { echo "::error::VERSION, pyproject.toml, and web-vue/package.json must match"; exit 1; }
+          echo "VERSION=$v_file package.json=$v_js"
+          [ -n "$v_file" ] && [ "$v_file" = "$v_js" ] \
+            || { echo "::error::VERSION and web-vue/package.json must match"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             v_tag=${GITHUB_REF_NAME#v}
             [ "$v_tag" = "$v_file" ] \
@@ -49,7 +48,6 @@ jobs:
         uses: docker/setup-qemu-action@v3
         with:
           platforms: arm64
-        # registry.docker.io 偶发超时：失败时重试一次
         continue-on-error: false
 
       - name: Set up Docker Buildx
@@ -75,7 +73,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
           labels: |
             org.opencontainers.image.title=JoveMage
-            org.opencontainers.image.description=Self-hosted ChatGPT web to OpenAI/Anthropic compatible API console
+            org.opencontainers.image.description=Self-hosted pure-Go multi-channel AI image generation gateway and Vue 3 admin console
             org.opencontainers.image.source=https://github.com/jiujiu532/JoveMage
 
       - name: Build and push image
@@ -93,40 +91,6 @@ jobs:
           cache-from: type=gha
           cache-to: type=gha,mode=max
 
-      # 可选组件：Turnstile Solver 独立镜像（igly/vivify 等注册链路浏览器打码）。
-      # 构建较慢（camoufox fetch 下载浏览器），失败不阻塞主镜像发布（continue-on-error）。
-      # 注意：solver 镜像仅构建 linux/amd64（Camoufox fetch 在 arm64 上未必可行，不做多架构）。
-      - name: Extract Docker metadata for solver
-        id: meta-solver
-        uses: docker/metadata-action@v5
-        with:
-          images: ghcr.io/jiujiu532/jovemage-solver
-          tags: |
-            type=raw,value=latest,enable=${{ github.ref == 'refs/heads/main' }}
-            type=ref,event=tag
-            type=sha,prefix=sha-
-            type=semver,pattern={{version}}
-            type=semver,pattern={{major}}.{{minor}}
-          labels: |
-            org.opencontainers.image.title=JoveMage Solver
-            org.opencontainers.image.description=JoveMage turnstile solver (camoufox browser pool)
-            org.opencontainers.image.source=https://github.com/jiujiu532/JoveMage
-
-      - name: Build and push solver image
-        uses: docker/build-push-action@v6
-        continue-on-error: true
-        with:
-          context: .
-          file: ./Dockerfile.solver
-          platforms: linux/amd64
-          push: true
-          provenance: false
-          sbom: false
-          tags: ${{ steps.meta-solver.outputs.tags }}
-          labels: ${{ steps.meta-solver.outputs.labels }}
-          cache-from: type=gha,scope=solver
-          cache-to: type=gha,mode=max,scope=solver
-
       - name: Summary
         if: success()
         run: |
@@ -139,6 +103,4 @@ jobs:
             echo '```'
             echo "${{ steps.meta.outputs.tags }}"
             echo '```'
-            echo ""
-            echo "- Solver image: \`ghcr.io/jiujiu532/jovemage-solver\` (optional, built on linux/amd64)"
           } >> "$GITHUB_STEP_SUMMARY"

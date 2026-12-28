@@ -1,33 +1,24 @@
 package chatgpt
 
-// Track D — ChatGPT upstream golden fixture parity test（Go 侧）。
+// ChatGPT 上游确定性 golden fixture 闭环测试（纯 Go 标准库实现，零 Python / 零外部进程依赖）。
 //
-// 本文件证明 `scripts/chatgpt_upstream_fixture.py`（本地 Python HTTP fixture）可以被
-// Go ChatGPT client 端到端消费，并冻结下游 ChatEvent/错误/取消的 parity 期望。
-//
-// 用法（在主仓库 Go module 内，例如 internal/channels/chatgpt/）：
-//
-//     go test ./internal/channels/chatgpt/ -run TestChatGPTClient.*AgainstFixture -v
-//
-// 约束：只使用 loopback Python HTTP fixture（子进程）+ 真实 loopback HTTP；不访问
-// 真实外网；不运行 Docker/数据库；不打开任何 Go flag；不修改产品代码。
-//
-// 找不到 python 或 curl_cffi 时相关用例会 `t.Skip`，不影响其它离线用例。
+// 本文件使用 net/http/httptest 在本地 loopback 端口完整承载原 golden fixture 的全部场景：
+//   - POST /backend-api/conversation（text_ok / sse_ok / blocked / slow / malformed / 401 / 429 / 500）
+//   - POST /backend-{api,anon}/sentinel/chat-requirements/{prepare,finalize}
+//     （req_ok / req_proof 独立 SHA3-512 hashcash 校验 / req_turnstile / req_arkose / req_missing_token / 各类错误）
+// 确保在完全无 Python 的纯净环境中 100% 独立运行通过（R5 / AC2）。
 
 import (
-	"bufio"
 	"bytes"
 	"context"
+	"crypto/sha3"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
-	"os"
-	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -36,206 +27,366 @@ import (
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
 
-// ---------------------------------------------------------------------------
-// repo / python discovery
-// ---------------------------------------------------------------------------
-
-func repoRoot(t *testing.T) string {
-	t.Helper()
-	dir, err := os.Getwd()
-	if err != nil {
-		t.Fatalf("getwd: %v", err)
-	}
-	for {
-		if _, err := os.Stat(filepath.Join(dir, "go.mod")); err == nil {
-			return dir
-		}
-		parent := filepath.Dir(dir)
-		if parent == dir {
-			t.Fatalf("repo root (go.mod) not found from %s", dir)
-		}
-		dir = parent
-	}
+type goFixtureServer struct {
+	server          *httptest.Server
+	defaultScenario string
 }
 
-func findPython(t *testing.T, root string) string {
+// startFixture 启动纯 Go 本地 HTTP golden fixture 服务器，测试结束时自动关闭。
+func startFixture(t *testing.T, defaultScenario string) *goFixtureServer {
 	t.Helper()
-	if p := os.Getenv("PYTHON"); p != "" {
-		if _, err := os.Stat(p); err == nil {
-			return p
-		}
-	}
-	candidates := []string{
-		filepath.Join(root, ".venv", "Scripts", "python.exe"),
-		filepath.Join(root, ".venv", "bin", "python"),
-		"python",
-		"python3",
-	}
-	for _, candidate := range candidates {
-		if strings.Contains(candidate, string(os.PathSeparator)) {
-			if _, err := os.Stat(candidate); err == nil {
-				return candidate
-			}
-			continue
-		}
-		if resolved, err := exec.LookPath(candidate); err == nil {
-			return resolved
-		}
-	}
-	t.Skip("python executable not found; skipping ChatGPT upstream fixture parity test")
-	return ""
-}
-
-// ---------------------------------------------------------------------------
-// fixture subprocess
-// ---------------------------------------------------------------------------
-
-type fixtureProc struct {
-	baseURL string
-	cmd     *exec.Cmd
-}
-
-// startFixture 启动 scripts/chatgpt_upstream_fixture.py，读取 stdout 中的
-// `{"host":...,"port":...}` 行，返回可访问的 base URL。
-func startFixture(t *testing.T, scenario string) *fixtureProc {
-	t.Helper()
-	root := repoRoot(t)
-	python := findPython(t, root)
-	cmd := exec.Command(python, filepath.Join("scripts", "chatgpt_upstream_fixture.py"), "--port", "0", "--scenario", scenario)
-	cmd.Dir = root
-	cmd.Stderr = os.Stderr
-	stdout, err := cmd.StdoutPipe()
-	if err != nil {
-		t.Fatalf("fixture stdout pipe: %v", err)
-	}
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start fixture: %v", err)
-	}
+	f := &goFixtureServer{defaultScenario: defaultScenario}
+	f.server = httptest.NewServer(http.HandlerFunc(f.serveHTTP))
 	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-		}
+		f.server.Close()
 	})
-	lineCh := make(chan string, 1)
-	errCh := make(chan error, 1)
-	go func() {
-		line, readErr := bufio.NewReader(stdout).ReadString('\n')
-		if readErr != nil {
-			errCh <- readErr
+	return f
+}
+
+func (f *goFixtureServer) baseURL() string {
+	return f.server.URL
+}
+
+func (f *goFixtureServer) serveHTTP(w http.ResponseWriter, r *http.Request) {
+	switch {
+	case r.Method == http.MethodGet && r.URL.Path == "/healthz":
+		writeFixtureJSON(w, http.StatusOK, map[string]any{"ok": true})
+	case r.Method == http.MethodPost && r.URL.Path == ConversationPath:
+		f.handleConversation(w, r)
+	case r.Method == http.MethodPost && isFixtureRequirementsPath(r.URL.Path):
+		f.handleRequirements(w, r)
+	default:
+		writeFixtureJSON(w, http.StatusNotFound, map[string]any{"error": "not found"})
+	}
+}
+
+func isFixtureRequirementsPath(p string) bool {
+	switch p {
+	case "/backend-api/sentinel/chat-requirements/prepare",
+		"/backend-api/sentinel/chat-requirements/finalize",
+		"/backend-anon/sentinel/chat-requirements/prepare",
+		"/backend-anon/sentinel/chat-requirements/finalize":
+		return true
+	default:
+		return false
+	}
+}
+
+func (f *goFixtureServer) handleConversation(w http.ResponseWriter, r *http.Request) {
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
+		return
+	}
+	var body map[string]any
+	if len(bytes.TrimSpace(raw)) > 0 {
+		if json.Unmarshal(raw, &body) != nil || body == nil {
+			writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
 			return
 		}
-		lineCh <- strings.TrimSpace(line)
-	}()
-	var line string
-	select {
-	case line = <-lineCh:
-	case readErr := <-errCh:
-		t.Fatalf("read fixture stdout: %v", readErr)
-	case <-time.After(5 * time.Second):
-		t.Fatal("fixture did not report its port in time")
 	}
-	var info struct {
-		Host string `json:"host"`
-		Port int    `json:"port"`
+
+	auth := r.Header.Get("Authorization")
+	if !strings.HasPrefix(auth, "Bearer ") || strings.TrimSpace(strings.TrimPrefix(auth, "Bearer ")) == "" {
+		writeFixtureJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+		return
 	}
-	if err := json.Unmarshal([]byte(line), &info); err != nil || info.Port == 0 {
-		t.Fatalf("fixture stdout line %q: %v", line, err)
+
+	scenario := r.URL.Query().Get("scenario")
+	if scenario == "" {
+		scenario = f.defaultScenario
 	}
-	return &fixtureProc{
-		baseURL: fmt.Sprintf("http://%s:%d", info.Host, info.Port),
-		cmd:     cmd,
+
+	switch scenario {
+	case "auth_error":
+		writeFixtureJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+		return
+	case "quota_error":
+		writeFixtureJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": map[string]any{
+				"type":    "insufficient_quota",
+				"code":    "insufficient_quota",
+				"message": "quota exhausted",
+			},
+		})
+		return
+	case "upstream_error":
+		writeFixtureJSON(w, http.StatusInternalServerError, map[string]any{"error": "internal server error"})
+		return
+	}
+
+	frames, delayBeforeDone, ok := goldenConversationFrames(scenario)
+	if !ok {
+		writeFixtureJSON(w, http.StatusNotFound, map[string]any{"error": "unknown scenario"})
+		return
+	}
+
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.WriteHeader(http.StatusOK)
+	flusher, _ := w.(http.Flusher)
+
+	for idx, frame := range frames {
+		_, _ = io.WriteString(w, "data: "+frame+"\n\n")
+		if flusher != nil {
+			flusher.Flush()
+		}
+		if delayBeforeDone > 0 && idx < len(frames)-1 {
+			select {
+			case <-r.Context().Done():
+				return
+			case <-time.After(delayBeforeDone):
+			}
+		}
 	}
 }
 
+func goldenConversationFrames(scenario string) ([]string, time.Duration, bool) {
+	switch scenario {
+	case "text_ok":
+		return []string{
+			mustFixtureJSON(map[string]any{
+				"conversation_id": "conv-fixture-text",
+				"message": map[string]any{
+					"author":  map[string]any{"role": "assistant"},
+					"content": map[string]any{"content_type": "text", "parts": []any{"Hello from ChatGPT fixture"}},
+				},
+			}),
+			"[DONE]",
+		}, 0, true
+
+	case "sse_ok":
+		return []string{
+			mustFixtureJSON(map[string]any{
+				"conversation_id": "conv-fixture-sse",
+				"o":               "patch",
+				"v":               []any{map[string]any{"p": "/message/content/parts/0", "o": "append", "v": "Hello, "}},
+			}),
+			mustFixtureJSON(map[string]any{
+				"conversation_id": "conv-fixture-sse",
+				"o":               "patch",
+				"v":               []any{map[string]any{"p": "/message/content/parts/0", "o": "append", "v": "from the SSE fixture"}},
+			}),
+			mustFixtureJSON(map[string]any{
+				"conversation_id": "conv-fixture-sse",
+				"type":            "server_ste_metadata",
+				"metadata":        map[string]any{"tool_invoked": false, "turn_use_case": "code_generation"},
+			}),
+			"[DONE]",
+		}, 0, true
+
+	case "blocked":
+		return []string{
+			mustFixtureJSON(map[string]any{
+				"conversation_id":     "conv-fixture-blocked",
+				"type":                "moderation",
+				"moderation_response": map[string]any{"blocked": true, "flagged": true},
+			}),
+			"[DONE]",
+		}, 0, true
+
+	case "slow":
+		return []string{
+			mustFixtureJSON(map[string]any{
+				"conversation_id": "conv-fixture-slow",
+				"o":               "patch",
+				"v":               []any{map[string]any{"p": "/message/content/parts/0", "o": "append", "v": "slow"}},
+			}),
+			"[DONE]",
+		}, 600 * time.Millisecond, true
+
+	case "malformed":
+		return []string{
+			"{not-valid-json",
+			"[DONE]",
+		}, 0, true
+
+	default:
+		return nil, 0, false
+	}
+}
+
+func (f *goFixtureServer) handleRequirements(w http.ResponseWriter, r *http.Request) {
+	scenario := r.URL.Query().Get("scenario")
+	if scenario == "" {
+		scenario = "req_ok"
+	}
+	isFinalize := strings.HasSuffix(r.URL.Path, "/finalize")
+
+	raw, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	if err != nil {
+		writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "read body failed"})
+		return
+	}
+	var body map[string]any
+	if json.Unmarshal(raw, &body) != nil || body == nil {
+		writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid JSON body"})
+		return
+	}
+
+	// 错误场景注入
+	switch {
+	case !isFinalize && scenario == "req_prepare_401":
+		writeFixtureJSON(w, http.StatusUnauthorized, map[string]any{"error": "invalid_token"})
+		return
+	case !isFinalize && scenario == "req_prepare_429":
+		writeFixtureJSON(w, http.StatusTooManyRequests, map[string]any{
+			"error": map[string]any{"type": "insufficient_quota", "code": "insufficient_quota", "message": "quota exhausted"},
+		})
+		return
+	case !isFinalize && scenario == "req_prepare_500":
+		writeFixtureJSON(w, http.StatusInternalServerError, map[string]any{"error": "boom"})
+		return
+	case isFinalize && scenario == "req_finalize_500":
+		writeFixtureJSON(w, http.StatusInternalServerError, map[string]any{"error": "boom"})
+		return
+	case !isFinalize && scenario == "req_malformed":
+		w.Header().Set("Content-Type", "text/plain")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("not-valid-json"))
+		return
+	}
+
+	prepSpec, finSpec := goldenRequirementsSpec(scenario)
+	if isFinalize {
+		if strings.TrimSpace(asString(body["prepare_token"])) == "" {
+			writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "missing prepare_token"})
+			return
+		}
+		if pw, ok := prepSpec["proofofwork"].(map[string]any); ok && asBool(pw["required"]) {
+			proofToken := asString(body["proof_token"])
+			if !verifyFixtureProofToken(proofToken, asString(pw["seed"]), asString(pw["difficulty"])) {
+				writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "invalid proof_token"})
+				return
+			}
+		}
+		if ts, ok := prepSpec["turnstile"].(map[string]any); ok && asBool(ts["required"]) {
+			if strings.TrimSpace(asString(body["turnstile_token"])) == "" {
+				writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "missing turnstile_token"})
+				return
+			}
+		}
+		writeFixtureJSON(w, http.StatusOK, finSpec)
+		return
+	}
+
+	pToken := asString(body["p"])
+	if !strings.HasPrefix(pToken, requirementsTokenPrefix) {
+		writeFixtureJSON(w, http.StatusBadRequest, map[string]any{"error": "missing requirements p token"})
+		return
+	}
+	writeFixtureJSON(w, http.StatusOK, prepSpec)
+}
+
+func goldenRequirementsSpec(scenario string) (prepare map[string]any, finalize map[string]any) {
+	makePrep := func(arkose, pow bool, seed, diff string, turnstile bool, dx, prepTok, uuid string) map[string]any {
+		return map[string]any{
+			"arkose":        map[string]any{"required": arkose},
+			"proofofwork":   map[string]any{"required": pow, "seed": seed, "difficulty": diff},
+			"turnstile":     map[string]any{"required": turnstile, "dx": dx},
+			"prepare_token": prepTok,
+			"uuid":          uuid,
+		}
+	}
+	makeFin := func(token, uuid string) map[string]any {
+		return map[string]any{
+			"token":    token,
+			"so_token": "",
+			"uuid":     uuid,
+		}
+	}
+
+	switch scenario {
+	case "req_proof":
+		return makePrep(false, true, "fixture-pow-seed", "00ff", false, "", "fixture-prepare-proof", "fixture-uuid-proof"),
+			makeFin("fixture-sentinel-token-proof", "fixture-uuid-proof")
+	case "req_turnstile":
+		return makePrep(false, false, "", "", true, "fixture-dx", "fixture-prepare-turnstile", "fixture-uuid-turnstile"),
+			makeFin("fixture-sentinel-token-turnstile", "fixture-uuid-turnstile")
+	case "req_arkose":
+		return makePrep(true, false, "", "", false, "", "fixture-prepare-arkose", "fixture-uuid-arkose"),
+			makeFin("fixture-sentinel-token", "fixture-uuid-arkose")
+	case "req_missing_token":
+		return makePrep(false, false, "", "", false, "", "fixture-prepare-missing", "fixture-uuid-missing"),
+			makeFin("", "fixture-uuid-missing")
+	default:
+		return makePrep(false, false, "", "", false, "", "fixture-prepare-token", "fixture-requirements-uuid"),
+			makeFin("fixture-sentinel-token", "fixture-requirements-uuid")
+	}
+}
+
+// verifyFixtureProofToken 使用纯 Go SHA3-512 独立校验客户端提交的 proof_token 是否满足难度阈值。
+func verifyFixtureProofToken(proofToken, seed, difficulty string) bool {
+	if !strings.HasPrefix(proofToken, proofTokenPrefix) {
+		return false
+	}
+	encoded := proofToken[len(proofTokenPrefix):]
+	if encoded == "" {
+		return false
+	}
+	target, err := hex.DecodeString(strings.TrimSpace(difficulty))
+	if err != nil || len(target) == 0 {
+		return false
+	}
+	h := sha3.New512()
+	_, _ = h.Write([]byte(seed))
+	_, _ = h.Write([]byte(encoded))
+	digest := h.Sum(nil)
+	return len(digest) >= len(target) && bytes.Compare(digest[:len(target)], target) <= 0
+}
+
+func writeFixtureJSON(w http.ResponseWriter, status int, payload map[string]any) {
+	raw, _ := json.Marshal(payload)
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	_, _ = w.Write(raw)
+}
+
+func mustFixtureJSON(v any) string {
+	raw, _ := json.Marshal(v)
+	return string(raw)
+}
+
 // ---------------------------------------------------------------------------
-// loopback transport：把客户端写死的 chatgpt.com URL 改写为本地 fixture
+// loopback transport：把默认 chatgpt.com URL 导向纯 Go 本地 httptest fixture
 // ---------------------------------------------------------------------------
 
 type fixtureTransport struct {
 	baseURL  string
 	scenario string
-	client   *http.Client
+	inner    *transport.GoTransport
 }
 
-func newFixtureTransport(f *fixtureProc, scenario string) *fixtureTransport {
+func newFixtureTransport(f *goFixtureServer, scenario string) *fixtureTransport {
 	return &fixtureTransport{
-		baseURL:  f.baseURL,
+		baseURL:  f.baseURL(),
 		scenario: scenario,
-		client:   &http.Client{Timeout: 10 * time.Second},
+		inner:    transport.NewGoTransport(),
 	}
 }
 
 func (t *fixtureTransport) Kind() transport.Kind { return transport.KindGoTLS }
 
 func (t *fixtureTransport) Do(ctx context.Context, req transport.Request) (transport.Response, error) {
-	if req.Method == "" {
-		req.Method = http.MethodPost
-	}
-	target := t.rewriteURL(req.URL)
-	httpReq, err := http.NewRequestWithContext(ctx, req.Method, target, bytes.NewReader(req.Body))
-	if err != nil {
-		return transport.Response{}, err
-	}
-	for key, value := range req.Headers {
-		httpReq.Header.Set(key, value)
-	}
-	resp, err := t.client.Do(httpReq)
-	if err != nil {
-		if ctx.Err() != nil {
-			return transport.Response{}, ctx.Err()
-		}
-		return transport.Response{}, err
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, readErr := io.ReadAll(resp.Body)
-	if readErr != nil {
-		if ctx.Err() != nil {
-			return transport.Response{}, ctx.Err()
-		}
-		return transport.Response{}, readErr
-	}
-	headers := map[string]string{}
-	for key := range resp.Header {
-		headers[key] = resp.Header.Get(key)
-	}
-	return transport.Response{Status: resp.StatusCode, Headers: headers, Body: body}, nil
+	req.URL = t.rewriteURL(req.URL)
+	return t.inner.Do(ctx, req)
 }
 
 func (t *fixtureTransport) Stream(ctx context.Context, req transport.Request) (transport.Stream, error) {
-	if req.Timeout > 0 {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithTimeout(ctx, req.Timeout)
-		defer cancel()
-	}
-	resp, err := t.Do(ctx, req)
-	if err != nil {
-		return nil, err
-	}
-	if resp.Status < 200 || resp.Status >= 300 {
-		// 与 HTTPBridge 一致：把上游状态保留为类型化错误，供 ChatGPT client
-		// 按 401/429/5xx 做相同分类。
-		return nil, &transport.StatusError{Status: resp.Status, Message: "fixture upstream error"}
-	}
-	return transport.NewSSEStream(string(resp.Body)), nil
+	req.URL = t.rewriteURL(req.URL)
+	return t.inner.Stream(ctx, req)
 }
 
 func (t *fixtureTransport) Upload(ctx context.Context, req transport.Request) (transport.Response, error) {
-	if req.Method == "" {
-		req.Method = http.MethodPost
-	}
-	return t.Do(ctx, req)
+	req.URL = t.rewriteURL(req.URL)
+	return t.inner.Upload(ctx, req)
 }
 
 func (t *fixtureTransport) Download(ctx context.Context, req transport.Request) (transport.Response, error) {
-	if req.Method == "" {
-		req.Method = http.MethodGet
-	}
-	return t.Do(ctx, req)
+	req.URL = t.rewriteURL(req.URL)
+	return t.inner.Download(ctx, req)
 }
 
-// rewriteURL 把 `https://chatgpt.com/backend-api/conversation` 改写为
-// `http://127.0.0.1:PORT/backend-api/conversation?scenario=...`。
 func (t *fixtureTransport) rewriteURL(raw string) string {
 	path := raw
 	if i := strings.Index(raw, "://"); i >= 0 {
@@ -250,51 +401,8 @@ func (t *fixtureTransport) rewriteURL(raw string) string {
 	return t.baseURL + path + sep + "scenario=" + url.QueryEscape(t.scenario)
 }
 
-// urlRewriteTransport 包装内层 transport（如 HTTPBridge），先改写 URL 再委托。
-type urlRewriteTransport struct {
-	inner    transport.Transport
-	baseURL  string
-	scenario string
-}
-
-func (t *urlRewriteTransport) Kind() transport.Kind { return t.inner.Kind() }
-
-func (t *urlRewriteTransport) Do(ctx context.Context, req transport.Request) (transport.Response, error) {
-	req.URL = t.rewriteURL(req.URL)
-	return t.inner.Do(ctx, req)
-}
-
-func (t *urlRewriteTransport) Stream(ctx context.Context, req transport.Request) (transport.Stream, error) {
-	req.URL = t.rewriteURL(req.URL)
-	return t.inner.Stream(ctx, req)
-}
-
-func (t *urlRewriteTransport) Upload(ctx context.Context, req transport.Request) (transport.Response, error) {
-	req.URL = t.rewriteURL(req.URL)
-	return t.inner.Upload(ctx, req)
-}
-
-func (t *urlRewriteTransport) Download(ctx context.Context, req transport.Request) (transport.Response, error) {
-	req.URL = t.rewriteURL(req.URL)
-	return t.inner.Download(ctx, req)
-}
-
-func (t *urlRewriteTransport) rewriteURL(raw string) string {
-	path := raw
-	if i := strings.Index(raw, "://"); i >= 0 {
-		if rest := strings.Index(raw[i+3:], "/"); rest >= 0 {
-			path = raw[i+3+rest:]
-		}
-	}
-	sep := "?"
-	if strings.Contains(path, "?") {
-		sep = "&"
-	}
-	return t.baseURL + path + sep + "scenario=" + url.QueryEscape(t.scenario)
-}
-
 // ---------------------------------------------------------------------------
-// tests：直接 loopback HTTP transport
+// tests：纯 Go GoTransport + 本地 httptest golden fixture
 // ---------------------------------------------------------------------------
 
 func TestChatGPTClientTextNonStreamAgainstFixture(t *testing.T) {
@@ -351,8 +459,6 @@ func TestChatGPTClientSSEOrderingAgainstFixture(t *testing.T) {
 	if result.ToolInvoked == nil || *result.ToolInvoked {
 		t.Fatalf("tool invoked = %v, want false", result.ToolInvoked)
 	}
-	// 两帧 patch delta 顺序固定，metadata 产生 EventEvent，最后 EventDone。
-	// patch value 的前导空格属于输出内容，必须与 Python baseline 保持一致。
 	if len(deltas) != 2 || deltas[0] != "Hello, " || deltas[1] != "from the SSE fixture" {
 		t.Fatalf("deltas = %#v", deltas)
 	}
@@ -394,9 +500,6 @@ func TestChatGPTClientCancelAgainstFixture(t *testing.T) {
 }
 
 func TestChatGPTClientMalformedAgainstFixture(t *testing.T) {
-	// 当前 Go parser 对非 JSON 载荷按 EventRaw 放行，不产生错误也不累积文本
-	// （已知分歧：Python baseline 会报错）。Track A 需决定是否把 malformed 当作
-	// 错误；本用例冻结当前行为。
 	f := startFixture(t, "malformed")
 	client := Client{Transport: newFixtureTransport(f, "malformed")}
 	result, err := client.Complete(context.Background(), channels.ChatRequest{
@@ -445,8 +548,6 @@ func TestChatGPTClientUpstreamErrorsAgainstFixture(t *testing.T) {
 			if err == nil {
 				t.Fatal("expected upstream error")
 			}
-			// Python golden fixture 与 Go client 都按上游 HTTP status 分类：401→auth、
-			// 429→quota、5xx→temporary。
 			var cerr *Error
 			if !errors.As(err, &cerr) || cerr.Kind != tc.wantKind {
 				t.Fatalf("expected %s, got %T %v", tc.wantKind, err, err)
@@ -456,97 +557,6 @@ func TestChatGPTClientUpstreamErrorsAgainstFixture(t *testing.T) {
 			}
 		})
 	}
-}
-
-// ---------------------------------------------------------------------------
-// bridge path：HTTPBridge -> curl_cffi_bridge.py -> fixture（完整迁移传输链）
-// ---------------------------------------------------------------------------
-
-func TestChatGPTClientBridgeToFixture(t *testing.T) {
-	root := repoRoot(t)
-	python := findPython(t, root)
-	if probe, err := exec.Command(python, "-c", "import curl_cffi").CombinedOutput(); err != nil {
-		t.Skipf("curl_cffi unavailable in %s: %v", python, strings.TrimSpace(string(probe)))
-	}
-
-	f := startFixture(t, "text_ok")
-	bridgePort := freePort(t)
-	startBridge(t, root, python, bridgePort)
-
-	inner := transport.NewHTTPBridge(transport.HTTPBridgeOptions{
-		Endpoint:       fmt.Sprintf("http://127.0.0.1:%d", bridgePort),
-		AuthToken:      "fixture-bridge-token",
-		AllowedTargets: []string{"127.0.0.1"},
-	})
-	rewriter := &urlRewriteTransport{inner: inner, baseURL: f.baseURL, scenario: "text_ok"}
-	client := Client{Transport: rewriter}
-
-	result, err := client.Complete(context.Background(), channels.ChatRequest{
-		AccessToken: "fixture-token",
-		Prompt:      "hello via bridge",
-		Model:       "gpt-5",
-		Timeout:     10 * time.Second,
-	})
-	if err != nil {
-		t.Fatalf("bridge complete: %v", err)
-	}
-	if result.Text != "Hello from ChatGPT fixture" {
-		t.Fatalf("bridge text = %q", result.Text)
-	}
-	if result.ConversationID != "conv-fixture-text" {
-		t.Fatalf("bridge conversation id = %q", result.ConversationID)
-	}
-}
-
-func freePort(t *testing.T) int {
-	t.Helper()
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatalf("free port: %v", err)
-	}
-	port := listener.Addr().(*net.TCPAddr).Port
-	_ = listener.Close()
-	return port
-}
-
-func waitForTCP(t *testing.T, host string, port int, timeout time.Duration) {
-	t.Helper()
-	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		conn, err := net.DialTimeout("tcp", net.JoinHostPort(host, fmt.Sprintf("%d", port)), 200*time.Millisecond)
-		if err == nil {
-			_ = conn.Close()
-			return
-		}
-		time.Sleep(50 * time.Millisecond)
-	}
-	t.Fatalf("tcp %s:%d did not accept connections", host, port)
-}
-
-type bridgeProc struct {
-	Process *os.Process
-}
-
-func startBridge(t *testing.T, root, python string, port int) *bridgeProc {
-	t.Helper()
-	cmd := exec.Command(
-		python, filepath.Join("scripts", "curl_cffi_bridge.py"),
-		"--host", "127.0.0.1", "--port", fmt.Sprintf("%d", port),
-		"--token", "fixture-bridge-token",
-	)
-	cmd.Dir = root
-	cmd.Stderr = os.Stderr
-	if err := cmd.Start(); err != nil {
-		t.Fatalf("start bridge: %v", err)
-	}
-	t.Cleanup(func() {
-		if cmd.Process != nil {
-			_ = cmd.Process.Kill()
-			_, _ = cmd.Process.Wait()
-		}
-	})
-	waitForTCP(t, "127.0.0.1", port, 5*time.Second)
-	return &bridgeProc{Process: cmd.Process}
 }
 
 func containsString(values []string, needle string) bool {

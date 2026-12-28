@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
@@ -160,7 +161,8 @@ func IsTerminalRefresh(status int, code, description string) bool {
 }
 
 func ClassifyHTTP(status int, headers map[string]string, body, context string) *Error {
-	safe := redactDiagnostic(fmt.Sprintf("%s: %d %s", context, status, trimBody(body)))
+	// 必须先对完整未截断 body 执行脱敏再截断，避免长错误体在第 300 字节边界劈断 token/JWT 逃脱脱敏。
+	safe := redactDiagnostic(fmt.Sprintf("%s: %d %s", context, status, strings.TrimSpace(body)))
 	lower := strings.ToLower(body + " " + context)
 	if status == http.StatusTooManyRequests || strings.Contains(lower, "insufficient_quota") || strings.Contains(lower, "quota exhausted") {
 		return QuotaError(safe, http.StatusTooManyRequests)
@@ -227,6 +229,9 @@ func ProbeFromError(err error) channels.ProbeOutcome {
 	if err == nil {
 		return channels.ProbeOK
 	}
+	if statusErr := asStatusError(err); statusErr != nil {
+		return ProbeFromError(ClassifyHTTP(statusErr.StatusCode(), nil, statusErr.Message, "probe"))
+	}
 	var cerr *Error
 	if errors.As(err, &cerr) {
 		switch cerr.Kind {
@@ -290,8 +295,12 @@ func redactDiagnostic(value string) string {
 
 func trimBody(body string) string {
 	text := strings.TrimSpace(body)
-	if len(text) > 300 {
-		text = text[:300]
+	if len(text) <= 300 {
+		return text
 	}
-	return text
+	cut := 300
+	for cut > 0 && !utf8.RuneStart(text[cut]) {
+		cut--
+	}
+	return text[:cut]
 }

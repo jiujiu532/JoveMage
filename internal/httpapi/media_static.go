@@ -2,7 +2,8 @@ package httpapi
 
 import (
 	"bytes"
-	"mime"
+	"context"
+	"errors"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,22 +12,17 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// MediaReadHandler 是可挂载的只读媒体静态文件 handler。
+// MediaReadHandler 是可挂载的只读图片静态文件 handler。
 //
-// 它从 media.BlobStore 安全读取文件并直接交给 http.ServeContent 输出
+// 它从 media.BlobStore 安全读取图片文件并直接交给 http.ServeContent 输出
 // （支持 Range、If-Modified-Since 与 HEAD）。路径安全完全委托给
-// media.NormalizeRelativePath / ResolveUnderRoot：拒绝 traversal、绝对路径、
-// 反斜杠/盘符/空段/NUL/Windows 保留名，并拒绝符号链接逃逸，只允许在
-// BlobStore root 内读取。错误使用现有 protocol 的 FastAPI detail envelope。
-//
-// 挂载方式（不经过 http.StripPrefix）：
-//
-//	mux.Handle("/images/", httpapi.NewMediaReadHandler(imagesBlob, "/images/"))
-//	mux.Handle("/image-thumbnails/", httpapi.NewMediaReadHandler(thumbBlob, "/image-thumbnails/").WithSuffix(".png"))
+// media.NormalizeRelativePath / ResolveUnderRoot，仅允许受支持的图片格式（拒绝任何音视频或文本扩展名）。
 type MediaReadHandler struct {
 	// Blob 是文件来源；root 由 BlobStore 决定。
 	Blob media.BlobStore
@@ -36,9 +32,12 @@ type MediaReadHandler struct {
 	Suffix string
 	// NotFoundDetail 是 404 时的 FastAPI detail 文案；默认 "image not found"。
 	NotFoundDetail string
+
+	// sameOriginOnly 为 true 时表示经管理员同源 Cookie 授权读图：不输出 CORS 放行头并附加 CORP: same-origin（W-5）。
+	sameOriginOnly bool
 }
 
-// NewMediaReadHandler 构造一个挂载在 prefix 下的只读媒体 handler。
+// NewMediaReadHandler 构造一个挂载在 prefix 下的只读图片媒体 handler。
 func NewMediaReadHandler(blob media.BlobStore, prefix string) *MediaReadHandler {
 	return &MediaReadHandler{Blob: blob, Prefix: prefix}
 }
@@ -57,9 +56,18 @@ func (h *MediaReadHandler) WithNotFoundDetail(detail string) *MediaReadHandler {
 	return &clone
 }
 
+func (h *MediaReadHandler) withSameOriginOnly() *MediaReadHandler {
+	clone := *h
+	clone.sameOriginOnly = true
+	return &clone
+}
+
 func (h *MediaReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	// CORS 在进入任何分支前设置，错误响应（404/405/typed-nil）也能被浏览器读取。
-	setMediaCORS(w)
+	if h != nil && h.sameOriginOnly {
+		setSameOriginMediaHeaders(w)
+	} else {
+		setMediaCORS(w)
+	}
 	if h == nil || isNilMediaStore(h.Blob) {
 		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
 		return
@@ -72,33 +80,23 @@ func (h *MediaReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		protocol.WriteError(w, r, http.StatusMethodNotAllowed, "Method Not Allowed")
 		return
 	}
-	// r.URL.Path 是解码后的路径：`a%2fb.png` 会被解码成嵌套路径 `a/b.png`，`%5c`
-	// 在 Windows 上同样会变成路径分隔符。必须在进入前缀剥离/规范化之前按原始转义
-	// 形式整体拒绝，避免静态 handler 意外服务解码后的嵌套文件或绕过前缀边界。
-	if hasEncodedSeparator(r.URL) {
+	baseRel, ok := normalizeMediaImageRel(r, h.Prefix)
+	if !ok {
 		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
 		return
 	}
-	rel, ok := stripURLPrefix(r.URL.Path, h.Prefix)
-	if !ok || strings.TrimSpace(rel) == "" {
-		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
-		return
-	}
-	normalized, err := media.NormalizeRelativePath(rel)
-	if err != nil {
-		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
-		return
-	}
+	normalized := baseRel
 	if h.Suffix != "" {
 		normalized += h.Suffix
 	}
 	name := path.Base(normalized)
-	if ctype := mediaTypeFor(name); ctype != "" {
-		w.Header().Set("Content-Type", ctype)
+	ctype, ok := mediaTypeFor(name)
+	if !ok {
+		protocol.WriteError(w, r, http.StatusNotFound, h.detail())
+		return
 	}
+	w.Header().Set("Content-Type", ctype)
 
-	// 优先流式输出（LocalBlobStore.Open 已做 root 限制与 symlink 拒绝）；
-	// 其余 BlobStore 走 Get 内存回退。
 	switch store := h.Blob.(type) {
 	case fileOpener:
 		f, err := store.Open(normalized)
@@ -119,9 +117,6 @@ func (h *MediaReadHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			protocol.WriteError(w, r, http.StatusNotFound, h.detail())
 			return
 		}
-		// Stat 仅用于提供 modtime；Get 已成功取得内容时，Stat 失败降级为零
-		// modtime 继续输出，不因元数据缺失把已读取的内容变成 404。路径安全已由
-		// NormalizeRelativePath + store 自身解析保证，未牺牲任何安全语义。
 		modtime := time.Time{}
 		if info, statErr := h.Blob.Stat(normalized); statErr == nil {
 			modtime = info.ModTime()
@@ -137,25 +132,329 @@ func (h *MediaReadHandler) detail() string {
 	return "image not found"
 }
 
-// mediaImageHandler 返回挂载到 `/images/` 的公开原图静态 handler。
-// Gallery 未接线或本地 blob root 不可用时 Blob 为 nil/typed-nil，返回 fail-safe 404；
-// 本 handler 只读，不写 catalog/tags/thumbnail，也不生成任何文件。
+// mediaImageHandler 返回挂载到 `/images/` 的受保护原图静态 handler（按管理员会话或 API Key 资源归属鉴权）。
 func (s *Server) mediaImageHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Server.Media 与只读 /api/images 一样按请求取得，避免组合根后续替换同一
-		// Server 的 Gallery 时 static mux 继续持有陈旧 BlobStore。
-		NewMediaReadHandler(s.media().Blobs, "/images/").ServeHTTP(w, r)
+		s.serveProtectedMedia(w, r, s.media().Blobs, "/images/", "")
 	})
 }
 
-// mediaThumbnailHandler 返回挂载到 `/image-thumbnails/` 的公开缩略图静态 handler。
-// 通过 WithSuffix(".png") 只服务已存在的 `<thumbnail-root>/<rel>.png`；缩略图缓存
-// 未装配（webdav/缺 root/重叠）时返回 fail-safe 404，绝不按需生成或修改原图。
+// mediaThumbnailHandler 返回挂载到 `/image-thumbnails/` 的受保护缩略图静态 handler（按管理员会话或 API Key 资源归属鉴权）。
 func (s *Server) mediaThumbnailHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// 与原图路由相同，按请求读取当前 Gallery，保持与只读 API 的装配语义一致。
-		NewMediaReadHandler(s.media().Thumbnails, "/image-thumbnails/").WithSuffix(".png").ServeHTTP(w, r)
+		s.serveProtectedMedia(w, r, s.media().Thumbnails, "/image-thumbnails/", ".png")
 	})
+}
+
+// serveProtectedMedia 执行媒体静态文件的资源归属与跨源安全鉴权（P1-Q1 / Q2）：
+//  1. 跨源媒体请求（携带跨源 Origin / Referer 或 Sec-Fetch-Site: cross-site）绝不允许借管理员会话 Cookie 读图，
+//     仅允许通过独立应用 API Key + IP/CIDR 访问策略 + Catalog 归属校验读取；
+//  2. 同源请求若携带有效管理员会话 Cookie，拥有完整图库读取权限；
+//  3. 否则必须携带有效且启用的独立应用 API Key，并通过全局+密钥级 IP/CIDR 黑白名单校验，
+//     且仅当 Catalog 中该图片记录的 api_key_id（或 owner_id）非空且精确匹配当前密钥 ID 时放行（否则 404）；
+//  4. 无有效凭据返回 401 JSON 错误。
+func (s *Server) serveProtectedMedia(w http.ResponseWriter, r *http.Request, blob media.BlobStore, prefix, suffix string) {
+	if r.Method == http.MethodOptions {
+		setMediaCORS(w)
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		setMediaCORS(w)
+		protocol.WriteError(w, r, http.StatusMethodNotAllowed, "Method Not Allowed")
+		return
+	}
+	// 0. 先执行纯 URL 语法与支持图片扩展名校验（不查磁盘与 Catalog，零枚举泄露）：
+	//    空路径（/images/）、含编码分隔符（%2f/%5c）、路径穿越或非图片扩展名统一返回无 CORS 头的 JSON 404（W-4）。
+	baseRel, ok := normalizeMediaImageRel(r, prefix)
+	if !ok {
+		protocol.WriteError(w, r, http.StatusNotFound, "image not found")
+		return
+	}
+
+	// 1. 仅允许同源管理员会话 Cookie 读取全量图库；跨源请求禁止借用管理员 Cookie。
+	//    管理员 Cookie 放行分支不输出 Access-Control-Allow-Origin 并设置 Cross-Origin-Resource-Policy: same-origin，
+	//    防止局域网明文 HTTP（非 Secure Context 无 Sec-Fetch-Site）下同 IP 异端口借 SameSite=Lax Cookie 嵌图（W-5）。
+	if !isCrossOriginMediaRequest(r) {
+		if _, adminOK := s.sessions().ValidateRequest(r); adminOK {
+			setSameOriginMediaHeaders(w)
+			if s.Media == nil && s.domainNotReady(storage.DomainGallery) {
+				s.writeBusinessStorageNotReady(w, r, storage.DomainGallery)
+				return
+			}
+			if s.serveViaReplicaManager(w, r, baseRel, suffix, true, nil) {
+				return
+			}
+			if suffix == "" && s.isMediaMarkedUnavailable(baseRel) {
+				protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
+					"detail": map[string]any{
+						"error": "图片原文件当前不可用，请补齐原图并完成核验后重试",
+						"code":  media.ErrCodeImageUnavailable,
+					},
+				})
+				return
+			}
+			NewMediaReadHandler(blob, prefix).WithSuffix(suffix).withSameOriginOnly().ServeHTTP(w, r)
+			return
+		}
+	}
+
+	// 2. 否则按外部应用 API Key 模式开放无 Cookie 跨域读取，并执行全局与密钥级 IP/CIDR 黑白名单校验。
+	setMediaCORS(w)
+	if (s.Keys == nil || s.Media == nil) && s.domainNotReady(storage.DomainGallery) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainGallery)
+		return
+	}
+	keyIdentity, authErr := auth.RequireAPIKey(r, s.keySource())
+	if authErr != nil {
+		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+		return
+	}
+	if !s.enforceBusinessIPAccess(w, r, keyIdentity, false) {
+		return
+	}
+
+	// 3. 校验 Catalog 资源归属：DB 瞬时故障返回 503 image_unavailable（绝不伪装为 404），
+	//    非本密钥所有的图片一律返回 404（绝不触达 WebDAV 远端）；
+	//    归属校验通过后将已查出的 meta 直接传入 ReplicaManager 流式输出，消除双次查库与整文件读入内存。
+	meta, owned, lookupErr := s.mediaOwnedByKeyStrict(r.Context(), baseRel, keyIdentity.ID)
+	if lookupErr != nil {
+		protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
+			"detail": map[string]any{
+				"error": "图片读取暂不可用，请稍后重试",
+				"code":  media.ErrCodeImageUnavailable,
+			},
+		})
+		return
+	}
+	if !owned {
+		protocol.WriteError(w, r, http.StatusNotFound, "image not found")
+		return
+	}
+	if s.serveViaReplicaManager(w, r, baseRel, suffix, false, &meta) {
+		return
+	}
+	if suffix == "" && meta.ReplicaStatus == media.ReplicaStatusMissingLocal {
+		protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
+			"detail": map[string]any{
+				"error": "图片原文件当前不可用，请等待管理员补齐原图并核验后重试",
+				"code":  media.ErrCodeImageUnavailable,
+			},
+		})
+		return
+	}
+	NewMediaReadHandler(blob, prefix).WithSuffix(suffix).ServeHTTP(w, r)
+}
+
+// serveViaReplicaManager 在已通过鉴权与归属核验的前提下，经 P4 ReplicaManager 统一提供原图
+// （本地正式原图 -> 私有暂存 -> 绑定已启用远端 WebDAV）及按需生成缩略图缓存。
+// 当未装配 ReplicaManager 时返回 false，回退旧只读 BlobStore 路径保持测试兼容。
+func (s *Server) serveViaReplicaManager(
+	w http.ResponseWriter,
+	r *http.Request,
+	baseRel, suffix string,
+	sameOriginOnly bool,
+	preloadedMeta *media.MediaMetadata,
+) bool {
+	gallery := s.media()
+	if gallery.Replicas == nil {
+		return false
+	}
+	if sameOriginOnly {
+		setSameOriginMediaHeaders(w)
+	} else {
+		setMediaCORS(w)
+	}
+
+	if suffix == "" {
+		var err error
+		if preloadedMeta != nil {
+			err = gallery.Replicas.ServeAuthorizedOriginalWithMeta(w, r, *preloadedMeta)
+		} else {
+			err = gallery.Replicas.ServeAuthorizedOriginal(w, r, baseRel)
+		}
+		if err != nil {
+			s.writeReplicaReadError(w, r, err, sameOriginOnly)
+		}
+		return true
+	}
+
+	// 缩略图（/image-thumbnails/<rel>）：按需从已授权原图生成并缓存；原图与缩略图严格保持相同权限边界。
+	data, ctype, modTime, err := gallery.Replicas.ReadOrGenerateThumbnail(r.Context(), baseRel)
+	if err != nil {
+		s.writeReplicaReadError(w, r, err, sameOriginOnly)
+		return true
+	}
+	if strings.TrimSpace(ctype) == "" {
+		ctype = "image/png"
+	}
+	w.Header().Set("Content-Type", ctype)
+	name := path.Base(baseRel) + suffix
+	if ctype == "image/webp" {
+		name = path.Base(baseRel)
+	}
+	http.ServeContent(w, r, name, modTime, bytes.NewReader(data))
+	return true
+}
+
+func (s *Server) writeReplicaReadError(w http.ResponseWriter, r *http.Request, err error, sameOriginOnly bool) {
+	if errors.Is(err, media.ErrImageUnavailable) || errors.Is(err, media.ErrRemoteNodeDisabled) || errors.Is(err, media.ErrRemoteNodeNotFound) {
+		msg := "图片原文件当前不可用，请等待管理员补齐原图或恢复存储节点后重试"
+		if sameOriginOnly {
+			msg = "图片原文件当前不可用，请补齐原图、恢复存储节点或重新核验副本后重试"
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
+			"detail": map[string]any{
+				"error": msg,
+				"code":  media.ErrCodeImageUnavailable,
+			},
+		})
+		return
+	}
+	if errors.Is(err, media.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+		protocol.WriteError(w, r, http.StatusNotFound, "image not found")
+		return
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
+		"detail": map[string]any{
+			"error": "图片读取暂不可用，请稍后重试",
+			"code":  media.ErrCodeImageUnavailable,
+		},
+	})
+}
+
+func isCrossOriginMediaRequest(r *http.Request) bool {
+	if r == nil {
+		return false
+	}
+	// 对 Fetch Metadata Sec-Fetch-Site 采用逐条严格白名单判定（W-3）：
+	// 若携带该头，必须仅含单条非空值且为 same-origin 或 none；
+	// 空值、多条重复头、逗号多值、same-site、cross-site 或未知值一律视为跨源，严禁借用管理员 Cookie。
+	if fetchVals := r.Header.Values("Sec-Fetch-Site"); len(fetchVals) > 0 {
+		if len(fetchVals) != 1 {
+			return true
+		}
+		fetchSite := strings.ToLower(strings.TrimSpace(fetchVals[0]))
+		if fetchSite != "same-origin" && fetchSite != "none" {
+			return true
+		}
+	}
+	return auth.VerifySameOrigin(r) != nil
+}
+
+func (s *Server) isMediaOwnedByKey(baseRel, keyID string) bool {
+	_, owned := s.mediaOwnedByKey(baseRel, keyID)
+	return owned
+}
+
+func (s *Server) mediaOwnedByKeyStrict(ctx context.Context, baseRel, keyID string) (media.MediaMetadata, bool, error) {
+	if s == nil || strings.TrimSpace(baseRel) == "" || strings.TrimSpace(keyID) == "" {
+		return media.MediaMetadata{}, false, nil
+	}
+	gallery := s.media()
+	if isNilInterface(gallery.Catalog) {
+		return media.MediaMetadata{}, false, nil
+	}
+	var (
+		meta  media.MediaMetadata
+		found bool
+	)
+	if sqlCat, ok := gallery.Catalog.(*media.SQLCatalog); ok {
+		if sqlCat == nil {
+			return media.MediaMetadata{}, false, nil
+		}
+		var err error
+		meta, found, err = sqlCat.GetStrict(ctx, baseRel)
+		if err != nil {
+			return media.MediaMetadata{}, false, err
+		}
+	} else {
+		meta, found = gallery.Catalog.Get(baseRel)
+		if !found {
+			if jsonCat, ok := gallery.Catalog.(*media.JSONCatalog); ok && jsonCat != nil {
+				_ = jsonCat.Reload()
+				meta, found = jsonCat.Get(baseRel)
+			}
+		}
+	}
+	if !found {
+		return media.MediaMetadata{}, false, nil
+	}
+	ownerKeyID := extractMediaOwnerKeyID(meta)
+	if ownerKeyID == "" || ownerKeyID != keyID {
+		return media.MediaMetadata{}, false, nil
+	}
+	return meta, true, nil
+}
+
+func (s *Server) mediaOwnedByKey(baseRel, keyID string) (media.MediaMetadata, bool) {
+	if s == nil || strings.TrimSpace(baseRel) == "" || strings.TrimSpace(keyID) == "" {
+		return media.MediaMetadata{}, false
+	}
+	gallery := s.media()
+	if isNilInterface(gallery.Catalog) {
+		return media.MediaMetadata{}, false
+	}
+	meta, found := gallery.Catalog.Get(baseRel)
+	if !found {
+		if jsonCat, ok := gallery.Catalog.(*media.JSONCatalog); ok && jsonCat != nil {
+			_ = jsonCat.Reload()
+			meta, found = jsonCat.Get(baseRel)
+		}
+	}
+	if !found {
+		return media.MediaMetadata{}, false
+	}
+	ownerKeyID := extractMediaOwnerKeyID(meta)
+	if ownerKeyID == "" || ownerKeyID != keyID {
+		return media.MediaMetadata{}, false
+	}
+	return meta, true
+}
+
+func (s *Server) isMediaMarkedUnavailable(baseRel string) bool {
+	if s == nil || strings.TrimSpace(baseRel) == "" {
+		return false
+	}
+	gallery := s.media()
+	if isNilInterface(gallery.Catalog) {
+		return false
+	}
+	meta, found := gallery.Catalog.Get(baseRel)
+	if !found {
+		return false
+	}
+	return meta.ReplicaStatus == media.ReplicaStatusMissingLocal
+}
+
+func extractMediaOwnerKeyID(meta media.MediaMetadata) string {
+	if len(meta.Extra) == 0 {
+		return ""
+	}
+	for _, field := range []string{"api_key_id", "owner_id"} {
+		if id := cleanString(meta.Extra[field]); id != "" {
+			return id
+		}
+	}
+	return ""
+}
+
+func normalizeMediaImageRel(r *http.Request, prefix string) (string, bool) {
+	if r == nil || r.URL == nil || hasEncodedSeparator(r.URL) {
+		return "", false
+	}
+	rel, ok := stripURLPrefix(r.URL.Path, prefix)
+	if !ok || strings.TrimSpace(rel) == "" {
+		return "", false
+	}
+	normalized, err := media.NormalizeRelativePath(rel)
+	if err != nil || normalized != rel {
+		return "", false
+	}
+	if _, isImage := mediaTypeFor(path.Base(normalized)); !isImage {
+		return "", false
+	}
+	return normalized, true
 }
 
 // fileOpener 是 LocalBlobStore.Open 的窄接口，用于流式读取。
@@ -163,14 +462,10 @@ type fileOpener interface {
 	Open(rel string) (*os.File, error)
 }
 
-// isNilMediaStore 判断 BlobStore 接口是否为空或持有 nil 指针/可空值。
-// 接口持有 typed-nil 指针时 `b == nil` 为 false，随后调用 Open/Get 会在方法内
-// 解引用 nil 指针 panic；这里统一视为未配置，与未设置 Blob 同语义。
 func isNilMediaStore(b media.BlobStore) bool {
 	return isNilInterface(b)
 }
 
-// isNilInterface 判断任意接口是否为空或持有 nil 指针/可空值（typed-nil）。
 func isNilInterface(v any) bool {
 	if v == nil {
 		return true
@@ -184,10 +479,6 @@ func isNilInterface(v any) bool {
 	}
 }
 
-// hasEncodedSeparator 检测请求 URL 的原始转义路径是否含编码的 `/`（%2f）或
-// 反斜杠 `\`（%5c）。EscapedPath 优先返回客户端原始 RawPath，因此能区分
-// `a%2fb.png`（应拒绝）与 `a%252fb.png`（字面量 `%2f` 文件名，不解码为分隔符）。
-// 返回 true 时调用方按 fail-closed 拒绝请求。
 func hasEncodedSeparator(u *url.URL) bool {
 	if u == nil {
 		return false
@@ -196,8 +487,6 @@ func hasEncodedSeparator(u *url.URL) bool {
 	return strings.Contains(lower, "%2f") || strings.Contains(lower, "%5c")
 }
 
-// stripURLPrefix 从 urlPath 中剥离已规范化的前缀，返回剩余相对路径。
-// ok=false 表示该路径不属于此前缀。
 func stripURLPrefix(urlPath, prefix string) (string, bool) {
 	prefix = strings.TrimSpace(prefix)
 	if prefix == "" {
@@ -214,38 +503,37 @@ func stripURLPrefix(urlPath, prefix string) (string, bool) {
 }
 
 func setMediaCORS(w http.ResponseWriter) {
-	w.Header().Set("Access-Control-Allow-Origin", "*")
-	w.Header().Set("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS")
-	w.Header().Set("Access-Control-Allow-Headers", "*")
+	if w != nil {
+		w.Header().Del("Cross-Origin-Resource-Policy")
+	}
+	applyCORSHeaders(w, corsProtectedMedia, nil)
 }
 
-// mediaContentTypes 与 internal/media types.go 的扩展名集合保持一致；
-// 显式映射优先于 mime.TypeByExtension，避免依赖平台 registry。
-var mediaContentTypes = map[string]string{
+func setSameOriginMediaHeaders(w http.ResponseWriter) {
+	if w == nil {
+		return
+	}
+	hdr := w.Header()
+	hdr.Del("Access-Control-Allow-Origin")
+	hdr.Del("Access-Control-Allow-Methods")
+	hdr.Del("Access-Control-Allow-Headers")
+	hdr.Del("Access-Control-Expose-Headers")
+	hdr.Del("Access-Control-Allow-Credentials")
+	hdr.Set("Cross-Origin-Resource-Policy", "same-origin")
+}
+
+// mediaImageContentTypes 仅保留首版支持的图片格式映射，彻底移除音视频及字幕/文本 MIME 映射。
+var mediaImageContentTypes = map[string]string{
 	".png":  "image/png",
 	".jpg":  "image/jpeg",
 	".jpeg": "image/jpeg",
 	".webp": "image/webp",
 	".gif":  "image/gif",
 	".bmp":  "image/bmp",
-	".mp4":  "video/mp4",
-	".webm": "video/webm",
-	".mov":  "video/quicktime",
-	".m4v":  "video/x-m4v",
-	".mp3":  "audio/mpeg",
-	".wav":  "audio/wav",
-	".ogg":  "audio/ogg",
-	".m4a":  "audio/mp4",
-	".flac": "audio/flac",
-	".vtt":  "text/vtt",
-	".lrc":  "text/plain",
-	".txt":  "text/plain",
 }
 
-func mediaTypeFor(name string) string {
+func mediaTypeFor(name string) (string, bool) {
 	ext := strings.ToLower(path.Ext(name))
-	if ctype, ok := mediaContentTypes[ext]; ok {
-		return ctype
-	}
-	return mime.TypeByExtension(ext)
+	ctype, ok := mediaImageContentTypes[ext]
+	return ctype, ok
 }

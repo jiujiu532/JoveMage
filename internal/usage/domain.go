@@ -1,19 +1,11 @@
-// Package usage 实现 Phase C5c Usage 的 owner-gated channel_usage.json 写域
-// （UsageDomain）。
+// Package usage 实现纯 Go 单进程下的 channel_usage.json 写/查事务域（UsageDomain）。
 //
-// 本切片接管 channel_usage.json 的受控管理写：Append（追加一条归一化流水，
-// 物理全量原子重写 + cap 50000）、RunRetention（先对过期明细做日聚合落库，
-// 再删除过期明细，聚合行永久保留）、Query（严格读已提交视图）。
-//   - Python 仍是生产渠道结算/attempt runner 的 type=call 写入 owner；本域只提供
-//     owner-gated 管理写边界，flag 默认关闭、跨进程 fencing 未证明前不指向 live
-//     data/ 路径。
-//   - 唯一 transaction mutex 串行全部写；每次写先 strict reload 最新 channel_usage.json
+// 本域负责 channel_usage.json 的持久化与查询：Append（追加一条归一化流水，物理全量
+// 原子重写 + cap 50000）、RunRetention（先对过期明细做日聚合落库，再删除过期明细，
+// 聚合行永久保留）、Query（严格读已提交视图）。
+//   - 唯一进程内互斥锁串行全部写；每次写先 strict reload 最新 channel_usage.json
 //     （主文件坏走 `.bak`；主备都不存在才初始化为空；任一存在但主备均不可解码时
 //     fail-closed，禁止用空列表覆盖损坏数据）。
-//   - 顶层 Append/RunRetention 仅一次进入 control.Manager.WithWrite(control.DomainUsage,
-//     ...)（单次 owner permit）。调用方（HTTP handler）不得再用 WithWrite 包裹本域，
-//     否则 WriterOwner 非可重入 mutex 会自死锁。
-//   - 锁序固定为 owner.mu → UsageDomain.mu。
 //
 // 安全约束：
 //   - 追加条目先经 usage.Normalize 脱敏（note/extra/cost 中 token/cookie/Bearer/
@@ -40,7 +32,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -155,7 +146,14 @@ func (e *UsageIdempotencyConflictError) Error() string {
 	return fmt.Sprintf("usage idempotency conflict: key %q was already used with a different request", e.Key)
 }
 
-// UsageValidationError 表示业务校验失败（对应 Python 400）。
+// StaleUsageError 表示 usage 底层状态冲突（保留类型兼容 HTTP 错误映射层）。
+type StaleUsageError struct{}
+
+func (*StaleUsageError) Error() string {
+	return "usage: write rejected: channel_usage.json state conflict"
+}
+
+// UsageValidationError 表示业务校验失败（400）。
 type UsageValidationError struct {
 	Message string
 }
@@ -174,11 +172,11 @@ func (e *UsageUnavailableError) Error() string {
 
 func (e *UsageUnavailableError) Unwrap() error { return e.Err }
 
-// UsageWriteNotEnabledError 表示 usage 域未装配 owner gate（control 为 nil），写入不启用。
+// UsageWriteNotEnabledError 表示 usage 域未配置有效路径，写入不启用。
 type UsageWriteNotEnabledError struct{}
 
 func (e *UsageWriteNotEnabledError) Error() string {
-	return "usage write not enabled: control plane not configured"
+	return "usage write not enabled: usage path not configured"
 }
 
 // usageIdemRecord 记录 usage 域 idempotency_key 的绑定信息。只保存脱敏/标量 public
@@ -200,12 +198,9 @@ type usageIdemRecord struct {
 	SnapshotID           string
 }
 
-// UsageDomain 是 channel_usage.json 域写的共享事务状态。组合根创建一个实例并注入
-// 唯一 control.Manager（DomainUsage owner）；写先经本域 mutex 串行，成功后一次推进
-// 共享 generation。
+// UsageDomain 是 channel_usage.json 域写的进程内共享事务状态。
 type UsageDomain struct {
-	control *control.Manager
-	path    string
+	path string
 
 	// writeFn 是 channel_usage.json 的低层原子写边界；nil 时使用 writeUsageAtomic
 	// （primary + `.bak`）。测试通过它注入写故障（BackupError / read-back /
@@ -217,35 +212,18 @@ type UsageDomain struct {
 	idem           map[string]usageIdemRecord
 	idemOrder      []string
 	unavailableErr error
-	fence          *usageFenceMarker
 	// audit 是可选审计回调；nil 时不发事件。回调在锁外同步调用，必须快速返回，
 	// 且不得再次调用本域任何方法（否则会自死锁或重入）。
 	audit AuditFunc
 }
 
-// NewUsageDomain 构造 usage 事务域。path 是 channel_usage.json 的实际路径（与只读
-// reader 同源）；ctrl 为 nil 时所有写 fail-closed（不创建目录、不猜测路径）。
-func NewUsageDomain(ctrl *control.Manager, path string) *UsageDomain {
-	domain := &UsageDomain{
-		control: ctrl,
-		path:    strings.TrimSpace(path),
-		idem:    map[string]usageIdemRecord{},
+// NewUsageDomain 构造 usage 事务域。path 是 channel_usage.json 的实际路径；
+// path 为空时所有写返回 *UsageWriteNotEnabledError（不创建目录、不猜测路径）。
+func NewUsageDomain(path string) *UsageDomain {
+	return &UsageDomain{
+		path: strings.TrimSpace(path),
+		idem: map[string]usageIdemRecord{},
 	}
-	marker, err := loadUsageFence(domain.path)
-	if err == nil {
-		marker, err = recoverUsageFence(domain.path, marker)
-	}
-	if err != nil {
-		domain.unavailableErr = err
-	} else if marker != nil {
-		sum, exists, e := usageFenceChecksum(domain.path)
-		if e != nil || !exists || sum != marker.Checksum {
-			domain.unavailableErr = errors.New("usage: generation checksum mismatch")
-		} else {
-			domain.fence, domain.gen = marker, marker.Generation
-		}
-	}
-	return domain
 }
 
 // SetAuditFunc 绑定可选审计回调。每个已提交的 mutation（非 no-op、非 replay）恰好
@@ -287,10 +265,9 @@ func (d *UsageDomain) Generation() uint64 {
 }
 
 // Append 是 POST /api/usage/append 的域入口：追加一条归一化 usage 流水，物理全量
-// 原子重写 channel_usage.json。内部应用 DomainUsage owner gate（单次 permit）。
-// 非法条目（缺必填字段 / action / result）即使 owner 未激活也返回 400。
-// 目标 id 已存在于文件中时是纯 no-op（不写盘、不推进 generation、不占用
-// idempotency key）。
+// 原子重写 channel_usage.json。
+// 非法条目（缺必填字段 / action / result）优先返回 400。
+// 目标 id 已存在于文件中时是纯 no-op（不写盘、不推进 generation、不占用 idempotency key）。
 func (d *UsageDomain) Append(ctx context.Context, raw Entry, meta WriteMeta, actor Actor) (AppendResult, error) {
 	if d == nil {
 		return AppendResult{}, &UsageWriteNotEnabledError{}
@@ -304,18 +281,12 @@ func (d *UsageDomain) Append(ctx context.Context, raw Entry, meta WriteMeta, act
 			Message: "usage entry 缺少必填字段（trace_id/channel/account_id）或 action/result 非法",
 		}
 	}
-	if d.control == nil {
+	if strings.TrimSpace(d.path) == "" {
 		return AppendResult{}, &UsageWriteNotEnabledError{}
 	}
-	var result AppendResult
-	var auditEv *AuditEvent
-	gateErr := d.control.WithWrite(control.DomainUsage, ctx, func(ctx context.Context) error {
-		var innerErr error
-		result, auditEv, innerErr = d.appendLocked(ctx, normalized, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		return AppendResult{}, gateErr
+	result, auditEv, err := d.appendLocked(ctx, normalized, meta, actor)
+	if err != nil {
+		return AppendResult{}, err
 	}
 	d.emitAudit(auditEv)
 	return result, nil
@@ -369,7 +340,7 @@ func (d *UsageDomain) appendLocked(ctx context.Context, entry Entry, meta WriteM
 	}
 	next := append(append([]map[string]any{}, items...), itemMap)
 	next = capUsageItems(next, UsageCapLimit)
-	snapshotID, degraded, err := d.commitUsageLocked(ctx, next, prevItems, prevExists, key, actor.ID, fp)
+	snapshotID, degraded, err := d.commitUsageLocked(ctx, next, prevItems, prevExists)
 	if err != nil {
 		return AppendResult{}, nil, err
 	}
@@ -413,27 +384,17 @@ func (d *UsageDomain) appendLocked(ctx context.Context, entry Entry, meta WriteM
 }
 
 // RunRetention 是 POST /api/usage/retention 的域入口：先对过期明细按 UTC 日做
-// 日聚合落库（幂等，已有 daily-agg trace_id 跳过），再删除过期明细，聚合行永久
-// 保留。内部应用 DomainUsage owner gate（单次 permit）。
+// 日聚合落库（幂等，已有 daily-agg trace_id 跳过），再删除过期明细，聚合行永久保留。
 func (d *UsageDomain) RunRetention(ctx context.Context, retentionDays int, meta WriteMeta, actor Actor) (RetentionResult, error) {
-	if d == nil {
+	if d == nil || strings.TrimSpace(d.path) == "" {
 		return RetentionResult{}, &UsageWriteNotEnabledError{}
 	}
 	if err := ctx.Err(); err != nil {
 		return RetentionResult{}, err
 	}
-	if d.control == nil {
-		return RetentionResult{}, &UsageWriteNotEnabledError{}
-	}
-	var result RetentionResult
-	var auditEv *AuditEvent
-	gateErr := d.control.WithWrite(control.DomainUsage, ctx, func(ctx context.Context) error {
-		var innerErr error
-		result, auditEv, innerErr = d.retentionLocked(ctx, retentionDays, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		return RetentionResult{}, gateErr
+	result, auditEv, err := d.retentionLocked(ctx, retentionDays, meta, actor)
+	if err != nil {
+		return RetentionResult{}, err
 	}
 	d.emitAudit(auditEv)
 	return result, nil
@@ -542,7 +503,7 @@ func (d *UsageDomain) retentionLocked(ctx context.Context, retentionDays int, me
 		}
 	}
 
-	snapshotID, degraded, err := d.commitUsageLocked(ctx, capped, prevItems, prevExists, key, actor.ID, fp)
+	snapshotID, degraded, err := d.commitUsageLocked(ctx, capped, prevItems, prevExists)
 	if err != nil {
 		return RetentionResult{}, nil, err
 	}
@@ -593,6 +554,150 @@ func (d *UsageDomain) retentionLocked(ctx context.Context, retentionDays int, me
 	return result, auditEv, nil
 }
 
+// APIKeyUsageSummary 是按 API Key 聚合后的历史与实时用量统计。
+type APIKeyUsageSummary struct {
+	TotalCalls   int     `json:"total_calls"`
+	SuccessCalls int     `json:"success_calls"`
+	FailedCalls  int     `json:"failed_calls"`
+	Credits      float64 `json:"credits"`
+	Quota        float64 `json:"quota"`
+}
+
+// ChannelAccountUsageSummary 是按渠道/账号聚合后的历史与实时用量统计。
+type ChannelAccountUsageSummary struct {
+	Channel      string  `json:"channel"`
+	AccountID    string  `json:"account_id"`
+	TotalCalls   int     `json:"total_calls"`
+	SuccessCalls int     `json:"success_calls"`
+	FailedCalls  int     `json:"failed_calls"`
+	Credits      float64 `json:"credits"`
+	Quota        float64 `json:"quota"`
+}
+
+// SummarizeByAPIKey 读取已提交的 channel_usage.json（明细 + 日聚合行）并按 API Key 汇总统计。
+func (d *UsageDomain) SummarizeByAPIKey(ctx context.Context) (map[string]APIKeyUsageSummary, error) {
+	if d == nil {
+		return map[string]APIKeyUsageSummary{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	items, _, err := d.reloadUsageLocked()
+	if err != nil {
+		return nil, err
+	}
+	return SummarizeByAPIKey(items), nil
+}
+
+// SummarizeByChannelAccount 读取已提交的 channel_usage.json（明细 + 日聚合行）并按渠道+账号汇总统计。
+func (d *UsageDomain) SummarizeByChannelAccount(ctx context.Context) (map[string]ChannelAccountUsageSummary, error) {
+	if d == nil {
+		return map[string]ChannelAccountUsageSummary{}, nil
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	items, _, err := d.reloadUsageLocked()
+	if err != nil {
+		return nil, err
+	}
+	return SummarizeByChannelAccount(items), nil
+}
+
+// SummarizeByAPIKey 对 channel_usage 原始条目列表（明细 + 归档聚合行）按 API Key 汇总。
+// 同时兼容顶层 api_key_id/key_id 与 extra.api_key_id/key_id/owner_id，以及聚合行中的
+// cost.count / extra.count、cost.credits 与 cost.quota；旧格式无归属聚合行自动跳过不报错。
+func SummarizeByAPIKey(items []map[string]any) map[string]APIKeyUsageSummary {
+	out := make(map[string]APIKeyUsageSummary)
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		_, apiKeyID, _ := extractUsageAttribution(item)
+		if apiKeyID == "" {
+			continue
+		}
+		count := extractUsageItemCount(item)
+		cur := out[apiKeyID]
+		cur.TotalCalls += count
+		switch usageNormalizedResult(item) {
+		case ResultSuccess, "ok":
+			cur.SuccessCalls += count
+		case ResultFailed, "error":
+			cur.FailedCalls += count
+		}
+		if cost, ok := item["cost"].(map[string]any); ok {
+			cur.Credits += usageFloat(cost["credits"])
+			cur.Quota += usageFloat(cost["quota"])
+		}
+		out[apiKeyID] = cur
+	}
+	return out
+}
+
+// SummarizeByChannelAccount 对 channel_usage 原始条目列表按 (channel + ":" + account_id) 汇总，
+// 确保明细行与按来源/API Key 拆分的日聚合行准确累加且绝不重复计数。
+func SummarizeByChannelAccount(items []map[string]any) map[string]ChannelAccountUsageSummary {
+	out := make(map[string]ChannelAccountUsageSummary)
+	for _, item := range items {
+		if item == nil {
+			continue
+		}
+		channel := asString(item["channel"])
+		accountID := asString(item["account_id"])
+		if channel == "" || accountID == "" {
+			continue
+		}
+		k := channel + ":" + accountID
+		count := extractUsageItemCount(item)
+		cur := out[k]
+		cur.Channel = channel
+		cur.AccountID = accountID
+		cur.TotalCalls += count
+		switch usageNormalizedResult(item) {
+		case ResultSuccess, "ok":
+			cur.SuccessCalls += count
+		case ResultFailed, "error":
+			cur.FailedCalls += count
+		}
+		if cost, ok := item["cost"].(map[string]any); ok {
+			cur.Credits += usageFloat(cost["credits"])
+			cur.Quota += usageFloat(cost["quota"])
+		}
+		out[k] = cur
+	}
+	return out
+}
+
+func usageNormalizedResult(item map[string]any) string {
+	res := strings.ToLower(asString(item["result"]))
+	if res == "" {
+		res = strings.ToLower(asString(item["status"]))
+	}
+	return res
+}
+
+func extractUsageItemCount(item map[string]any) int {
+	if !storage.IsAggregateRow(item) {
+		return 1
+	}
+	if extra, ok := item["extra"].(map[string]any); ok && extra != nil {
+		if n := int(usageFloat(extra["count"])); n > 0 {
+			return n
+		}
+	}
+	if cost, ok := item["cost"].(map[string]any); ok && cost != nil {
+		if n := int(usageFloat(cost["count"])); n > 0 {
+			return n
+		}
+	}
+	return 1
+}
+
 // Query 严格读取已提交的 channel_usage.json 视图并按查询条件过滤（newest-first、
 // cap 1000）。不做 owner gate（只读）。文件损坏时 fail-closed。
 func (d *UsageDomain) Query(ctx context.Context, query storage.UsageQuery) ([]map[string]any, error) {
@@ -612,42 +717,32 @@ func (d *UsageDomain) Query(ctx context.Context, query storage.UsageQuery) ([]ma
 }
 
 // commitUsageLocked 执行 channel_usage.json 原子写（含 `.bak`）并 read-back/checksum
-// 校验，成功后返回 (snapshotID, degraded)。snapshotID 是提交后内容的 SHA-256 checksum
-// （即 read-back 对照的 candidate checksum），用作结果与审计的稳定快照标识。
-// degraded 表示 BackupError 语义（主文件替换成功但 `.bak` 失败）。其它写/read-back/
-// checksum 失败用写前快照恢复，恢复失败则本域 fail-closed。调用方必须已持有 d.mu。
-func (d *UsageDomain) commitUsageLocked(ctx context.Context, next, prev []map[string]any, prevExists bool, idemKey, actorID, fp string) (snapshotID string, degraded bool, err error) {
+// 校验，成功后返回 (snapshotID, degraded)。snapshotID 是提交后内容的 SHA-256 checksum，
+// 用作结果与审计的稳定快照标识。degraded 表示 BackupError 语义（主文件替换成功但
+// `.bak` 失败）。其它写/read-back/checksum 失败用写前快照恢复，恢复失败则本域
+// fail-closed。调用方必须已持有 d.mu。
+func (d *UsageDomain) commitUsageLocked(ctx context.Context, next, prev []map[string]any, prevExists bool) (snapshotID string, degraded bool, err error) {
 	path := strings.TrimSpace(d.path)
 	if path == "" {
-		return "", false, &UsageUnavailableError{Err: errors.New("usage path is empty")}
-	}
-	base, exists, checkErr := usageFenceChecksum(path)
-	if d.fence != nil && (checkErr != nil || !exists || base != d.fence.Checksum) {
-		return "", false, &StaleUsageError{}
-	}
-	if d.fence == nil && checkErr != nil {
-		base = ""
+		return "", false, &UsageWriteNotEnabledError{}
 	}
 	candidate, err := jsonio.Checksum(next)
 	if err != nil {
 		return "", false, err
 	}
-	marker := usageFenceMarker{SchemaVersion: usageFenceSchema, Resource: usageFenceResource, Generation: d.gen + 1, Checksum: candidate}
-	if err = persistUsageFenceJournal(ctx, path, base, marker); err != nil {
-		return "", false, &UsageUnavailableError{Err: err}
-	}
-	journal := usageFenceJournalPath(path)
 	if err = d.writeUsageFile(ctx, path, next); err != nil {
 		var backupErr *jsonio.BackupError
 		if !errors.As(err, &backupErr) {
 			restoreErr := d.restoreUsageLocked(path, prev, prevExists)
-			_ = removeUsageFenceJournal(journal)
 			return "", false, fmt.Errorf("usage: write failed: %w (restore: %v)", err, restoreErr)
 		}
 		degraded = true
 	}
 	readback, err := readUsagePrimary(path)
 	if err != nil {
+		if !degraded {
+			d.restoreUsageLocked(path, prev, prevExists)
+		}
 		d.unavailableErr = err
 		return "", degraded, &UsageUnavailableError{Err: err}
 	}
@@ -655,19 +750,11 @@ func (d *UsageDomain) commitUsageLocked(ctx context.Context, next, prev []map[st
 	if err != nil || actual != candidate {
 		if !degraded {
 			d.restoreUsageLocked(path, prev, prevExists)
+			return "", false, errors.New("usage: read-back checksum mismatch")
 		}
-		_ = removeUsageFenceJournal(journal)
-		return "", degraded, errors.New("usage: read-back checksum mismatch")
+		d.unavailableErr = errors.New("usage: read-back checksum mismatch")
+		return "", true, &UsageUnavailableError{Err: d.unavailableErr}
 	}
-	if err = persistUsageFenceMarker(ctx, path, marker); err != nil {
-		d.unavailableErr = err
-		return "", degraded, &UsageUnavailableError{Err: err}
-	}
-	if err = removeUsageFenceJournal(journal); err != nil {
-		d.unavailableErr = err
-		return "", degraded, &UsageUnavailableError{Err: err}
-	}
-	d.fence = &marker
 	return candidate, degraded, nil
 }
 
@@ -857,9 +944,26 @@ func nullIfEmpty(value string) any {
 	return value
 }
 
-// aggregateTraceID 返回 Python 稳定的日聚合 trace_id：daily-agg:YYYY-MM-DD:channel:account:action:result。
+// aggregateTraceID 返回稳定的日聚合 trace_id：
+//   - 无调用来源/API Key 维度时严格保持旧格式：daily-agg:YYYY-MM-DD:channel:account:action:result；
+//   - 带调用来源（caller_kind/source）、api_key_id 或 caller_id 时附加确定性维度后缀，
+//     避免不同 API Key 或不同调用来源在同一天互相覆盖或冲突。
 func aggregateTraceID(dayKey string, row AggregateRow) string {
-	return fmt.Sprintf("%s%s:%s:%s:%s:%s", dailyAggregatePrefix, dayKey, row.Channel, row.AccountID, row.Action, row.Result)
+	base := fmt.Sprintf("%s%s:%s:%s:%s:%s", dailyAggregatePrefix, dayKey, row.Channel, row.AccountID, row.Action, row.Result)
+	if !row.HasAttribution() {
+		return base
+	}
+	var parts []string
+	if kind := strings.TrimSpace(row.CallerKind); kind != "" {
+		parts = append(parts, "src="+kind)
+	}
+	if keyID := strings.TrimSpace(row.APIKeyID); keyID != "" {
+		parts = append(parts, "key="+keyID)
+	}
+	if callerID := strings.TrimSpace(row.CallerID); callerID != "" {
+		parts = append(parts, "caller="+callerID)
+	}
+	return base + ":" + strings.Join(parts, ":")
 }
 
 // aggregateTraceIDExists 判断给定日/维度是否已有聚合行（幂等跳过）。
@@ -873,10 +977,11 @@ func aggregateTraceIDExists(items []map[string]any, dayKey string, row Aggregate
 	return false
 }
 
-// aggregateEntry 构造 Python 兼容的日聚合行 Entry：ts 锚定当天中午、
-// note=daily_aggregate、cost 带 aggregated/count/credits/quota/day。不额外写
-// extra 字段——Python 聚合行没有 extra，保持形状一致；注意本函数只用于
-// channel_usage.json 持久化，不用于内存 ledger 的 AsEntry。
+// aggregateEntry 构造持久化到 channel_usage.json 的日聚合行 Entry：
+//   - ts 锚定当天中午、note=daily_aggregate、cost 带 aggregated/count/credits/quota/day；
+//   - 无调用来源/API Key 维度时保持不含 extra 字段（与历史 Python 形状 100% 一致）；
+//   - 含调用来源/API Key 维度时在 extra 中保留 count、caller_kind、api_key_id、caller_id，
+//     确保归档修剪明细后，按 API Key 统计（含 HTTP /api/keys usage_summary）仍可准确累加历史用量。
 func aggregateEntry(dayKey string, dayStart float64, row AggregateRow) Entry {
 	costRaw := map[string]any{
 		"aggregated": true,
@@ -884,6 +989,21 @@ func aggregateEntry(dayKey string, dayStart float64, row AggregateRow) Entry {
 		"credits":    compactNumber(row.Credits),
 		"quota":      compactNumber(row.Quota),
 		"day":        dayKey,
+	}
+	var extra map[string]any
+	if row.HasAttribution() {
+		extra = map[string]any{
+			"count": row.Count,
+		}
+		if kind := strings.TrimSpace(row.CallerKind); kind != "" {
+			extra["caller_kind"] = kind
+		}
+		if keyID := strings.TrimSpace(row.APIKeyID); keyID != "" {
+			extra["api_key_id"] = keyID
+		}
+		if callerID := strings.TrimSpace(row.CallerID); callerID != "" {
+			extra["caller_id"] = callerID
+		}
 	}
 	return Entry{
 		ID:        newID(),
@@ -900,18 +1020,76 @@ func aggregateEntry(dayKey string, dayStart float64, row AggregateRow) Entry {
 			Quota:      row.Quota,
 			Raw:        costRaw,
 		},
+		Extra: extra,
 	}
 }
 
-// aggregateUsageMaps 对 raw channel_usage 列表做日聚合（对齐 Python
-// aggregate_channel_usage_rows）：跳过聚合行与 ts 不在 [dayStart, dayEnd) 的明细，
-// 按 (channel, account_id, action, result) 分组求和 credits/quota。
+// extractUsageAttribution 从单条 raw channel_usage 记录提取调用来源与 API Key 归属维度，
+// 口径与 HTTP /api/keys 的 usage_summary 统计完全一致：
+//   - api_key_id：优先顶层 api_key_id / key_id，其次 extra.api_key_id / extra.key_id / extra.owner_id；
+//   - caller_kind：优先顶层 caller_kind / source，其次 extra.caller_kind / extra.source（若命中 api_key_id 且来源为空则默认 "api_key"）；
+//   - caller_id：优先顶层 caller_id，其次 extra.caller_id（若与 api_key_id 相同则不重复记录）。
+func extractUsageAttribution(item map[string]any) (callerKind, apiKeyID, callerID string) {
+	if item == nil {
+		return "", "", ""
+	}
+	extra, _ := item["extra"].(map[string]any)
+
+	for _, topField := range []string{"api_key_id", "key_id"} {
+		if v := asString(item[topField]); v != "" {
+			apiKeyID = v
+			break
+		}
+	}
+	if apiKeyID == "" && extra != nil {
+		for _, field := range []string{"api_key_id", "key_id", "owner_id"} {
+			if v := asString(extra[field]); v != "" {
+				apiKeyID = v
+				break
+			}
+		}
+	}
+
+	for _, topField := range []string{"caller_kind", "source"} {
+		if v := strings.ToLower(asString(item[topField])); v != "" {
+			callerKind = v
+			break
+		}
+	}
+	if callerKind == "" && extra != nil {
+		for _, field := range []string{"caller_kind", "source"} {
+			if v := strings.ToLower(asString(extra[field])); v != "" {
+				callerKind = v
+				break
+			}
+		}
+	}
+	if callerKind == "" && apiKeyID != "" {
+		callerKind = "api_key"
+	}
+
+	if v := asString(item["caller_id"]); v != "" {
+		callerID = v
+	} else if extra != nil {
+		callerID = asString(extra["caller_id"])
+	}
+	if callerID != "" && callerID == apiKeyID {
+		callerID = ""
+	}
+	return callerKind, apiKeyID, callerID
+}
+
+// aggregateUsageMaps 对 raw channel_usage 列表做日聚合：跳过聚合行与 ts 不在 [dayStart, dayEnd) 的明细，
+// 按 (channel, account_id, action, result, caller_kind, api_key_id, caller_id) 分组求和 count/credits/quota。
 func aggregateUsageMaps(items []map[string]any, dayStart, dayEnd float64) []AggregateRow {
 	type key struct {
-		channel   string
-		accountID string
-		action    string
-		result    string
+		channel    string
+		accountID  string
+		action     string
+		result     string
+		callerKind string
+		apiKeyID   string
+		callerID   string
 	}
 	buckets := map[key]*AggregateRow{}
 	for _, item := range items {
@@ -929,10 +1107,19 @@ func aggregateUsageMaps(items []map[string]any, dayStart, dayEnd float64) []Aggr
 		if channel == "" || accountID == "" || action == "" || result == "" {
 			continue
 		}
-		k := key{channel, accountID, action, result}
+		callerKind, apiKeyID, callerID := extractUsageAttribution(item)
+		k := key{channel, accountID, action, result, callerKind, apiKeyID, callerID}
 		bucket := buckets[k]
 		if bucket == nil {
-			bucket = &AggregateRow{Channel: channel, AccountID: accountID, Action: action, Result: result}
+			bucket = &AggregateRow{
+				Channel:    channel,
+				AccountID:  accountID,
+				Action:     action,
+				Result:     result,
+				CallerKind: callerKind,
+				APIKeyID:   apiKeyID,
+				CallerID:   callerID,
+			}
 			buckets[k] = bucket
 		}
 		bucket.Count++
@@ -956,7 +1143,16 @@ func aggregateUsageMaps(items []map[string]any, dayStart, dayEnd float64) []Aggr
 		if a.Action != b.Action {
 			return a.Action < b.Action
 		}
-		return a.Result < b.Result
+		if a.Result != b.Result {
+			return a.Result < b.Result
+		}
+		if a.CallerKind != b.CallerKind {
+			return a.CallerKind < b.CallerKind
+		}
+		if a.APIKeyID != b.APIKeyID {
+			return a.APIKeyID < b.APIKeyID
+		}
+		return a.CallerID < b.CallerID
 	})
 	return rows
 }

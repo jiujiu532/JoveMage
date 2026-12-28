@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"os"
+	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -12,47 +13,43 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/lifecycle"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
 
 // TestNewDefaultLifecycleEmptyNoSideEffects 验证默认组合根装配空 lifecycle runtime：
-// 不注册任何 Job，Start/Shutdown 无副作用，也不创建 data 目录/文件。
+// 不注册任何 Job，Start/Shutdown 无副作用，也不在空 dataDir 内创建子文件或旧版目录。
 func TestNewDefaultLifecycleEmptyNoSideEffects(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
-	dataDir := t.TempDir()
+	dataDir := filepath.Join(t.TempDir(), "data")
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
 		DataDir:    dataDir,
 		Listen:     "127.0.0.1:0",
+		Storage:    storage.Memory{},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	if application.Lifecycle == nil {
 		t.Fatal("composition root must wire a lifecycle runtime")
 	}
 	if jobs := application.Lifecycle.Jobs(); len(jobs) != 0 {
 		t.Fatalf("default lifecycle jobs = %v, want none", jobs)
 	}
-	// 空 runtime Start/Shutdown 不启动 goroutine、不创建文件。
+	// 空 runtime Start/Shutdown 不启动 goroutine、不创建业务文件。
 	application.Lifecycle.Start()
 	if err := application.Lifecycle.Shutdown(context.Background()); err != nil {
 		t.Fatalf("default lifecycle shutdown = %v", err)
 	}
-	entries, err := os.ReadDir(dataDir)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(entries) != 0 {
-		t.Fatalf("default startup created data dir entries: %v", entries)
+	if _, statErr := os.Stat(dataDir); !os.IsNotExist(statErr) {
+		t.Fatalf("default empty lifecycle should not create dataDir: %v", statErr)
 	}
 }
 
-// TestNewLifecycleJobsRegisteredFromOptions 验证调用方注入的 LifecycleJobs 被注册到
-// 组合根 runtime，且 App 与注入 runtime 为同一实例。
+// TestNewLifecycleJobsRegisteredFromOptions 验证调用方注入的 Lifecycle runtime 被保留。
 func TestNewLifecycleJobsRegisteredFromOptions(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	rt := lifecycle.New(lifecycle.Options{Clock: lifecycle.RealClock{}})
@@ -63,13 +60,15 @@ func TestNewLifecycleJobsRegisteredFromOptions(t *testing.T) {
 		t.Fatal(err)
 	}
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		Lifecycle:  rt,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	if application.Lifecycle != rt {
 		t.Fatal("injected lifecycle runtime was replaced")
 	}
@@ -98,7 +97,8 @@ func TestAppRunStartsAndDrainsLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		Lifecycle:  rt,
 	})
@@ -142,7 +142,8 @@ func TestAppRunStartsAndDrainsLifecycle(t *testing.T) {
 func TestNewLifecycleJobsOptionPreloadsRuntime(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		LifecycleJobs: []lifecycle.Job{
 			{Name: "opt-in-job", Run: func(context.Context, time.Time) error { return nil }},
@@ -151,6 +152,7 @@ func TestNewLifecycleJobsOptionPreloadsRuntime(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	if application.Lifecycle == nil {
 		t.Fatal("lifecycle runtime must be wired")
 	}
@@ -164,7 +166,8 @@ func TestNewLifecycleHooksRegisterOnlyWhenScheduled(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	hook := func(context.Context, time.Time) error { return nil }
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		LifecycleHooks: lifecycle.Hooks{
 			Cleanup: hook,
@@ -173,12 +176,14 @@ func TestNewLifecycleHooksRegisterOnlyWhenScheduled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	if jobs := application.Lifecycle.Jobs(); len(jobs) != 0 {
 		t.Fatalf("unscheduled hooks registered jobs = %v", jobs)
 	}
 
-	application, err = New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+	application2, err := New(Options{
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		LifecycleHooks: lifecycle.Hooks{
 			Cleanup: hook,
@@ -188,16 +193,18 @@ func TestNewLifecycleHooksRegisterOnlyWhenScheduled(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if jobs := application.Lifecycle.Jobs(); len(jobs) != 1 || jobs[0] != "cleanup" {
+	t.Cleanup(func() { _ = application2.Close() })
+	if jobs := application2.Lifecycle.Jobs(); len(jobs) != 1 || jobs[0] != "cleanup" {
 		t.Fatalf("scheduled hooks registered jobs = %v", jobs)
 	}
 }
 
-func TestLifecycleRetentionAdapterUsesRepositoryGateOnly(t *testing.T) {
+func TestLifecycleRetentionAdapterCallsRepository(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	repo := &lifecycleUsageRepo{}
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		UsageRepo:  repo,
 		LifecycleSchedule: lifecycle.Schedule{
@@ -207,10 +214,11 @@ func TestLifecycleRetentionAdapterUsesRepositoryGateOnly(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	if jobs := application.Lifecycle.Jobs(); len(jobs) != 1 || jobs[0] != "retention" {
 		t.Fatalf("lifecycle jobs = %v, want retention", jobs)
 	}
-	if err := lifecycleJobs(lifecycle.Hooks{}, applicationLifecycleSchedule(time.Minute), nil, nil, repo)[0].Run(context.Background(), time.Now()); err != nil {
+	if err := lifecycleJobs(lifecycle.Hooks{}, applicationLifecycleSchedule(time.Minute), nil, repo)[0].Run(context.Background(), time.Now()); err != nil {
 		t.Fatalf("retention hook = %v", err)
 	}
 	if repo.retentionCalls != 1 || repo.retentionDays != 0 || repo.actor.ID != "go-lifecycle" {
@@ -223,7 +231,8 @@ func TestLifecycleCustomRetentionHookOverridesBuiltin(t *testing.T) {
 	repo := &lifecycleUsageRepo{}
 	var customCalls atomic.Int32
 	application, err := New(Options{
-		ConfigPath: t.TempDir() + "/missing.json",
+		ConfigPath: filepath.Join(t.TempDir(), "config.json"),
+		DataDir:    t.TempDir(),
 		Listen:     "127.0.0.1:0",
 		UsageRepo:  repo,
 		LifecycleHooks: lifecycle.Hooks{
@@ -237,6 +246,7 @@ func TestLifecycleCustomRetentionHookOverridesBuiltin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(func() { _ = application.Close() })
 	application.Lifecycle.Start()
 	waitForAppLifecycle(t, func() bool { return customCalls.Load() == 1 })
 	if err := application.Lifecycle.Shutdown(context.Background()); err != nil {
@@ -247,7 +257,7 @@ func TestLifecycleCustomRetentionHookOverridesBuiltin(t *testing.T) {
 	}
 }
 
-func TestLifecycleQuotaAdapterPlansOutsideOwnerGate(t *testing.T) {
+func TestLifecycleQuotaAdapterPlansAndCommits(t *testing.T) {
 	t.Setenv(config.AuthKeyEnv, "local-dev-key")
 	pool := accounts.NewPoolFromRaw([]map[string]any{{
 		"access_token": "fake-account-token",
@@ -257,25 +267,17 @@ func TestLifecycleQuotaAdapterPlansOutsideOwnerGate(t *testing.T) {
 	}}, accounts.PoolConfig{})
 	enteredProbe := make(chan struct{}, 1)
 	var probeCompleted atomic.Bool
+	now := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
 	refresher := &accounts.ProbeRefresher{
 		Pool:      pool,
 		Freshness: time.Minute,
-		Now:       func() time.Time { return time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC) },
+		Now:       func() time.Time { return now },
 		ProbeFor: func(accounts.AccountSnapshot) (channels.QuotaProbe, bool) {
 			return lifecycleProbe{entered: enteredProbe, completed: &probeCompleted}, true
 		},
 	}
-	flags := lifecycleFlags{control.DomainAccounts: true}
-	manager := control.NewManager([]string{control.DomainAccounts}, flags)
-	manager.SetDir(t.TempDir())
-	lock := &lifecycleProbeLock{probeCompleted: &probeCompleted}
-	manager.SetProcessLock(lock)
-	if err := control.NewController(manager, nil).Switch(control.DomainAccounts, "lifecycle-probe", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistLifecycleOwner(t, manager, control.DomainAccounts)
-	hook := probeLifecycleHook(refresher, manager)
-	if err := hook(context.Background(), time.Now()); err != nil {
+	hook := probeLifecycleHook(refresher)
+	if err := hook(context.Background(), now); err != nil {
 		t.Fatalf("quota hook = %v", err)
 	}
 	select {
@@ -283,8 +285,12 @@ func TestLifecycleQuotaAdapterPlansOutsideOwnerGate(t *testing.T) {
 	default:
 		t.Fatal("probe was not called")
 	}
-	if lock.acquired.Load() != 1 {
-		t.Fatalf("process lock acquisitions = %d, want 1", lock.acquired.Load())
+	if !probeCompleted.Load() {
+		t.Fatal("probe did not complete")
+	}
+	snaps := pool.Snapshot(accounts.Filter{})
+	if len(snaps) != 1 || snaps[0].LastRemoteChecked.IsZero() {
+		t.Fatalf("probe commit did not update pool snapshot: %+v", snaps)
 	}
 }
 
@@ -312,17 +318,6 @@ func (r *lifecycleUsageRepo) Query(context.Context, storage.UsageQuery) ([]map[s
 	return nil, nil
 }
 
-type lifecycleFlags map[string]bool
-
-func (f lifecycleFlags) DomainEnabled(domain string) bool { return f[domain] }
-
-func persistLifecycleOwner(t *testing.T, manager *control.Manager, domain string) {
-	t.Helper()
-	if err := manager.Save(domain); err != nil {
-		t.Fatalf("persist %s owner: %v", domain, err)
-	}
-}
-
 type lifecycleProbe struct {
 	entered   chan<- struct{}
 	completed *atomic.Bool
@@ -335,19 +330,6 @@ func (p lifecycleProbe) Probe(context.Context, map[string]any) (channels.QuotaPr
 	}
 	p.completed.Store(true)
 	return channels.QuotaProbeResult{Outcome: channels.ProbeOK}, nil
-}
-
-type lifecycleProbeLock struct {
-	probeCompleted *atomic.Bool
-	acquired       atomic.Int32
-}
-
-func (p *lifecycleProbeLock) Acquire(context.Context, string) (func(), error) {
-	if !p.probeCompleted.Load() {
-		return nil, errors.New("probe ran while owner/process lock was held")
-	}
-	p.acquired.Add(1)
-	return func() {}, nil
 }
 
 // waitForAppLifecycle 轮询 cond 直到为真或超时。

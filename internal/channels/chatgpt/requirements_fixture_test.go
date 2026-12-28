@@ -1,15 +1,10 @@
 package chatgpt
 
-// requirements/sentinel/PoW/Turnstile 边界的本地闭环测试。
+// requirements/sentinel/PoW/Turnstile 边界的纯 Go 本地 HTTP 闭环测试（零外部进程依赖）。
 //
-// 本文件把 `RequirementsClient` 经 loopback `fixtureTransport` 打到
-// `scripts/chatgpt_upstream_fixture.py` 的 requirements 端点，覆盖
-// prepare→(PoW/Turnstile)→finalize 的完整流程；`req_proof` 场景由 fixture 用
-// SHA3-512 重算 proof token 有效性，形成真正的 Go 生成 / Python 校验闭环。
-//
-// 约束：只使用 loopback Python HTTP fixture（子进程）+ 真实 loopback HTTP；
-// 不访问真实外网；不运行 Docker/数据库；不修改产品代码。找不到 python 时
-// 相关用例会 `t.Skip`。
+// 本文件将 RequirementsClient 经真实 GoTransport + 本地 httptest golden fixture 连接至
+// requirements prepare/finalize 端点，并在 req_proof 场景由服务端独立重算 SHA3-512
+// hashcash 难度完成完整端到端校验（R5 / AC2）。
 
 import (
 	"context"

@@ -12,7 +12,6 @@ import (
 
 // PolicyHooks 把 meter/probe/circuit/ledger 接到 AttemptRunner 的 typed hook。
 // 只观察 AttemptEvent、写进程内 circuit/ledger，不得改号池或账号 status。
-// Runner 尚未接 Circuit.Allow；未来接线时 cancel 必须走 ReleaseProbe，避免永久 probeHeld。
 type PolicyHooks struct {
 	Channel  string
 	Resource string
@@ -130,14 +129,16 @@ func OutcomeFromProbe(outcome channels.ProbeOutcome, message string) Outcome {
 	}
 }
 
+// MeterView 返回白名单非敏感计量视图：严禁包含 access_token、session_token、refresh_token、
+// cookie、proxy、密码、API Key 或未知原始字段。
 func (a AccountSnapshot) MeterView() map[string]any {
 	out := map[string]any{}
 	copyScalarField(out, a.Fields, "status")
 	copyScalarField(out, a.Fields, "source_type")
-	if _, ok := out["status"]; !ok && a.Status != "" {
+	if a.Status != "" {
 		out["status"] = a.Status
 	}
-	if _, ok := out["source_type"]; !ok && a.SourceType != "" {
+	if a.SourceType != "" {
 		out["source_type"] = a.SourceType
 	}
 	copyScalarField(out, a.Fields, "remaining_credits")
@@ -146,15 +147,20 @@ func (a AccountSnapshot) MeterView() map[string]any {
 	if accountHasCredential(a) {
 		out["has_credential"] = true
 	}
-	// quota 是 ChatGPT 专用余额，不能伪装成 credits。
 	return out
 }
 
 func accountHasCredential(a AccountSnapshot) bool {
-	if a.AccessToken != "" {
+	if strings.TrimSpace(a.AccessToken) != "" {
 		return true
 	}
-	for _, key := range []string{"access_token", "token", "refresh_token", "cookie"} {
+	if rawSessionToken(a.Fields) != "" {
+		return true
+	}
+	if cookie := rawCookie(a.Fields); cookie != nil && nonEmptyCredentialValue(cookie) {
+		return true
+	}
+	for _, key := range []string{"access_token", "session_token", "sessionToken", "token", "refresh_token", "cookie", "cookies"} {
 		if value, ok := a.Fields[key]; ok && nonEmptyCredentialValue(value) {
 			return true
 		}
@@ -175,50 +181,55 @@ func nonEmptyCredentialValue(value any) bool {
 	}
 }
 
-// QuotaView 是 ChatGPT quota meter 的非凭据视图。
-// 它保留 quota 字段，但不携带 access/refresh token、cookie 或其他凭据。
+// QuotaView 是配额计量器的非凭据视图。
+// 严格以 AccountSnapshot 的类型化 Quota 与 ImageQuotaUnknown 为权威值，
+// 确保已知零值（Quota == 0 && !ImageQuotaUnknown）始终保持为 0，绝不被 Fields 中的旧正数覆盖或误当成未知。
 func (a AccountSnapshot) QuotaView() map[string]any {
 	out := a.MeterView()
-	copyScalarField(out, a.Fields, "quota")
 	copyScalarField(out, a.Fields, "current_quota")
-	copyScalarField(out, a.Fields, "image_quota_unknown")
-	if _, ok := out["quota"]; !ok {
-		out["quota"] = a.Quota
+	quota := a.Quota
+	if quota < 0 {
+		quota = 0
 	}
+	out["quota"] = quota
 	if a.ImageQuotaUnknown {
 		out["image_quota_unknown"] = true
+	} else if _, hadRaw := a.Fields["image_quota_unknown"]; hadRaw {
+		out["image_quota_unknown"] = false
 	}
 	return out
 }
 
-// ProbeView 是只读探活边界的私有输入。
-// 它只补探活实现所需的 token/cookie，不应写入 ledger、trace 或公共响应。
+// ProbeView 是只读额度/可用性探活边界的私密输入。
+// 安全传递探活所需的 access_token、session_token、cookie、cf_clearance、client_id、is_codex、
+// chatgpt_account_id、account_id（非凭据形态）、plan_type 及账号绑定 proxy，绝不可写入日志或公开响应。
 func (a AccountSnapshot) ProbeView() map[string]any {
 	out := a.MeterView()
 	if ChannelIDOf(a.SourceType, a.ChannelID) == "chatgpt" {
 		out = a.QuotaView()
 	}
-	copyPrivateCredentialField(out, a.Fields, "access_token")
-	copyPrivateCredentialField(out, a.Fields, "cookie")
-	if _, ok := out["access_token"]; !ok && a.AccessToken != "" {
-		out["access_token"] = a.AccessToken
+	if a.ChannelID != "" {
+		out["channel_id"] = a.ChannelID
+	} else {
+		copyScalarField(out, a.Fields, "channel_id")
 	}
-	return out
-}
-
-// ProviderView 是渠道 provider 的私有凭据绑定。
-// 只保留 ChatGPT/transport 需要的凭据、代理、指纹和 Firefly cookie，禁止透传未知 raw Fields。
-func (a AccountSnapshot) ProviderView() map[string]any {
-	out := map[string]any{}
-	for _, key := range []string{
-		"token", "refresh_token", "proxy",
-		"user-agent", "user_agent", "impersonate", "oai-device-id", "device_id",
-		"oai-session-id", "session_id", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
-	} {
+	for _, key := range []string{"require_proxy", "requireProxy", "group_id", "account_group_id", "group"} {
+		copyScalarField(out, a.Fields, key)
+	}
+	for _, key := range []string{"user-agent", "user_agent", "cf_clearance"} {
 		copyCredentialField(out, a.Fields, key)
 	}
-	copyCredentialField(out, a.Fields, "access_token")
-	copyPrivateCredentialField(out, a.Fields, "cookie")
+	attachAccountIdentityFields(out, a)
+	copyPrivateCredentialField(out, a.Fields, "access_token")
+	copyCredentialField(out, a.Fields, "proxy")
+	if sessionTok := rawSessionToken(a.Fields); sessionTok != "" {
+		out["session_token"] = sessionTok
+	}
+	if cookie := rawCookie(a.Fields); cookie != nil {
+		if copied, ok := clonePrivateCredential(cookie); ok {
+			out["cookie"] = copied
+		}
+	}
 	if fp, ok := credentialFingerprint(a.Fields); ok {
 		out["fp"] = fp
 	}
@@ -226,6 +237,95 @@ func (a AccountSnapshot) ProviderView() map[string]any {
 		out["access_token"] = a.AccessToken
 	}
 	return out
+}
+
+// ProviderView 是渠道 provider 的私有凭据绑定。
+// 只保留保留渠道（ChatGPT / Vivify / igly）与传输层所需的凭据（access_token / session_token / cookie / refresh_token / cf_clearance）、
+// 账号身份与线路元数据（client_id / is_codex / chatgpt_account_id / 非 JWT 的 account_id / plan_type）、
+// 线路与代理属性及请求指纹，禁止透传未知 raw Fields 或似 JWT 的原始 account_id。
+func (a AccountSnapshot) ProviderView() map[string]any {
+	out := map[string]any{}
+	if a.SourceType != "" {
+		out["source_type"] = a.SourceType
+	} else {
+		copyScalarField(out, a.Fields, "source_type")
+	}
+	if a.ChannelID != "" {
+		out["channel_id"] = a.ChannelID
+	} else {
+		copyScalarField(out, a.Fields, "channel_id")
+	}
+	for _, key := range []string{"line", "require_proxy", "requireProxy", "group_id", "account_group_id", "group"} {
+		copyScalarField(out, a.Fields, key)
+	}
+	for _, key := range []string{
+		"token", "refresh_token", "proxy", "cf_clearance",
+		"user-agent", "user_agent", "impersonate", "oai-device-id", "device_id",
+		"oai-session-id", "session_id", "sec-ch-ua", "sec-ch-ua-mobile", "sec-ch-ua-platform",
+	} {
+		copyCredentialField(out, a.Fields, key)
+	}
+	attachAccountIdentityFields(out, a)
+	copyCredentialField(out, a.Fields, "access_token")
+	if sessionTok := rawSessionToken(a.Fields); sessionTok != "" {
+		out["session_token"] = sessionTok
+	}
+	if cookie := rawCookie(a.Fields); cookie != nil {
+		if copied, ok := clonePrivateCredential(cookie); ok {
+			out["cookie"] = copied
+		}
+	}
+	if fp, ok := credentialFingerprint(a.Fields); ok {
+		out["fp"] = fp
+	}
+	if _, ok := out["access_token"]; !ok && a.AccessToken != "" {
+		out["access_token"] = a.AccessToken
+	}
+	return out
+}
+
+// attachAccountIdentityFields 向 ProviderView / ProbeView 显式放行安全的账号元数据：
+// client_id、is_codex、chatgpt_account_id、非凭据形态的 account_id 与 plan_type。
+func attachAccountIdentityFields(out map[string]any, a AccountSnapshot) {
+	token := strings.TrimSpace(a.AccessToken)
+	if token == "" && a.Fields != nil {
+		token = strings.TrimSpace(asString(a.Fields["access_token"]))
+	}
+	explicitLine := strings.ToLower(strings.TrimSpace(mapString(a.Fields, "line")))
+	hasExplicitLine := explicitLine == "web" || explicitLine == "codex"
+	isCodex, clientID, claims, hasClaims := resolveCodexMetadata(token, a.SourceType, a.ChannelID, a.Fields)
+	if !hasExplicitLine && !(hasClaims && claims.ClientID != "") {
+		isCodex = a.IsCodex || isCodex
+	}
+	out["is_codex"] = isCodex
+
+	if clientID != "" && !looksLikeCredentialID(clientID) {
+		out["client_id"] = clientID
+	} else if rawCID := strings.TrimSpace(mapString(a.Fields, "client_id")); rawCID != "" && !looksLikeCredentialID(rawCID) {
+		out["client_id"] = rawCID
+	}
+
+	wsID := strings.TrimSpace(mapString(a.Fields, "chatgpt_account_id"))
+	if wsID == "" && hasClaims {
+		wsID = claims.ChatGPTAccountID
+	}
+	if wsID != "" && !looksLikeCredentialID(wsID) {
+		out["chatgpt_account_id"] = wsID
+	}
+
+	if accID := strings.TrimSpace(mapString(a.Fields, "account_id")); accID != "" && !looksLikeCredentialID(accID) {
+		out["account_id"] = accID
+	}
+
+	planType := firstNonEmptyTrim(
+		mapString(a.Fields, "plan_type"),
+		a.PlanType,
+		mapString(a.Fields, "type"),
+		claims.PlanType,
+	)
+	if planType != "" {
+		out["plan_type"] = planType
+	}
 }
 
 func copyScalarField(out, fields map[string]any, key string) {

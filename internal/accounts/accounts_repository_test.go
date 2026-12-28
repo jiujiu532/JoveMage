@@ -74,14 +74,14 @@ func TestAccountsCreateDedupesAndNormalizes(t *testing.T) {
 	if result.Generation != 1 || result.CurrentGeneration != 1 || result.PreviousGeneration != 0 {
 		t.Fatalf("generation = %d/%d/%d", result.Generation, result.CurrentGeneration, result.PreviousGeneration)
 	}
-	// items：admin projection 暴露 access_token，refresh_token 脱敏。
+	// items：已登录管理员投影保留顶层四类凭据原文（含 access_token / refresh_token），通用投影仍严格脱敏。
 	if len(result.Items) != 2 {
 		t.Fatalf("items len = %d", len(result.Items))
 	}
 	for _, item := range result.Items {
 		if asString(item["access_token"]) == "tok-new" {
-			if strings.Contains(asString(item["refresh_token"]), "rt-secret") {
-				t.Fatalf("refresh_token must be redacted: %#v", item)
+			if asString(item["refresh_token"]) != "rt-secret" {
+				t.Fatalf("admin projection must expose refresh_token: %#v", item)
 			}
 			if asString(item["status"]) != "正常" || asString(item["type"]) != "free" {
 				t.Fatalf("normalization failed: %#v", item)
@@ -98,118 +98,146 @@ func TestAccountsCreateDedupesAndNormalizes(t *testing.T) {
 	}
 }
 
-func TestAccountsCreateFireflyStableIdentityRotationRejected(t *testing.T) {
+func TestAccountsRejectsDeletedAndUnknownChannelsOnCreateAndUpdate(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	_, _, repo, _, _, _, dir := newSharedDomainRepo(t, `{"auth-key":"k"}`, []map[string]any{{
-		"access_token": "tok-old", "source_type": "firefly", "account_id": "adobe-1", "cookie": "session=old",
+		"access_token": "tok-web", "source_type": "web", "status": "正常",
 	}}, now)
 
-	_, err := repo.Create(context.Background(), AccountCreateInput{Accounts: []map[string]any{{
-		"access_token": "tok-new", "source_type": "firefly", "account_id": "adobe-1", "cookie": "session=new",
-	}}}, WriteMeta{}, Actor{ID: "admin"})
-	var validation *ValidationError
-	if !errors.As(err, &validation) || validation.Message != "credential_rotation_required" {
-		t.Fatalf("same Firefly identity with new credential must be deferred, got %v", err)
-	}
-	if repo.Generation() != 0 {
-		t.Fatalf("generation must not advance: %d", repo.Generation())
-	}
-	raw, readErr := os.ReadFile(filepath.Join(dir, "accounts.json"))
-	if readErr != nil {
-		t.Fatal(readErr)
-	}
-	if strings.Contains(string(raw), "tok-new") || !strings.Contains(string(raw), "tok-old") {
-		t.Fatalf("credential rotation must not mutate disk: %s", raw)
-	}
-}
+	for _, deleted := range []string{"firefly", "gptimage2", "elss", "tokshub", "unknown_channel"} {
+		_, err := repo.Create(context.Background(), AccountCreateInput{
+			Accounts: []map[string]any{{
+				"access_token": "tok-" + deleted,
+				"source_type":  deleted,
+				"cookie":       "sid=secret",
+			}},
+		}, WriteMeta{}, Actor{ID: "admin"})
+		var validation *ValidationError
+		if !errors.As(err, &validation) {
+			t.Fatalf("create source_type=%q must return ValidationError, got %v", deleted, err)
+		}
 
-func TestAccountsCreateRequestFireflyIdentityConflictRejectedAtomically(t *testing.T) {
-	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, _, repo, _, _, _, dir := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
+		_, err = repo.Create(context.Background(), AccountCreateInput{
+			Accounts: []map[string]any{{
+				"access_token": "tok-ch-" + deleted,
+				"channel_id":   deleted,
+			}},
+		}, WriteMeta{}, Actor{ID: "admin"})
+		if !errors.As(err, &validation) {
+			t.Fatalf("create channel_id=%q must return ValidationError, got %v", deleted, err)
+		}
 
-	_, err := repo.Create(context.Background(), AccountCreateInput{Accounts: []map[string]any{
-		{"access_token": "tok-a", "source_type": "firefly", "account_id": "adobe-1"},
-		{"access_token": "tok-b", "source_type": "firefly", "user_id": "adobe-1"},
-	}}, WriteMeta{}, Actor{ID: "admin"})
-	var validation *ValidationError
-	if !errors.As(err, &validation) || validation.Message != "credential_rotation_required" {
-		t.Fatalf("request identity conflict must be rejected, got %v", err)
-	}
-	if _, statErr := os.Stat(filepath.Join(dir, "accounts.json")); !errors.Is(statErr, os.ErrNotExist) {
-		t.Fatalf("rejected request must be atomic: %v", statErr)
-	}
-}
-
-func TestAccountsUpdateCookieOnlyFireflyRejected(t *testing.T) {
-	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, _, repo, _, _, _, dir := newSharedDomainRepo(t, `{"auth-key":"k"}`, []map[string]any{{
-		"user_id": "adobe-1", "source_type": "firefly", "cookie": "session=old", "status": "正常",
-	}}, now)
-	before, err := os.ReadFile(filepath.Join(dir, "accounts.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	status := "禁用"
-	_, err = repo.Update(context.Background(), AccountUpdateInput{AccessToken: "adobe-1", Status: &status}, WriteMeta{}, Actor{ID: "admin"})
-	var validation *ValidationError
-	if !errors.As(err, &validation) || validation.Message != "network_refresh_required" {
-		t.Fatalf("cookie-only Firefly update must require network refresh, got %v", err)
-	}
-	after, err := os.ReadFile(filepath.Join(dir, "accounts.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(after) != string(before) || repo.Generation() != 0 {
-		t.Fatalf("rejected update must have no side effects: gen=%d before=%s after=%s", repo.Generation(), before, after)
-	}
-}
-
-func TestAccountsCreateFireflyCookieOnlyRejected(t *testing.T) {
-	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, _, repo, _, _, _, _ := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
-
-	_, err := repo.Create(context.Background(), AccountCreateInput{
-		Accounts: []map[string]any{{"source_type": "firefly", "cookie": "cf_clearance=xyz"}},
-		Refresh:  false,
-	}, WriteMeta{}, Actor{ID: "admin"})
-	var validation *ValidationError
-	if !errors.As(err, &validation) {
-		t.Fatalf("cookie-only firefly must be rejected, got %v", err)
-	}
-	if validation.Message != "network_refresh_required" {
-		t.Fatalf("validation message = %q", validation.Message)
-	}
-	// 无任何写入、generation 不推进。
-	if repo.Generation() != 0 {
-		t.Fatalf("generation must not advance: %d", repo.Generation())
-	}
-}
-
-func TestAccountsCreateMixedFireflyCookieOnlyRecordsError(t *testing.T) {
-	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
-	_, _, repo, _, _, _, _ := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
-
-	result, err := repo.Create(context.Background(), AccountCreateInput{
-		Accounts: []map[string]any{
-			{"access_token": "tok-web", "source_type": "web"},
-			{"source_type": "firefly", "cookie": "cf_clearance=xyz"},
-		},
-		Refresh: false,
-	}, WriteMeta{}, Actor{ID: "admin"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if result.Added != 1 {
-		t.Fatalf("added = %d", result.Added)
-	}
-	foundNetworkError := false
-	for _, e := range result.Errors {
-		if e == "network_refresh_required" {
-			foundNetworkError = true
+		badSource := deleted
+		_, err = repo.Update(context.Background(), AccountUpdateInput{
+			AccessToken: "tok-web",
+			SourceType:  &badSource,
+		}, WriteMeta{}, Actor{ID: "admin"})
+		if !errors.As(err, &validation) {
+			t.Fatalf("update source_type=%q must return ValidationError, got %v", deleted, err)
 		}
 	}
-	if !foundNetworkError {
-		t.Fatalf("errors must include network_refresh_required: %#v", result.Errors)
+
+	if repo.Generation() != 0 {
+		t.Fatalf("rejected writes must not advance generation: %d", repo.Generation())
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "accounts.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, deleted := range []string{"firefly", "gptimage2", "elss", "tokshub", "unknown_channel"} {
+		if strings.Contains(string(raw), deleted) {
+			t.Fatalf("rejected channel %q leaked to disk: %s", deleted, raw)
+		}
+	}
+}
+
+func TestAccountsVivifyAndIglySessionAndCookieLifecycle(t *testing.T) {
+	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
+	_, _, repo, _, _, pool, dir := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
+
+	vivifySess := "vivify-session-secret-token-001"
+	iglyCookie := "igly_sid=igly-cookie-secret-val-002"
+
+	created, err := repo.Create(context.Background(), AccountCreateInput{
+		Accounts: []map[string]any{
+			{"source_type": "vivify", "session_token": vivifySess},
+			{"source_type": "igly", "cookie": iglyCookie},
+		},
+		Refresh:     true,
+		ReturnItems: true,
+	}, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil {
+		t.Fatalf("create vivify/igly accounts: %v", err)
+	}
+	if created.Added != 2 || created.RefreshDeferred {
+		t.Fatalf("added=%d deferred=%v", created.Added, created.RefreshDeferred)
+	}
+	if len(created.Items) != 2 {
+		t.Fatalf("items len = %d", len(created.Items))
+	}
+
+	// 已登录管理员投影返回稳定 token:<10hex> id 与四类凭据原文，且绝不改写成 firefly；
+	// 通用投影 storage.ProjectRecords 仍严格屏蔽 session_token 与 cookie 明文。
+	projectedJSON, _ := json.Marshal(created.Items)
+	if strings.Contains(string(projectedJSON), "firefly") {
+		t.Fatalf("admin projected items must never rewrite channel to firefly: %s", projectedJSON)
+	}
+	if !strings.Contains(string(projectedJSON), vivifySess) || !strings.Contains(string(projectedJSON), iglyCookie) {
+		t.Fatalf("admin projected items must expose session_token/cookie to logged-in admin: %s", projectedJSON)
+	}
+	genericJSON, _ := json.Marshal(storage.ProjectRecords(created.Items))
+	for _, secret := range []string{vivifySess, iglyCookie, "igly-cookie-secret-val-002"} {
+		if strings.Contains(string(genericJSON), secret) {
+			t.Fatalf("generic ProjectRecords leaked %q: %s", secret, genericJSON)
+		}
+	}
+
+	var vivifyID, iglyID string
+	for _, item := range created.Items {
+		id := asString(item["id"])
+		if !strings.HasPrefix(id, "token:") || len(id) != len("token:")+10 {
+			t.Fatalf("expected opaque token:<10hex> id, got %q in %#v", id, item)
+		}
+		switch asString(item["source_type"]) {
+		case "vivify":
+			vivifyID = id
+		case "igly":
+			iglyID = id
+		default:
+			t.Fatalf("unexpected source_type in %#v", item)
+		}
+	}
+
+	// 使用不透明 token:<10hex> ID 更新、批量改状态与删除均正常工作，且 masked round-trip 保留磁盘原始凭据
+	masked := "[REDACTED]"
+	newQuota := 12
+	updated, err := repo.Update(context.Background(), AccountUpdateInput{
+		AccessToken:  vivifyID,
+		Quota:        &newQuota,
+		SessionToken: &masked,
+	}, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil || updated.Updated != 1 {
+		t.Fatalf("update vivify by opaque id: %v res=%#v", err, updated)
+	}
+
+	diskRaw, _ := os.ReadFile(filepath.Join(dir, "accounts.json"))
+	if !strings.Contains(string(diskRaw), vivifySess) || !strings.Contains(string(diskRaw), iglyCookie) {
+		t.Fatalf("raw credentials must stay intact on disk: %s", diskRaw)
+	}
+	if strings.Contains(string(diskRaw), "firefly") {
+		t.Fatalf("must never rewrite vivify/igly as firefly: %s", diskRaw)
+	}
+
+	// 号池已同步并可按渠道选出
+	vivRes, err := pool.Select(context.Background(), SelectOptions{Filter: Filter{ChannelID: "vivify"}})
+	if err != nil || vivRes.AccountID != vivifyID {
+		t.Fatalf("select vivify = %+v err=%v", vivRes, err)
+	}
+	pool.Release(vivRes)
+
+	delRes, err := repo.Delete(context.Background(), AccountDeleteInput{Tokens: []string{iglyID}}, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil || delRes.Removed != 1 {
+		t.Fatalf("delete igly by opaque id: %v res=%#v", err, delRes)
 	}
 }
 
@@ -294,8 +322,11 @@ func TestAccountsUpdatePatchPreservesUntouchedFields(t *testing.T) {
 	if asString(result.Item["access_token"]) != "tok-a" {
 		t.Fatalf("item must expose access_token: %#v", result.Item)
 	}
-	if strings.Contains(asString(result.Item["refresh_token"]), "rt-secret") {
-		t.Fatalf("item must redact refresh_token: %#v", result.Item)
+	if asString(result.Item["refresh_token"]) != "rt-secret" || asString(result.Item["cookie"]) != "session=abc123" {
+		t.Fatalf("admin item must expose refresh_token and cookie: %#v", result.Item)
+	}
+	if strings.Contains(asString(result.Item["proxy"]), "alice:secret") {
+		t.Fatalf("item must still redact proxy credentials: %#v", result.Item)
 	}
 }
 
@@ -415,7 +446,7 @@ func TestAccountsUpdateNotFoundAndNoChanges(t *testing.T) {
 	}
 }
 
-func TestAccountsGenerationMarkerRestoresAcrossRestartAndDetectsExternalRewrite(t *testing.T) {
+func TestAccountsNoGenerationSidecarAndOfflineEditDoesNotLockAfterRestart(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	domain, _, repo, _, _, _, _ := newSharedDomainRepo(t, `{"auth-key":"k"}`, nil, now)
 
@@ -424,16 +455,33 @@ func TestAccountsGenerationMarkerRestoresAcrossRestartAndDetectsExternalRewrite(
 		t.Fatalf("create = %#v, err=%v", result, err)
 	}
 	accountsPath := domain.accountsPath
-	fresh := NewAccountsDomain(domain.configStore, domain.writer, accountsPath, nil, nil)
-	if fresh.Generation() != 1 {
-		t.Fatalf("generation after restart = %d, want 1", fresh.Generation())
+	sidecarPath := accountsPath + ".generation.json"
+	if _, statErr := os.Stat(sidecarPath); !errors.Is(statErr, os.ErrNotExist) {
+		t.Fatalf("pure Go accounts domain must not create .generation.json sidecar: %v", statErr)
 	}
-	if err := os.WriteFile(accountsPath, []byte(`[{"access_token":"external"}]`), 0o644); err != nil {
+
+	// 即使目录中遗留了旧版/损坏的 .generation.json，且运维离线手动编辑了合法 accounts.json，
+	// 重启后也不得因外部 sidecar checksum 不匹配进入 503 永久锁死状态。
+	if err := os.WriteFile(sidecarPath, []byte(`{"schema_version":1,"generation":9,"checksum":"stale"}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	stale := NewAccountsDomain(domain.configStore, domain.writer, accountsPath, nil, nil)
-	if stale.unavailableErr == nil {
-		t.Fatal("external rewrite must invalidate persisted generation checksum")
+	if err := os.WriteFile(accountsPath, []byte(`[{"access_token":"tok-offline-edited","source_type":"web","status":"正常"}]`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	restarted := NewAccountsDomain(domain.configStore, domain.writer, accountsPath, nil, nil)
+	if restarted.unavailableErr != nil {
+		t.Fatalf("offline manual edit of valid accounts.json must not lock domain on restart: %v", restarted.unavailableErr)
+	}
+	restartedRepo := NewAccountsRepository(restarted)
+	afterRestart, err := restartedRepo.Create(context.Background(), AccountCreateInput{
+		Tokens:      []string{"tok-b"},
+		ReturnItems: true,
+	}, WriteMeta{}, Actor{ID: "admin"})
+	if err != nil {
+		t.Fatalf("Create after offline edit + restart failed: %v", err)
+	}
+	if afterRestart.Generation != 1 || len(afterRestart.Items) != 2 {
+		t.Fatalf("after restart create = %#v", afterRestart)
 	}
 }
 

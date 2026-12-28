@@ -2,6 +2,7 @@
   <span
     class="quota-badge inline-flex min-w-[2.75rem] items-center justify-center border px-2.5 py-1 font-mono text-xs font-semibold leading-none tabular-nums"
     :class="quotaClass"
+    :title="quotaTitle"
   >
     {{ quotaText }}
   </span>
@@ -10,46 +11,43 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import type { Account } from '@/api/accounts'
-import { channelMeterKind } from '@/config/channels'
+import {
+  accountNumericBalance,
+  accountQuotaText,
+  accountUsesCreditsMeter,
+  resolveAccountQuotaState,
+} from '@/views/accounts/viewUtils'
 
 const props = defineProps<{
   account: Account
 }>()
 
-const quotaValue = computed(() => {
-  const creditsAvailable = Number(props.account.credits?.available)
-  if (Number.isFinite(creditsAvailable)) return creditsAvailable
-  return Number(props.account.quota || 0)
-})
+const quotaState = computed(() => resolveAccountQuotaState(props.account))
+const quotaValue = computed(() => accountNumericBalance(props.account) ?? 0)
+const usesCredits = computed(() => accountUsesCreditsMeter(props.account))
+const quotaText = computed(() => accountQuotaText(props.account))
 
-/** 是否积分计量：读渠道描述符 meter_kind（注册表驱动，不再认 firefly/vivify 名字） */
-const usesCreditsMeter = computed(() => {
-  return channelMeterKind(props.account.source_type) === 'credits'
-})
-
-const quotaText = computed(() => {
-  const credits = props.account.credits
-  const unit = usesCreditsMeter.value ? '积分' : ''
-  if (credits && (credits.available != null || credits.total != null)) {
-    if (credits.available != null && credits.total != null) {
-      const text = `${Math.max(0, Math.trunc(Number(credits.available)))}/${Math.max(0, Math.trunc(Number(credits.total)))}`
-      return unit ? `${text}${unit}` : text
-    }
-    if (credits.available != null) {
-      const text = String(Math.max(0, Math.trunc(Number(credits.available))))
-      return unit ? `${text}${unit}` : text
-    }
+const quotaTitle = computed(() => {
+  switch (quotaState.value) {
+    case 'known_positive':
+      return `已知可用余额：${quotaText.value}`
+    case 'known_zero':
+      return '远程已确认余额为 0（额度已耗尽）'
+    case 'unknown':
+      return '未知额度：上游不返回数值余额，以请求实际执行结果为准'
+    case 'unconfirmed':
+      return '待确认：本地尚未经过远程探活确认，可点击「探活刷新额度」拉取'
+    default:
+      return quotaText.value
   }
-  if (props.account.image_quota_unknown) return '未知'
-  return String(Math.max(0, Math.trunc(Number(props.account.quota || 0))))
 })
 
 const quotaClass = computed(() => {
-  if (props.account.image_quota_unknown && !(props.account.credits && props.account.credits.available != null)) {
-    return 'quota-badge--muted'
-  }
-  if (quotaValue.value <= 0) return 'quota-badge--danger'
-  if (quotaValue.value <= 3) return 'quota-badge--warning'
+  if (quotaState.value === 'unknown') return 'quota-badge--muted'
+  if (quotaState.value === 'unconfirmed') return 'quota-badge--unconfirmed'
+  if (quotaState.value === 'known_zero' || quotaValue.value <= 0) return 'quota-badge--danger'
+  const lowThreshold = usesCredits.value ? 10 : 3
+  if (quotaValue.value <= lowThreshold) return 'quota-badge--warning'
   return 'quota-badge--success'
 })
 </script>
@@ -65,7 +63,13 @@ const quotaClass = computed(() => {
   color: hsl(var(--muted-foreground));
 }
 
-/* 成功 = 蓝（对齐 StateBadge）；warning/danger 走 tone 令牌 */
+.quota-badge--unconfirmed {
+  border-style: dashed;
+  border-color: hsl(var(--tone-warning-border) / 0.65);
+  background: transparent;
+  color: hsl(var(--muted-foreground));
+}
+
 .quota-badge--success {
   border-color: color-mix(in srgb, var(--bauhaus-blue, #2d5da1) 40%, transparent);
   background: color-mix(in srgb, var(--bauhaus-blue, #2d5da1) 12%, transparent);
@@ -102,7 +106,8 @@ html[data-theme='dark'] .quota-badge--danger {
   color: hsl(var(--tone-error-foreground));
 }
 
-html[data-theme='dark'] .quota-badge--muted {
+html[data-theme='dark'] .quota-badge--muted,
+html[data-theme='dark'] .quota-badge--unconfirmed {
   border-color: var(--bauhaus-line-soft, #3d3d3d);
   color: var(--bauhaus-grey, #a3a3a3);
 }

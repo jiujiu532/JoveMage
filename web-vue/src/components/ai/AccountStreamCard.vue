@@ -41,7 +41,14 @@
         {{ accountSecondaryText(item) }}
       </p>
       <div class="account-stream-card__tags">
-        <ChannelBadge :channel="accountChannelId" size="xs" force />
+        <ChannelBadge :channel="resolvedChannelId" size="xs" force />
+        <span
+          v-if="isCodexAccount(item)"
+          class="account-codex-badge"
+          title="已自动识别支持 Codex 生图线路"
+        >
+          Codex
+        </span>
         <StatusPill
           :label="accountSourceText(item)"
           tone-class="border-cyan-500/40 bg-cyan-500/10 text-cyan-600"
@@ -49,14 +56,14 @@
         <button
           type="button"
           class="account-stream-card__token-btn text-left"
-          title="点击复制完整 Token"
+          title="点击复制凭据或账号标识"
           @click="emit('copy-token')"
         >
           <StatusPill
             :label="accountTokenPreview(item)"
             tone-class="border-muted bg-muted/20 text-muted-foreground"
-            title="Access Token"
-            detail="点击复制完整 Token"
+            title="账号凭据"
+            detail="点击复制可用凭据或账号标识"
             card-class="w-48"
           />
         </button>
@@ -87,11 +94,13 @@
         :item="item"
         :refreshing="refreshing"
         :resetting="resetting"
+        :clearing-cooldown="clearingCooldown"
         align="end"
         @edit="emit('edit')"
         @toggle-enabled="emit('toggle-enabled')"
         @refresh-token="emit('refresh-token')"
         @reset-state="emit('reset-state')"
+        @clear-cooldown="emit('clear-cooldown')"
         @remove="emit('remove')"
       />
     </div>
@@ -113,6 +122,7 @@ import {
   accountSecondaryText,
   accountSourceText,
   accountTokenPreview,
+  isCodexAccount,
   rowClass,
   statusClass,
   statusRawError,
@@ -126,10 +136,11 @@ const props = defineProps<{
   statusCardClass?: string
   refreshing?: boolean
   resetting?: boolean
+  clearingCooldown?: boolean
   density?: 'comfortable' | 'dense'
 }>()
 
-const accountChannelId = computed(() => resolveAccountChannelId(props.item.source_type))
+const resolvedChannelId = computed(() => resolveAccountChannelId(props.item.source_type, props.item.channel_id))
 
 const emit = defineEmits<{
   (e: 'toggle-select', value: boolean): void
@@ -138,6 +149,7 @@ const emit = defineEmits<{
   (e: 'toggle-enabled'): void
   (e: 'refresh-token'): void
   (e: 'reset-state'): void
+  (e: 'clear-cooldown'): void
   (e: 'remove'): void
 }>()
 
@@ -244,9 +256,9 @@ const densityClass = computed(() =>
 
 .account-stream-card__quota-value {
   font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: 1.05rem;
+  font-size: 0.92rem;
   font-weight: 700;
-  line-height: 1;
+  line-height: 1.1;
   font-variant-numeric: tabular-nums;
 }
 
@@ -286,6 +298,30 @@ const densityClass = computed(() =>
 
 .account-stream-card__token-btn {
   display: inline-flex;
+}
+
+.account-codex-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.25rem;
+  padding: 0.1rem 0.45rem;
+  border: 1.5px solid color-mix(in srgb, #6d4aff 55%, transparent);
+  border-radius: var(--radius, 0.125rem);
+  background: color-mix(in srgb, #6d4aff 14%, transparent);
+  color: #5535d8;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+html[data-theme='dark'] .account-codex-badge {
+  border-color: color-mix(in srgb, #9b82ff 60%, transparent);
+  background: color-mix(in srgb, #9b82ff 20%, transparent);
+  color: #c5b6ff;
 }
 
 .account-stream-card__meta {
@@ -336,12 +372,6 @@ html[data-theme='dark'] .account-stream-card {
 html[data-theme='dark'] .account-stream-card:hover,
 html[data-theme='dark'] .account-stream-card.is-selected {
   box-shadow: var(--shadow-hard, 0 4px 12px rgba(0, 0, 0, 0.55));
-}
-
-/* 双列：整体更扁、更紧凑 */
-.account-stream-card--dense .account-stream-card__meta {
-  min-width: 7rem;
-  gap: 0.2rem;
 }
 
 @media (max-width: 900px) {
@@ -407,7 +437,7 @@ html[data-theme='dark'] .account-stream-card.is-selected {
   }
 
   .account-stream-card__quota-value {
-    font-size: 0.95rem;
+    font-size: 0.85rem;
   }
 
   .account-stream-card__title {

@@ -8,13 +8,11 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 const logsDeleteBodyLimit = 4 << 20
@@ -30,9 +28,8 @@ func (s *Server) handleAPILogsDelete(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, authErr := auth.RequireAdmin(s.Config, r, s.storage())
-	if authErr != nil {
-		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	ids, meta, err := parseLogsDelete(r)
@@ -66,16 +63,14 @@ func (s *Server) handleAPILogsDelete(w http.ResponseWriter, r *http.Request) {
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
-// logsWriteReady 只判断装配/后端能力；active+go 与 feature flag 判断由 LogsDomain
-// 内部唯一 WithWrite 调用完成，防止 HTTP 与 domain 双重获取 owner permit。
+// logsWriteReady 校验 LogsRepo 是否已装配。
 func (s *Server) logsWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s == nil || s.Control == nil || s.Control.Owner(control.DomainLogs) == nil {
-		s.writeLogsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"日志删除未启用：owner 未激活或 Go 写 flag 关闭", nil)
-		return false
-	}
-	if s.LogsRepo != nil {
+	if s != nil && s.LogsRepo != nil {
 		return true
+	}
+	if s != nil && s.domainNotReady(storage.DomainLogs) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainLogs)
+		return false
 	}
 	s.writeLogsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
 		"日志删除未启用：logs.jsonl 路径未装配", nil)
@@ -111,11 +106,6 @@ func (s *Server) writeLogsWriteError(w http.ResponseWriter, r *http.Request, err
 	var disabled *logs.LogsWriteNotEnabledError
 	if errors.As(err, &disabled) {
 		s.writeLogsError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "日志删除未启用", nil)
-		return
-	}
-	var denied *state.WriteDeniedError
-	if errors.As(err, &denied) {
-		s.writeLogsError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "日志删除未启用：owner 未激活或 Go 写 flag 关闭", nil)
 		return
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

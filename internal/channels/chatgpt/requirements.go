@@ -217,8 +217,12 @@ func (c RequirementsClient) post(ctx context.Context, url string, body []byte, a
 		"Origin":       base,
 		"Referer":      base + "/",
 	}
-	if token := accessTokenOf(account); token != "" {
+	token := accessTokenOf(account)
+	if token != "" {
 		headers["Authorization"] = "Bearer " + token
+	}
+	if wsID := ExtractWorkspaceAccountID(account, token); wsID != "" {
+		headers["ChatGPT-Account-ID"] = wsID
 	}
 	if fp.DeviceID != "" {
 		headers["OAI-Device-Id"] = fp.DeviceID
@@ -226,12 +230,16 @@ func (c RequirementsClient) post(ctx context.Context, url string, body []byte, a
 	if fp.SessionID != "" {
 		headers["OAI-Session-Id"] = fp.SessionID
 	}
+	proxyURL, requireProxy := resolveAccountEgress(account)
 	return c.Transport.Do(ctx, transport.Request{
-		Method:  http.MethodPost,
-		URL:     url,
-		Headers: headers,
-		Body:    body,
-		Timeout: c.timeout(),
+		Method:        http.MethodPost,
+		URL:           url,
+		Headers:       headers,
+		Body:          body,
+		Proxy:         proxyURL,
+		RequireProxy:  requireProxy,
+		SkipSSLVerify: asBool(account["skip_ssl_verify"]),
+		Timeout:       c.timeout(),
 	})
 }
 
@@ -260,6 +268,9 @@ func (c RequirementsClient) classify(err error, contextLabel string) error {
 		return nil
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	if errors.Is(err, transport.ErrProxyRequired) || errors.Is(err, transport.ErrProxyUnavailable) {
 		return err
 	}
 	if statusErr := asStatusError(err); statusErr != nil {

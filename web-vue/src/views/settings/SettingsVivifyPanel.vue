@@ -4,10 +4,10 @@
       collapsible
       icon="mdi:image-auto-adjust"
       title="Vivify"
-      subtitle="vivify.video 旁路图像渠道（kie 封装）。账号 source_type=vivify，模型前缀 vivify-*。"
+      subtitle="vivify.video 独立图像渠道（Cookie / Session 凭据，Credits 积分计量）。账号 source_type=vivify，模型前缀 vivify-*。"
     >
       <div class="vv-stack">
-        <div class="vv-hero" :class="{ 'vv-hero--on': settings.vivify_enabled }">
+        <div class="vv-hero" :class="{ 'vv-hero--on': channelEnabled }">
           <div class="vv-hero__icon" aria-hidden="true">
             <Icon icon="mdi:image-auto-adjust" class="h-5 w-5" />
           </div>
@@ -15,18 +15,18 @@
             <p class="vv-hero__title">Vivify 渠道</p>
             <p class="vv-hero__desc">
               {{
-                settings.vivify_enabled
-                  ? '已启用：调度 vivify 账号并对外放出 vivify-* 模型。'
-                  : '已停用：不调度 vivify 账号，也不对外放出 vivify 模型。'
+                channelEnabled
+                  ? '已启用：调度 vivify 账号池并对外暴露 vivify-* 文生图模型。'
+                  : '已停用：不调度 vivify 账号，也不在 /v1/models 中暴露 vivify-* 模型。'
               }}
             </p>
           </div>
           <div class="vv-hero__control">
             <Checkbox
-              :model-value="Boolean(settings.vivify_enabled)"
-              @update:model-value="settings.vivify_enabled = Boolean($event)"
+              :model-value="channelEnabled"
+              @update:model-value="setChannelEnabled(Boolean($event))"
             >
-              {{ settings.vivify_enabled ? '已启用' : '启用' }}
+              {{ channelEnabled ? '已启用' : '启用' }}
             </Checkbox>
           </div>
         </div>
@@ -35,15 +35,15 @@
           <header class="vv-card__header">
             <span class="vv-card__icon" aria-hidden="true"><Icon icon="mdi:image-outline" class="h-4 w-4" /></span>
             <div class="vv-card__headtext">
-              <p class="vv-card__title">图像生成</p>
-              <p class="vv-card__desc">文生图（gpt-image-2）的等待节奏与默认模型。积分：1K=6 / 2K=10 / 4K=16；新号约 12 分。</p>
+              <p class="vv-card__title">图像生成配置</p>
+              <p class="vv-card__desc">文生图等待节奏与默认模型。积分消耗：1K=6 / 2K=10 / 4K=16。不支持参考图编辑（edit）。</p>
             </div>
-            <span class="vv-card__tag">text2image · credits</span>
+            <span class="vv-card__tag">image · credits</span>
           </header>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
             <FormField label="生成超时">
               <template #label-extra>
-                <HelpTip text="单位秒，单次 vivify 生图从提交到拿到结果的最长等待。" />
+                <HelpTip text="单位秒，单次 vivify 生图从提交到拿到结果的最长等待时间。" />
               </template>
               <Input
                 :model-value="genTimeoutField.input.value"
@@ -57,7 +57,7 @@
 
             <FormField label="轮询间隔">
               <template #label-extra>
-                <HelpTip text="单位秒，轮询 /api/ai/query 的间隔，默认 2 秒。" />
+                <HelpTip text="单位秒，轮询上游任务状态的间隔时间，默认 2 秒。" />
               </template>
               <Input
                 :model-value="pollIntervalField.input.value"
@@ -71,7 +71,7 @@
 
             <FormField label="最大重试次数">
               <template #label-extra>
-                <HelpTip text="可轮换错误（额度/会话失效等）时的最大换号重试次数。" />
+                <HelpTip text="可轮换错误（额度不足或会话失效等）时的最大换号重试次数。" />
               </template>
               <Input
                 :model-value="retryMaxField.input.value"
@@ -85,7 +85,7 @@
 
             <FormField label="默认模型">
               <template #label-extra>
-                <HelpTip text="Vivify 渠道默认模型 id，例如 vivify-gpt-image-2。" />
+                <HelpTip text="Vivify 渠道默认模型 ID，例如 vivify-gpt-image-2。" />
               </template>
               <Input
                 v-model.trim="defaultModelProxy"
@@ -101,7 +101,7 @@
 
             <FormField label="站点 Base URL" class="sm:col-span-2">
               <template #label-extra>
-                <HelpTip text="vivify 上游根地址，默认 https://vivify.video。一般无需修改。" />
+                <HelpTip text="vivify 上游根地址，默认 https://vivify.video。" />
               </template>
               <Input
                 v-model.trim="baseUrlProxy"
@@ -113,7 +113,7 @@
 
             <FormField label="余额有效期" class="sm:col-span-2">
               <template #label-extra>
-                <HelpTip text="单位分钟。余额查询结果超过该时长视为待确认，选中该号时会顺手刷新一次余额；余额不足最便宜档的账号不会参与生图轮询。" />
+                <HelpTip text="单位分钟。余额查询结果超过该时长视为待确认，调度或探活时会刷新余额。" />
               </template>
               <Input
                 :model-value="creditsTtlField.input.value"
@@ -132,7 +132,7 @@
             <span class="vv-card__icon" aria-hidden="true"><Icon icon="mdi:account-cog-outline" class="h-4 w-4" /></span>
             <div class="vv-card__headtext">
               <p class="vv-card__title">账号策略</p>
-              <p class="vv-card__desc">未设置则用全局默认。余额低于最便宜档（1K=6 分）会标「限流」；开启下方「额度耗尽」后才会自动删除。</p>
+              <p class="vv-card__desc">未设置则用全局默认。探活余额低于最低出图成本（6 积分）会标「限流」。</p>
             </div>
             <span class="vv-card__tag">override · probe</span>
           </header>
@@ -152,7 +152,7 @@
             </FormField>
             <FormField label="自动移除额度耗尽账号">
               <template #label-extra>
-                <HelpTip text="探活余额 &lt; 最便宜档（1K=6）会先标限流。本项开启后才会删除这类废号；跟随全局时按全局「自动移除额度耗尽」开关。" />
+                <HelpTip text="三态：跟随全局 / 开启 / 关闭。写入 channels.vivify.auto_remove_exhausted。" />
               </template>
               <GroupedSelectMenu
                 :model-value="exhaustedPolicy"
@@ -165,7 +165,7 @@
             </FormField>
             <FormField label="探活间隔">
               <template #label-extra>
-                <HelpTip text="单位分钟。写入 channels.vivify.probe_interval_minutes，控制 vivify 账号探活频率。" />
+                <HelpTip text="单位分钟。写入 channels.vivify.probe_interval_minutes。" />
               </template>
               <Input
                 :model-value="probeIntervalField.input.value"
@@ -178,13 +178,12 @@
             </FormField>
           </div>
           <p class="vv-card__hint">
-            全局默认（未单独设置时生效）：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
+            全局默认（未单独覆盖时生效）：异常账号 {{ globalInvalidLabel }} · 额度耗尽 {{ globalExhaustedLabel }}
           </p>
         </section>
 
         <SurfaceBox tone="muted" density="compact" class="text-xs leading-5 text-muted-foreground">
-          账号请在「注册机」选择渠道 Vivify，或在「账号管理」以 source_type = vivify 录入（session_token 作 access_token，密码需保留以便续期）。
-          本渠道与 ChatGPT / Firefly 的代理与 CF 清障链路相互独立。
+          请在「账号管理」中选择渠道 Vivify，以 <code class="font-mono text-foreground">source_type = vivify</code> 批量导入或手动录入 Session Token / Cookie。本渠道与 ChatGPT、igly 独立建池与探活。
         </SurfaceBox>
       </div>
     </FormSection>
@@ -198,6 +197,7 @@ import { Checkbox, FormField, HelpTip, Input } from 'nanocat-ui'
 import FormSection from '@/components/ai/FormSection.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
+import { FALLBACK_VIVIFY_IMAGE_MODELS } from '@/config/modelCatalog'
 import type { ChannelSettingsEntry, Settings } from '@/types/api'
 
 const props = defineProps<{
@@ -206,14 +206,13 @@ const props = defineProps<{
 
 const CHANNEL_ID = 'vivify'
 
-/** 三态：follow=null 跟随全局；on/off 写入 channels.vivify */
 const triStateOptions = [
   { label: '跟随全局', value: 'follow' },
   { label: '开启', value: 'on' },
   { label: '关闭', value: 'off' },
 ]
 
-const defaultModelSuggestions = ['vivify-gpt-image-2']
+const defaultModelSuggestions = [...FALLBACK_VIVIFY_IMAGE_MODELS]
 
 type NumberFieldBinding = {
   input: ReturnType<typeof ref<string>>
@@ -261,6 +260,13 @@ function ensureChannelEntry(): ChannelSettingsEntry {
   return props.settings.channels[CHANNEL_ID]
 }
 
+const channelEnabled = computed(() => Boolean(props.settings.vivify_enabled ?? props.settings.channels?.[CHANNEL_ID]?.enabled))
+
+function setChannelEnabled(enabled: boolean) {
+  props.settings.vivify_enabled = enabled
+  ensureChannelEntry().enabled = enabled
+}
+
 function triStateFrom(value: boolean | null | undefined): string {
   if (value === true) return 'on'
   if (value === false) return 'off'
@@ -292,6 +298,7 @@ const genTimeoutField = createNumberField(
   () => Number(props.settings.vivify_gen_timeout_sec ?? 180),
   (value) => {
     props.settings.vivify_gen_timeout_sec = value
+    ensureChannelEntry().gen_timeout_sec = value
   },
   { min: 1, fallback: 180 },
 )
@@ -300,6 +307,7 @@ const pollIntervalField = createNumberField(
   () => Number(props.settings.vivify_poll_interval_sec ?? 2),
   (value) => {
     props.settings.vivify_poll_interval_sec = value
+    ensureChannelEntry().poll_interval_sec = value
   },
   { min: 1, fallback: 2 },
 )
@@ -308,6 +316,7 @@ const retryMaxField = createNumberField(
   () => Number(props.settings.vivify_retry_max_attempts ?? 3),
   (value) => {
     props.settings.vivify_retry_max_attempts = value
+    ensureChannelEntry().retry_max_attempts = value
   },
   { min: 1, fallback: 3 },
 )
@@ -315,14 +324,18 @@ const retryMaxField = createNumberField(
 const defaultModelProxy = computed({
   get: () => String(props.settings.vivify_default_model || ''),
   set: (value: string) => {
-    props.settings.vivify_default_model = value.trim()
+    const trimmed = value.trim()
+    props.settings.vivify_default_model = trimmed
+    ensureChannelEntry().default_model = trimmed
   },
 })
 
 const baseUrlProxy = computed({
   get: () => String(props.settings.vivify_base_url || ''),
   set: (value: string) => {
-    props.settings.vivify_base_url = value.trim().replace(/\/+$/, '')
+    const cleaned = value.trim().replace(/\/+$/, '')
+    props.settings.vivify_base_url = cleaned
+    ensureChannelEntry().base_url = cleaned
   },
 })
 
@@ -330,6 +343,7 @@ const creditsTtlField = createNumberField(
   () => Number(props.settings.vivify_credits_ttl_minutes ?? 30),
   (value) => {
     props.settings.vivify_credits_ttl_minutes = value
+    ensureChannelEntry().credits_ttl_minutes = value
   },
   { min: 1, fallback: 30 },
 )
@@ -355,7 +369,6 @@ const probeIntervalField = createNumberField(
   gap: 14px;
 }
 
-/* 渠道总开关：对齐 Firefly Bauhaus 墨线卡片 */
 .vv-hero {
   display: flex;
   align-items: center;
@@ -407,7 +420,6 @@ const probeIntervalField = createNumberField(
   flex-shrink: 0;
 }
 
-/* 分区卡片 */
 .vv-card {
   padding: 14px 16px;
   border: 2px solid var(--bauhaus-ink);

@@ -1,7 +1,7 @@
-import { computed, onActivated, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onActivated, onMounted, reactive, ref } from 'vue'
 import { accountsApi, normalizeAccountBackendStatus } from '@/api/accounts'
-import { proxyApi, parseProxyReference, serializeProxyReference } from '@/api/proxy'
-import type { ProxyTestResult } from '@/api/proxy'
+import { statsApi, useAccountsSummaryState } from '@/api/stats'
+import { parseProxyReference, serializeProxyReference } from '@/api/proxy'
 import type { Account } from '@/api/accounts'
 import { useClipboard } from '@/composables/useClipboard'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
@@ -9,20 +9,19 @@ import { useMediaQuery } from '@/composables/useMediaQuery'
 import { useSelectionSet } from '@/composables/useSelectionSet'
 import { useToast } from '@/composables/useToast'
 import { MQ } from '@/lib/breakpoints'
-import { saveBlob } from '@/lib/downloads'
 import {
   getStringPreference,
   preferenceKeys,
   setStringPreference,
 } from '@/lib/preferences'
-import { accountCreditsText, statusCategory } from './viewUtils'
+import { resolveAccountChannelId } from '@/config/channels'
+import { accountCooldownSummary, accountCreditsText, accountQuotaText, statusCategory } from './viewUtils'
 import {
+  ACCOUNT_SOURCE_TYPE_OPTIONS,
   createDefaultForm,
-  createExportFilename,
-  isFireflySourceType,
+  isCookieCredentialSource,
   normalizeErrorMessage,
   normalizeQuota,
-  uniqueTokens,
   type AccountProxyMode,
 } from './accountPageShared'
 import { useAccountListQuery } from './useAccountListQuery'
@@ -35,7 +34,6 @@ import { useAccountTaskProgress } from './useAccountTaskProgress'
 export type AccountsViewMode = 'cards' | 'compact' | 'single' | 'double'
 export type { AccountImportMode }
 
-/** 兼容旧偏好 list→compact；非法值回落到紧凑表 */
 export function normalizeAccountsViewMode(value: string | null | undefined): AccountsViewMode {
   const raw = String(value || '').trim().toLowerCase()
   if (raw === 'list') return 'compact'
@@ -43,10 +41,6 @@ export function normalizeAccountsViewMode(value: string | null | undefined): Acc
   return 'compact'
 }
 
-/**
- * 账号页编排层：聚合 list / groups / import / bulk / 单账号 CRUD，
- * 对外返回字段与切分前完全一致，Accounts.vue 无需改动。
- */
 export function useAccountsPage() {
   const toast = useToast()
   const { copy } = useClipboard()
@@ -57,12 +51,12 @@ export function useAccountsPage() {
     if (notify) toast.error(`${prefix}: ${message}`)
   }
 
-  // ── 列表 / 筛选 / 分页 ──────────────────────────────────────────
-  // pruneSelection 稍后注入（依赖 selection，而 selection 依赖 pagedAccounts）
   let pruneSelectionRef: ((ids: string[]) => void) | undefined
+  let clearSelectionRef: (() => void) | undefined
   const list = useAccountListQuery({
     setError,
     pruneSelection: (ids) => pruneSelectionRef?.(ids),
+    clearSelection: () => clearSelectionRef?.(),
   })
   const {
     loading,
@@ -76,22 +70,24 @@ export function useAccountsPage() {
     channelCounts,
     applyChannelCounts,
     setSourceFilter,
+    setStatusFilter,
+    setKeyword,
+    setGroupFilter,
+    setPage,
+    setPageSize,
     accounts,
     accountListTotal,
     accountAllTotal,
+    hasLoadedAllTotal,
     currentPage,
     pageSize,
     pageSizeOptions,
     pageCount,
     filteredAccounts,
     pagedAccounts,
-    resetToFirst,
-    scheduleListReload,
     loadData,
-    enableListWatch,
   } = list
 
-  // ── 账号组 ──────────────────────────────────────────────────────
   const groups = useAccountGroups({
     setError,
     loadData,
@@ -127,8 +123,6 @@ export function useAccountsPage() {
     setAccountGroupCustomProxyInput,
   } = groups
 
-  // ── 选择集 ──────────────────────────────────────────────────────
-  // 可见可选：当前页非 demo 账号；对外仍暴露 selectedIds 等旧名
   const {
     selected: selectedIds,
     selectedCount,
@@ -144,18 +138,18 @@ export function useAccountsPage() {
       .map((item) => item.id),
   })
   pruneSelectionRef = pruneSelection
+  clearSelectionRef = clearSelection
 
-  // ── 统一任务进度（双档位顶栏条 + 可最小化进度窗）────────────────
   const taskProgress = useAccountTaskProgress({
     loadData,
     clearSelection,
     setError,
   })
 
-  // ── 批量操作 + 进度 ─────────────────────────────────────────────
   const bulk = useAccountBulkActions({
     setError,
     loadData,
+    accounts,
     selectedIds,
     clearSelection,
     taskProgress,
@@ -182,8 +176,6 @@ export function useAccountsPage() {
     runBulkAction,
   } = bulk
 
-  // ── 顶栏全局批量操作（巡检 / 刷新 / 清理 / 导出四档）────
-  // exportAccounts 定义在下方，用闭包延迟引用，避免暂时性死区。
   const globalActions = useAccountGlobalActions({
     setError,
     loadData,
@@ -194,6 +186,7 @@ export function useAccountsPage() {
     channelCounts,
     accountListTotal,
     accountAllTotal,
+    hasLoadedAllTotal,
     selectedIds,
     clearSelection,
     openBulkProgress,
@@ -202,11 +195,9 @@ export function useAccountsPage() {
     batchActionLabel,
     bulkStopRequested,
     refreshAccountsWithProgress,
-    exportAccounts: (scope) => exportAccounts(scope),
     taskProgress,
   })
 
-  // ── 导入 ────────────────────────────────────────────────────────
   const accountImport = useAccountImport({
     setError,
     loadData,
@@ -220,9 +211,14 @@ export function useAccountsPage() {
     importMode,
     importModeOptions,
     importModeSections,
+    chatgptImportLine,
+    chatgptLineOptions,
+    credentialFieldMode,
+    credentialFieldModeOptions,
     manualTokenText,
     sessionJsonText,
-    fireflyCookieText,
+    vivifyCredentialText,
+    iglyCredentialText,
     setImportMode,
     openImportModal,
     closeImportModal,
@@ -230,16 +226,18 @@ export function useAccountsPage() {
     importTokenTextFile,
     importSessionJson,
     importLocalCPAFiles,
-    importFireflyCookieText,
-    importFireflyCookieFile,
+    importVivifyCredentialText,
+    importVivifyCredentialFile,
+    importIglyCredentialText,
+    importIglyCredentialFile,
   } = accountImport
 
-  // ── 视图模式 / 单账号 CRUD / 导出 ───────────────────────────────
   const saving = ref(false)
   const showModal = ref(false)
   const editingId = ref<string | null>(null)
+  const editingBackendId = ref<string | null>(null)
+  const editingAccount = ref<Account | null>(null)
   const viewMode = ref<AccountsViewMode>('compact')
-  /** ≤md 时 compact 表过宽，展示降级为 cards，不改写用户偏好 */
   const isTabletDown = useMediaQuery(MQ.tabletDown)
   const effectiveViewMode = computed<AccountsViewMode>(() => {
     if (isTabletDown.value && viewMode.value === 'compact') return 'cards'
@@ -247,28 +245,21 @@ export function useAccountsPage() {
   })
   const refreshingAccountId = ref('')
   const resettingAccountId = ref('')
-  const exportBusy = ref(false)
-  const proxyTesting = ref(false)
+  const clearingCooldownAccountId = ref('')
   const proxyMode = ref<AccountProxyMode>('global')
   const selectedProxyGroupId = ref('')
   const customProxyInput = ref('')
   const form = reactive(createDefaultForm())
-  const isFireflyForm = computed(() => isFireflySourceType(form.source_type))
-  /** 编辑态 Firefly credits 只读展示（不进提交表单） */
-  const editingFireflyCreditsText = ref('')
+  const isCookieForm = computed(() => isCookieCredentialSource(form.source_type))
+  const formChannelId = computed(() => resolveAccountChannelId(form.source_type))
+  const editingCreditsSummaryText = ref('')
   const accountStatusOptions = [
     { label: '正常', value: '正常' },
     { label: '限流', value: '限流' },
     { label: '异常', value: '异常' },
     { label: '禁用', value: '禁用' },
   ] as const
-  const accountSourceTypeOptions = [
-    { label: 'ChatGPT · web', value: 'web' },
-    { label: 'ChatGPT · oauth_login', value: 'oauth_login' },
-    { label: 'ChatGPT · codex', value: 'codex' },
-    { label: 'ChatGPT · manual', value: 'manual' },
-    { label: 'Adobe Firefly', value: 'firefly' },
-  ] as const
+  const accountSourceTypeOptions = ACCOUNT_SOURCE_TYPE_OPTIONS
   const sourceFilterOptions = sourceFilterOptionList
 
   let hasActivatedOnce = false
@@ -278,7 +269,6 @@ export function useAccountsPage() {
       .filter((item) => statusCategory(item) === 'abnormal')
       .map((item) => item.id)
   ))
-
   const abnormalAccountCount = computed(() => abnormalAccountIds.value.length)
 
   const accountProxyModeOptions = [
@@ -318,25 +308,42 @@ export function useAccountsPage() {
   })
 
   async function copyAccountToken(item: Account) {
-    const isFirefly = isFireflySourceType(item.source_type)
-    const token = isFirefly
-      ? String(item.cookie || item.access_token || '').trim()
-      : String(item.access_token || item.cookie || '').trim()
-    if (!token) {
-      toast.warning(isFirefly ? '当前账号没有可复制的 Cookie / Token' : '当前账号没有可复制的 Token')
+    const isCookie = isCookieCredentialSource(item.source_type, item.channel_id)
+    const rawCandidates: Array<{ label: string; value: unknown }> = isCookie
+      ? [
+          { label: 'Session Token', value: item.session_token },
+          { label: 'Cookie', value: item.cookie },
+          { label: 'Access Token', value: item.access_token },
+          { label: '账号标识', value: item.backend_id },
+        ]
+      : [
+          { label: 'Access Token', value: item.access_token },
+          { label: 'Refresh Token', value: item.refresh_token },
+          { label: 'Session Token', value: item.session_token },
+          { label: 'Cookie', value: item.cookie },
+          { label: '账号标识', value: item.backend_id },
+        ]
+    const matched = rawCandidates.find((entry) => {
+      const value = String(entry.value || '').trim()
+      return Boolean(value) && value !== '[REDACTED]' && !value.includes('[REDACTED]')
+    })
+    if (!matched) {
+      toast.warning('当前账号没有可复制的凭据')
       return
     }
 
-    await copy(token, {
-      success: isFirefly ? '凭证已复制' : 'Token 已复制',
-      error: isFirefly ? '复制凭证失败' : '复制 Token 失败',
+    await copy(String(matched.value).trim(), {
+      success: `${matched.label} 已复制`,
+      error: '复制失败',
     })
   }
 
   function resetForm() {
     editingId.value = null
+    editingBackendId.value = null
+    editingAccount.value = null
     Object.assign(form, createDefaultForm())
-    editingFireflyCreditsText.value = ''
+    editingCreditsSummaryText.value = ''
     syncProxyControlsFromValue(form.proxy)
   }
 
@@ -386,55 +393,6 @@ export function useAccountsPage() {
     form.proxy = serializeProxyReference('custom', customProxyInput.value)
   }
 
-  async function testAccountProxy() {
-    if (proxyTesting.value) return
-
-    const reference = parseProxyReference(form.proxy)
-    if (reference.mode === 'direct') {
-      toast.info('当前账号强制直连，不需要测试代理')
-      return
-    }
-
-    if (proxyMode.value === 'group' && !selectedProxyGroupId.value) {
-      toast.warning('请先选择代理组')
-      return
-    }
-
-    if (proxyMode.value === 'custom' && !customProxyInput.value.trim()) {
-      toast.warning('请先填写自定义代理地址')
-      return
-    }
-
-    const confirmed = await confirmDialog.ask({
-      title: '确认测试账号代理',
-      message: '即将通过当前账号代理配置发起外部网络测试请求。请确认当前允许测试该代理连接。',
-      confirmText: '开始测试',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    proxyTesting.value = true
-    try {
-      const response: { result?: ProxyTestResult | null; results?: Array<{ result: ProxyTestResult }> } = proxyMode.value === 'group'
-          ? await proxyApi.testGroup({ id: selectedProxyGroupId.value })
-          : await proxyApi.test(proxyMode.value === 'custom' ? customProxyInput.value.trim() : '')
-      const result = response.result || response.results?.[0]?.result
-      if (!result) {
-        toast.error('代理测试没有返回结果')
-        return
-      }
-      if (result.ok) {
-        toast.success(`代理可用：${result.latency_ms} ms，HTTP ${result.status}`)
-      } else {
-        toast.error(`代理不可用：${result.error || '未知错误'}`)
-      }
-    } catch (error) {
-      setError('测试代理失败', error)
-    } finally {
-      proxyTesting.value = false
-    }
-  }
-
   function setViewMode(mode: AccountsViewMode | string) {
     const next = normalizeAccountsViewMode(mode)
     viewMode.value = next
@@ -443,12 +401,17 @@ export function useAccountsPage() {
 
   function openCreateModal(options?: { source_type?: string }) {
     resetForm()
-    const sourceType = String(options?.source_type || '').trim()
+    const sourceType = String(options?.source_type || '').trim().toLowerCase()
     if (sourceType) {
       form.source_type = sourceType
-      if (isFireflySourceType(sourceType)) {
-        form.type = 'firefly'
+      if (isCookieCredentialSource(sourceType)) {
+        form.type = sourceType
+      } else if (sourceType === 'codex') {
+        form.type = 'plus'
       }
+    } else if (sourceFilter.value === 'vivify' || sourceFilter.value === 'igly') {
+      form.source_type = sourceFilter.value
+      form.type = sourceFilter.value
     }
     void loadAccountGroups({ silentErrorToast: true })
     showModal.value = true
@@ -456,17 +419,23 @@ export function useAccountsPage() {
 
   function openEditModal(item: Account) {
     editingId.value = item.id
+    editingBackendId.value = item.backend_id || null
+    editingAccount.value = item
     form.id = item.id
-    form.access_token = item.access_token || ''
-    form.cookie = item.cookie || ''
-    form.type = item.type || (isFireflySourceType(item.source_type) ? 'firefly' : 'free')
-    form.source_type = item.source_type || 'web'
+    // 编辑模式下四类凭据替换输入框均默认留空（保持原凭据不变）；已存凭据通过上方凭据面板查看/复制
+    form.access_token = ''
+    form.refresh_token = ''
+    form.session_token = ''
+    form.cookie = ''
+    const src = item.source_type || item.channel_id || 'web'
+    form.source_type = src
+    form.type = item.type || (isCookieCredentialSource(src, item.channel_id) ? src : 'free')
     form.group_id = item.group_id || ''
     form.proxy = item.proxy || ''
     form.quota = item.image_quota_unknown ? '' : String(item.quota ?? '')
     form.status = normalizeAccountBackendStatus(item.backend_status, item.enabled ? '正常' : '禁用')
-    editingFireflyCreditsText.value = isFireflySourceType(item.source_type)
-      ? accountCreditsText(item)
+    editingCreditsSummaryText.value = isCookieCredentialSource(src, item.channel_id)
+      ? [accountQuotaText(item), accountCreditsText(item)].filter(Boolean).join(' · ')
       : ''
     syncProxyControlsFromValue(form.proxy)
     void loadAccountGroups({ silentErrorToast: true })
@@ -480,28 +449,32 @@ export function useAccountsPage() {
 
   async function saveAccount() {
     const sourceType = form.source_type.trim() || 'web'
-    const isFirefly = isFireflySourceType(sourceType)
-    if (isFirefly) {
-      if (!form.cookie.trim() && !form.access_token.trim()) {
-        toast.warning('请填写 Adobe Express Cookie（或已有 Access Token）')
+    const isCookie = isCookieCredentialSource(sourceType)
+    const isEditing = Boolean(editingId.value)
+
+    if (isCookie) {
+      if (!isEditing && !form.session_token.trim() && !form.cookie.trim() && !form.access_token.trim()) {
+        toast.warning('请填写 Session Token 或 Cookie（二选一）')
         return
       }
-    } else if (!form.access_token.trim()) {
-      toast.warning('Access token 不能为空')
+    } else if (!isEditing && !form.access_token.trim()) {
+      toast.warning('Access Token 不能为空')
       return
     }
 
     saving.value = true
     const accountIdForNotice = editingId.value || form.id || ''
-    const isEditing = Boolean(editingId.value)
 
     try {
       const payloadId = editingId.value || form.id || undefined
       await accountsApi.upsert({
         id: payloadId,
+        backend_id: editingBackendId.value || undefined,
         access_token: form.access_token.trim() || undefined,
+        refresh_token: form.refresh_token.trim() || undefined,
+        session_token: form.session_token.trim() || undefined,
         cookie: form.cookie.trim() || undefined,
-        type: form.type.trim() || (isFirefly ? 'firefly' : undefined),
+        type: form.type.trim() || (isCookie ? sourceType : 'free'),
         source_type: sourceType,
         group_id: form.group_id.trim(),
         proxy: form.proxy.trim(),
@@ -512,6 +485,9 @@ export function useAccountsPage() {
       toast.success(isEditing ? `账号 ${accountIdForNotice} 已更新` : '账号已添加')
       closeModal()
       await loadData({ silentErrorToast: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
     } catch (error) {
       setError('保存失败', error)
     } finally {
@@ -537,33 +513,44 @@ export function useAccountsPage() {
       }
       toast.success(`账号 ${item.id} 已${item.enabled ? '禁用' : '启用'}`)
       await loadData({ silentErrorToast: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
     } catch (error) {
       setError('切换状态失败', error)
     }
   }
 
+  /**
+   * 触发单账号授权/会话续期（对接 POST /api/accounts/refresh）
+   */
   async function refreshToken(accountId: string) {
-    const target = accounts.value.find(item => item.id === accountId)
-    if (target && isFireflySourceType(target.source_type)) {
-      toast.warning('Firefly 账号不支持 ChatGPT 刷新')
-      return
-    }
+    const target = accounts.value.find((item) => item.id === accountId)
+    const sourceLabel = target?.source_type || target?.channel_id || '-'
     const confirmed = await confirmDialog.ask({
-      title: '确认刷新账号',
-      message: `即将刷新账号 ${accountId} 的远端信息和额度，可能触发外部 ChatGPT 请求。是否继续？`,
+      title: '刷新账号授权凭据',
+      message: `即将对账号 ${accountId}（来源 ${sourceLabel}）执行单飞授权/会话续期（POST /api/accounts/refresh），是否继续？`,
       confirmText: '开始刷新',
       cancelText: '取消',
     })
     if (!confirmed) return
 
     refreshingAccountId.value = accountId
-    toast.info(`正在刷新账号 ${accountId} 的远端信息...`)
     try {
-      await accountsApi.refreshToken(accountId)
-      toast.success(`账号 ${accountId} 刷新成功`)
+      const res = await accountsApi.refreshToken(accountId, target?.source_type || target?.channel_id)
+      const first = res.results?.[0]
+      if (res.updated > 0) {
+        toast.success(`账号 ${accountId} 授权凭据已续期更新`)
+      } else if (res.invalidated > 0) {
+        toast.warning(`账号 ${accountId} 续期失败并标记失效${first?.reason ? `：${first.reason}` : ''}`)
+      } else if (res.temporary_error > 0) {
+        toast.warning(`账号 ${accountId} 续期遇到临时错误${first?.reason ? `：${first.reason}` : ''}`)
+      } else {
+        toast.info(`账号 ${accountId} 已检查（状态：${first?.outcome || 'skipped'}${first?.reason ? ` · ${first.reason}` : ''}）`)
+      }
       await loadData({ silentErrorToast: true })
     } catch (error) {
-      toast.error(`账号 ${accountId} 刷新失败：${normalizeErrorMessage(error)}`)
+      toast.error(`刷新授权失败：${normalizeErrorMessage(error)}`)
       await loadData({ silentErrorToast: true })
     } finally {
       refreshingAccountId.value = ''
@@ -573,7 +560,7 @@ export function useAccountsPage() {
   async function resetAccountState(accountId: string) {
     const confirmed = await confirmDialog.ask({
       title: '重置账号状态',
-      message: `是否重置账号 ${accountId} 的配额和冷却？此操作会清空本地计数并移除冷却状态。`,
+      message: `是否重置账号 ${accountId} 的异常/限流状态与冷却？`,
       confirmText: '确认重置',
       cancelText: '取消',
     })
@@ -592,6 +579,109 @@ export function useAccountsPage() {
     }
   }
 
+  async function clearAccountCooldown(accountId: string) {
+    const target = accounts.value.find((item) => item.id === accountId)
+      || (editingAccount.value?.id === accountId ? editingAccount.value : undefined)
+    const detail = target ? accountCooldownSummary(target) : ''
+    const confirmed = await confirmDialog.ask({
+      title: '解除账号冷却',
+      message: `确认解除账号 ${accountId} 的冷却与待验证暂停状态吗？${detail ? `\n\n当前状态：${detail}` : ''}\n\n解除后该账号将重新参与请求调度。`,
+      confirmText: '确认解除',
+      cancelText: '取消',
+    })
+    if (!confirmed) return
+
+    const targetBackendId = target?.backend_id
+      || (editingAccount.value?.id === accountId ? (editingBackendId.value || editingAccount.value.backend_id) : undefined)
+      || ''
+    const requestAccountId = targetBackendId || accountId
+
+    clearingCooldownAccountId.value = accountId
+    try {
+      const response = await accountsApi.clearAccountCooldown(requestAccountId)
+      toast.success(`账号 ${accountId} 冷却已解除`)
+      await loadData({ silentErrorToast: true })
+      const currentEditing = editingAccount.value
+      const matchesEditing = Boolean(
+        currentEditing && (
+          currentEditing.id === accountId
+          || (Boolean(targetBackendId) && currentEditing.backend_id === targetBackendId)
+          || (Boolean(response.account_id) && currentEditing.backend_id === response.account_id)
+        ),
+      )
+      if (currentEditing && matchesEditing) {
+        const refreshedFromList = accounts.value.find((item) => (
+          item.id === currentEditing.id
+          || item.id === accountId
+          || (Boolean(targetBackendId) && item.backend_id === targetBackendId)
+          || (Boolean(response.account_id) && item.backend_id === response.account_id)
+        )) || null
+        const refreshedFromResponse = response.account
+          ? {
+              ...response.account,
+              id: currentEditing.id,
+              backend_id: response.account.backend_id || currentEditing.backend_id || response.account_id || undefined,
+            }
+          : null
+        const refreshed = refreshedFromList || refreshedFromResponse
+        if (refreshed) {
+          editingAccount.value = refreshed
+          if (refreshed.backend_id) {
+            editingBackendId.value = refreshed.backend_id
+          }
+          form.status = normalizeAccountBackendStatus(refreshed.backend_status, refreshed.enabled ? '正常' : '禁用')
+        } else {
+          // 列表处于 status=limited 筛选导致账号离开当前页且接口未返 item 时，原地清理弹窗与表单冷却状态
+          const wasLimited = (
+            currentEditing.backend_status === '限流'
+            || currentEditing.status === 'cooling'
+            || String(currentEditing.status || '') === 'limited'
+            || statusCategory(currentEditing) === 'limited'
+          )
+          const nextEditing: Account = {
+            ...currentEditing,
+            image_cooldown_until: undefined,
+            upload_cooldown_until: undefined,
+            verification_required: false,
+            verification_reason: undefined,
+            restore_at: 0,
+          }
+          if (wasLimited) {
+            nextEditing.backend_status = '正常'
+            nextEditing.status = 'ready'
+            if (nextEditing.status_reason_code === 'image_quota_exhausted') {
+              nextEditing.status_reason_code = ''
+            }
+            if (nextEditing.last_error_kind === 'quota_exhausted') {
+              nextEditing.last_error_kind = ''
+            }
+            if (nextEditing.status_reason) {
+              nextEditing.status_reason = ''
+            }
+            if (nextEditing.quota_summary?.image) {
+              nextEditing.quota_summary = {
+                ...nextEditing.quota_summary,
+                image: {
+                  ...nextEditing.quota_summary.image,
+                  limited: false,
+                },
+              }
+            }
+          }
+          editingAccount.value = nextEditing
+          if (wasLimited || form.status === '限流') {
+            form.status = normalizeAccountBackendStatus(nextEditing.backend_status, nextEditing.enabled ? '正常' : '禁用')
+          }
+        }
+      }
+    } catch (error) {
+      toast.error(`账号 ${accountId} 解除冷却失败：${normalizeErrorMessage(error)}`)
+      await loadData({ silentErrorToast: true })
+    } finally {
+      clearingCooldownAccountId.value = ''
+    }
+  }
+
   async function removeAccount(accountId: string) {
     const confirmed = await confirmDialog.ask({
       title: '删除账号',
@@ -605,6 +695,9 @@ export function useAccountsPage() {
       await accountsApi.delete(accountId)
       toast.success(`账号 ${accountId} 已删除`)
       await loadData({ silentErrorToast: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
     } catch (error) {
       setError('删除失败', error)
     }
@@ -647,84 +740,6 @@ export function useAccountsPage() {
     }
   }
 
-  async function exportAccounts(scope: 'selected' | 'all' | 'auto' = 'auto') {
-    const targetIds = new Set(scope === 'all' ? [] : selectedIds.value)
-    if (scope === 'all' || (scope === 'auto' && targetIds.size === 0)) {
-      const totalHint = accountAllTotal.value || accountListTotal.value || accounts.value.length
-      if (!totalHint) {
-        toast.warning('暂无可导出的账号')
-        return
-      }
-      const confirmed = await confirmDialog.ask({
-        title: '导出全部账号认证',
-        message: `即将导出全部 ${totalHint} 个账号。导出文件可能包含 refresh_token、id_token 或 access token，请只在可信环境保存。是否继续？`,
-        confirmText: '确认导出',
-        cancelText: '取消',
-      })
-      if (!confirmed) return
-
-      exportBusy.value = true
-      try {
-        const blob = await accountsApi.exportAccounts([], 'json')
-        saveBlob(blob, createExportFilename('json'))
-        toast.success('已导出全部账号认证')
-      } catch (error) {
-        setError('导出失败', error)
-      } finally {
-        exportBusy.value = false
-      }
-      return
-    }
-    if (scope === 'selected' && targetIds.size === 0) {
-      toast.warning('请先选择要导出的账号')
-      return
-    }
-
-    const targetAccounts = (targetIds.size
-      ? accounts.value.filter((item) => targetIds.has(item.id))
-      : accounts.value
-    )
-
-    if (!targetAccounts.length) {
-      toast.warning('暂无可导出的账号')
-      return
-    }
-
-    const exportScopeLabel = targetIds.size === 0 ? '全部' : '选中'
-    const confirmed = await confirmDialog.ask({
-      title: '导出账号认证',
-      message: `即将导出${exportScopeLabel} ${targetAccounts.length} 个账号。导出文件可能包含 refresh_token、id_token 或 access token，请只在可信环境保存。是否继续？`,
-      confirmText: '确认导出',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    exportBusy.value = true
-    try {
-      const blob = await accountsApi.exportAccounts(targetAccounts.map((item) => item.id), 'json')
-      saveBlob(blob, createExportFilename('json'))
-      toast.success(`已导出 ${targetAccounts.length} 个完整认证账号`)
-    } catch (error) {
-      const status = (error as { status?: number }).status
-      if (status !== 400) {
-        setError('导出失败', error)
-        return
-      }
-
-      const tokens = uniqueTokens(targetAccounts.map((item) => item.access_token || ''))
-      if (!tokens.length) {
-        setError('导出失败', error)
-        return
-      }
-
-      saveBlob(new Blob([`${tokens.join('\n')}\n`], { type: 'text/plain;charset=utf-8' }), createExportFilename('txt'))
-      toast.warning(`没有可导出的完整认证 JSON，已改为导出 ${tokens.length} 个 Access Token`)
-    } finally {
-      exportBusy.value = false
-    }
-  }
-
-  /** 批量动作拦截：reset 走全局本地重置；其余交给 bulk.runBulkAction */
   async function runBulkActionGuarded(action: string) {
     if (action === 'reset') {
       await globalActions.runResetSelected()
@@ -733,38 +748,10 @@ export function useAccountsPage() {
     await runBulkAction(action as 'refresh' | 'enable' | 'disable' | 'delete')
   }
 
-  // ── watchers / lifecycle ────────────────────────────────────────
-  watch(
-    [keyword, statusFilter, groupFilter, sourceFilter],
-    () => {
-      clearSelection()
-      if (currentPage.value !== 1) {
-        resetToFirst()
-        return
-      }
-      scheduleListReload(200)
-    },
-  )
-
-  watch(pageSize, () => {
-    clearSelection()
-    // pageSize 偏好与回第一页由 usePagedList 处理；已在第 1 页时需主动重载
-    if (currentPage.value === 1) scheduleListReload()
-  })
-
-  watch(currentPage, () => {
-    clearSelection()
-    scheduleListReload()
-  })
-
-  onMounted(async () => {
+  onMounted(() => {
     viewMode.value = normalizeAccountsViewMode(getStringPreference(preferenceKeys.accountsViewMode))
-    await Promise.all([
-      loadData({ silentErrorToast: true }),
-      loadAccountGroups({ silentErrorToast: true }),
-      taskProgress.restoreActiveTasks(),
-    ])
-    enableListWatch()
+    // 账号列表主查询由 useListRouteState 首次同步单一路径驱动，账号组独立加载避免阻塞或重复查询
+    void loadAccountGroups({ silentErrorToast: true })
   })
 
   onActivated(() => {
@@ -776,7 +763,6 @@ export function useAccountsPage() {
     if (saving.value || batchBusy.value || importBusy.value || accountGroupsLoading.value || accountGroupSaving.value) return
     void loadData({ silentErrorToast: true })
     void loadAccountGroups({ silentErrorToast: true })
-    void taskProgress.restoreActiveTasks()
   })
 
   return {
@@ -792,8 +778,15 @@ export function useAccountsPage() {
     channelTabOptions,
     applyChannelCounts,
     setSourceFilter,
+    setStatusFilter,
+    setKeyword,
+    setGroupFilter,
+    setPage,
+    setPageSize,
     groupFilterOptions,
     editingId,
+    editingBackendId,
+    editingAccount,
     accounts,
     accountListTotal,
     accountAllTotal,
@@ -811,15 +804,20 @@ export function useAccountsPage() {
     effectiveViewMode,
     refreshingAccountId,
     resettingAccountId,
+    clearingCooldownAccountId,
     importBusy,
-    exportBusy,
     showImportModal,
     importMode,
     importModeOptions,
     importModeSections,
+    chatgptImportLine,
+    chatgptLineOptions,
+    credentialFieldMode,
+    credentialFieldModeOptions,
     manualTokenText,
     sessionJsonText,
-    fireflyCookieText,
+    vivifyCredentialText,
+    iglyCredentialText,
     accountGroups,
     proxyGroups,
     accountGroupsLoading,
@@ -831,7 +829,6 @@ export function useAccountsPage() {
     accountGroupProxyOptions,
     bindAccountGroupOptions,
     selectedBindGroupId,
-    proxyTesting,
     proxyMode,
     accountGroupProxyMode,
     accountProxyModeOptions,
@@ -854,8 +851,9 @@ export function useAccountsPage() {
     bulkStopRequested,
     accountStatusOptions,
     accountSourceTypeOptions,
-    isFireflyForm,
-    editingFireflyCreditsText,
+    isCookieForm,
+    formChannelId,
+    editingCreditsSummaryText,
     form,
     filteredAccounts,
     pagedAccounts,
@@ -874,7 +872,6 @@ export function useAccountsPage() {
     editAccountGroup,
     saveAccountGroup,
     deleteAccountGroup,
-    testAccountProxy,
     setProxyMode,
     selectProxyGroup,
     setCustomProxyInput,
@@ -885,8 +882,10 @@ export function useAccountsPage() {
     importTokenTextFile,
     importSessionJson,
     importLocalCPAFiles,
-    importFireflyCookieText,
-    importFireflyCookieFile,
+    importVivifyCredentialText,
+    importVivifyCredentialFile,
+    importIglyCredentialText,
+    importIglyCredentialFile,
     refreshAllAccounts,
     refreshSelectedAccounts,
     requestStopRefreshProgress,
@@ -900,10 +899,10 @@ export function useAccountsPage() {
     toggleEnabled,
     refreshToken,
     resetAccountState,
+    clearAccountCooldown,
     removeAccount,
     runBulkAction: runBulkActionGuarded,
     bindSelectedAccountsToGroup,
-    exportAccounts,
     globalActions,
     taskProgress,
   }

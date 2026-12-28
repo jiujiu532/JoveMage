@@ -130,3 +130,24 @@ func TestMeQuotaProbeCanceledContext(t *testing.T) {
 		t.Fatal("canceled ctx must error")
 	}
 }
+
+func TestMeQuotaProbeNullRemainingStaysUnknown(t *testing.T) {
+	t.Parallel()
+	ft := transport.NewFakeTransport(func(_ context.Context, req transport.Request) (transport.Response, error) {
+		if req.Method == "GET" {
+			return transport.Response{Status: 200, Body: transport.JSONBody(map[string]any{"id": "user-a"})}, nil
+		}
+		return transport.Response{Status: 200, Body: transport.JSONBody(map[string]any{
+			"limits_progress": []any{
+				map[string]any{"feature_name": "image_gen", "remaining": nil},
+			},
+		})}, nil
+	})
+	result, err := NewMeQuotaProbe(ft).Probe(context.Background(), map[string]any{"access_token": "tok-a"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if result.Outcome != channels.ProbeOK || result.ImageQuotaUnknown == nil || !*result.ImageQuotaUnknown {
+		t.Fatalf("null remaining must stay unknown + ProbeOK, got %+v", result)
+	}
+}

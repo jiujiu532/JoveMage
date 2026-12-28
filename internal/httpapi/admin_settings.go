@@ -10,23 +10,28 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// 本文件实现 Phase C1 Settings POST 写 handler：兼容旧 Vue flat POST 与新 DTO
-// （{"patch":..., "expected_generation":..., "idempotency_key":...}），统一 owner
-// gate（control.Manager.WithWrite）+ 错误映射。空 patch 不写盘、不要求 owner。
+// 本文件实现 Settings POST 写 handler：兼容旧 Vue flat POST 与新 DTO
+// （{"patch":..., "expected_generation":..., "idempotency_key":...}）+ 错误映射。
+// 空 patch 不写盘。
+
+type nodeMutationCheckError struct {
+	err error
+}
+
+func (e *nodeMutationCheckError) Error() string { return e.err.Error() }
+func (e *nodeMutationCheckError) Unwrap() error { return e.err }
 
 // handleAPISettingsPost 处理 POST /api/settings。
 func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := ""
@@ -40,59 +45,130 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// 空 patch：不写盘、不要求 owner gate，返回当前 config（含 generation）。
-	patch := config.FilterSettingsPatch(req.Patch)
-	if len(patch) == 0 {
-		result, updateErr := s.Config.Update(r.Context(), *req, actor)
-		if updateErr != nil {
-			s.writeSettingsUpdateError(w, r, updateErr)
-			return
-		}
-		protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+	cfg := s.config()
+	if s == nil || cfg == nil {
+		s.writeSettingsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+			"Settings 写入未启用：配置存储未装配", nil)
 		return
 	}
 
-	if s.Control == nil {
-		s.writeSettingsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Settings 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+	// P1-Q4：支持复用 POST /api/settings 同步更新全局 ip_access / trusted_proxies（持久化至 SQL jm_system_policies）。
+	ipUpdate, ipValidationErr, ipParseErr := parseIPPolicyUpdateMap(req.Patch, false)
+	if ipParseErr != nil {
+		code := "invalid_request"
+		if ipValidationErr {
+			code = "validation_error"
+		}
+		s.writeSettingsError(w, r, http.StatusBadRequest, code, ipParseErr.Error(), nil)
 		return
+	}
+	if ipUpdate.hasAnyPolicyField() && s.ipPolicyStore() == nil {
+		if s.domainNotReady(storage.DomainAuthKeys) {
+			s.writeBusinessStorageNotReady(w, r, storage.DomainAuthKeys)
+			return
+		}
+		s.writeSettingsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+			"IP 访问控制策略仓储未装配", nil)
+		return
+	}
+
+	filteredSettings := config.FilterSettingsPatch(req.Patch)
+	var prevImageStorage config.ImageStorageConfig
+	_, hasImageStoragePatch := filteredSettings["image_storage"]
+	if hasImageStoragePatch {
+		prevImageStorage = cfg.ImageStorageConfig()
 	}
 
 	var result config.SettingsUpdateResult
-	gateErr := s.Control.WithWriteResource(control.DomainSettings, configResource(s.Config, control.DomainSettings), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.Config.Update(ctx, *req, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		var denied *state.WriteDeniedError
-		if errors.As(gateErr, &denied) {
-			s.writeSettingsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-				"Settings 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+	if len(filteredSettings) > 0 || !ipUpdate.hasAnyPolicyField() {
+		var updateErr error
+		if hasImageStoragePatch {
+			if replicas := s.media().Replicas; replicas != nil {
+				// P4-Q3 闭环 node_in_use TOCTOU：持有节点变更写锁并借助 Store.Update 的 BeforeCommit，
+				// 在 writeMu 内基于实时 prevRaw/nextRaw 完成关联引用与位置锁定核验后再原子落盘。
+				req.BeforeCommit = func(prevRaw, nextRaw map[string]any) error {
+					prevCfg := config.ParseImageStorageConfig(prevRaw["image_storage"])
+					nextCfg := config.ParseImageStorageConfig(nextRaw["image_storage"])
+					prevImageStorage = prevCfg
+					if err := replicas.ValidateNodeMutation(r.Context(), prevCfg, nextCfg); err != nil {
+						return &nodeMutationCheckError{err: err}
+					}
+					return nil
+				}
+				updateErr = replicas.WithNodeMutationLock(func() error {
+					var err error
+					result, err = cfg.Update(r.Context(), *req, actor)
+					return err
+				})
+			} else {
+				result, updateErr = cfg.Update(r.Context(), *req, actor)
+			}
+		} else {
+			result, updateErr = cfg.Update(r.Context(), *req, actor)
+		}
+		if updateErr != nil {
+			if errors.Is(updateErr, media.ErrNodeHasReferences) {
+				s.writeSettingsError(w, r, http.StatusConflict, "node_in_use", updateErr.Error(), nil)
+				return
+			}
+			var checkErr *nodeMutationCheckError
+			if errors.As(updateErr, &checkErr) {
+				s.writeSettingsError(w, r, http.StatusServiceUnavailable, "node_reference_check_failed", "WebDAV 节点关联检查失败，请检查数据库连接后重试", nil)
+				return
+			}
+			s.writeSettingsUpdateError(w, r, updateErr)
 			return
 		}
-		if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
-			s.writeSettingsError(w, r, http.StatusServiceUnavailable, "cancelled", "Settings 写入已取消", nil)
+		if len(filteredSettings) > 0 {
+			s.reloadProxyRegistry()
+		}
+		// 若管理员重新启用了曾被禁用的 WebDAV 节点，自动唤醒该节点下处于 paused_node_disabled 的补传任务。
+		if hasImageStoragePatch && !result.Idempotent {
+			if syncCtrl := s.mediaSync(); syncCtrl != nil {
+				updatedImgCfg := cfg.ImageStorageConfig()
+				for _, node := range updatedImgCfg.Nodes {
+					if !node.Enabled {
+						continue
+					}
+					if prevNode, ok := prevImageStorage.NodeByID(node.ID); ok && !prevNode.Enabled {
+						_, _ = syncCtrl.ResumePausedJobsForNode(r.Context(), node.ID)
+					}
+				}
+			}
+		}
+	} else {
+		pubCfg, gen := cfg.PublicWithGeneration()
+		result = config.SettingsUpdateResult{
+			Config:             pubCfg,
+			Generation:         gen,
+			PreviousGeneration: gen,
+			ApplyMode:          config.ApplyModeHot,
+		}
+	}
+
+	if ipUpdate.hasAnyPolicyField() {
+		savedRule, _, savedProxies, _, err := s.applyParsedIPPolicyUpdate(r.Context(), s.ipPolicyStore(), ipUpdate)
+		if err != nil {
+			s.writeIPPolicyStoreError(w, r, err)
 			return
 		}
-		// Update 的业务错误（generation/idempotency 冲突、校验失败、写盘失败）
-		// 会经 WithWrite 原样返回，统一走业务错误映射。
-		s.writeSettingsUpdateError(w, r, gateErr)
+		if result.Config != nil {
+			result.Config["ip_access"] = map[string]any{
+				"allow": nonNilStrings(savedRule.Allow),
+				"deny":  nonNilStrings(savedRule.Deny),
+			}
+			result.Config["trusted_proxies"] = nonNilStrings(savedProxies)
+		}
+	} else if err := s.enrichSettingsWithIPPolicy(r.Context(), result.Config); err != nil {
+		s.writeIPPolicyStoreError(w, r, err)
 		return
 	}
-	s.reloadProxyRegistry()
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
 }
 
 // writeSettingsUpdateError 把 Store.Update 返回的错误映射为 HTTP 语义：
 // generation/idempotency 冲突 → 409；业务校验 → 400；取消 → 503；其余 → 500。
 func (s *Server) writeSettingsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
-	var stale *config.StaleConfigError
-	if errors.As(err, &stale) {
-		s.writeSettingsError(w, r, http.StatusConflict, "stale_config",
-			"Settings 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
-		return
-	}
 	var generation *config.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeSettingsError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)

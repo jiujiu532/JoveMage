@@ -7,13 +7,12 @@ import (
 	"time"
 )
 
-// Repository 是 Slice 2 的内存账号快照源。实现不得写入 data/ 或 Python StorageBackend。
+// Repository 是内存账号快照源。实现不得写入 data/。
 type Repository interface {
 	List() []AccountSnapshot
 	Get(id string) (AccountSnapshot, bool)
 	Put(account AccountSnapshot)
-	// Remove 按 identity 删除一条快照；不存在时为无操作。供 Phase C3b 的原地
-	// generation-aware Reconcile 在账号从 durable 存储删除且无 in-flight 时清理。
+	// Remove 按 identity 删除一条快照；不存在时为无操作。
 	Remove(id string)
 	Apply(id string, fn func(AccountSnapshot) AccountSnapshot) (AccountSnapshot, bool)
 }
@@ -56,8 +55,6 @@ func (r *MemoryRepository) Get(id string) (AccountSnapshot, bool) {
 	return account.clone(), true
 }
 
-// Remove 按 identity 删除一条快照；不存在时为无操作。供 Pool.Reconcile 清理已从
-// durable 存储删除的账号。
 func (r *MemoryRepository) Remove(id string) {
 	if strings.TrimSpace(id) == "" {
 		return
@@ -78,22 +75,27 @@ func (r *MemoryRepository) Remove(id string) {
 }
 
 func (r *MemoryRepository) lookupKeyLocked(id string) (string, bool) {
-	key := strings.TrimSpace(id)
-	if _, ok := r.accounts[key]; ok {
-		return key, true
+	account, ok := r.lookupLocked(id)
+	if !ok {
+		return "", false
 	}
-	for _, account := range r.accounts {
-		if account.AccessToken == key || account.ID == key {
-			return account.Identity(), true
-		}
-	}
-	return "", false
+	return account.Identity(), true
 }
 
 func (r *MemoryRepository) Put(account AccountSnapshot) {
-	if strings.TrimSpace(account.AccessToken) == "" && strings.TrimSpace(account.ID) == "" && !nonEmptyCredentialValue(rawCookie(account.Fields)) {
+	if strings.TrimSpace(account.AccessToken) == "" &&
+		strings.TrimSpace(account.ID) == "" &&
+		rawSessionToken(account.Fields) == "" &&
+		!nonEmptyCredentialValue(rawCookie(account.Fields)) {
 		return
 	}
+	source, channelID, ok := ResolveAccountSourceAndChannel(account.SourceType, account.ChannelID)
+	if !ok {
+		return
+	}
+	account.SourceType = source
+	account.ChannelID = channelID
+
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	r.putLocked(normalizeAccount(account))
@@ -125,12 +127,38 @@ func (r *MemoryRepository) Apply(id string, fn func(AccountSnapshot) AccountSnap
 
 func (r *MemoryRepository) lookupLocked(id string) (AccountSnapshot, bool) {
 	key := strings.TrimSpace(id)
+	if key == "" {
+		return AccountSnapshot{}, false
+	}
 	if account, ok := r.accounts[key]; ok {
 		return account, true
 	}
-	for _, account := range r.accounts {
-		if account.AccessToken == key || account.ID == key {
+	// 精确字段匹配优先，按注册顺序保证确定性。
+	for _, mapKey := range r.order {
+		account, ok := r.accounts[mapKey]
+		if !ok {
+			continue
+		}
+		if account.AccessToken == key || account.ID == key || rawSessionToken(account.Fields) == key {
 			return account, true
+		}
+	}
+	// 不透明哈希 ID 兜底防线：兼容管理端或外部使用派生 token:<10hex> 定位带显式 id/account_id 的账号。
+	if strings.HasPrefix(key, "token:") {
+		for _, mapKey := range r.order {
+			account, ok := r.accounts[mapKey]
+			if !ok {
+				continue
+			}
+			if account.AccessToken != "" && opaqueAccountID(account.AccessToken) == key {
+				return account, true
+			}
+			if sess := rawSessionToken(account.Fields); sess != "" && opaqueAccountID(sess) == key {
+				return account, true
+			}
+			if ck := rawCookie(account.Fields); ck != nil && nonEmptyCredentialValue(ck) && opaqueCookieID(ck) == key {
+				return account, true
+			}
 		}
 	}
 	return AccountSnapshot{}, false
@@ -138,6 +166,9 @@ func (r *MemoryRepository) lookupLocked(id string) (AccountSnapshot, bool) {
 
 func (r *MemoryRepository) putLocked(account AccountSnapshot) {
 	id := account.Identity()
+	if id == "" {
+		return
+	}
 	if _, exists := r.accounts[id]; !exists {
 		r.order = append(r.order, id)
 	}
@@ -147,21 +178,63 @@ func (r *MemoryRepository) putLocked(account AccountSnapshot) {
 func normalizeAccount(account AccountSnapshot) AccountSnapshot {
 	account.AccessToken = strings.TrimSpace(account.AccessToken)
 	account.ID = strings.TrimSpace(account.ID)
+	sessionTok := rawSessionToken(account.Fields)
 	if account.ID == "" {
-		if account.AccessToken != "" {
+		switch {
+		case account.AccessToken != "":
 			account.ID = opaqueAccountID(account.AccessToken)
-		} else if cookie := rawCookie(account.Fields); cookie != nil && nonEmptyCredentialValue(cookie) {
-			account.ID = opaqueCookieID(cookie)
+		case sessionTok != "":
+			account.ID = opaqueAccountID(sessionTok)
+		case nonEmptyCredentialValue(rawCookie(account.Fields)):
+			account.ID = opaqueCookieID(rawCookie(account.Fields))
 		}
 	}
-	account.SourceType = NormalizeSourceType(account.SourceType)
-	account.ChannelID = ChannelIDOf(account.SourceType, account.ChannelID)
+	source, channelID, ok := ResolveAccountSourceAndChannel(account.SourceType, account.ChannelID)
+	if ok {
+		account.SourceType = source
+		account.ChannelID = channelID
+	} else {
+		account.SourceType = NormalizeSourceType(account.SourceType)
+		account.ChannelID = ChannelIDOf(account.SourceType, account.ChannelID)
+	}
 	account.Status = NormalizeStatus(account.Status)
 	if account.Status == "" {
 		account.Status = StatusNormal
 	}
 	if account.Quota < 0 {
 		account.Quota = 0
+	}
+	if account.DailyImageCount < 0 {
+		account.DailyImageCount = 0
+	}
+	if ChannelIDOf(account.SourceType, account.ChannelID) == "chatgpt" {
+		tok := account.AccessToken
+		if tok == "" && account.Fields != nil {
+			tok = strings.TrimSpace(asString(account.Fields["access_token"]))
+		}
+		explicitLine := strings.ToLower(strings.TrimSpace(mapString(account.Fields, "line")))
+		hasExplicitLine := explicitLine == "web" || explicitLine == "codex"
+		isCodex, clientID, claims, hasClaims := resolveCodexMetadata(tok, account.SourceType, account.ChannelID, account.Fields)
+		if hasExplicitLine || (hasClaims && claims.ClientID != "") {
+			account.IsCodex = isCodex
+		} else {
+			account.IsCodex = account.IsCodex || isCodex
+		}
+		if account.PlanType == "" && hasClaims && claims.PlanType != "" {
+			account.PlanType = claims.PlanType
+		}
+		if clientID != "" || account.IsCodex || hasExplicitLine || (hasClaims && claims.ChatGPTAccountID != "") {
+			if account.Fields == nil {
+				account.Fields = map[string]any{}
+			}
+			account.Fields["is_codex"] = account.IsCodex
+			if clientID != "" {
+				account.Fields["client_id"] = clientID
+			}
+			if hasClaims && claims.ChatGPTAccountID != "" && strings.TrimSpace(asString(account.Fields["chatgpt_account_id"])) == "" {
+				account.Fields["chatgpt_account_id"] = claims.ChatGPTAccountID
+			}
+		}
 	}
 	if !account.LastRemoteChecked.IsZero() {
 		account.LastRemoteChecked = account.LastRemoteChecked.UTC()

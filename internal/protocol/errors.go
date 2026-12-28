@@ -12,7 +12,6 @@ type EnvelopeKind int
 const (
 	EnvelopeFastAPI EnvelopeKind = iota
 	EnvelopeOpenAI
-	EnvelopeAnthropic
 )
 
 type ErrorBody struct {
@@ -21,10 +20,9 @@ type ErrorBody struct {
 	Payload any
 }
 
+// KindForPath 按请求路径选择错误信封：所有 /v1 与 /v1/* 统一使用 OpenAI 错误信封，
+// 非 /v1 路径使用 FastAPI detail 信封。
 func KindForPath(path string) EnvelopeKind {
-	if path == "/v1/messages" {
-		return EnvelopeAnthropic
-	}
 	if path == "/v1" || strings.HasPrefix(path, "/v1/") {
 		return EnvelopeOpenAI
 	}
@@ -156,32 +154,12 @@ func OpenAIPayload(detail any, status int) map[string]any {
 	}
 }
 
-func AnthropicPayload(detail any, status int) map[string]any {
-	errorType := defaultErrorType(status)
-	if status >= 500 {
-		errorType = "api_error"
-	}
-	message := MessageFromDetail(detail)
-	if message == "" {
-		message = "request failed"
-	}
-	return map[string]any{
-		"type": "error",
-		"error": map[string]any{
-			"type":    errorType,
-			"message": message,
-		},
-	}
-}
-
 func FastAPIPayload(detail any) map[string]any {
 	return map[string]any{"detail": detail}
 }
 
 func PayloadFor(path string, detail any, status int) any {
 	switch KindForPath(path) {
-	case EnvelopeAnthropic:
-		return AnthropicPayload(detail, status)
 	case EnvelopeOpenAI:
 		return OpenAIPayload(detail, status)
 	default:

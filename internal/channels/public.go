@@ -13,8 +13,9 @@ func ListPublic(reg *Registry, cfg *config.Store, accounts []map[string]any, now
 	}
 	out := make([]map[string]any, 0)
 	freshness := FreshnessSeconds(cfg, nil)
+	bypass := reg.BypassIDs()
 	for _, entry := range reg.ListLive(cfg) {
-		out = append(out, PublicDescriptor(entry, accounts, reg.BypassIDs(), now, freshness))
+		out = append(out, PublicDescriptor(entry, accounts, bypass, now, freshness))
 	}
 	return out
 }
@@ -26,7 +27,7 @@ func PublicDescriptor(entry Descriptor, accounts []map[string]any, bypass map[st
 	healthy, normal := poolCounts(matched, now, freshnessSeconds)
 	payload["healthy_count"] = healthy
 	payload["normal_count"] = normal
-	if entry.CredentialType == "cookie" || entry.ID == "firefly" {
+	if entry.CredentialType == "cookie" {
 		payload["freshness_kind"] = "cookie_refresh"
 	} else {
 		payload["freshness_kind"] = "token_check"
@@ -38,25 +39,75 @@ func PublicDescriptor(entry Descriptor, accounts []map[string]any, bypass map[st
 	return payload
 }
 
+// accountsForChannel 按 source_type 与 channel_id 将账号精确归属到目标渠道。
+// 已删除旧渠道（firefly/gptimage2/elss/tokshub）、未知来源或 source_type 与 channel_id 冲突的账号
+// 绝不会回落计入 chatgpt 或其他保留渠道。
 func accountsForChannel(accounts []map[string]any, channelID string, bypass map[string]struct{}) []map[string]any {
+	want := strings.ToLower(strings.TrimSpace(channelID))
 	out := make([]map[string]any, 0)
+	if want == "" {
+		return out
+	}
 	for _, account := range accounts {
 		if account == nil {
 			continue
 		}
-		source := NormalizeSourceType(asCatalogString(account["source_type"]))
-		if channelID == DefaultID {
-			if _, ok := bypass[source]; ok {
-				continue
-			}
-			out = append(out, account)
-			continue
-		}
-		if source == channelID {
+		rawSource := asCatalogString(account["source_type"])
+		rawChannel := asCatalogString(account["channel_id"])
+		if rawAccountBelongsToChannel(rawSource, rawChannel, want, bypass) {
 			out = append(out, account)
 		}
 	}
 	return out
+}
+
+func rawAccountBelongsToChannel(rawSource, rawChannel, wantChannel string, bypass map[string]struct{}) bool {
+	src := strings.ToLower(strings.TrimSpace(rawSource))
+	ch := strings.ToLower(strings.TrimSpace(rawChannel))
+
+	isKnownNonDefault := func(id string) bool {
+		if id == "" || id == DefaultID {
+			return false
+		}
+		if _, ok := bypass[id]; ok {
+			return true
+		}
+		for _, retained := range TargetRetainedChannelIDs {
+			if retained != DefaultID && retained == id {
+				return true
+			}
+		}
+		return false
+	}
+
+	deriveChannel := func(source string) (string, bool) {
+		switch source {
+		case "", "web", "codex", "chatgpt":
+			return DefaultID, true
+		default:
+			if isKnownNonDefault(source) {
+				return source, true
+			}
+			return "", false
+		}
+	}
+
+	if ch != "" {
+		if ch != wantChannel {
+			return false
+		}
+		if ch != DefaultID && !isKnownNonDefault(ch) {
+			return false
+		}
+		if src == "" {
+			return true
+		}
+		derived, ok := deriveChannel(src)
+		return ok && derived == ch
+	}
+
+	derived, ok := deriveChannel(src)
+	return ok && derived == wantChannel
 }
 
 func FreshnessSeconds(cfg *config.Store, override any) int {
@@ -119,6 +170,9 @@ func RemoteCheckIsFresh(value any, now time.Time, freshnessSeconds int) bool {
 
 func poolCounts(accounts []map[string]any, now time.Time, freshnessSeconds int) (healthy, normal int) {
 	for _, account := range accounts {
+		if rawEnabled, exists := account["enabled"]; exists && rawEnabled != nil && !asCatalogBoolDefault(rawEnabled, true) {
+			continue
+		}
 		status := strings.TrimSpace(asCatalogString(account["status"]))
 		if status != "正常" {
 			continue

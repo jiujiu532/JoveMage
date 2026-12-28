@@ -7,9 +7,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
-// Writer 是 accounts / auth_keys / channel_usage 的 JSON 写入端口。它只负责
-// 兼容 Python 的文件形状与原子写，不包含账号/渠道业务逻辑，也不接管 owner
-// 判定 —— owner 状态由 internal/state 管理，本端口在切换确认后才被调用。
+// Writer 是 accounts / auth_keys / channel_usage 的 JSON 写入端口，负责标准文件形状与带 `.bak` 的原子写。
 // ctx 取消检查由 jsonio.WriteJSON 在写入前/替换前统一处理，这里不再重复。
 type Writer interface {
 	SaveAccounts(ctx context.Context, accounts []map[string]any) error

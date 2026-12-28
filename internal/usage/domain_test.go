@@ -12,44 +12,20 @@ import (
 	"testing"
 	"time"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
-	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// usageControlFlags 是 usage 域测试的 control flag provider。
-type usageControlFlags map[string]bool
-
-func (f usageControlFlags) DomainEnabled(domain string) bool { return f[domain] }
-
-// activeUsageManager 返回已切换 active+go 且 flag 开启的 usage owner 管理器。
-// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
-// CanWrite 才允许数据写入。
-func activeUsageManager(t *testing.T) *control.Manager {
-	t.Helper()
-	mgr := control.NewManager([]string{control.DomainUsage}, usageControlFlags{control.DomainUsage: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainUsage, "snap-c5c", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	mgr.SetDir(t.TempDir())
-	if err := mgr.Save(control.DomainUsage); err != nil {
-		t.Fatal(err)
-	}
-	return mgr
-}
-
 // newUsageDomain 构造写向 TempDir 的 UsageDomain；initial 非空时先写入
 // channel_usage.json（裸 JSON list），并生成 `.bak` 恢复副本。
-func newUsageDomain(t *testing.T, mgr *control.Manager, initial string) (*UsageDomain, string) {
+func newUsageDomain(t *testing.T, initial string) (*UsageDomain, string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "channel_usage.json")
 	if initial != "" {
 		mustWriteUsage(t, path, initial)
 	}
-	return NewUsageDomain(mgr, path), path
+	return NewUsageDomain(path), path
 }
 
 // mustReadUsageItems 读取 channel_usage.json 原始字节并按裸 JSON list 解码。
@@ -99,7 +75,7 @@ func makeEntry(id, action, result string, ts float64) Entry {
 func TestAppendPersistsNormalizedEntryAndPreservesUnknownFields(t *testing.T) {
 	t.Parallel()
 	initial := `[{"id":"existing","ts":100,"trace_id":"tr-x","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":5},"custom":"保留","big":9007199254740993}]`
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 
 	result, err := domain.Append(context.Background(), makeEntry("new-1", "chat", "failed", 200), WriteMeta{}, Actor{ID: "admin"})
 	if err != nil {
@@ -144,7 +120,7 @@ type jsonNumberString = string
 // note/extra 一样在 Normalize 时 redact/sanitize”的约束）。
 func TestAppendCostRawSanitized(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 	entry := makeEntry("sec-cost", "chat", "success", 100)
 	entry.Cost = Cost{Raw: map[string]any{
 		"credits":      float64(1),
@@ -185,7 +161,7 @@ func TestAppendCostRawSanitized(t *testing.T) {
 // validation error（即使 owner 未激活也返回 400 语义），且不写文件。
 func TestAppendValidationRejectedBeforeOwnerGate(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 	// 缺 trace_id → Normalize 拒绝。
 	bad := makeEntry("bad-1", "chat", "success", 100)
 	bad.TraceID = ""
@@ -216,7 +192,7 @@ func TestAppendValidationRejectedBeforeOwnerGate(t *testing.T) {
 func TestAppendDedupExistingIDIsNoop(t *testing.T) {
 	t.Parallel()
 	initial := `[{"id":"dup","ts":100,"trace_id":"tr-dup","channel":"test","account_id":"acc1","action":"image","result":"success"}]`
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 
 	entry := makeEntry("dup", "image", "success", 200)
 	result, err := domain.Append(context.Background(), entry, WriteMeta{IdempotencyKey: "key-dup"}, Actor{ID: "admin"})
@@ -241,7 +217,7 @@ func TestAppendDedupExistingIDIsNoop(t *testing.T) {
 
 func TestAppendGenerationConflict(t *testing.T) {
 	t.Parallel()
-	domain, _ := newUsageDomain(t, activeUsageManager(t), "")
+	domain, _ := newUsageDomain(t, "")
 	if _, err := domain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"}); err != nil {
 		t.Fatal(err)
 	}
@@ -257,7 +233,7 @@ func TestAppendGenerationConflict(t *testing.T) {
 
 func TestAppendIdempotentReplayAndConflict(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 	body := WriteMeta{IdempotencyKey: "idem-append"}
 	first, err := domain.Append(context.Background(), makeEntry("a", "chat", "success", 100), body, Actor{ID: "admin"})
 	if err != nil {
@@ -285,47 +261,30 @@ func TestAppendIdempotentReplayAndConflict(t *testing.T) {
 	}
 }
 
-// TestAppendOwnerGateRejectsUnlessActiveAndFlag 验证 owner 状态 + flag 双门控。
-func TestAppendOwnerGateRejectsUnlessActiveAndFlag(t *testing.T) {
+// TestAppendEmptyPathOrNilDomainNotEnabled 验证 path 为空或 nil 域时返回 UsageWriteNotEnabledError。
+func TestAppendEmptyPathOrNilDomainNotEnabled(t *testing.T) {
 	t.Parallel()
-	// 默认 inactive + flag 开：拒写。
-	mgr := control.NewManager([]string{control.DomainUsage}, usageControlFlags{control.DomainUsage: true})
-	domain, path := newUsageDomain(t, mgr, "")
-	_, err := domain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
-	var denied *state.WriteDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("inactive owner expected denied, got %T: %v", err, err)
-	}
-	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-		t.Fatal("denied write must not create file")
-	}
-
-	// active+go 但 flag 关：仍拒写。
-	closedMgr := control.NewManager([]string{control.DomainUsage}, usageControlFlags{})
-	if err := control.NewController(closedMgr, nil).Switch(control.DomainUsage, "snap-c5c-2", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	closedDomain, path2 := newUsageDomain(t, closedMgr, "")
-	_, err = closedDomain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
-	if !errors.As(err, &denied) {
-		t.Fatalf("flag-off active owner expected denied, got %T: %v", err, err)
-	}
-	if _, statErr := os.Stat(path2); !os.IsNotExist(statErr) {
-		t.Fatal("flag-off denied write must not create file")
-	}
-
-	// control nil → write not enabled。
-	nilDomain := NewUsageDomain(nil, filepath.Join(t.TempDir(), "channel_usage.json"))
-	_, err = nilDomain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
+	emptyDomain := NewUsageDomain("   ")
+	_, err := emptyDomain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
 	var notEnabled *UsageWriteNotEnabledError
 	if !errors.As(err, &notEnabled) {
-		t.Fatalf("nil control expected write-not-enabled, got %T: %v", err, err)
+		t.Fatalf("empty path expected write-not-enabled, got %T: %v", err, err)
+	}
+	_, err = emptyDomain.RunRetention(context.Background(), 0, WriteMeta{}, Actor{ID: "admin"})
+	if !errors.As(err, &notEnabled) {
+		t.Fatalf("empty path retention expected write-not-enabled, got %T: %v", err, err)
+	}
+
+	var nilDomain *UsageDomain
+	_, err = nilDomain.Append(context.Background(), makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
+	if !errors.As(err, &notEnabled) {
+		t.Fatalf("nil domain expected write-not-enabled, got %T: %v", err, err)
 	}
 }
 
 func TestAppendBackupErrorIsCommittedDegraded(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`)
+	domain, path := newUsageDomain(t, `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`)
 	domain.writeFn = func(ctx context.Context, p string, items []map[string]any) error {
 		if err := writeUsageAtomic(ctx, p, items); err != nil {
 			return err
@@ -351,7 +310,7 @@ func TestAppendBackupErrorIsCommittedDegraded(t *testing.T) {
 func TestAppendWriteFailureRestoresSnapshot(t *testing.T) {
 	t.Parallel()
 	initial := `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 	domain.writeFn = func(ctx context.Context, p string, items []map[string]any) error {
 		return errors.New("injected primary write failure")
 	}
@@ -371,7 +330,7 @@ func TestAppendWriteFailureRestoresSnapshot(t *testing.T) {
 func TestAppendReadBackMismatchRestoresSnapshot(t *testing.T) {
 	t.Parallel()
 	initial := `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 	domain.writeFn = func(ctx context.Context, p string, items []map[string]any) error {
 		return writeUsageAtomic(ctx, p, []map[string]any{{"id": "tampered", "ts": float64(1)}})
 	}
@@ -390,7 +349,7 @@ func TestAppendReadBackMismatchRestoresSnapshot(t *testing.T) {
 // TestAppendRestoreFailureFailClosed 验证恢复失败后仓库进入 unavailable，后续写全部拒绝。
 func TestAppendRestoreFailureFailClosed(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`)
+	domain, path := newUsageDomain(t, `[{"id":"a","ts":100,"trace_id":"tr-a","channel":"test","account_id":"acc1","action":"image","result":"success"}]`)
 	domain.writeFn = func(ctx context.Context, p string, items []map[string]any) error {
 		return errors.New("injected write failure")
 	}
@@ -413,7 +372,7 @@ func TestAppendRestoreFailureFailClosed(t *testing.T) {
 
 func TestAppendContextCancellation(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := domain.Append(ctx, makeEntry("a", "chat", "success", 100), WriteMeta{}, Actor{ID: "admin"})
@@ -429,7 +388,7 @@ func TestAppendContextCancellation(t *testing.T) {
 // 原子推进 generation，最终文件内容与总写入数一致。
 func TestAppendConcurrentSerializesWrites(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 
 	var wg sync.WaitGroup
 	errs := make([]error, 5)
@@ -467,7 +426,7 @@ func TestAppendConcurrentSerializesWrites(t *testing.T) {
 // raw note / credential 明文。
 func TestAppendAuditEventRedactedScalars(t *testing.T) {
 	t.Parallel()
-	domain, _ := newUsageDomain(t, activeUsageManager(t), "")
+	domain, _ := newUsageDomain(t, "")
 	var got *AuditEvent
 	domain.SetAuditFunc(func(ev AuditEvent) { got = &ev })
 	entry := makeEntry("a", "chat", "success", 100)
@@ -512,7 +471,7 @@ func TestRunRetentionAggregatesExpiredDetailsPythonShape(t *testing.T) {
 		{"id":"old-3","ts":%d,"trace_id":"tr-o3","channel":"test","account_id":"acc1","action":"chat","result":"failed","cost":{"credits":3,"quota":0}},
 		{"id":"recent","ts":%d,"trace_id":"tr-r","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":9,"quota":9}}
 	]`, int64(oldTS), int64(oldTS), int64(oldTS), int64(recentTS))
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 
 	result, err := domain.RunRetention(context.Background(), 0, WriteMeta{}, Actor{ID: "admin"})
 	if err != nil {
@@ -598,7 +557,7 @@ func TestRunRetentionNoopWhenNothingExpired(t *testing.T) {
 	now := time.Now().UTC()
 	recent := now.AddDate(0, 0, -2)
 	initial := fmt.Sprintf(`[{"id":"r","ts":%d,"trace_id":"tr-r","channel":"test","account_id":"acc1","action":"image","result":"success"}]`, int64(recent.Unix()))
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 
 	result, err := domain.RunRetention(context.Background(), 0, WriteMeta{IdempotencyKey: "key-noop"}, Actor{ID: "admin"})
 	if err != nil {
@@ -649,7 +608,7 @@ func TestRunRetentionKeepsExistingAggregates(t *testing.T) {
 		{"id":"detail-old","ts":%d,"trace_id":"tr-o","channel":"test","account_id":"acc1","action":"image","result":"success"},
 		{"id":"agg-old","ts":%d,"trace_id":"daily-agg:%s:test:acc1:image:success","channel":"test","account_id":"acc1","action":"image","result":"success","note":"daily_aggregate","cost":{"aggregated":true,"count":5,"credits":10,"quota":20,"day":"%s"}}
 	]`, int64(old.Unix()), int64(aggTS), old.Format("2006-01-02"), old.Format("2006-01-02"))
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 
 	result, err := domain.RunRetention(context.Background(), 0, WriteMeta{}, Actor{ID: "admin"})
 	if err != nil {
@@ -677,7 +636,7 @@ func TestRunRetentionIdempotentReplay(t *testing.T) {
 	now := time.Now().UTC()
 	old := now.AddDate(0, 0, -40)
 	initial := fmt.Sprintf(`[{"id":"o","ts":%d,"trace_id":"tr-o","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":1,"quota":2}}]`, int64(old.Unix()))
-	domain, path := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, path := newUsageDomain(t, initial)
 	body := WriteMeta{IdempotencyKey: "idem-ret"}
 
 	first, err := domain.RunRetention(context.Background(), 0, body, Actor{ID: "admin"})
@@ -711,7 +670,7 @@ func TestQueryFiltersNewestFirst(t *testing.T) {
 		{"id":"b","ts":300,"trace_id":"tr-b","channel":"c2","account_id":"acc2","action":"chat","result":"failed"},
 		{"id":"c","ts":200,"trace_id":"tr-c","channel":"c1","account_id":"acc1","action":"chat","result":"success"}
 	]`
-	domain, _ := newUsageDomain(t, activeUsageManager(t), initial)
+	domain, _ := newUsageDomain(t, initial)
 
 	items, err := domain.Query(context.Background(), storage.UsageQuery{Limit: 10})
 	if err != nil {
@@ -761,7 +720,7 @@ func TestStrictReadFallsBackToBackupAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(path+".bak", []byte(valid), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	domain := NewUsageDomain(activeUsageManager(t), path)
+	domain := NewUsageDomain(path)
 	items, err := domain.Query(context.Background(), storage.UsageQuery{Limit: 10})
 	if err != nil {
 		t.Fatal(err)
@@ -778,7 +737,7 @@ func TestStrictReadFallsBackToBackupAndFailClosed(t *testing.T) {
 	if err := os.WriteFile(corruptPath+".bak", []byte("[not-json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	corruptDomain := NewUsageDomain(activeUsageManager(t), corruptPath)
+	corruptDomain := NewUsageDomain(corruptPath)
 	_, err = corruptDomain.Query(context.Background(), storage.UsageQuery{Limit: 10})
 	var unavailable *UsageUnavailableError
 	if !errors.As(err, &unavailable) {
@@ -789,7 +748,7 @@ func TestStrictReadFallsBackToBackupAndFailClosed(t *testing.T) {
 // TestRunRetentionContextCancellation 验证取消的 retention 不写盘。
 func TestRunRetentionContextCancellation(t *testing.T) {
 	t.Parallel()
-	domain, path := newUsageDomain(t, activeUsageManager(t), "")
+	domain, path := newUsageDomain(t, "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := domain.RunRetention(ctx, 0, WriteMeta{}, Actor{ID: "admin"})
@@ -842,8 +801,183 @@ func TestGenerationStartsAtZero(t *testing.T) {
 	if got := (*UsageDomain)(nil).Generation(); got != 0 {
 		t.Fatalf("nil generation = %d", got)
 	}
-	domain, _ := newUsageDomain(t, activeUsageManager(t), "")
+	domain, _ := newUsageDomain(t, "")
 	if got := domain.Generation(); got != 0 {
 		t.Fatalf("fresh generation = %d", got)
 	}
+}
+
+// TestRunRetentionPreservesAPIKeyHistoricalUsageAttribution 验证超过默认保留期归档修剪明细后，
+// 不同 API Key 的历史调用统计完整保留（1/1 归档后仍为 1/1，绝不归零），且按渠道/账号统计不重复计数，
+// 旧格式无 api_key_id 的历史聚合行仍平滑兼容。
+func TestRunRetentionPreservesAPIKeyHistoricalUsageAttribution(t *testing.T) {
+	t.Parallel()
+
+	t.Run("two API keys remain 1/1 before and after retention pruning", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		oldDay := now.AddDate(0, 0, -40)
+		oldTS := float64(oldDay.Unix())
+
+		domain, path := newUsageDomain(t, "")
+		entryA := Entry{
+			ID:        "img-key-a-1",
+			TS:        oldTS,
+			TraceID:   "tr-key-a-1",
+			Channel:   "chatgpt",
+			AccountID: "acc-1",
+			Action:    ActionImage,
+			Model:     "gpt-image-1",
+			Result:    ResultSuccess,
+			Cost:      Cost{Credits: 2, Quota: 1},
+			Extra: map[string]any{
+				"caller_kind": "api_key",
+				"api_key_id":  "key-alpha",
+			},
+		}
+		entryB := Entry{
+			ID:        "img-key-b-1",
+			TS:        oldTS + 60,
+			TraceID:   "tr-key-b-1",
+			Channel:   "chatgpt",
+			AccountID: "acc-1",
+			Action:    ActionImage,
+			Model:     "gpt-image-1",
+			Result:    ResultSuccess,
+			Cost:      Cost{Credits: 3, Quota: 1},
+			Extra: map[string]any{
+				"caller_kind": "api_key",
+				"api_key_id":  "key-beta",
+			},
+		}
+		if _, err := domain.Append(context.Background(), entryA, WriteMeta{}, Actor{ID: "key-alpha"}); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := domain.Append(context.Background(), entryB, WriteMeta{}, Actor{ID: "key-beta"}); err != nil {
+			t.Fatal(err)
+		}
+
+		before, err := domain.SummarizeByAPIKey(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if before["key-alpha"].TotalCalls != 1 || before["key-alpha"].SuccessCalls != 1 || before["key-alpha"].Credits != 2 || before["key-alpha"].Quota != 1 {
+			t.Fatalf("before retention key-alpha = %+v, want 1/1 credits=2 quota=1", before["key-alpha"])
+		}
+		if before["key-beta"].TotalCalls != 1 || before["key-beta"].SuccessCalls != 1 || before["key-beta"].Credits != 3 || before["key-beta"].Quota != 1 {
+			t.Fatalf("before retention key-beta = %+v, want 1/1 credits=3 quota=1", before["key-beta"])
+		}
+
+		ret, err := domain.RunRetention(context.Background(), DefaultRetentionDays, WriteMeta{}, Actor{ID: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ret.Deleted != 2 || ret.AggregateRowsWritten != 2 {
+			t.Fatalf("retention result = %+v, want deleted=2 aggregate_rows_written=2", ret)
+		}
+
+		// 磁盘明细已被修剪，只剩下 2 条带 api_key_id 与 caller_kind 的日聚合行。
+		persisted := mustReadUsageItems(t, path)
+		if len(persisted) != 2 {
+			t.Fatalf("persisted rows = %d, want 2: %+v", len(persisted), persisted)
+		}
+		for _, row := range persisted {
+			if !storage.IsAggregateRow(row) {
+				t.Fatalf("expected aggregate row only after pruning, got %+v", row)
+			}
+			extra, _ := row["extra"].(map[string]any)
+			if asString(extra["caller_kind"]) != "api_key" || asString(extra["api_key_id"]) == "" || usageFloat(extra["count"]) != 1 {
+				t.Fatalf("aggregate row missing attribution or count in extra: %+v", row)
+			}
+		}
+
+		after, err := domain.SummarizeByAPIKey(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if after["key-alpha"].TotalCalls != 1 || after["key-alpha"].SuccessCalls != 1 || after["key-alpha"].Credits != 2 || after["key-alpha"].Quota != 1 {
+			t.Fatalf("after retention key-alpha = %+v, want 1/1 credits=2 quota=1", after["key-alpha"])
+		}
+		if after["key-beta"].TotalCalls != 1 || after["key-beta"].SuccessCalls != 1 || after["key-beta"].Credits != 3 || after["key-beta"].Quota != 1 {
+			t.Fatalf("after retention key-beta = %+v, want 1/1 credits=3 quota=1", after["key-beta"])
+		}
+
+		// 再次执行 retention 保持幂等，不重复写入聚合行，统计不变。
+		again, err := domain.RunRetention(context.Background(), DefaultRetentionDays, WriteMeta{}, Actor{ID: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if again.AggregateRowsWritten != 0 || again.Deleted != 0 {
+			t.Fatalf("second retention must be noop, got %+v", again)
+		}
+	})
+
+	t.Run("multi-call attribution and channel/account summary stay consistent with legacy aggregates", func(t *testing.T) {
+		t.Parallel()
+		now := time.Now().UTC()
+		oldDay := now.AddDate(0, 0, -45)
+		veryOldDay := now.AddDate(0, 0, -90)
+		oldTS := int64(oldDay.Unix())
+		veryOldTS := int64(veryOldDay.Unix())
+		veryOldKey := veryOldDay.Format("2006-01-02")
+
+		// 混入：旧格式不带 api_key_id / extra 的历史聚合行（count=5）、两把不同 API Key（含多次调用与顶层 api_key_id 形态）以及管理员诊断调用。
+		initial := fmt.Sprintf(`[
+			{"id":"legacy-agg","ts":%d,"trace_id":"daily-agg:%s:chatgpt:acc-1:image:success","channel":"chatgpt","account_id":"acc-1","action":"image","result":"success","note":"daily_aggregate","cost":{"aggregated":true,"count":5,"credits":10,"quota":5,"day":"%s"}},
+			{"id":"k1-s1","ts":%d,"trace_id":"tr-1","channel":"chatgpt","account_id":"acc-1","action":"image","result":"success","cost":{"credits":1.5,"quota":1},"extra":{"caller_kind":"api_key","api_key_id":"key-1"}},
+			{"id":"k1-s2","ts":%d,"trace_id":"tr-2","channel":"chatgpt","account_id":"acc-1","action":"image","result":"success","cost":{"credits":2.5,"quota":2},"api_key_id":"key-1"},
+			{"id":"k1-f1","ts":%d,"trace_id":"tr-3","channel":"chatgpt","account_id":"acc-1","action":"image","result":"failed","cost":{"credits":0,"quota":0},"extra":{"source":"api_key","api_key_id":"key-1"}},
+			{"id":"k2-s1","ts":%d,"trace_id":"tr-4","channel":"chatgpt","account_id":"acc-1","action":"image","result":"success","cost":{"credits":4,"quota":1},"extra":{"caller_kind":"api_key","api_key_id":"key-2"}},
+			{"id":"diag-1","ts":%d,"trace_id":"tr-5","channel":"chatgpt","account_id":"acc-1","action":"image","result":"success","cost":{"credits":1,"quota":1},"extra":{"caller_kind":"admin_diagnostic"}}
+		]`, veryOldTS, veryOldKey, veryOldKey, oldTS, oldTS+10, oldTS+20, oldTS+30, oldTS+40)
+
+		domain, _ := newUsageDomain(t, initial)
+
+		beforeKeys, err := domain.SummarizeByAPIKey(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		beforeCA, err := domain.SummarizeByChannelAccount(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		ret, err := domain.RunRetention(context.Background(), DefaultRetentionDays, WriteMeta{}, Actor{ID: "admin"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if ret.Deleted != 5 || ret.AggregateRowsWritten != 4 {
+			t.Fatalf("retention = %+v, want deleted=5 aggregate_rows_written=4", ret)
+		}
+
+		afterKeys, err := domain.SummarizeByAPIKey(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+		afterCA, err := domain.SummarizeByChannelAccount(context.Background())
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		if beforeKeys["key-1"] != afterKeys["key-1"] ||
+			afterKeys["key-1"].TotalCalls != 3 || afterKeys["key-1"].SuccessCalls != 2 || afterKeys["key-1"].FailedCalls != 1 ||
+			afterKeys["key-1"].Credits != 4 || afterKeys["key-1"].Quota != 3 {
+			t.Fatalf("key-1 summary drifted: before=%+v after=%+v", beforeKeys["key-1"], afterKeys["key-1"])
+		}
+		if beforeKeys["key-2"] != afterKeys["key-2"] ||
+			afterKeys["key-2"].TotalCalls != 1 || afterKeys["key-2"].SuccessCalls != 1 ||
+			afterKeys["key-2"].Credits != 4 || afterKeys["key-2"].Quota != 1 {
+			t.Fatalf("key-2 summary drifted: before=%+v after=%+v", beforeKeys["key-2"], afterKeys["key-2"])
+		}
+		if len(afterKeys) != 2 {
+			t.Fatalf("admin_diagnostic or legacy aggregate leaked into API key summary: %+v", afterKeys)
+		}
+
+		// 按渠道+账号统计归档前后完全守恒（5 旧聚合 + 5 新增 = 10 total, 9 success, 1 failed, credits=19, quota=10）。
+		caBefore := beforeCA["chatgpt:acc-1"]
+		caAfter := afterCA["chatgpt:acc-1"]
+		if caBefore != caAfter || caAfter.TotalCalls != 10 || caAfter.SuccessCalls != 9 || caAfter.FailedCalls != 1 || caAfter.Credits != 19 || caAfter.Quota != 10 {
+			t.Fatalf("channel/account summary drifted: before=%+v after=%+v", caBefore, caAfter)
+		}
+	})
 }

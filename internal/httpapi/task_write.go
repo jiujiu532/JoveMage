@@ -8,12 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 )
 
@@ -21,7 +18,7 @@ import (
 //   - POST /api/tasks        提交任务；`client_task_id` 幂等，同 key 不同请求 409。
 //   - POST /api/tasks/{id}/cancel  请求取消（与 Python 一致，仅置 cancel_requested）。
 //
-// 全部 admin-only、Bearer；非 /v1 错误使用 FastAPI `{"detail": ...}` envelope。
+// 全部仅管理员会话 Cookie + CSRF/同源校验；非 /v1 错误使用 FastAPI `{"detail": ...}` envelope。
 // handler 不直接写 checkpoint 文件：持久化由 tasks.Manager 在提交/取消/终态时
 // 负责，HTTP 层只做校验与投影。
 
@@ -41,9 +38,8 @@ func (s *Server) handleAPITasksSubmit(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	var body taskSubmitRequest
@@ -80,8 +76,8 @@ func (s *Server) handleAPITasksSubmit(w http.ResponseWriter, r *http.Request) {
 		ClientFingerprint: taskClientFingerprint(identity.ID, taskType, normalizedTier, body.Total, body.Payload),
 		Payload:           body.Payload,
 	}
-	if s == nil || s.Control == nil || s.Tasks == nil {
-		s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务写入未启用：控制面或任务管理器未装配")
+	if s == nil || s.Tasks == nil {
+		s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务写入未启用：任务管理器未装配")
 		return
 	}
 	runner := s.taskRunner(taskType)
@@ -89,17 +85,13 @@ func (s *Server) handleAPITasksSubmit(w http.ResponseWriter, r *http.Request) {
 		s.writeTaskError(w, r, http.StatusBadRequest, "invalid_request", "unsupported task type")
 		return
 	}
-	var snapshot tasks.Snapshot
-	submitErr := s.Control.WithWrite(control.DomainImageTasks, r.Context(), func(_ context.Context) error {
-		var innerErr error
-		snapshot, innerErr = s.Tasks.Submit(opts, runner)
-		return innerErr
-	})
+	if err := r.Context().Err(); err != nil {
+		s.writeTaskError(w, r, http.StatusServiceUnavailable, "cancelled", "任务写入已取消")
+		return
+	}
+	snapshot, submitErr := s.Tasks.Submit(opts, runner)
 	if submitErr != nil {
-		var denied *state.WriteDeniedError
 		switch {
-		case errors.As(submitErr, &denied):
-			s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务写入未启用：owner 未激活或 Go 写 flag 关闭")
 		case errors.Is(submitErr, context.Canceled), errors.Is(submitErr, context.DeadlineExceeded):
 			s.writeTaskError(w, r, http.StatusServiceUnavailable, "cancelled", "任务写入已取消")
 		case errors.Is(submitErr, tasks.ErrInvalidTier):
@@ -138,32 +130,25 @@ func (s *Server) handleAPITaskCancel(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))
-	if s == nil || s.Control == nil || s.Tasks == nil {
-		s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务取消未启用：控制面或任务管理器未装配")
+	if s == nil || s.Tasks == nil {
+		s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务取消未启用：任务管理器未装配")
 		return
 	}
-	var snapshot tasks.Snapshot
-	gateErr := s.Control.WithWrite(control.DomainImageTasks, r.Context(), func(_ context.Context) error {
-		var innerErr error
-		snapshot, innerErr = s.Tasks.RequestCancel(id)
-		return innerErr
-	})
-	if gateErr != nil {
-		var denied *state.WriteDeniedError
-		if errors.As(gateErr, &denied) {
-			s.writeTaskError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "任务取消未启用：owner 未激活或 Go 写 flag 关闭")
-			return
-		}
-		if errors.Is(gateErr, tasks.ErrTaskNotFound) || errors.Is(gateErr, tasks.ErrTaskNotActive) {
+	if err := r.Context().Err(); err != nil {
+		s.writeTaskError(w, r, http.StatusServiceUnavailable, "cancelled", "任务取消请求已取消")
+		return
+	}
+	snapshot, cancelErr := s.Tasks.RequestCancel(id)
+	if cancelErr != nil {
+		if errors.Is(cancelErr, tasks.ErrTaskNotFound) || errors.Is(cancelErr, tasks.ErrTaskNotActive) {
 			s.writeTaskError(w, r, http.StatusNotFound, "task_not_found", "task not found or already finished")
 			return
 		}
-		if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
+		if errors.Is(cancelErr, context.Canceled) || errors.Is(cancelErr, context.DeadlineExceeded) {
 			s.writeTaskError(w, r, http.StatusServiceUnavailable, "cancelled", "任务取消请求已取消")
 			return
 		}

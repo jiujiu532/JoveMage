@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -17,34 +18,42 @@ import (
 )
 
 const (
-	AuthKeyEnv    = "CHATGPT2API_AUTH_KEY"
+	AdminPasswordEnv       = "JOVEMAGE_ADMIN_PASSWORD"
+	CompatAdminPasswordEnv = "CHATGPT2API_ADMIN_PASSWORD"
+	AuthKeyEnv             = "CHATGPT2API_AUTH_KEY"
+	AdminPasswordHashKey   = "admin_password_hash"
+
 	BaseURLEnv    = "CHATGPT2API_BASE_URL"
 	ConfigPathEnv = "CHATGPT2API_CONFIG"
 	ListenEnv     = "CHATGPT2API_LISTEN"
 	HostEnv       = "CHATGPT2API_HOST"
 	PortEnv       = "CHATGPT2API_PORT"
 
-	FireflyEnabledEnv      = "CHATGPT2API_FIREFLY_ENABLED"
-	FireflyVideoEnabledEnv = "CHATGPT2API_FIREFLY_VIDEO_ENABLED"
-	GoChatCompletionsEnv   = "CHATGPT2API_GO_CHATGPT_CHAT_COMPLETIONS"
-	GoMessagesEnv          = "CHATGPT2API_GO_CHATGPT_MESSAGES"
-	GoSearchEnv            = "CHATGPT2API_GO_SEARCH"
-	CurlBridgeEndpointEnv  = "CHATGPT2API_CURL_BRIDGE_ENDPOINT"
-	CurlBridgeTokenEnv     = "CHATGPT2API_CURL_BRIDGE_TOKEN"
-
-	// GoWriteEnvPrefix 是 Phase C 控制面域 Go 写入 feature flag 的环境变量前缀。
-	// 完整变量形如 CHATGPT2API_GO_WRITE_SETTINGS / CHATGPT2API_GO_WRITE_AUTH_USERS。
-	GoWriteEnvPrefix = "CHATGPT2API_GO_WRITE_"
-
-	// GoLeaseEnvKey 是 Phase C owner 写权租约有效时长（秒）的环境变量。
-	// 覆盖 config.json 的 go_migrate.lease_ttl_seconds；未配置时由
-	// control.DefaultLeaseTTL 提供默认值。
-	GoLeaseEnvKey = "CHATGPT2API_GO_LEASE_TTL_SECONDS"
-
 	DefaultListen     = "127.0.0.1:8000"
-	DefaultSolverURL  = "http://127.0.0.1:5072"
 	DefaultConfigFile = "config.json"
 )
+
+// HasAdminCredentialInEnv 报告环境变量中是否显式提供了非空管理员密码凭据。
+// 按优先级检查 JOVEMAGE_ADMIN_PASSWORD -> CHATGPT2API_ADMIN_PASSWORD -> CHATGPT2API_AUTH_KEY；
+// 首个显式存在的环境变量若为空白，不向低优先级变量回退。
+func HasAdminCredentialInEnv(env EnvLookup) bool {
+	if env == nil {
+		return false
+	}
+	for _, key := range []string{AdminPasswordEnv, CompatAdminPasswordEnv, AuthKeyEnv} {
+		if val, ok := env(key); ok {
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				return false
+			}
+			if strings.HasPrefix(trimmed, pbkdf2Prefix) && !IsAdminPasswordHash(trimmed) {
+				return false
+			}
+			return true
+		}
+	}
+	return false
+}
 
 // configRestoreTimeout 保证请求取消后仍有一个有界窗口恢复已经被替换的主文件。
 // Settings/Proxy 写路径在 read-back/checksum 失败时用它（独立于请求 context）
@@ -70,43 +79,120 @@ func (e *ConfigUnavailableError) Error() string {
 
 func (e *ConfigUnavailableError) Unwrap() error { return e.Err }
 
-// Store 是 ConfigStore：兼容 config.json、环境变量覆盖、未知字段保留和
-// secret-safe projection。默认保持只读；C1 提供受 owner gate 保护的 Settings
-// Update 写路径（internal/httpapi 负责 owner gate，本包负责 raw-safe merge/
-// normalize/generation/idempotency/原子写与 read-back）。
+// LegacyConfigError 表示磁盘 config.json 含有旧版双后端迁移或注册专用配置块，
+// 按 R4 全新安装门禁拒绝自动接管、转换或兼容旧配置。
+type LegacyConfigError struct {
+	Keys []string
+}
+
+func (e *LegacyConfigError) Error() string {
+	if e == nil || len(e.Keys) == 0 {
+		return "config: legacy configuration is not supported in fresh-install mode"
+	}
+	return fmt.Sprintf("config: legacy configuration keys are not supported in fresh-install mode: %s", strings.Join(e.Keys, ", "))
+}
+
+// forbiddenLegacyTopKeys 是 R4 全新安装禁止从磁盘 config.json 自动接管的旧版顶层配置块。
+var forbiddenLegacyTopKeys = []string{
+	"domain_ban_rules",
+	"go_migrate",
+	"turnstile",
+}
+
+func detectLegacyConfigKeys(raw map[string]any) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	var found []string
+	for _, key := range forbiddenLegacyTopKeys {
+		if _, exists := raw[key]; exists {
+			found = append(found, key)
+		}
+	}
+	return found
+}
+
+// EnsureConfigFile 在全新安装且目标 config.json（及其 .bak 恢复副本）不存在时，
+// 若提供了非空初始化默认配置 defaultRaw 或当前进程环境变量 CHATGPT2API_AUTH_KEY 非空，
+// 则使用 jsonio.WriteJSON(..., jsonio.WithBackup()) 安全初始化新配置文件。
+// 若目标配置文件（或 .bak 恢复副本）已存在，则绝不覆盖，返回 created=false, err=nil。
+func EnsureConfigFile(ctx context.Context, path string, defaultRaw map[string]any) (created bool, err error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return false, err
+	}
+	path = strings.TrimSpace(path)
+	if path == "" {
+		return false, errors.New("config: config file path is required")
+	}
+	if info, statErr := os.Stat(path); statErr == nil {
+		if info.IsDir() {
+			return false, fmt.Errorf("config: config path %q is a directory", path)
+		}
+		return false, nil
+	} else if !errors.Is(statErr, os.ErrNotExist) {
+		return false, statErr
+	}
+	// 主文件缺失但 .bak 恢复副本已存在时属于既有安装故障恢复场景，保留交由 Load 恢复，绝不覆盖。
+	if info, bakErr := os.Stat(jsonio.BackupPath(path)); bakErr == nil {
+		if info.IsDir() {
+			return false, fmt.Errorf("config: config backup path %q is a directory", jsonio.BackupPath(path))
+		}
+		return false, nil
+	} else if !errors.Is(bakErr, os.ErrNotExist) {
+		return false, bakErr
+	}
+
+	hasAuthEnv := HasAdminCredentialInEnv(os.LookupEnv)
+	if len(defaultRaw) == 0 && !hasAuthEnv {
+		return false, nil
+	}
+
+	initRaw := cloneMap(defaultRaw)
+	if initRaw == nil {
+		initRaw = map[string]any{}
+	}
+	if legacyKeys := detectLegacyConfigKeys(initRaw); len(legacyKeys) > 0 {
+		return false, &LegacyConfigError{Keys: legacyKeys}
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return false, err
+		}
+	}
+	if err := jsonio.WriteJSON(ctx, path, initRaw, jsonio.WithBackup(), jsonio.WithPerm(ConfigFilePerm)); err != nil {
+		return false, err
+	}
+	return true, nil
+}
+
+// Store 是纯 Go 单进程的 ConfigStore：支持 config.json 原子持久化、环境变量覆盖、
+// 未知字段保留与 secret-safe 投影。写路径由进程内 writeMu 串行化，维护内存单调
+// settingsGen / proxyGen、expected_generation、idempotency、原子写 + .bak 与快照恢复。
 type Store struct {
 	path    string
 	raw     map[string]any
 	env     EnvLookup
 	version string
 
-	// writeMu 串行化 Settings Update 写路径（generation/idempotency/落盘）。
+	// writeMu 串行化 Settings/Proxy/AccountGroups/Save 写路径。
 	writeMu sync.Mutex
 	// rawMu 保护 s.raw 字段的并发读写。写路径与 Public() 在 writeMu 内通过
 	// storeRaw/loadRaw 交换/读取 raw；其余公共 getter 用 loadRaw 捕获不可变快照。
 	// s.raw 一旦赋值就不再就地修改（总是整体替换），因此捕获引用后可安全读取。
 	rawMu sync.RWMutex
-	// settingsGen 是 settings 域的单调 generation；expected_generation 冲突检查与
-	// idempotency 记录都依赖它。C6-P1 起从持久化 sidecar 恢复（见 configGenPath/
-	// configChecksum），跨重启不丢。
+	// settingsGen 是 settings 域的进程内单调 generation；expected_generation 冲突检查与
+	// idempotency 记录都依赖它。
 	settingsGen uint64
 	// idempotency 记录 idempotency_key -> actor + canonical patch fingerprint +
 	// 上次结果，保证同 key 同 patch 不重复写；超过上限按 FIFO 淘汰。
 	idempotency map[string]settingsIdemRecord
 	idemOrder   []string
-	// proxyGen 是 proxy 域的单调 generation，与 settingsGen 独立，供 proxy
-	// profiles/groups 写路径做 expected_generation 冲突检查与 idempotency。C6-P1 起
-	// 与 settingsGen 一起从持久化 sidecar 恢复。
+	// proxyGen 是 proxy 域的进程内单调 generation，与 settingsGen 独立，供 proxy
+	// profiles/groups 写路径做 expected_generation 冲突检查与 idempotency。
 	proxyGen uint64
-	// configGenPath 是共享 config.json 资源的 fencing sidecar 路径（<config>.generation.json）。
-	// 为空（LoadFromMap/无路径）时禁用 fencing：checkConfigFencingLocked 放行、
-	// persistConfigFencingLocked 不落盘。C6-P1 只在真实 Go 写提交后创建 sidecar，
-	// 默认 Python owner / Go flag off 不产生任何新文件。
-	configGenPath string
-	// configChecksum 是上次 Go 提交的 config.json 主文件内容的规范 SHA-256（raw
-	// 内容，非提升后内存视图）。空 = 无基线（首写）。settings/proxy/account groups
-	// 写共用一个 checksum：任何 config 写提交后都刷新它，保证写前 stale 检测一致。
-	configChecksum string
 	// proxyIdem 记录 proxy 域 idempotency_key 绑定（actor + fingerprint + 结果）。
 	proxyIdem      map[string]proxyIdemRecord
 	proxyIdemOrder []string
@@ -168,24 +254,16 @@ func Load(opts LoadOptions) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
+	if legacyKeys := detectLegacyConfigKeys(raw); len(legacyKeys) > 0 {
+		return nil, &LegacyConfigError{Keys: legacyKeys}
+	}
 	raw = promoteLegacySettings(raw)
 
 	store := &Store{
-		path:          path,
-		raw:           raw,
-		env:           env,
-		version:       strings.TrimSpace(opts.Version),
-		configGenPath: configGenerationPath(path),
-	}
-	// C6-P1：恢复持久化 generation/checksum fencing 状态。缺失 = 首写（gen 0，
-	// 无基线）；损坏/不可读/校验和不匹配 = fail-closed（unavailableErr），写路径
-	// 全部拒绝直到进程重启重建。读取不受影响。
-	if marker, err := loadConfigFencing(path); err != nil {
-		store.unavailableErr = err
-	} else if marker != nil {
-		store.settingsGen = marker.SettingsGen
-		store.proxyGen = marker.ProxyGen
-		store.configChecksum = marker.Checksum
+		path:    path,
+		raw:     raw,
+		env:     env,
+		version: strings.TrimSpace(opts.Version),
 	}
 	if info, err := os.Stat(path); err == nil {
 		store.loadedMtimeNs = info.ModTime().UnixNano()
@@ -193,8 +271,8 @@ func Load(opts LoadOptions) (*Store, error) {
 	if store.version == "" {
 		store.version = version.Read(version.Resolve(opts.VersionPath))
 	}
-	if strings.TrimSpace(store.AuthKey()) == "" {
-		return nil, fmt.Errorf("auth-key 未设置：请设置环境变量 %s 或在 config.json 中填写 auth-key", AuthKeyEnv)
+	if err := store.validateAdminCredential(); err != nil {
+		return nil, err
 	}
 	return store, nil
 }
@@ -214,8 +292,8 @@ func LoadFromMap(raw map[string]any, env EnvLookup) (*Store, error) {
 		env:     env,
 		version: version.Fallback,
 	}
-	if strings.TrimSpace(store.AuthKey()) == "" {
-		return nil, fmt.Errorf("auth-key 未设置：请设置环境变量 %s 或在配置中填写 auth-key", AuthKeyEnv)
+	if err := store.validateAdminCredential(); err != nil {
+		return nil, err
 	}
 	return store, nil
 }
@@ -240,11 +318,203 @@ func (s *Store) AuthKey() string {
 	if s == nil {
 		return ""
 	}
-	// 环境变量存在即参与优先级（含空白）：空白不得回退到文件里的合法 auth-key。
-	if value, ok := s.lookupEnv(AuthKeyEnv); ok {
-		return strings.TrimSpace(value)
+	raw := s.loadRaw()
+	// 一旦 config.json 中已持久化 admin_password_hash，不再暴露明文 AuthKey 或回退启动环境变量。
+	if raw != nil && strings.TrimSpace(asString(raw[AdminPasswordHashKey])) != "" {
+		return ""
 	}
-	return strings.TrimSpace(asString(s.loadRaw()["auth-key"]))
+	// 环境变量存在即参与优先级（含空白）：空白不得回退到文件里的合法 auth-key。
+	for _, key := range []string{AdminPasswordEnv, CompatAdminPasswordEnv, AuthKeyEnv} {
+		if value, ok := s.lookupEnv(key); ok {
+			trimmed := strings.TrimSpace(value)
+			if IsAdminPasswordHash(trimmed) {
+				return ""
+			}
+			return trimmed
+		}
+	}
+	return strings.TrimSpace(asString(raw["auth-key"]))
+}
+
+// HasAdminCredential 报告当前 Store 是否具备可用的唯一管理员密码凭据。
+// 缺少任何管理员凭据（例如空 Store）时返回 false，管理端登录保持关闭。
+func (s *Store) HasAdminCredential() bool {
+	if s == nil {
+		return false
+	}
+	return s.validateAdminCredential() == nil
+}
+
+func (s *Store) validateAdminCredential() error {
+	if s == nil {
+		return errors.New("管理员密码未配置")
+	}
+	raw := s.loadRaw()
+	// 磁盘/内存中已持久化的合法 admin_password_hash 为最高权威真源，优先于启动引导环境变量。
+	if raw != nil {
+		if rawHashVal, exists := raw[AdminPasswordHashKey]; exists && rawHashVal != nil {
+			hashStr, isStr := rawHashVal.(string)
+			if !isStr {
+				return fmt.Errorf("%s 必须是字符串", AdminPasswordHashKey)
+			}
+			if trimmed := strings.TrimSpace(hashStr); trimmed != "" {
+				if !IsAdminPasswordHash(trimmed) {
+					return fmt.Errorf("%s 格式无效：必须是标准 PBKDF2-HMAC-SHA256 哈希", AdminPasswordHashKey)
+				}
+				return nil
+			}
+		}
+	}
+	for _, envKey := range []string{AdminPasswordEnv, CompatAdminPasswordEnv, AuthKeyEnv} {
+		if val, ok := s.lookupEnv(envKey); ok {
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				return fmt.Errorf("管理员密码环境变量 %s 不能为空白", envKey)
+			}
+			if strings.HasPrefix(trimmed, pbkdf2Prefix) && !IsAdminPasswordHash(trimmed) {
+				return fmt.Errorf("管理员密码环境变量 %s 中的 PBKDF2 哈希格式无效", envKey)
+			}
+			return nil
+		}
+	}
+	if raw != nil {
+		if legacyKey := strings.TrimSpace(asString(raw["auth-key"])); legacyKey != "" {
+			if strings.HasPrefix(legacyKey, pbkdf2Prefix) && !IsAdminPasswordHash(legacyKey) {
+				return errors.New("auth-key 中的 PBKDF2 哈希格式无效")
+			}
+			return nil
+		}
+	}
+	return fmt.Errorf("管理员密码未配置：请设置环境变量 %s（或 %s）或在 config.json 中配置 %s", AdminPasswordEnv, AuthKeyEnv, AdminPasswordHashKey)
+}
+
+// VerifyAdminPassword 常量时间校验候选口令是否匹配唯一管理员密码。
+// 绝不接受空口令；当 config.json 已持久化 admin_password_hash 时始终以其为唯一权威真源（优先于启动引导环境变量）。
+func (s *Store) VerifyAdminPassword(candidate string) bool {
+	if s == nil || strings.TrimSpace(candidate) == "" {
+		return false
+	}
+	raw := s.loadRaw()
+	if raw != nil {
+		if rawHashVal, exists := raw[AdminPasswordHashKey]; exists && rawHashVal != nil {
+			hashStr, isStr := rawHashVal.(string)
+			if !isStr {
+				return false
+			}
+			if trimmed := strings.TrimSpace(hashStr); trimmed != "" {
+				return VerifyAdminPasswordHash(trimmed, candidate)
+			}
+		}
+	}
+	for _, envKey := range []string{AdminPasswordEnv, CompatAdminPasswordEnv, AuthKeyEnv} {
+		if val, ok := s.lookupEnv(envKey); ok {
+			trimmed := strings.TrimSpace(val)
+			if trimmed == "" {
+				return false
+			}
+			if IsAdminPasswordHash(trimmed) {
+				return VerifyAdminPasswordHash(trimmed, candidate)
+			}
+			return constantTimeEqualSecret(trimmed, candidate)
+		}
+	}
+	if raw == nil {
+		return false
+	}
+	if legacy := strings.TrimSpace(asString(raw["auth-key"])); legacy != "" {
+		if IsAdminPasswordHash(legacy) {
+			return VerifyAdminPasswordHash(legacy, candidate)
+		}
+		return constantTimeEqualSecret(legacy, candidate)
+	}
+	return false
+}
+
+// ResetAdminPassword 校验当前管理员密码并更新为新密码的 PBKDF2-HMAC-SHA256 哈希。
+// 当绑定了磁盘 config.json 时，只向磁盘持久化 admin_password_hash 并彻底移除明文 auth-key。
+func (s *Store) ResetAdminPassword(ctx context.Context, currentPassword, newPassword string) error {
+	if s == nil {
+		return errors.New("config: nil store cannot reset admin password")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	if err := s.unavailableErrorLocked(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	s.reloadIfChangedLocked()
+	if !s.VerifyAdminPassword(currentPassword) {
+		return &AdminPasswordAuthError{Message: "当前管理员密码错误"}
+	}
+	if strings.TrimSpace(newPassword) == "" {
+		return &SettingsValidationError{Message: "新管理员密码不能为空"}
+	}
+	newHash, err := HashAdminPassword(newPassword)
+	if err != nil {
+		return err
+	}
+	prevRaw := s.loadRaw()
+	nextData := cloneMap(prevRaw)
+	if nextData == nil {
+		nextData = map[string]any{}
+	}
+	nextData[AdminPasswordHashKey] = newHash
+	delete(nextData, "auth-key")
+
+	path := strings.TrimSpace(s.path)
+	if path == "" {
+		s.storeRaw(nextData)
+		s.settingsGen++
+		return nil
+	}
+
+	degraded := false
+	if writeErr := s.writeConfigFile(ctx, path, nextData); writeErr != nil {
+		var backupErr *jsonio.BackupError
+		if errors.As(writeErr, &backupErr) {
+			degraded = true
+		} else {
+			restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+			return fmt.Errorf("config: admin password write failed: %w (restore: %v)", writeErr, restoreErr)
+		}
+	}
+	failAfterCommit := func(message string, cause error) error {
+		if degraded {
+			s.unavailableErr = fmt.Errorf("%s: %w", message, cause)
+			return &ConfigUnavailableError{Err: s.unavailableErr}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		return fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
+	}
+	readback, readErr := readSettingsPrimary(path)
+	if readErr != nil {
+		return failAfterCommit("config: admin password read-back failed after write", readErr)
+	}
+	candChecksum, err := jsonio.Checksum(nextData)
+	if err != nil {
+		return failAfterCommit("config: admin password checksum encode", err)
+	}
+	readChecksum, err := jsonio.Checksum(readback)
+	if err != nil {
+		return failAfterCommit("config: admin password read-back checksum encode", err)
+	}
+	if candChecksum != readChecksum {
+		return failAfterCommit("config: admin password read-back checksum mismatch", errors.New("checksum mismatch"))
+	}
+	s.storeRaw(readback)
+	s.settingsGen++
+	if info, statErr := os.Stat(path); statErr == nil {
+		s.loadedMtimeNs = info.ModTime().UnixNano()
+	}
+	return nil
 }
 
 func (s *Store) BaseURL() string {
@@ -302,31 +572,6 @@ func (s *Store) LogLevels() []string {
 	return out
 }
 
-// ConfiguredSolverURLs 只返回配置里的 solver_urls，未配置时为空，不注入运行时默认值。
-func (s *Store) ConfiguredSolverURLs() []string {
-	if s == nil {
-		return []string{}
-	}
-	section := mapOf(s.loadRaw()["turnstile"])
-	if section == nil {
-		return []string{}
-	}
-	urls := normalizeSolverURLs(section["solver_urls"])
-	if urls == nil {
-		return []string{}
-	}
-	return urls
-}
-
-// SolverURLs 是运行时地址：配置为空时回落到 DefaultSolverURL。
-func (s *Store) SolverURLs() []string {
-	urls := s.ConfiguredSolverURLs()
-	if len(urls) == 0 {
-		return []string{DefaultSolverURL}
-	}
-	return urls
-}
-
 func (s *Store) ChannelSection(channelID string) map[string]any {
 	id := strings.ToLower(strings.TrimSpace(channelID))
 	if s == nil || id == "" {
@@ -347,128 +592,8 @@ func (s *Store) ChannelEnabled(channelID string, fallback bool) bool {
 	return s.ChannelBool(channelID, "enabled", fallback)
 }
 
-func (s *Store) GoChatCompletionsEnabled() bool {
-	return s.goMigrateBool("chatgpt", "chat_completions", GoChatCompletionsEnv)
-}
-
-func (s *Store) GoMessagesEnabled() bool {
-	return s.goMigrateBool("chatgpt", "messages", GoMessagesEnv)
-}
-
-func (s *Store) GoSearchEnabled() bool {
-	return s.goMigrateBool("chatgpt", "search", GoSearchEnv)
-}
-
-// GoWriteEnabled 读取 Phase C 控制面域的 Go 写入 feature flag，默认关闭。
-// 优先级：环境变量 CHATGPT2API_GO_WRITE_<DOMAIN>（存在且非空时覆盖）> config.json
-// 的 go_migrate.<domain>.enabled。owner 状态机 active+go 与 flag 同时满足时
-// control.Manager.CanWrite 才为真，保证默认保持 Python owner 只读行为。
-func (s *Store) GoWriteEnabled(domain string) bool {
-	if s == nil {
-		return false
-	}
-	envKey := GoWriteEnvPrefix + strings.ToUpper(strings.NewReplacer("-", "_").Replace(strings.TrimSpace(domain)))
-	if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
-		return asBool(value, false)
-	}
-	section := mapOf(s.loadRaw()["go_migrate"])
-	if section == nil {
-		return false
-	}
-	entry := mapOf(section[strings.ToLower(strings.TrimSpace(domain))])
-	if entry == nil {
-		return false
-	}
-	value, ok := entry["enabled"]
-	if !ok {
-		return false
-	}
-	return asBool(value, false)
-}
-
-// GoLeaseTTLSeconds 读取 Phase C owner 写权租约有效时长（秒），默认 0（未配置时由
-// control.DefaultLeaseTTL 提供默认值）。优先级：环境变量
-// CHATGPT2API_GO_LEASE_TTL_SECONDS（存在且非空时覆盖）> config.json 的
-// go_migrate.lease_ttl_seconds。配置为 0 或缺失时由组合根使用默认 TTL，保持既有
-// flag-off / Python owner 只读行为不变。
-func (s *Store) GoLeaseTTLSeconds() int64 {
-	if s == nil {
-		return 0
-	}
-	if value, ok := s.lookupEnv(GoLeaseEnvKey); ok && strings.TrimSpace(value) != "" {
-		return int64(asInt(value, 0))
-	}
-	migration := mapOf(s.loadRaw()["go_migrate"])
-	if migration == nil {
-		return 0
-	}
-	return int64(asInt(migration["lease_ttl_seconds"], 0))
-}
-
-// CurlBridgeEndpoint/CurlBridgeToken 读取临时 curl_cffi helper 边界。
-// 环境变量一旦存在（含空值）即覆盖配置，允许部署侧显式禁用。
-func (s *Store) CurlBridgeEndpoint() string {
-	if s == nil {
-		return ""
-	}
-	if value, ok := s.lookupEnv(CurlBridgeEndpointEnv); ok {
-		return strings.TrimSpace(value)
-	}
-	return strings.TrimSpace(asString(s.curlBridgeSection()["endpoint"]))
-}
-
-func (s *Store) CurlBridgeToken() string {
-	if s == nil {
-		return ""
-	}
-	if value, ok := s.lookupEnv(CurlBridgeTokenEnv); ok {
-		return strings.TrimSpace(value)
-	}
-	return strings.TrimSpace(asString(s.curlBridgeSection()["token"]))
-}
-
-func (s *Store) curlBridgeSection() map[string]any {
-	migration := mapOf(s.loadRaw()["go_migrate"])
-	if migration == nil {
-		return map[string]any{}
-	}
-	transport := mapOf(migration["transport"])
-	if transport == nil {
-		return map[string]any{}
-	}
-	section := mapOf(transport["curl_cffi"])
-	if section == nil {
-		return map[string]any{}
-	}
-	return section
-}
-
-func (s *Store) goMigrateBool(channelID, endpoint, envKey string) bool {
-	if s == nil {
-		return false
-	}
-	if envKey != "" {
-		if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
-			return asBool(value, false)
-		}
-	}
-	section := mapOf(s.loadRaw()["go_migrate"])
-	if section == nil {
-		return false
-	}
-	channel := mapOf(section[channelID])
-	if channel == nil {
-		return false
-	}
-	value, ok := channel[endpoint]
-	if !ok {
-		return false
-	}
-	return asBool(value, false)
-}
-
-// ChannelEnvKey 对应 Python CHATGPT2API_<CHANNEL>_<FIELD>，例如
-// CHATGPT2API_FIREFLY_ENABLED / CHATGPT2API_FIREFLY_VIDEO_ENABLED。
+// ChannelEnvKey 生成渠道配置项环境变量名 CHATGPT2API_<CHANNEL>_<FIELD>，
+// 例如 CHATGPT2API_VIVIFY_ENABLED。
 func ChannelEnvKey(channelID, key string) string {
 	id := strings.ToUpper(strings.TrimSpace(channelID))
 	field := strings.ToUpper(strings.TrimSpace(key))
@@ -478,8 +603,8 @@ func ChannelEnvKey(channelID, key string) string {
 	return "CHATGPT2API_" + id + "_" + field
 }
 
-// ChannelValue 读路径：非空 env > channels.<id>.<key> > 历史平铺键 <id>_<key>。
-// 环境变量存在但空白时按 Python Firefly 规范回落配置，不覆盖 nested/flat。
+// ChannelValue 读路径：非空 env > channels.<id>.<key> > 平铺键 <id>_<key>。
+// 环境变量存在但空白时回落配置，不覆盖 nested/flat。
 func (s *Store) ChannelValue(channelID, key string) (any, bool) {
 	id := strings.ToLower(strings.TrimSpace(channelID))
 	field := strings.TrimSpace(key)
@@ -546,6 +671,122 @@ func (s *Store) ImageGeneration() map[string]any {
 	return cloneMap(section)
 }
 
+// chatgptConfigValue 读取 ChatGPT 热配置：非空环境变量 > channels.chatgpt.<nsKey> > 顶层 <flatKey>。
+func (s *Store) chatgptConfigValue(flatKey, nsKey string) (any, bool) {
+	if s == nil {
+		return nil, false
+	}
+	if envKey := ChannelEnvKey("chatgpt", nsKey); envKey != "" {
+		if value, ok := s.lookupEnv(envKey); ok && strings.TrimSpace(value) != "" {
+			return value, true
+		}
+	}
+	section := s.ChannelSection("chatgpt")
+	if value, ok := section[nsKey]; ok && value != nil {
+		return value, true
+	}
+	if raw := s.loadRaw(); raw != nil {
+		if value, ok := raw[flatKey]; ok && value != nil {
+			return value, true
+		}
+	}
+	return nil, false
+}
+
+// ChatGPTImageModelName 返回当前生效的对外 ChatGPT 生图模型名，默认 "gpt-image-2.6"。
+func (s *Store) ChatGPTImageModelName() string {
+	value, ok := s.chatgptConfigValue("image_model_name", "image_model_name")
+	if !ok {
+		return DefaultChatGPTImageModelName
+	}
+	normalized, err := validateChatGPTImageModelName(value)
+	if err != nil {
+		return DefaultChatGPTImageModelName
+	}
+	return normalized
+}
+
+// ChatGPTWebUpstreamModel 返回 ChatGPT 网页端请求上游模型配置，默认 "auto"。
+func (s *Store) ChatGPTWebUpstreamModel() string {
+	value, ok := s.chatgptConfigValue("default_upstream_model_name", "default_upstream_model_name")
+	if !ok {
+		return DefaultChatGPTWebUpstreamModel
+	}
+	normalized, err := validateModelTokenString("default_upstream_model_name", value, DefaultChatGPTWebUpstreamModel)
+	if err != nil {
+		return DefaultChatGPTWebUpstreamModel
+	}
+	return normalized
+}
+
+// ChatGPTCodexModel 返回 Codex 编排模型配置，默认 "gpt-6-luna"。
+func (s *Store) ChatGPTCodexModel() string {
+	value, ok := s.chatgptConfigValue("image_codex_model", "codex_model")
+	if !ok {
+		return DefaultChatGPTCodexModel
+	}
+	normalized, err := validateModelTokenString("image_codex_model", value, DefaultChatGPTCodexModel)
+	if err != nil {
+		return DefaultChatGPTCodexModel
+	}
+	return normalized
+}
+
+// ChatGPTCodexImageModel 返回 Codex 画图工具模型配置，默认 "gpt-image-2.6"。
+func (s *Store) ChatGPTCodexImageModel() string {
+	value, ok := s.chatgptConfigValue("image_codex_image_model", "codex_image_model")
+	if !ok {
+		return DefaultChatGPTCodexImageModel
+	}
+	normalized, err := validateModelTokenString("image_codex_image_model", value, DefaultChatGPTCodexImageModel)
+	if err != nil {
+		return DefaultChatGPTCodexImageModel
+	}
+	return normalized
+}
+
+// ChatGPTCodexTimeoutSeconds 返回 Codex 生图超时秒数（范围 30..3600），默认 1200。
+func (s *Store) ChatGPTCodexTimeoutSeconds() int {
+	value, ok := s.chatgptConfigValue("image_codex_timeout_secs", "codex_timeout_secs")
+	if !ok {
+		return DefaultChatGPTCodexTimeoutSecs
+	}
+	return normalizeChatGPTCodexTimeout(value)
+}
+
+// ChatGPTAccountDailyLimit 返回 ChatGPT 单号每日生图软上限（0 表示不限制，>=0），默认 0。
+func (s *Store) ChatGPTAccountDailyLimit() int {
+	value, ok := s.chatgptConfigValue("image_account_daily_limit", "account_daily_limit")
+	if !ok {
+		return DefaultChatGPTAccountDailyLimit
+	}
+	return normalizeChatGPTDailyLimit(value)
+}
+
+// ImagePollSettings 返回生图轮询参数（初始等待秒数、轮询间隔秒数、轮询超时秒数），默认 10, 5, 300。
+func (s *Store) ImagePollSettings() (initialWaitSec, intervalSec, timeoutSec int) {
+	initialWaitSec = DefaultImagePollInitialWaitSecs
+	intervalSec = DefaultImagePollIntervalSecs
+	timeoutSec = DefaultImagePollTimeoutSecs
+	if s == nil {
+		return initialWaitSec, intervalSec, timeoutSec
+	}
+	raw := s.loadRaw()
+	if raw == nil {
+		return initialWaitSec, intervalSec, timeoutSec
+	}
+	if v, ok := raw["image_poll_initial_wait_secs"]; ok && v != nil {
+		initialWaitSec = normalizeImagePollInitialWaitSecs(v)
+	}
+	if v, ok := raw["image_poll_interval_secs"]; ok && v != nil {
+		intervalSec = normalizeImagePollIntervalSecs(v)
+	}
+	if v, ok := raw["image_poll_timeout_secs"]; ok && v != nil {
+		timeoutSec = normalizeImagePollTimeoutSecs(v)
+	}
+	return initialWaitSec, intervalSec, timeoutSec
+}
+
 // ImageStorage 返回 image_storage 配置段副本。webdav_password 属于敏感字段，
 // 调用方不得写入日志或对外响应；公共投影请用 Public()。
 func (s *Store) ImageStorage() map[string]any {
@@ -589,10 +830,6 @@ func (s *Store) Save() error {
 // SaveContext 与 Save 相同，但允许传入 ctx 以便在写入前/写入中响应取消。
 // 与 Settings Update 共用 writeMu，避免磁盘写入互相覆盖。Store 处于 fail-closed
 // （unavailable）时拒绝，避免把不可验证/损坏状态当作正常 raw 重写。
-//
-// C6-P1：Save 也是 config.json 写，必须过同样的 fencing 边界 —— 写前校验外部
-// 改写（存在基线时拒绝 stale），写后刷新并原子提交 sidecar checksum（generation
-// 不变，Save 不推进业务 generation）。sidecar 持久化失败同样 fail-closed。
 func (s *Store) SaveContext(ctx context.Context) error {
 	if s == nil {
 		return fmt.Errorf("config: nil store cannot Save")
@@ -610,19 +847,8 @@ func (s *Store) SaveContext(ctx context.Context) error {
 		return err
 	}
 	s.reloadIfChangedLocked()
-	if err := s.checkConfigFencingLocked(); err != nil {
-		return err
-	}
 	if err := s.writeConfigFile(ctx, path, s.loadRaw()); err != nil {
 		return err
-	}
-	checksum, err := jsonio.Checksum(s.loadRaw())
-	if err != nil {
-		return s.fencingPersistFailLocked(err)
-	}
-	s.configChecksum = checksum
-	if err := s.persistConfigFencingLocked(); err != nil {
-		return s.fencingPersistFailLocked(err)
 	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
@@ -637,7 +863,7 @@ func (s *Store) writeConfigFile(ctx context.Context, path string, value map[stri
 	if s.writeFn != nil {
 		return s.writeFn(ctx, path, value)
 	}
-	return jsonio.WriteJSON(ctx, path, value, jsonio.WithBackup())
+	return jsonio.WriteJSON(ctx, path, value, jsonio.WithBackup(), jsonio.WithPerm(ConfigFilePerm))
 }
 
 // restoreConfigFileLocked 使用独立的有界 context 恢复写前快照：不透传请求 context，
@@ -709,9 +935,21 @@ func (s *Store) publicLocked() map[string]any {
 	s.reloadIfChangedLocked()
 	public := cloneMap(s.loadRaw())
 	delete(public, "auth-key")
-	// 注入 Python ConfigStore.get() 的计算/默认字段（scalar + 渠道 flat + 分节归一化）。
+	delete(public, AdminPasswordHashKey)
+	delete(public, InstanceIDKey)
+	delete(public, InstallStateKey)
+	delete(public, "turnstile")
+	delete(public, "domain_ban_rules")
+	delete(public, "go_migrate")
+	delete(public, "public_display")
+	stripDeletedChannelEntries(public)
+	if storageSection := mapOf(public[StorageConfigKey]); storageSection != nil {
+		public[StorageConfigKey] = publicStorage(storageSection)
+	} else {
+		delete(public, StorageConfigKey)
+	}
+	// 注入计算/默认字段（标量 + 保留渠道 flat + 分节归一化）。
 	s.publicSettingsDefaults(public)
-	public["turnstile"] = map[string]any{"solver_urls": s.ConfiguredSolverURLs()}
 	public["backup"] = publicBackup(mapOf(public["backup"]))
 	public["image_storage"] = publicImageStorage(mapOf(public["image_storage"]))
 	public["ai_review"] = publicAIReview(mapOf(public["ai_review"]))
@@ -720,9 +958,6 @@ func (s *Store) publicLocked() map[string]any {
 	}
 	if basic := mapOf(public["basic"]); basic != nil {
 		public["basic"] = publicBasic(basic, public)
-	}
-	if migration := mapOf(public["go_migrate"]); migration != nil {
-		public["go_migrate"] = publicGoMigrate(migration)
 	}
 	if value, ok := public["proxy"]; ok {
 		text := strings.TrimSpace(asString(value))
@@ -847,34 +1082,6 @@ func promoteLegacyProxyRuntime(data map[string]any) map[string]any {
 	return next
 }
 
-func normalizeSolverURLs(value any) []string {
-	var raw []any
-	switch typed := value.(type) {
-	case string:
-		for _, item := range strings.Split(typed, ",") {
-			raw = append(raw, item)
-		}
-	case []any:
-		raw = typed
-	case []string:
-		for _, item := range typed {
-			raw = append(raw, item)
-		}
-	default:
-		return nil
-	}
-	out := make([]string, 0, len(raw))
-	for _, item := range raw {
-		url := strings.TrimRight(strings.TrimSpace(asString(item)), "/")
-		if url == "" {
-			continue
-		}
-		// 与 Python _normalize_solver_urls 对齐：不去重，保留原始顺序与重复项。
-		out = append(out, url)
-	}
-	return out
-}
-
 func publicBackup(settings map[string]any) map[string]any {
 	public := cloneMap(settings)
 	if public == nil {
@@ -890,14 +1097,7 @@ func publicBackup(settings map[string]any) map[string]any {
 }
 
 func publicImageStorage(settings map[string]any) map[string]any {
-	public := cloneMap(settings)
-	if public == nil {
-		public = map[string]any{}
-	}
-	password := strings.TrimSpace(asString(public["webdav_password"]))
-	public["webdav_password"] = ""
-	public["has_webdav_password"] = password != ""
-	return public
+	return maskPublicImageStorage(settings)
 }
 
 func publicAIReview(settings map[string]any) map[string]any {
@@ -940,26 +1140,6 @@ func publicProxyRuntime(runtime map[string]any) map[string]any {
 	return public
 }
 
-func publicGoMigrate(migration map[string]any) map[string]any {
-	public := cloneMap(migration)
-	transportSection := mapOf(public["transport"])
-	if transportSection == nil {
-		return public
-	}
-	transportPublic := cloneMap(transportSection)
-	bridge := mapOf(transportPublic["curl_cffi"])
-	if bridge == nil {
-		return public
-	}
-	bridgePublic := cloneMap(bridge)
-	token := strings.TrimSpace(asString(bridgePublic["token"]))
-	bridgePublic["token"] = ""
-	bridgePublic["has_token"] = token != ""
-	transportPublic["curl_cffi"] = bridgePublic
-	public["transport"] = transportPublic
-	return public
-}
-
 func publicBasic(basic, settings map[string]any) map[string]any {
 	public := cloneMap(basic)
 	if public == nil {
@@ -974,11 +1154,11 @@ func publicBasic(basic, settings map[string]any) map[string]any {
 
 var sensitiveConfigKeyTokens = []string{
 	"token", "cookie", "authorization", "password", "secret", "api_key", "apikey",
-	"clearance", "bearer", "passphrase", "access_key",
+	"clearance", "bearer", "passphrase", "access_key", "dsn",
 }
 
 // sanitizePublicMap 是 Public() 的递归安全兜底：屏蔽未知嵌套敏感字段（子串匹配可覆盖
-// 渠道前缀键，如 firefly_cookie / chatgpt_access_token），并把字符串中的代理 URL
+// 渠道前缀键，如 vivify_cookie / chatgpt_access_token），并把字符串中的代理 URL
 // userinfo 掩码。has_* / masked_* 布尔投影键不参与整值脱敏，避免误删已有 has_* 惯例。
 func sanitizePublicMap(value map[string]any) map[string]any {
 	if value == nil {

@@ -1,7 +1,11 @@
 import apiClient from './client'
 import type { AdminLogGroup, AdminLogStats, AdminLogsResponse, LogEntry } from '@/types/api'
-import { channelOfModel } from '@/config/channels'
-import { isImageModelId } from '@/config/modelCatalog'
+import { resolvePublicChannelId } from '@/config/channels'
+import {
+  composePrivateMediaUrl,
+  extractPrivateMediaLogicalPath,
+  readBrowserPathRuntime,
+} from '@/lib/runtimePaths'
 
 type LogsListParams = {
   limit?: number
@@ -43,6 +47,7 @@ type BackendLogsResponse = {
 
 export type SystemLogsListParams = {
   type?: string
+  channel?: string
   start_date?: string
   end_date?: string
   status?: string
@@ -54,6 +59,8 @@ export type SystemLogsListParams = {
   limit?: number
   offset?: number
 }
+
+export type LogsQueryParams = SystemLogsListParams
 
 export type SystemLogsResponse = {
   items: SystemLog[]
@@ -128,7 +135,7 @@ export type SystemLogRow = {
   summary: string
   endpoint: string
   model: string
-  /** 渠道 id：detail.channel 优先，否则由 model 前缀归属推断 */
+  /** 渠道 id：detail.channel 优先，否则由 model 前缀归属推断（未知为 unknown） */
   channel: string
   status: string
   keyId: string
@@ -176,6 +183,9 @@ export type SystemLogRow = {
 
 export type NormalizeSystemLogRowOptions = {
   apiBaseUrl?: string
+  mountBase?: string | null
+  envApiUrl?: string | null
+  trustedOrigin?: string | null
 }
 
 function cleanString(value: unknown): string {
@@ -211,21 +221,16 @@ function normalizeLevel(item: SystemLog): LogEntry['level'] {
   return 'INFO'
 }
 
-const LOG_IMAGE_URL_RE = /!\[[^\]]*\]\(((?:https?:\/\/|\/images\/|\/image-thumbnails\/)[^\s)"']+)\)/g
+const LOG_IMAGE_URL_RE = /!\[[^\]]*\]\(((?:https?:\/\/|(?:\/[^/\s)"']+)*\/(?:images|image-thumbnails)\/|(?:images|image-thumbnails)\/)[^\s)"']+)\)/g
 
-function isImageChatLog(endpoint: string, model: string): boolean {
-  return endpoint.includes('/v1/chat') && isImageModelId(model)
+export function isImageEndpointLog(endpoint: string, _model = ''): boolean {
+  return endpoint.includes('/images/') || endpoint.includes('/api/diagnostics/images')
 }
 
-export function isImageEndpointLog(endpoint: string, model = ''): boolean {
-  return endpoint.includes('/images/') || isImageChatLog(endpoint, model)
-}
-
-function pickEndpointTag(endpoint: string, model = ''): string {
+function pickEndpointTag(endpoint: string): string {
+  if (endpoint.includes('/api/diagnostics/images')) return 'DIAG-IMAGE'
   if (endpoint.includes('/images/edits')) return 'IMAGE-EDIT'
   if (endpoint.includes('/images/generations')) return 'IMAGE-GEN'
-  if (isImageChatLog(endpoint, model)) return 'IMAGE-CHAT'
-  if (endpoint.includes('/v1/chat')) return 'CHAT'
   return 'SYSTEM'
 }
 
@@ -276,28 +281,55 @@ function collectUrls(value: unknown): string[] {
   return Array.from(new Set(urls))
 }
 
-function normalizePreviewUrl(url: string, apiBaseUrl = ''): string {
-  const value = cleanString(url)
-  if (!value || value.startsWith('file-service://')) return ''
-  if (value.startsWith('/images/') || value.startsWith('/image-thumbnails/')) return value
-  if (value.startsWith('images/') || value.startsWith('image-thumbnails/')) return `/${value}`
-  if (/^https?:\/\//i.test(value)) {
-    try {
-      const parsed = new URL(value)
-      if (parsed.pathname.startsWith('/images/') || parsed.pathname.startsWith('/image-thumbnails/')) {
-        return `${parsed.pathname}${parsed.search}${parsed.hash}`
-      }
-    } catch {
-      return value
-    }
-    return value
-  }
-  if (value.startsWith('/') && apiBaseUrl) return `${apiBaseUrl}${value}`
-  return ''
+export interface NormalizePreviewUrlOptions {
+  apiBaseUrl?: string
+  mountBase?: string | null
+  envApiUrl?: string | null
+  trustedOrigin?: string | null
 }
 
-function normalizePreviewUrls(urls: string[], apiBaseUrl = ''): string[] {
-  return Array.from(new Set(urls.map((url) => normalizePreviewUrl(url, apiBaseUrl)).filter(Boolean)))
+/**
+ * 校验日志中的私有媒体预览路径并拼接可信同源基址（支持子路径挂载前缀如 `/jovemage/`）。
+ * 严禁将任意外部源链接伪装或透传为同源私图预览。
+ */
+export function normalizePreviewUrl(
+  url: string,
+  options: string | NormalizePreviewUrlOptions = {},
+): string {
+  const value = cleanString(url)
+  if (!value || value.startsWith('file-service://')) return ''
+  const runtime = readBrowserPathRuntime()
+
+  let mountBase: string | null | undefined = runtime.mountBase
+  let envApiUrl: string | null | undefined = runtime.envApiUrl
+  let trustedOrigin: string | null | undefined = runtime.trustedOrigin
+
+  if (typeof options === 'string') {
+    const legacyBase = cleanString(options)
+    if (legacyBase && legacyBase !== runtime.trustedOrigin) {
+      envApiUrl = legacyBase
+    }
+  } else if (options) {
+    if (options.mountBase !== undefined) mountBase = options.mountBase
+    if (options.trustedOrigin !== undefined) trustedOrigin = options.trustedOrigin
+    if (options.envApiUrl !== undefined) {
+      envApiUrl = options.envApiUrl
+    } else if (options.apiBaseUrl) {
+      const legacyBase = cleanString(options.apiBaseUrl)
+      if (legacyBase && legacyBase !== trustedOrigin) {
+        envApiUrl = legacyBase
+      }
+    }
+  }
+
+  const resolvedOptions = { mountBase, envApiUrl, trustedOrigin }
+  const logical = extractPrivateMediaLogicalPath(value, resolvedOptions)
+  if (!logical) return ''
+  return composePrivateMediaUrl(logical, resolvedOptions)
+}
+
+function normalizePreviewUrls(urls: string[], options: string | NormalizePreviewUrlOptions = {}): string[] {
+  return Array.from(new Set(urls.map((url) => normalizePreviewUrl(url, options)).filter(Boolean)))
 }
 
 function prettyJson(value: unknown): string {
@@ -383,7 +415,7 @@ export function normalizeSystemLogRow(item: SystemLog, index: number, options: N
   const summary = cleanString(item.summary)
   const preview = summarizeLogText(requestText || rawUpstreamMessage || upstreamPreview || error || rawUpstreamError || reason || summary)
   const urls = collectUrls(detail)
-  const imageUrls = normalizePreviewUrls(urls, options.apiBaseUrl)
+  const imageUrls = normalizePreviewUrls(urls, options)
   const status = detailValue(detail, 'status')
   const durationMs = detailValue(detail, 'duration_ms')
   const statusCode = detailValue(detail, 'status_code')
@@ -400,9 +432,13 @@ export function normalizeSystemLogRow(item: SystemLog, index: number, options: N
   const upstreamMessageLen = detailValue(detail, 'upstream_message_len')
   const time = startedAt || cleanString(item.time) || endedAt
   const model = detailValue(detail, 'model')
-  // detail.channel 优先（演示数据/新链路）；否则按 model 命名空间归属
-  const explicitChannel = detailValue(detail, 'channel').toLowerCase()
-  const channel = explicitChannel || channelOfModel(model)
+  // 按持久化结构化渠道事实归属（与后端 SQL/内存 channel 筛选一致，不凭模型名猜测未归属记录）
+  const rawItem = item as SystemLog & { channel?: string; channel_id?: string }
+  const explicitChannel = detailValue(detail, 'channel')
+    || detailValue(detail, 'channel_id')
+    || cleanString(rawItem.channel)
+    || cleanString(rawItem.channel_id)
+  const channel = resolvePublicChannelId(explicitChannel)
 
   return {
     id: cleanString(item.id) || `log-${index}`,
@@ -507,7 +543,7 @@ function buildMessage(item: SystemLog): string {
   const requestText = cleanString(detail.request_text)
   const error = cleanString(detail.error)
   const detailSummary = summarizeDetail(detail)
-  const tags = [`[${pickEndpointTag(endpoint, model)}]`]
+  const tags = [`[${pickEndpointTag(endpoint)}]`]
   const conversationId = cleanString(detail.conversation_id)
   if (conversationId) tags.push(`[req_${conversationId.replace(/[^a-z0-9]/gi, '').slice(0, 12)}]`)
 
@@ -539,7 +575,7 @@ function mapLog(item: SystemLog, index: number): LogEntry {
     message,
     row_id: id,
     req_id: reqId,
-    tags: [pickEndpointTag(endpoint, model), cleanString(item.type).toUpperCase()].filter(Boolean),
+    tags: [pickEndpointTag(endpoint), cleanString(item.type).toUpperCase()].filter(Boolean),
     account_id: cleanString(detail.account_email || detail.key_name || detail.key_id),
     text: message,
     layer: endpoint ? 'reverse' : 'system',
@@ -589,7 +625,7 @@ function buildStats(logs: LogEntry[]): AdminLogStats {
       count: recentErrors.length,
       recent: recentErrors,
     },
-    chat_count: logs.filter((log) => log.tags?.includes('CHAT')).length,
+    chat_count: 0,
   }
 }
 
@@ -653,11 +689,22 @@ function mapResponse(response: BackendLogsResponse, params?: LogsListParams): Ad
   }
 }
 
-function normalizeSystemParams(params?: SystemLogsListParams) {
+const CANONICAL_LOG_CHANNELS = new Set(['chatgpt', 'vivify', 'igly'])
+
+export function normalizeLogChannelParam(value?: string | null): string | undefined {
+  const normalized = cleanString(value).toLowerCase()
+  if (!normalized || normalized === 'all') return undefined
+  return CANONICAL_LOG_CHANNELS.has(normalized) ? normalized : undefined
+}
+
+export function buildLogsQueryParams(params?: SystemLogsListParams): Record<string, string | number> {
   const limit = Number(params?.limit || 500)
   const offset = Number(params?.offset || 0)
-  return {
-    type: cleanString(params?.type),
+  const rawType = cleanString(params?.type).toLowerCase()
+  const mappedType = rawType === 'all' ? '' : rawType
+  const normalizedChannel = normalizeLogChannelParam(params?.channel)
+  const query: Record<string, string | number> = {
+    type: mappedType,
     start_date: cleanString(params?.start_date),
     end_date: cleanString(params?.end_date),
     status: cleanString(params?.status),
@@ -669,6 +716,10 @@ function normalizeSystemParams(params?: SystemLogsListParams) {
     limit: Number.isFinite(limit) ? Math.min(Math.max(Math.trunc(limit), 1), 20000) : 500,
     offset: Number.isFinite(offset) ? Math.max(Math.trunc(offset), 0) : 0,
   }
+  if (normalizedChannel) {
+    query.channel = normalizedChannel
+  }
+  return query
 }
 
 function buildSystemStatsFallback(items: SystemLog[]) {
@@ -762,16 +813,22 @@ export const logsApi = {
     return mapResponse(response, params)
   },
 
-  listSystem: async (params?: SystemLogsListParams) => {
+  listSystem: async (params?: SystemLogsListParams, requestOptions?: { signal?: AbortSignal }) => {
     const response = await apiClient.get<never, BackendLogsResponse>('/api/logs', {
-      params: normalizeSystemParams(params),
+      params: buildLogsQueryParams(params),
+      signal: requestOptions?.signal,
     })
     return normalizeSystemResponse(response)
   },
 
-  listRuntime: async (params?: RuntimeLogsListParams) => {
+  getLogs: async (params?: LogsQueryParams, requestOptions?: { signal?: AbortSignal }) => {
+    return logsApi.listSystem(params, requestOptions)
+  },
+
+  listRuntime: async (params?: RuntimeLogsListParams, requestOptions?: { signal?: AbortSignal }) => {
     const response = await apiClient.get<never, RuntimeLogsResponseRaw>('/api/runtime-logs', {
       params: normalizeRuntimeParams(params),
+      signal: requestOptions?.signal,
     })
     return normalizeRuntimeResponse(response)
   },

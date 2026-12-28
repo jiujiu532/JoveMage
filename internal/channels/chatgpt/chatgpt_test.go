@@ -25,26 +25,42 @@ func TestDescriptorMatchesRegistryContract(t *testing.T) {
 	if got.Owner != "chatgpt2api" || got.CredentialField != "access_token" || got.SettingsPanel != "chatgpt" {
 		t.Fatalf("identity = %+v", got)
 	}
-	for _, cap := range []string{"chat", "search"} {
+	if got.Registerable || got.NeedsTurnstile {
+		t.Fatalf("descriptor must disable registerable and turnstile: %+v", got)
+	}
+	for _, cap := range []string{"image", "edit"} {
 		if !contains(got.Capabilities, cap) {
 			t.Fatalf("missing capability %s: %v", cap, got.Capabilities)
 		}
 	}
-	if contains(got.Capabilities, "image") || contains(got.Capabilities, "edit") {
-		t.Fatalf("plugin must not advertise unimplemented image/edit: %v", got.Capabilities)
+	if contains(got.Capabilities, "chat") || contains(got.Capabilities, "search") || contains(got.Capabilities, "video") {
+		t.Fatalf("plugin descriptor must not advertise removed chat/search/video capabilities: %v", got.Capabilities)
 	}
-	if len(got.ImageModels) != 0 {
-		t.Fatalf("plugin image models must stay empty until ImageProvider is ready: %v", got.ImageModels)
+	if len(got.ImageModels) != 1 || got.ImageModels[0] != DefaultImageModelName {
+		t.Fatalf("plugin default image models must expose [%s], got: %v", DefaultImageModelName, got.ImageModels)
+	}
+	customDesc := (Plugin{ImageModelName: "gpt-image-3"}).Descriptor()
+	if len(customDesc.ImageModels) != 1 || customDesc.ImageModels[0] != "gpt-image-3" {
+		t.Fatalf("custom plugin descriptor image models = %v, want [gpt-image-3]", customDesc.ImageModels)
 	}
 	reg, ok := channels.Default().Get("chatgpt")
 	if !ok || reg.ID != got.ID || reg.MeterKind != got.MeterKind {
 		t.Fatalf("registry chatgpt = %+v", reg)
 	}
+	if reg.Registerable || reg.NeedsTurnstile {
+		t.Fatalf("registry chatgpt must not expose registration/turnstile: %+v", reg)
+	}
 	if !contains(reg.Capabilities, "image") || !contains(reg.Capabilities, "edit") {
 		t.Fatalf("product catalog still owns image/edit: %+v", reg.Capabilities)
 	}
-	if channels.Default().ChannelForModel("gpt-5") != "chatgpt" {
-		t.Fatal("unprefixed models must stay on chatgpt")
+	pluginReg := channels.New(got)
+	for _, modelID := range got.ImageModels {
+		if pluginReg.ChannelForModel(modelID) != "chatgpt" {
+			t.Fatalf("chatgpt model %q did not resolve to chatgpt", modelID)
+		}
+	}
+	if pluginReg.ChannelForModel("gpt-5") != channels.UnknownID || channels.Default().ChannelForModel("gpt-5") != channels.UnknownID {
+		t.Fatal("non-image models must resolve to UnknownID without falling back to chatgpt")
 	}
 }
 
@@ -114,6 +130,135 @@ func TestRefreshUsesFakeTransportAndFixedClientID(t *testing.T) {
 	diag := ClassifyHTTP(401, nil, "Bearer "+token+" refresh_token=rt-secret", "refresh failed")
 	if strings.Contains(diag.Error(), token) || strings.Contains(diag.Error(), "rt-secret") {
 		t.Fatalf("diagnostic leaked secrets: %s", diag.Error())
+	}
+}
+
+// TestRefreshPrefersAccountClientIDAndFallsBackToDefault 验证 Minor：
+// ChatGPT OAuth Refresh 优先使用账号自带 client_id，为空时回退默认 OAuthClientID。
+func TestRefreshPrefersAccountClientIDAndFallsBackToDefault(t *testing.T) {
+	t.Parallel()
+	token := fakeJWT(map[string]any{"user_id": "user-custom-cid", "exp": 9999999999})
+	var capturedClientID string
+	tr := transport.NewFakeTransport(func(_ context.Context, req transport.Request) (transport.Response, error) {
+		capturedClientID = req.Form.Get("client_id")
+		return transport.Response{Status: 200, Body: transport.JSONBody(map[string]any{
+			"access_token":  token,
+			"refresh_token": "rt-next",
+		})}, nil
+	})
+
+	if _, err := (Refresher{Transport: tr}).Refresh(context.Background(), map[string]any{
+		"refresh_token": "rt-custom",
+		"client_id":     "app_custom_client_xyz",
+	}); err != nil {
+		t.Fatalf("refresh with custom client_id failed: %v", err)
+	}
+	if capturedClientID != "app_custom_client_xyz" {
+		t.Fatalf("client_id = %q, want app_custom_client_xyz", capturedClientID)
+	}
+
+	if _, err := (Refresher{Transport: tr}).Refresh(context.Background(), map[string]any{
+		"refresh_token": "rt-default",
+		"client_id":     "   ",
+	}); err != nil {
+		t.Fatalf("refresh with blank client_id failed: %v", err)
+	}
+	if capturedClientID != OAuthClientID {
+		t.Fatalf("fallback client_id = %q, want %q", capturedClientID, OAuthClientID)
+	}
+}
+
+// TestRefreshPrefersJWTClientIDAndCodexFallback 验证 OAuth 刷新优先采用账号 client_id、
+// 其次解析 access_token JWT 中的 client_id，缺失时对 Codex 账号回退 CodexOAuthClientID，普通账号回退 OAuthClientID。
+func TestRefreshPrefersJWTClientIDAndCodexFallback(t *testing.T) {
+	t.Parallel()
+	refreshedToken := fakeJWT(map[string]any{"user_id": "user-jwt-cid", "exp": 9999999999})
+	var capturedClientID string
+	tr := transport.NewFakeTransport(func(_ context.Context, req transport.Request) (transport.Response, error) {
+		capturedClientID = req.Form.Get("client_id")
+		return transport.Response{Status: 200, Body: transport.JSONBody(map[string]any{
+			"access_token":  refreshedToken,
+			"refresh_token": "rt-rotated",
+		})}, nil
+	})
+	refresher := Refresher{Transport: tr}
+
+	codexJWT := fakeJWT(map[string]any{"client_id": CodexOAuthClientID, "user_id": "u-codex"})
+	customJWT := fakeJWT(map[string]any{"client_id": "app_from_jwt_claim_123", "user_id": "u-jwt"})
+
+	// 1. 账号无显式 client_id 时，读取 access_token JWT 中的 Codex client_id
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"access_token":  codexJWT,
+		"refresh_token": "rt-codex-jwt",
+	}); err != nil {
+		t.Fatalf("refresh with codex jwt client_id failed: %v", err)
+	}
+	if capturedClientID != CodexOAuthClientID {
+		t.Fatalf("jwt codex client_id = %q, want %q", capturedClientID, CodexOAuthClientID)
+	}
+
+	// 2. 账号无显式 client_id 时，读取任意自定义 JWT client_id
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"access_token":  customJWT,
+		"refresh_token": "rt-custom-jwt",
+	}); err != nil {
+		t.Fatalf("refresh with custom jwt client_id failed: %v", err)
+	}
+	if capturedClientID != "app_from_jwt_claim_123" {
+		t.Fatalf("jwt custom client_id = %q, want app_from_jwt_claim_123", capturedClientID)
+	}
+
+	// 3. 账号显式 client_id 优先于 JWT client_id
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"client_id":     "app_account_explicit_999",
+		"access_token":  codexJWT,
+		"refresh_token": "rt-explicit",
+	}); err != nil {
+		t.Fatalf("refresh with explicit client_id failed: %v", err)
+	}
+	if capturedClientID != "app_account_explicit_999" {
+		t.Fatalf("explicit client_id = %q, want app_account_explicit_999", capturedClientID)
+	}
+
+	// 4. 无 client_id 与 JWT client_id 但标记 is_codex=true 时回退 CodexOAuthClientID
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"is_codex":      true,
+		"refresh_token": "rt-codex-flag",
+	}); err != nil {
+		t.Fatalf("refresh with is_codex fallback failed: %v", err)
+	}
+	if capturedClientID != CodexOAuthClientID {
+		t.Fatalf("is_codex fallback client_id = %q, want %q", capturedClientID, CodexOAuthClientID)
+	}
+
+	// 5. 无 client_id 与 JWT client_id 但 source_type=codex 时回退 CodexOAuthClientID
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"source_type":   "codex",
+		"refresh_token": "rt-codex-src",
+	}); err != nil {
+		t.Fatalf("refresh with source_type=codex fallback failed: %v", err)
+	}
+	if capturedClientID != CodexOAuthClientID {
+		t.Fatalf("source_type=codex fallback client_id = %q, want %q", capturedClientID, CodexOAuthClientID)
+	}
+
+	// 6. JWT 嵌套 https://api.openai.com/auth.client_id 也应被 DecodeJWTClientID 与 Refresh 正确识别
+	nestedCodexJWT := fakeJWT(map[string]any{
+		"https://api.openai.com/auth": map[string]any{
+			"client_id": CodexOAuthClientID,
+		},
+	})
+	if got := DecodeJWTClientID(nestedCodexJWT); got != CodexOAuthClientID {
+		t.Fatalf("DecodeJWTClientID nested auth claim = %q, want %q", got, CodexOAuthClientID)
+	}
+	if _, err := refresher.Refresh(context.Background(), map[string]any{
+		"access_token":  nestedCodexJWT,
+		"refresh_token": "rt-nested-jwt",
+	}); err != nil {
+		t.Fatalf("refresh with nested jwt client_id failed: %v", err)
+	}
+	if capturedClientID != CodexOAuthClientID {
+		t.Fatalf("nested jwt client_id = %q, want %q", capturedClientID, CodexOAuthClientID)
 	}
 }
 
@@ -322,7 +467,7 @@ func TestConversationPathSplitsTextAndImage(t *testing.T) {
 	if !strings.HasSuffix(imageByHint, ImageConversationPath) {
 		t.Fatalf("picture hint url = %s", imageByHint)
 	}
-	imageByModel := ConversationURL(channels.ChatRequest{Model: "gpt-image-2"})
+	imageByModel := ConversationURL(channels.ChatRequest{Model: DefaultImageModelName})
 	if !strings.HasSuffix(imageByModel, ImageConversationPath) {
 		t.Fatalf("image model url = %s", imageByModel)
 	}

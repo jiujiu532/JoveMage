@@ -6,6 +6,16 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 )
 
+// ImageModelSpec 描述显式注册图片模型的渠道归属、内部执行线路与操作能力。
+type ImageModelSpec struct {
+	ID            string
+	ChannelID     string // "chatgpt" | "vivify" | "igly"
+	LineID        string // "auto" | "web" | "codex" | "vivify" | "igly"
+	OwnedBy       string
+	SupportsImage bool
+	SupportsEdit  bool
+}
+
 type Registry struct {
 	entries []Descriptor
 }
@@ -62,50 +72,55 @@ func (r *Registry) ListLive(cfg *config.Store) []Descriptor {
 	return out
 }
 
-func (r *Registry) ChannelForModel(modelID string) string {
-	text := strings.ToLower(strings.TrimSpace(modelID))
-	if text == "" {
-		return DefaultID
+// ResolveImageModelWithConfig 在结合实时热配置（如 ChatGPT 可配置生图模型名）的注册表目录中
+// 严格解析图片模型（大小写不敏感）。任何未显式登记的模型（含四个已删渠道模型、未配置旧模型名、
+// 聊天模型、视频模型与未知模型）一律返回 false，绝不回落默认渠道。
+func (r *Registry) ResolveImageModelWithConfig(cfg *config.Store, modelID string) (ImageModelSpec, bool) {
+	target := strings.ToLower(strings.TrimSpace(modelID))
+	if r == nil || target == "" {
+		return ImageModelSpec{}, false
 	}
-	for _, entry := range r.List() {
-		if entry.IsDefault {
+	for _, entry := range r.entries {
+		live := applyLive(cfg, entry)
+		if !hasCapability(live.Capabilities, "image") {
 			continue
 		}
-		if strings.HasPrefix(text, entry.ID+"-") {
-			return entry.ID
+		supportsEdit := hasCapability(live.Capabilities, "edit")
+		owner := firstNonEmpty(live.Owner, live.ID)
+		for _, rawModel := range live.ImageModels {
+			canonical := strings.TrimSpace(rawModel)
+			if canonical == "" || !strings.EqualFold(canonical, target) {
+				continue
+			}
+			lineID := live.ID
+			if live.ID == DefaultID {
+				lineID = "auto"
+			}
+			return ImageModelSpec{
+				ID:            canonical,
+				ChannelID:     live.ID,
+				LineID:        lineID,
+				OwnedBy:       owner,
+				SupportsImage: true,
+				SupportsEdit:  supportsEdit,
+			}, true
 		}
 	}
-	if r.UnprefixedVideoModel(text) {
-		return UnknownID
-	}
-	return DefaultID
+	return ImageModelSpec{}, false
 }
 
-// UnprefixedVideoModel 报告 model 是否为无前缀视频模型（如 sora2/veo31/kling-o3）。
-// 这些模型没有渠道前缀，按注册表的 VideoModels/VideoFamilies 识别，避免落到默认 ChatGPT 文本 provider。
-func (r *Registry) UnprefixedVideoModel(modelID string) bool {
-	text := strings.ToLower(strings.TrimSpace(modelID))
-	if text == "" {
-		return false
+// ResolveImageModel 等价于 ResolveImageModelWithConfig(nil, modelID)。
+func (r *Registry) ResolveImageModel(modelID string) (ImageModelSpec, bool) {
+	return r.ResolveImageModelWithConfig(nil, modelID)
+}
+
+// ChannelForModel 基于显式图片模型目录解析模型所属渠道；未命中一律返回 UnknownID，绝不回落默认渠道（R11）。
+func (r *Registry) ChannelForModel(modelID string) string {
+	spec, ok := r.ResolveImageModel(modelID)
+	if !ok {
+		return UnknownID
 	}
-	for _, entry := range r.List() {
-		if entry.IsDefault {
-			continue
-		}
-		for _, vm := range entry.VideoModels {
-			candidate := strings.ToLower(strings.TrimSpace(vm))
-			if candidate != "" && (text == candidate || strings.HasPrefix(text, candidate+"-")) {
-				return true
-			}
-		}
-		for _, family := range entry.VideoFamilies {
-			f := strings.ToLower(strings.TrimSpace(family))
-			if f != "" && (text == f || strings.HasPrefix(text, f+"-")) {
-				return true
-			}
-		}
-	}
-	return false
+	return spec.ChannelID
 }
 
 func (r *Registry) BypassIDs() map[string]struct{} {
@@ -121,79 +136,41 @@ func (r *Registry) BypassIDs() map[string]struct{} {
 func applyLive(cfg *config.Store, entry Descriptor) Descriptor {
 	if entry.IsDefault {
 		entry.Enabled = true
-	} else {
+	} else if cfg != nil {
 		entry.Enabled = cfg.ChannelEnabled(entry.ID, entry.Enabled)
 	}
-	caps := append([]string(nil), entry.Capabilities...)
-	if entry.ID == "firefly" {
-		videoEnabled := false
-		if cfg != nil {
-			videoEnabled = cfg.ChannelBool("firefly", "video_enabled", false)
-		}
-		if !videoEnabled {
-			filtered := caps[:0]
-			for _, cap := range caps {
-				if cap != "video" {
-					filtered = append(filtered, cap)
-				}
-			}
-			caps = filtered
-		}
+	entry.Capabilities = append([]string(nil), entry.Capabilities...)
+	entry.ImageModels = append([]string(nil), entry.ImageModels...)
+	if entry.ID == DefaultID && cfg != nil {
+		entry.ImageModels = []string{cfg.ChatGPTImageModelName()}
 	}
-	entry.Capabilities = caps
 	return entry
 }
 
 func builtin() []Descriptor {
 	return []Descriptor{
 		{
-			ID:              "chatgpt",
-			Name:            "ChatGPT",
-			Icon:            "mdi:chat-outline",
-			Color:           nil,
-			IsDefault:       true,
-			CredentialType:  "token",
-			Registerable:    true,
-			Capabilities:    []string{"chat", "image", "edit", "search"},
-			Enabled:         true,
-			ConfigNS:        "",
-			MeterKind:       "quota",
-			ShortName:       "ChatGPT",
-			Owner:           "chatgpt2api",
-			SettingsPanel:   "chatgpt",
-			CredentialField: "access_token",
-		},
-		{
-			ID:              "firefly",
-			Name:            "Adobe Firefly",
-			Icon:            "mdi:fire",
-			Color:           "ember",
-			CredentialType:  "cookie",
-			Capabilities:    []string{"image", "edit", "video"},
-			ConfigNS:        "channels.firefly",
-			MeterKind:       "credits",
-			ImageFamilies:   []string{"nano-banana", "gpt-image"},
-			VideoFamilies:   []string{"sora2", "veo31", "kling"},
-			ShortName:       "Firefly",
-			Owner:           "adobe-firefly",
-			ImportMode:      "firefly_cookie",
-			SettingsPanel:   "firefly",
-			CredentialField: "cookie",
+			ID:               "chatgpt",
+			Name:             "ChatGPT",
+			Icon:             "mdi:chat-outline",
+			Color:            nil,
+			IsDefault:        true,
+			CredentialType:   "token",
+			Registerable:     false,
+			Capabilities:     []string{"image", "edit"},
+			Enabled:          true,
+			ConfigNS:         "",
+			MeterKind:        "quota",
+			ImageFamilies:    []string{"gpt-image"},
+			ShortName:        "ChatGPT",
+			Owner:            "chatgpt2api",
+			SettingsPanel:    "chatgpt",
+			CredentialField:  "access_token",
+			NeedsTurnstile:   false,
+			TurnstileSitekey: "",
+			TurnstileAction:  "",
 			ImageModels: []string{
-				"firefly-gpt-image-2",
-				"firefly-gpt-image-1.5",
-				"firefly-nano-banana-pro",
-				"firefly-nano-banana",
-				"firefly-nano-banana2",
-			},
-			VideoModels: []string{
-				"sora2",
-				"sora2-pro",
-				"veo31",
-				"veo31-ref",
-				"veo31-fast",
-				"kling-o3",
-				"kling3",
+				"gpt-image-2.6",
 			},
 		},
 		{
@@ -202,36 +179,27 @@ func builtin() []Descriptor {
 			Icon:             "mdi:image-filter-center-focus",
 			Color:            "violet",
 			CredentialType:   "cookie",
-			Registerable:     true,
-			Capabilities:     []string{"image", "edit"},
+			Registerable:     false,
+			Capabilities:     []string{"image"},
 			ConfigNS:         "channels.vivify",
 			MeterKind:        "credits",
-			ImageFamilies:    []string{"gpt-image"},
+			ImageFamilies:    []string{"gpt-image", "nano-banana", "wan", "flux"},
 			ShortName:        "Vivify",
+			Owner:            "vivify",
 			SettingsPanel:    "vivify",
 			CredentialField:  "session_token",
-			NeedsTurnstile:   true,
-			TurnstileSitekey: "0x4AAAAAAEOphfuI-BwV_UfQ",
-			ImageModels:      []string{"vivify-gpt-image-2"},
-		},
-		{
-			ID:              "gptimage2",
-			Name:            "GPT Image 2",
-			Icon:            "mdi:image-multiple-outline",
-			Color:           "rose",
-			CredentialType:  "cookie",
-			Registerable:    true,
-			Capabilities:    []string{"image"},
-			ConfigNS:        "channels.gptimage2",
-			MeterKind:       "credits",
-			ImageFamilies:   []string{"gpt-image"},
-			ShortName:       "GPT Image 2",
-			SettingsPanel:   "gptimage2",
-			CredentialField: "api_key",
+			NeedsTurnstile:   false,
+			TurnstileSitekey: "",
+			TurnstileAction:  "",
 			ImageModels: []string{
-				"gptimage2-gpt-image-2",
-				"gptimage2-gpt-image-2-thinking",
-				"gptimage2-gpt-image-2-4k",
+				"vivify-gpt-image-2",
+				"vivify-gpt-image-2.5-flare",
+				"vivify-gpt-image-2.5-sunburst",
+				"vivify-gpt-image-1.5",
+				"vivify-nano-banana-pro",
+				"vivify-nano-banana-2",
+				"vivify-wan-2.7-image",
+				"vivify-flux-2",
 			},
 		},
 		{
@@ -240,52 +208,28 @@ func builtin() []Descriptor {
 			Icon:             "mdi:image-sync-outline",
 			Color:            "cyan",
 			CredentialType:   "cookie",
-			Registerable:     true,
-			Capabilities:     []string{"image", "video"},
+			Registerable:     false,
+			Capabilities:     []string{"image"},
 			ConfigNS:         "channels.igly",
 			MeterKind:        "credits",
 			ImageFamilies:    []string{"nano-banana", "seedream", "gpt-image"},
-			VideoFamilies:    []string{"seedance", "kling"},
 			ShortName:        "igly",
+			Owner:            "igly",
 			SettingsPanel:    "igly",
 			CredentialField:  "session_token",
-			NeedsTurnstile:   true,
-			TurnstileSitekey: "0x4AAAAAAD9joh5IYgpZtFVH",
-			TurnstileAction:  "auth-signup",
-		},
-		{
-			ID:              "elss",
-			Name:            "ELSS",
-			Icon:            "mdi:lightning-bolt-circle",
-			Color:           "teal",
-			CredentialType:  "token",
-			Registerable:    true,
-			Capabilities:    []string{"image", "edit"},
-			ConfigNS:        "channels.elss",
-			MeterKind:       "credits",
-			ImageFamilies:   []string{"gpt-image"},
-			ShortName:       "ELSS",
-			Owner:           "new-api",
-			SettingsPanel:   "elss",
-			CredentialField: "access_token",
-			ImageModels:     []string{"gpt-image-2", "gpt-image-1", "dall-e-3", "dall-e-2"},
-		},
-		{
-			ID:              "tokshub",
-			Name:            "ToksHub",
-			Icon:            "mdi:lightning-bolt-circle",
-			Color:           "orange",
-			CredentialType:  "token",
-			Registerable:    true,
-			Capabilities:    []string{"image", "edit"},
-			ConfigNS:        "channels.tokshub",
-			MeterKind:       "credits",
-			ImageFamilies:   []string{"gpt-image"},
-			ShortName:       "ToksHub",
-			Owner:           "new-api",
-			SettingsPanel:   "tokshub",
-			CredentialField: "access_token",
-			ImageModels:     []string{"gpt-image-2", "gpt-image-1", "dall-e-3", "dall-e-2"},
+			NeedsTurnstile:   false,
+			TurnstileSitekey: "",
+			TurnstileAction:  "",
+			ImageModels: []string{
+				"igly-flash",
+				"igly-nano-banana-2-lite",
+				"igly-pro",
+				"igly-nano-banana-2",
+				"igly-gpt-image-2.5",
+				"igly-gpt-image-2",
+				"igly-seedream-5-lite",
+				"igly-seedream-5-pro",
+			},
 		},
 	}
 }

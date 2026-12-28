@@ -105,14 +105,6 @@
                 />
               </label>
               <div class="flex items-end gap-2 pt-5">
-                <Button
-                  size="xs"
-                  variant="outline"
-                  :disabled="!editingGroupId || !node.url || testingKey === `group:${editingGroupId}:${node.id}`"
-                  @click="$emit('test-node', node)"
-                >
-                  {{ testingKey === `group:${editingGroupId}:${node.id}` ? '检测中...' : '检测' }}
-                </Button>
                 <Button size="xs" variant="outline" root-class="text-rose-600" @click="$emit('remove-node', index)">
                   删除
                 </Button>
@@ -136,7 +128,6 @@
 
 <script setup lang="ts">
 import { Button, Checkbox, Input } from 'nanocat-ui'
-import type { ProxyNode } from '@/api/proxy'
 import FormSection from '@/components/ai/FormSection.vue'
 import ModalBody from '@/components/ai/ModalBody.vue'
 import ModalFooter from '@/components/ai/ModalFooter.vue'
@@ -148,7 +139,6 @@ defineProps<{
   open: boolean
   saving: boolean
   editingGroupId: string
-  testingKey: string
   groupForm: ProxyGroupForm
   normalizeGroupId: (value: string) => string
   normalizeImageConcurrencyLimit: (value: unknown) => number
@@ -159,6 +149,5 @@ defineEmits<{
   save: []
   'add-node': []
   'remove-node': [index: number]
-  'test-node': [node: ProxyNode]
 }>()
 </script>

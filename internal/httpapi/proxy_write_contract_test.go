@@ -1,12 +1,5 @@
 package httpapi
 
-// 本文件补充 Phase C2 Proxy 域 HTTP 写合同的契约测试（internal/httpapi/admin_proxy.go）：
-//   - owner 未激活 / 控制面未装配时，POST /api/proxy/profiles|groups 与
-//     DELETE /api/proxy/profiles/{id}|groups/{id} 一律 503 write_not_enabled，且不触碰磁盘；
-//   - 请求体解析先于 owner gate：非法 JSON 在 owner 未激活时仍返回 400 invalid_request；
-//   - POST/DELETE 写入口的 401/403 鉴权（groups 与 DELETE 补齐 admin_proxy_test.go 未覆盖路径）；
-//   - 方法合同：item 路由只接受 DELETE，集合路由只接受 GET/HEAD/POST，runtime 纯只读（405）。
-
 import (
 	"encoding/json"
 	"net/http"
@@ -14,84 +7,16 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-func inactiveProxyManager() *control.Manager {
-	return control.NewManager([]string{control.DomainProxy}, controlFlags{control.DomainProxy: true})
-}
+// 本文件补充 Proxy 域 HTTP 写合同的契约测试（internal/httpapi/admin_proxy.go）：
+//   - 非法 JSON 请求体返回 400 invalid_request 且不触碰磁盘；
+//   - POST/DELETE 写入口的 401/403 鉴权；
+//   - 方法合同：item 路由只接受 DELETE，集合路由只接受 GET/HEAD/POST，runtime 纯只读（405）。
 
-// proxyWriteRouteCases 覆盖 C2 全部写入口：profile/group 的 POST 与 DELETE。
-func proxyWriteRouteCases() []struct {
-	method string
-	path   string
-	body   string
-} {
-	return []struct {
-		method string
-		path   string
-		body   string
-	}{
-		{http.MethodPost, "/api/proxy/profiles", `{"id":"office","proxy":"http://x:8080"}`},
-		{http.MethodPost, "/api/proxy/groups", `{"id":"east","nodes":[{"id":"n1","url":"http://n:8080"}]}`},
-		{http.MethodDelete, "/api/proxy/profiles/office", ""},
-		{http.MethodDelete, "/api/proxy/groups/east", ""},
-	}
-}
-
-func TestProxyWriteOwnerDisabledAllRoutes(t *testing.T) {
-	mgr := inactiveProxyManager()
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
-
-	for _, tc := range proxyWriteRouteCases() {
-		rec := proxyAdminRequest(t, handler, tc.method, tc.path, "test-auth", tc.body)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s %s status = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
-		}
-		var payload map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-			t.Fatalf("%s %s body not JSON: %s", tc.method, tc.path, rec.Body.String())
-		}
-		detail, _ := payload["detail"].(map[string]any)
-		if detail["code"] != "write_not_enabled" {
-			t.Fatalf("%s %s detail = %#v", tc.method, tc.path, detail)
-		}
-		if _, ok := detail["error"]; !ok {
-			t.Fatalf("%s %s detail missing error message: %#v", tc.method, tc.path, detail)
-		}
-	}
-
-	// owner 未激活时任何写都不触碰磁盘：proxy_profiles/proxy_groups 均不应出现。
-	raw := readRaw(t, path)
-	if raw["proxy_profiles"] != nil || raw["proxy_groups"] != nil {
-		t.Fatalf("file must be unchanged: %#v", raw)
-	}
-}
-
-func TestProxyWriteControlNilAllRoutes(t *testing.T) {
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil, nil)
-	for _, tc := range proxyWriteRouteCases() {
-		rec := proxyAdminRequest(t, handler, tc.method, tc.path, "test-auth", tc.body)
-		if rec.Code != http.StatusServiceUnavailable {
-			t.Fatalf("%s %s status = %d %s", tc.method, tc.path, rec.Code, rec.Body.String())
-		}
-		var payload map[string]any
-		if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-			t.Fatalf("%s %s body not JSON: %s", tc.method, tc.path, rec.Body.String())
-		}
-		detail, _ := payload["detail"].(map[string]any)
-		if detail["code"] != "write_not_enabled" {
-			t.Fatalf("%s %s detail = %#v", tc.method, tc.path, detail)
-		}
-	}
-}
-
-func TestProxyWriteMalformedBodyBeforeOwnerGate(t *testing.T) {
-	// 请求体解析先于 owner gate：owner 未激活时非法 body 仍返回 400 invalid_request，
-	// 而不是 503 write_not_enabled。
-	mgr := inactiveProxyManager()
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+func TestProxyWriteMalformedBodyDoesNotTouchDisk(t *testing.T) {
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	for _, body := range []string{"not-json", ""} {
 		rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", body)
@@ -113,8 +38,7 @@ func TestProxyWriteMalformedBodyBeforeOwnerGate(t *testing.T) {
 }
 
 func TestProxyGroupUpsertRequiresAdmin(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	// 无 token → 401
 	req := httptest.NewRequest(http.MethodPost, "/api/proxy/groups", strings.NewReader(`{"id":"east"}`))
@@ -124,21 +48,19 @@ func TestProxyGroupUpsertRequiresAdmin(t *testing.T) {
 		t.Fatalf("no-auth status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// user key → 403 admin-only
+	// 应用 API Key → 401
 	userHandler := NewWithOptions(Options{
 		Config:  mustLoadFromMap(t, map[string]any{"auth-key": "test-auth"}),
 		Storage: storage.Memory{AuthKeys: userKeyStore()},
-		Control: mgr,
 	})
 	rec = proxyAdminRequest(t, userHandler, http.MethodPost, "/api/proxy/groups", "sk-user-live", `{"id":"east"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestProxyDeleteRequiresAdmin(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	for _, path := range []string{"/api/proxy/profiles/office", "/api/proxy/groups/east"} {
 		// 无 token → 401
@@ -149,22 +71,20 @@ func TestProxyDeleteRequiresAdmin(t *testing.T) {
 			t.Fatalf("%s no-auth status = %d %s", path, rec.Code, rec.Body.String())
 		}
 
-		// user key → 403 admin-only
+		// 应用 API Key → 401
 		userHandler := NewWithOptions(Options{
 			Config:  mustLoadFromMap(t, map[string]any{"auth-key": "test-auth"}),
 			Storage: storage.Memory{AuthKeys: userKeyStore()},
-			Control: mgr,
 		})
 		rec = proxyAdminRequest(t, userHandler, http.MethodDelete, path, "sk-user-live", "")
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("%s user status = %d %s", path, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s api key status = %d %s", path, rec.Code, rec.Body.String())
 		}
 	}
 }
 
 func TestProxyWriteRouteMethods(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	cases := []struct {
 		method string
@@ -195,8 +115,7 @@ func TestProxyWriteRouteMethods(t *testing.T) {
 }
 
 func TestProxyWriteHeadOnCollection(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	for _, path := range []string{"/api/proxy/profiles", "/api/proxy/groups"} {
 		rec := proxyAdminRequest(t, handler, http.MethodHead, path, "test-auth", "")
 		if rec.Code != http.StatusOK {

@@ -5,20 +5,22 @@ services:
     restart: unless-stopped
     ports:
       - "${JOVEMAGE_PORT:-${CHATGPT2API_PORT:-3000}}:80"
+    # 请同时持久化 ./data 与 ./config 目录：
+    # - ./config:/app/config 保持 config.json 与同目录临时文件处于同一文件系统，确保原子 rename 替换；
+    # - ./data:/app/data 保存默认 SQLite 数据库、实例标识及本地图片数据，切勿清空单侧目录。
     volumes:
       - ./data:/app/data
-      - ./config.json:/app/config.json
+      - ./config:/app/config
     environment:
-      STORAGE_BACKEND: ${STORAGE_BACKEND:-json}
-      DATABASE_URL: ${DATABASE_URL:-}
-      GIT_REPO_URL: ${GIT_REPO_URL:-}
-      GIT_TOKEN: ${GIT_TOKEN:-}
-      GIT_BRANCH: ${GIT_BRANCH:-main}
-      GIT_FILE_PATH: ${GIT_FILE_PATH:-accounts.json}
-      GIT_AUTH_KEYS_FILE_PATH: ${GIT_AUTH_KEYS_FILE_PATH:-auth_keys.json}
-      CHATGPT2API_AUTH_KEY: ${CHATGPT2API_AUTH_KEY:-}
+      # 默认使用内置 SQLite（/app/data/jovemage.db），无需外置数据库服务。
+      # 如需切换 MySQL / PostgreSQL，请预先创建全新空库并配置以下两项：
+      # STORAGE_BACKEND: mysql # 或 postgres / sqlite
+      # STORAGE_DSN: ""
+      # 首次启动不设置密码时可直接在浏览器访问首页完成单页安装；
+      # 若直接暴露公网，首个提交者将取得管理员权限，建议先在内网完成安装或通过下项预置密码免交互自动初始化：
+      # JOVEMAGE_ADMIN_PASSWORD: ""
+      CHATGPT2API_CONFIG: /app/config/config.json
       CHATGPT2API_BASE_URL: ${CHATGPT2API_BASE_URL:-}
-      CHATGPT2API_THREAD_TOKENS: ${CHATGPT2API_THREAD_TOKENS:-80}
       TZ: ${TZ:-Asia/Shanghai}
     networks:
       - jovemage_net

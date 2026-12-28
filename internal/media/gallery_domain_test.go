@@ -11,32 +11,8 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
-	"github.com/jiujiu532/jovemage/internal/state"
 )
-
-// controlFlags 是 gallery 域测试的 control flag provider。
-type controlFlags map[string]bool
-
-func (f controlFlags) DomainEnabled(domain string) bool { return f[domain] }
-
-// activeGalleryManager 返回已切换 active+go 且 flag 开启的 gallery owner 管理器。
-// owner/data 原子切换：Switch 只推进内存 active+go，这里再显式 Save 持久化，
-// CanWrite 才允许数据写入。
-func activeGalleryManager(t *testing.T) *control.Manager {
-	t.Helper()
-	mgr := control.NewManager([]string{control.DomainGallery}, controlFlags{control.DomainGallery: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	mgr.SetDir(t.TempDir())
-	if err := mgr.Save(control.DomainGallery); err != nil {
-		t.Fatal(err)
-	}
-	return mgr
-}
 
 // localCatalog 构造只含本地 items 的授权 catalog。
 func localCatalog(t *testing.T, rels ...string) *MemoryCatalog {
@@ -62,7 +38,7 @@ func webdavCatalog(t *testing.T, rel string) *MemoryCatalog {
 
 // newGalleryDomain 构造写向 TempDir 的 GalleryDomain；initial 非空时先写入
 // image_tags.json（原样写入，不做规范化），并生成 `.bak` 恢复副本。
-func newGalleryDomain(t *testing.T, mgr *control.Manager, catalog Catalog, initial string) (*GalleryDomain, string) {
+func newGalleryDomain(t *testing.T, catalog Catalog, initial string) (*GalleryDomain, string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "image_tags.json")
@@ -72,7 +48,7 @@ func newGalleryDomain(t *testing.T, mgr *control.Manager, catalog Catalog, initi
 			t.Fatal(err)
 		}
 	}
-	return NewGalleryDomain(mgr, path, catalog), path
+	return NewGalleryDomain(path, catalog), path
 }
 
 // seedTags 用 jsonio 以与 commit 相同的选项写入 tags，保证恢复后字节一致。
@@ -114,7 +90,7 @@ func u64p(v uint64) *uint64 { return &v }
 
 func TestSetTagsSuccessNormalizesAndAdvancesGeneration(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 
 	result, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{" keep ", "alpha", "keep", ""}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	if err != nil {
@@ -144,7 +120,7 @@ func TestSetTagsSuccessNormalizesAndAdvancesGeneration(t *testing.T) {
 
 func TestSetTagsEmptyRemovesKey(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 
 	if _, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"}); err != nil {
 		t.Fatal(err)
@@ -174,7 +150,7 @@ func TestSetTagsEmptyRemovesKey(t *testing.T) {
 
 func TestSetTagsNoOpDoesNotWriteOrAdvanceOrOccupyKey(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -211,7 +187,7 @@ func TestSetTagsNoOpDoesNotWriteOrAdvanceOrOccupyKey(t *testing.T) {
 
 func TestSetTagsInvalidRelRejected(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	invalid := []string{"", "/abs.png", "C:/x.png", "..", "../secret.png", `foo\..\bar.png`}
 	for _, rel := range invalid {
 		_, err := domain.SetTags(context.Background(), rel, []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
@@ -224,7 +200,7 @@ func TestSetTagsInvalidRelRejected(t *testing.T) {
 
 func TestSetTagsNotInCatalogRejected(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	_, err := domain.SetTags(context.Background(), "2026/08/24/missing.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	var notFound *GalleryNotFoundError
 	if !errors.As(err, &notFound) {
@@ -234,7 +210,7 @@ func TestSetTagsNotInCatalogRejected(t *testing.T) {
 
 func TestSetTagsWebDAVOnlyRejectedAsNotFound(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), webdavCatalog(t, "2026/08/24/remote.png"), "")
+	domain, _ := newGalleryDomain(t, webdavCatalog(t, "2026/08/24/remote.png"), "")
 	_, err := domain.SetTags(context.Background(), "2026/08/24/remote.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	var notFound *GalleryNotFoundError
 	if !errors.As(err, &notFound) {
@@ -244,7 +220,7 @@ func TestSetTagsWebDAVOnlyRejectedAsNotFound(t *testing.T) {
 
 func TestSetTagsNilCatalogUnavailable(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), nil, "")
+	domain, _ := newGalleryDomain(t, nil, "")
 	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	var unavailable *GalleryUnavailableError
 	if !errors.As(err, &unavailable) {
@@ -252,20 +228,24 @@ func TestSetTagsNilCatalogUnavailable(t *testing.T) {
 	}
 }
 
-func TestSetTagsEmptyPathUnavailable(t *testing.T) {
+func TestSetTagsEmptyPathNotEnabled(t *testing.T) {
 	t.Parallel()
 	catalog := localCatalog(t, "2026/08/24/a.png")
-	domain := NewGalleryDomain(activeGalleryManager(t), "", catalog)
+	domain := NewGalleryDomain("", catalog)
 	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
-	var unavailable *GalleryUnavailableError
-	if !errors.As(err, &unavailable) {
-		t.Fatalf("expected GalleryUnavailableError, got %T: %v", err, err)
+	var notEnabled *GalleryWriteNotEnabledError
+	if !errors.As(err, &notEnabled) {
+		t.Fatalf("expected GalleryWriteNotEnabledError, got %T: %v", err, err)
+	}
+	_, err = domain.DeleteTag(context.Background(), "x", GalleryWriteMeta{}, GalleryActor{ID: "admin"})
+	if !errors.As(err, &notEnabled) {
+		t.Fatalf("expected GalleryWriteNotEnabledError on delete, got %T: %v", err, err)
 	}
 }
 
 func TestSetTagsExpectedGeneration(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -297,7 +277,7 @@ func TestSetTagsExpectedGeneration(t *testing.T) {
 
 func TestSetTagsIdempotentReplay(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	meta := GalleryWriteMeta{IdempotencyKey: "idem-set-1"}
@@ -343,7 +323,7 @@ func TestSetTagsIdempotentReplay(t *testing.T) {
 
 func TestSetTagsIdempotencyConflict(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	meta := GalleryWriteMeta{IdempotencyKey: "idem-conflict-1"}
@@ -363,7 +343,7 @@ func TestSetTagsIdempotencyConflict(t *testing.T) {
 
 func TestDeleteTagSuccess(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png", "2026/08/24/c.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png", "2026/08/24/c.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -396,7 +376,7 @@ func TestDeleteTagSuccess(t *testing.T) {
 
 func TestDeleteTagNoOp(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -428,7 +408,7 @@ func TestDeleteTagNoOp(t *testing.T) {
 
 func TestDeleteTagEmptyTagRejected(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	_, err := domain.DeleteTag(context.Background(), "  ", GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	var validation *GalleryValidationError
 	if !errors.As(err, &validation) {
@@ -438,7 +418,7 @@ func TestDeleteTagEmptyTagRejected(t *testing.T) {
 
 func TestDeleteTagIdempotentReplay(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	meta := GalleryWriteMeta{IdempotencyKey: "idem-del-1"}
@@ -470,82 +450,50 @@ func TestDeleteTagIdempotentReplay(t *testing.T) {
 	}
 }
 
-func TestOwnerGateFlagOffDenies(t *testing.T) {
+func TestNilDomainDisablesWrites(t *testing.T) {
 	t.Parallel()
-	mgr := control.NewManager([]string{control.DomainGallery}, controlFlags{})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainGallery, "snap-c4", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	domain, _ := newGalleryDomain(t, mgr, localCatalog(t, "2026/08/24/a.png"), "")
-	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
-	var denied *state.WriteDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("expected WriteDeniedError, got %T: %v", err, err)
-	}
-	if _, err := domain.DeleteTag(context.Background(), "x", GalleryWriteMeta{}, GalleryActor{ID: "admin"}); err == nil {
-		t.Fatal("delete must also be denied when flag off")
-	}
-}
-
-func TestOwnerGateInactiveDenies(t *testing.T) {
-	t.Parallel()
-	mgr := control.NewManager([]string{control.DomainGallery}, controlFlags{control.DomainGallery: true})
-	domain, _ := newGalleryDomain(t, mgr, localCatalog(t, "2026/08/24/a.png"), "")
-	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
-	var denied *state.WriteDeniedError
-	if !errors.As(err, &denied) {
-		t.Fatalf("expected WriteDeniedError, got %T: %v", err, err)
-	}
-}
-
-func TestNilControlDisablesWrites(t *testing.T) {
-	t.Parallel()
-	domain, path := newGalleryDomain(t, nil, localCatalog(t, "2026/08/24/a.png"), "")
+	var domain *GalleryDomain
 	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	var notEnabled *GalleryWriteNotEnabledError
 	if !errors.As(err, &notEnabled) {
 		t.Fatalf("expected GalleryWriteNotEnabledError, got %T: %v", err, err)
 	}
-	if _, err := os.Stat(path); !os.IsNotExist(err) {
-		t.Fatalf("nil control must not create tags file: %v", err)
+	_, err = domain.DeleteTag(context.Background(), "x", GalleryWriteMeta{}, GalleryActor{ID: "admin"})
+	if !errors.As(err, &notEnabled) {
+		t.Fatalf("expected GalleryWriteNotEnabledError on delete, got %T: %v", err, err)
 	}
 }
 
-// TestReloadCorruptPrimaryAfterProvenCommitIsStale 固化 C6 fence 契约：本域的写是
-// 原子 rename，崩溃不可能留下"可解码但不同"或损坏的主文件。因此在已有可证明提交
-// （durable marker）之后主文件损坏只能来自外部 writer，必须判为 stale 而不是用
-// `.bak` 覆盖回去——否则会静默丢弃外部改动。
-func TestReloadCorruptPrimaryAfterProvenCommitIsStale(t *testing.T) {
+// TestReloadCorruptPrimaryAfterCommitRecoversFromValidBackup 验证单进程模式下已提交主文件
+// 损坏且 `.bak` 有效时，能够正常从 `.bak` 恢复继续提交，且不生成任何 sidecar 文件。
+func TestReloadCorruptPrimaryAfterCommitRecoversFromValidBackup(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
-	// 建立有效主文件 + 备份 + durable marker。
 	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"keep"}, GalleryWriteMeta{}, actor); err != nil {
 		t.Fatal(err)
 	}
-	valid, _ := os.ReadFile(path)
-	if err := os.WriteFile(path+".bak", valid, 0o644); err != nil {
+	entries, err := os.ReadDir(filepath.Dir(path))
+	if err != nil {
 		t.Fatal(err)
 	}
+	for _, entry := range entries {
+		if entry.Name() != "image_tags.json" && entry.Name() != "image_tags.json.bak" {
+			t.Fatalf("unexpected sidecar file generated: %s", entry.Name())
+		}
+	}
+
 	if err := os.WriteFile(path, []byte("{broken"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-
-	_, err := domain.SetTags(ctx, "2026/08/24/b.png", []string{"new"}, GalleryWriteMeta{}, actor)
-	var stale *StaleGalleryTagsError
-	if !errors.As(err, &stale) {
-		t.Fatalf("expected StaleGalleryTagsError, got %T: %v", err, err)
+	if _, err := domain.SetTags(ctx, "2026/08/24/b.png", []string{"new"}, GalleryWriteMeta{}, actor); err != nil {
+		t.Fatal(err)
 	}
-	// 拒绝写：主文件保持外部状态，不被 `.bak` 覆盖。
-	after, _ := os.ReadFile(path)
-	if string(after) != "{broken" {
-		t.Fatalf("primary must be left untouched, got %q", after)
-	}
-	if domain.Generation() != 1 {
-		t.Fatalf("generation advanced on rejected write: %d", domain.Generation())
+	got := mustReadTags(t, path)
+	if tagsKey(got) != "2026/08/24/a.png=keep|2026/08/24/b.png=new" {
+		t.Fatalf("persisted tags = %#v", got)
 	}
 }
 
@@ -554,7 +502,7 @@ func TestReloadCorruptPrimaryAfterProvenCommitIsStale(t *testing.T) {
 // 契约回退有效 `.bak`。
 func TestReloadCorruptPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -576,7 +524,7 @@ func TestReloadCorruptPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
 // 但域形状非法」的遗留主文件。
 func TestReloadShapeInvalidPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 
@@ -597,7 +545,7 @@ func TestReloadShapeInvalidPrimaryWithoutFenceUsesValidBackup(t *testing.T) {
 
 func TestReloadBothCorruptFailsClosed(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"keep"}, GalleryWriteMeta{}, actor); err != nil {
@@ -638,7 +586,7 @@ func corruptOnceWriteFn(t *testing.T) func(context.Context, string, any) error {
 
 func TestReadBackFailureRestoresSnapshot(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -671,7 +619,7 @@ func TestReadBackFailureRestoresSnapshot(t *testing.T) {
 
 func TestReadBackFailureRemovesNewFile(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	domain.writeFn = corruptOnceWriteFn(t)
@@ -707,7 +655,7 @@ func tamperOnceWriteFn(t *testing.T) func(context.Context, string, any) error {
 
 func TestChecksumMismatchRestoresSnapshot(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -732,7 +680,7 @@ func TestChecksumMismatchRestoresSnapshot(t *testing.T) {
 
 func TestBackupErrorDegraded(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -810,7 +758,7 @@ func backupErrThenTamperWriteFn(t *testing.T) func(context.Context, string, any)
 // 已提交 primary」的关键路径。
 func TestBackupErrorReadBackFailureDoesNotRestoreSnapshotAndFailClosed(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -852,7 +800,7 @@ func TestBackupErrorReadBackFailureDoesNotRestoreSnapshotAndFailClosed(t *testin
 // fail-closed，避免把「已提交但无法证明」的状态伪装成一次成功回滚。
 func TestBackupErrorChecksumMismatchDoesNotRestoreSnapshotAndFailClosed(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -889,7 +837,7 @@ func TestBackupErrorChecksumMismatchDoesNotRestoreSnapshotAndFailClosed(t *testi
 
 func TestRestoreFailurePersistsUnavailable(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	seedTags(t, path, map[string][]string{"2026/08/24/a.png": {"keep"}})
@@ -928,7 +876,7 @@ func TestRestoreFailurePersistsUnavailable(t *testing.T) {
 
 func TestContextCancelled(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
@@ -945,7 +893,7 @@ func TestContextCancelled(t *testing.T) {
 
 func TestLegacyStableTagNormalizationOnReload(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	// legacy 文件含未规范化的 tag（空白、重复）；写入 b 时 a 的 legacy tag 被规范化持久化。
@@ -969,7 +917,7 @@ func TestGalleryDomainGenerationProjection(t *testing.T) {
 	if nilDomain.Generation() != 0 {
 		t.Fatal("nil domain generation must be 0")
 	}
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	if domain.Generation() != 0 {
 		t.Fatalf("initial generation = %d", domain.Generation())
 	}
@@ -977,7 +925,7 @@ func TestGalleryDomainGenerationProjection(t *testing.T) {
 
 func TestConcurrentWritesSerializedGeneration(t *testing.T) {
 	t.Parallel()
-	domain, path := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png", "2026/08/24/c.png", "2026/08/24/d.png", "2026/08/24/e.png", "2026/08/24/f.png", "2026/08/24/g.png", "2026/08/24/h.png"), "")
+	domain, path := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png", "2026/08/24/c.png", "2026/08/24/d.png", "2026/08/24/e.png", "2026/08/24/f.png", "2026/08/24/g.png", "2026/08/24/h.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	rels := []string{
@@ -1007,23 +955,6 @@ func TestConcurrentWritesSerializedGeneration(t *testing.T) {
 	got := mustReadTags(t, path)
 	if len(got) != writers {
 		t.Fatalf("persisted rels = %d, want %d: %#v", len(got), writers, got)
-	}
-}
-
-func TestSetTagsUnknownDomainsNotRegistered(t *testing.T) {
-	t.Parallel()
-	// 未注册 gallery 域的 manager → WithWrite 报 unknown domain，不会执行写。
-	mgr := control.NewManager(nil, controlFlags{})
-	domain, path := newGalleryDomain(t, mgr, localCatalog(t, "2026/08/24/a.png"), "")
-	_, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"x"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
-	if err == nil {
-		t.Fatal("expected error for unregistered domain")
-	}
-	if !strings.Contains(err.Error(), "unknown domain") {
-		t.Fatalf("error = %v", err)
-	}
-	if _, statErr := os.Stat(path); !os.IsNotExist(statErr) {
-		t.Fatal("unregistered domain must not create file")
 	}
 }
 
@@ -1069,7 +1000,7 @@ func isHex64(s string) bool {
 
 func TestSetTagsCommittedSnapshotIDMatchesCommittedStateChecksum(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	result, err := domain.SetTags(context.Background(), "2026/08/24/a.png", []string{"keep", "绘画"}, GalleryWriteMeta{}, GalleryActor{ID: "admin"})
 	if err != nil {
 		t.Fatal(err)
@@ -1091,7 +1022,7 @@ func TestSetTagsCommittedSnapshotIDMatchesCommittedStateChecksum(t *testing.T) {
 
 func TestDeleteTagCommittedHasSnapshotID(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"drop", "keep"}, GalleryWriteMeta{}, actor); err != nil {
@@ -1118,7 +1049,7 @@ func TestDeleteTagCommittedHasSnapshotID(t *testing.T) {
 
 func TestSetTagsReplayHasStableSnapshotID(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	meta := GalleryWriteMeta{IdempotencyKey: "idem-snap-set"}
@@ -1143,7 +1074,7 @@ func TestSetTagsReplayHasStableSnapshotID(t *testing.T) {
 
 func TestDeleteTagReplayHasStableSnapshotID(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	meta := GalleryWriteMeta{IdempotencyKey: "idem-snap-del"}
@@ -1187,7 +1118,7 @@ func TestDeleteTagReloadsCatalogHealthGate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	domain := NewGalleryDomain(activeGalleryManager(t), tagsPath, catalog)
+	domain := NewGalleryDomain(tagsPath, catalog)
 	ctx := context.Background()
 	actor := GalleryActor{ID: "admin"}
 	if _, err := domain.SetTags(ctx, "2026/08/24/a.png", []string{"keep", "drop"}, GalleryWriteMeta{}, actor); err != nil {
@@ -1206,7 +1137,7 @@ func TestDeleteTagReloadsCatalogHealthGate(t *testing.T) {
 
 func TestSetTagsAuditEventEmittedOnceWithOpaqueFields(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	collector := &auditCollector{}
 	domain.SetAuditFunc(collector.add)
 	ctx := context.Background()
@@ -1250,7 +1181,7 @@ func TestSetTagsAuditEventEmittedOnceWithOpaqueFields(t *testing.T) {
 
 func TestDeleteTagAuditEventEmittedOnce(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png", "2026/08/24/b.png"), "")
 	collector := &auditCollector{}
 	domain.SetAuditFunc(collector.add)
 	ctx := context.Background()
@@ -1282,7 +1213,7 @@ func TestDeleteTagAuditEventEmittedOnce(t *testing.T) {
 
 func TestNoAuditEventOnNoOp(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	collector := &auditCollector{}
 	domain.SetAuditFunc(collector.add)
 	ctx := context.Background()
@@ -1304,7 +1235,7 @@ func TestNoAuditEventOnNoOp(t *testing.T) {
 
 func TestNoAuditEventOnReplay(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	collector := &auditCollector{}
 	domain.SetAuditFunc(collector.add)
 	ctx := context.Background()
@@ -1323,7 +1254,7 @@ func TestNoAuditEventOnReplay(t *testing.T) {
 
 func TestSetAuditFuncNilDisablesAudit(t *testing.T) {
 	t.Parallel()
-	domain, _ := newGalleryDomain(t, activeGalleryManager(t), localCatalog(t, "2026/08/24/a.png"), "")
+	domain, _ := newGalleryDomain(t, localCatalog(t, "2026/08/24/a.png"), "")
 	collector := &auditCollector{}
 	domain.SetAuditFunc(collector.add)
 	domain.SetAuditFunc(nil)

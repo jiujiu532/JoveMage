@@ -1,28 +1,29 @@
 <template>
   <article
     class="gallery-image-card gallery-item"
-    :class="{ 'is-selected': selected, 'is-expired': file.expired }"
+    :class="{ 'is-selected': selected, 'is-expired': replica.isUnavailable }"
   >
     <div class="media-wrapper" @click="$emit('preview', file)">
       <img
-        v-if="previewable"
+        v-if="canRenderImage"
         :src="imageUrl"
         :alt="file.filename"
         loading="lazy"
         class="media-content"
         @error="$emit('image-error', $event, file)"
       />
-      <div v-else class="media-fallback">
-        <Icon icon="lucide:image-off" class="h-8 w-8" />
-        <span>无法预览</span>
+      <div v-else class="media-fallback" :class="{ 'is-node-disabled': replica.isNodeDisabled }">
+        <Icon :icon="replica.isNodeDisabled ? 'lucide:server-off' : 'lucide:image-off'" class="h-8 w-8" />
+        <span class="media-fallback__title">
+          {{ replica.isNodeDisabled ? '节点已停用' : (replica.isUnavailable ? '副本不可用' : '无法预览') }}
+        </span>
+        <span v-if="replica.isNodeDisabled" class="media-fallback__hint">
+          重新启用节点后恢复读取
+        </span>
       </div>
 
       <div class="media-topline">
-        <Checkbox
-          :model-value="selected"
-          @click.stop
-          @update:model-value="(checked) => $emit('select', file, Boolean(checked))"
-        />
+        <span></span>
         <div class="media-topline__right">
           <ChannelBadge
             v-if="channelId"
@@ -31,23 +32,37 @@
             force
             class="media-channel-badge"
           />
-          <span v-if="file.expired" class="media-badge danger">已过期</span>
-          <span v-else class="media-badge">{{ storageLabel }}</span>
+          <Tooltip :text="replica.tooltip">
+            <span class="media-badge" :class="badgeToneClass">{{ replica.label }}</span>
+          </Tooltip>
         </div>
       </div>
 
       <div class="media-overlay">
-        <button class="overlay-btn" title="复制链接" @click.stop="$emit('copy', file)">
+        <button
+          v-if="replica.canRetry"
+          type="button"
+          class="overlay-btn warning"
+          title="重试补传"
+          :disabled="retrying"
+          @click.stop="$emit('retry-sync', file)"
+        >
+          <Icon :icon="retrying ? 'lucide:loader-2' : 'lucide:rotate-cw'" :class="{ 'animate-spin': retrying }" />
+        </button>
+        <button type="button" class="overlay-btn" title="复制链接" @click.stop="$emit('copy', file)">
           <Icon :icon="copied ? 'lucide:check' : 'lucide:copy'" />
         </button>
-        <button class="overlay-btn" title="编辑标签" @click.stop="$emit('edit-tags', file)">
+        <button type="button" class="overlay-btn" title="编辑标签" @click.stop="$emit('edit-tags', file)">
           <Icon icon="lucide:tag" />
         </button>
-        <button class="overlay-btn" title="下载" @click.stop="$emit('download', file)">
+        <button
+          type="button"
+          class="overlay-btn"
+          :title="replica.isNodeDisabled ? '节点已停用，重新启用后可下载' : (replica.isUnavailable ? '当前无可读副本' : '下载')"
+          :disabled="replica.isUnavailable"
+          @click.stop="$emit('download', file)"
+        >
           <Icon icon="lucide:download" />
-        </button>
-        <button class="overlay-btn danger" title="删除" @click.stop="$emit('delete', file)">
-          <Icon icon="lucide:trash-2" />
         </button>
       </div>
     </div>
@@ -58,12 +73,37 @@
         <span>{{ sizeLabel }}</span>
         <span v-if="dimensions">{{ dimensions }}</span>
         <Tooltip
-          v-if="file.expires_in_seconds !== null && !file.expired && timeRemaining"
-          :text="'将在 ' + timeRemaining + ' 后自动删除'"
+          v-if="localCountdownText"
+          :text="localCountdownTooltip"
         >
-          <span class="file-countdown">{{ timeRemaining }}</span>
+          <span class="file-countdown">{{ localCountdownText }}</span>
+        </Tooltip>
+        <Tooltip
+          v-else-if="remoteStatusMeta"
+          :text="remoteStatusMeta.tooltip"
+        >
+          <span class="file-remote-note">{{ remoteStatusMeta.label }}</span>
         </Tooltip>
       </div>
+
+      <div v-if="replica.canRetry" class="sync-failed-bar">
+        <span
+          class="sync-failed-bar__msg"
+          :title="replica.sanitizedError || '远端补传失败，可点击重试'"
+        >
+          <Icon icon="lucide:circle-alert" class="h-3 w-3 shrink-0" />
+          <span class="truncate">{{ replica.sanitizedError || '远端补传失败' }}</span>
+        </span>
+        <button
+          type="button"
+          class="sync-failed-bar__retry"
+          :disabled="retrying"
+          @click.stop="$emit('retry-sync', file)"
+        >
+          {{ retrying ? '重试中...' : '重试补传' }}
+        </button>
+      </div>
+
       <div v-if="file.tags.length" class="tag-row">
         <button
           v-for="tag in file.tags"
@@ -80,37 +120,88 @@
 </template>
 
 <script setup lang="ts">
+import { computed } from 'vue'
 import { Icon } from '@iconify/vue'
-import { Checkbox, Tooltip } from 'nanocat-ui'
+import { Tooltip } from 'nanocat-ui'
 import type { GalleryFile } from '@/api/gallery'
+import { formatReplicaDuration, resolveReplicaState } from '@/lib/mediaReplica'
 import ChannelBadge from './ChannelBadge.vue'
 
-withDefaults(defineProps<{
+const props = withDefaults(defineProps<{
   file: GalleryFile
-  selected: boolean
+  selected?: boolean
   previewable: boolean
   copied: boolean
   imageUrl: string
-  storageLabel: string
+  storageLabel?: string
   sizeLabel: string
   dimensions: string
   timeRemaining: string
-  /** 渠道 id；force 下 chatgpt 也显示中性标，firefly 显示火焰色 */
+  /** 渠道 id（chatgpt / vivify / igly） */
   channelId?: string
+  /** 当前卡片是否正在执行单张重试补传 */
+  retrying?: boolean
 }>(), {
+  selected: false,
+  storageLabel: '',
   channelId: '',
+  retrying: false,
 })
 
 defineEmits<{
   (e: 'preview', file: GalleryFile): void
-  (e: 'select', file: GalleryFile, checked: boolean): void
   (e: 'image-error', event: Event, file: GalleryFile): void
   (e: 'copy', file: GalleryFile): void
   (e: 'edit-tags', file: GalleryFile): void
   (e: 'download', file: GalleryFile): void
-  (e: 'delete', file: GalleryFile): void
   (e: 'tag-click', tag: string): void
+  (e: 'retry-sync', file: GalleryFile): void
 }>()
+
+const replica = computed(() => resolveReplicaState(props.file))
+// 防御性拦截：不可读（含 node_disabled）卡片绝不渲染 <img>，避免触发必 503 的 /image-thumbnails/* 请求
+const canRenderImage = computed(() => props.previewable && !replica.value.isUnavailable)
+
+const badgeToneClass = computed(() => {
+  if (replica.value.tone === 'danger') return 'danger'
+  if (replica.value.tone === 'warning') return 'warning'
+  if (replica.value.tone === 'success') return 'success'
+  if (replica.value.tone === 'info') return 'info'
+  return ''
+})
+
+const localCountdownText = computed(() => {
+  if (!replica.value.hasReadableLocal) return ''
+  if (props.file.expires_in_seconds === null || props.file.expires_in_seconds <= 0) return ''
+  return props.timeRemaining || formatReplicaDuration(props.file.expires_in_seconds)
+})
+
+const localCountdownTooltip = computed(() => {
+  if (!localCountdownText.value) return ''
+  if (replica.value.hasReadableRemote) {
+    return `本地副本将在 ${localCountdownText.value} 后到期，到期后仍可从 WebDAV 远端按需回读`
+  }
+  return `本地副本将在 ${localCountdownText.value} 后自动清理`
+})
+
+const remoteStatusMeta = computed(() => {
+  if (replica.value.hasReadableLocal || !replica.value.hasReadableRemote) return null
+  const remoteRemain = props.file.remote_expires_in_seconds
+  if (typeof remoteRemain === 'number' && remoteRemain > 0) {
+    const formatted = formatReplicaDuration(remoteRemain)
+    return {
+      label: `远端 ${formatted}`,
+      tooltip: `本地副本已不可用，远端副本将在 ${formatted} 后到期（按首次上传核验成功时间起算）`,
+    }
+  }
+  if (props.file.local_expired) {
+    return {
+      label: '远端可读',
+      tooltip: '本地原图已过期，当前由 WebDAV 远端提供授权回读',
+    }
+  }
+  return null
+})
 </script>
 
 <style scoped>
@@ -150,7 +241,7 @@ defineEmits<{
 }
 
 .gallery-item.is-expired {
-  opacity: 0.65;
+  opacity: 0.68;
 }
 
 .media-wrapper {
@@ -176,9 +267,26 @@ defineEmits<{
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 6px;
+  padding: 0 12px;
+  text-align: center;
   color: hsl(var(--muted-foreground));
   font-size: 12px;
+}
+
+.media-fallback__title {
+  font-weight: 600;
+}
+
+.media-fallback__hint {
+  font-size: 10px;
+  line-height: 1.35;
+  opacity: 0.85;
+}
+
+.media-fallback.is-node-disabled {
+  color: hsl(var(--tone-warning-foreground, var(--foreground)));
+  background: hsl(var(--tone-warning-bg, 48 96% 89%) / 0.32);
 }
 
 .gallery-item:hover .media-content {
@@ -204,6 +312,8 @@ defineEmits<{
 
 .media-topline__right {
   display: inline-flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   align-items: center;
   gap: 6px;
   min-width: 0;
@@ -215,6 +325,8 @@ defineEmits<{
 }
 
 .media-badge {
+  display: inline-flex;
+  align-items: center;
   padding: 3px 7px;
   border: 1px solid var(--bauhaus-ink);
   border-radius: var(--radius);
@@ -222,8 +334,28 @@ defineEmits<{
   color: var(--gallery-badge-fg);
   font-size: 10px;
   font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
   box-shadow: var(--shadow-hard-sm);
   backdrop-filter: blur(8px);
+}
+
+.media-badge.success {
+  border-color: var(--bauhaus-blue, #2d5da1);
+  background: var(--bauhaus-blue, #2d5da1);
+  color: #ffffff;
+}
+
+.media-badge.info {
+  border-color: var(--bauhaus-blue, #2d5da1);
+  background: color-mix(in srgb, var(--bauhaus-blue, #2d5da1) 18%, white);
+  color: var(--bauhaus-blue, #2d5da1);
+}
+
+.media-badge.warning {
+  border-color: var(--bauhaus-ink, #2d2d2d);
+  background: var(--bauhaus-postit, #fff9c4);
+  color: var(--bauhaus-ink, #2d2d2d);
 }
 
 .media-badge.danger {
@@ -263,14 +395,24 @@ defineEmits<{
   backdrop-filter: blur(8px);
 }
 
-.overlay-btn:hover {
+.overlay-btn:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
+}
+
+.overlay-btn:hover:not(:disabled) {
   transform: translate(-1px, -1px);
   box-shadow: 2px 2px 0 0 var(--bauhaus-ink);
   background: var(--gallery-float-hover-bg);
   color: var(--gallery-float-hover-fg);
 }
 
-.overlay-btn.danger:hover {
+.overlay-btn.warning:hover:not(:disabled) {
+  background: var(--bauhaus-blue, #2d5da1);
+  color: white;
+}
+
+.overlay-btn.danger:hover:not(:disabled) {
   background: var(--bauhaus-red);
   color: white;
 }
@@ -282,7 +424,7 @@ defineEmits<{
 
 .file-info {
   display: flex;
-  height: 88px;
+  min-height: 88px;
   flex: 1 1 auto;
   flex-direction: column;
   padding: 10px;
@@ -313,6 +455,58 @@ defineEmits<{
   color: hsl(25 95% 53%);
   font-weight: 500;
   cursor: help;
+}
+
+.file-remote-note {
+  color: var(--bauhaus-blue, #2d5da1);
+  font-weight: 600;
+  cursor: help;
+}
+
+.sync-failed-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  margin-top: 7px;
+  border: 1px solid hsl(var(--tone-error-border, 0 84% 60%) / 0.45);
+  border-radius: var(--radius);
+  background: hsl(var(--tone-error-bg, 0 93% 94%) / 0.7);
+  padding: 4px 6px;
+  font-size: 10px;
+  color: hsl(var(--tone-error-foreground, var(--destructive)));
+}
+
+.sync-failed-bar__msg {
+  display: inline-flex;
+  min-width: 0;
+  flex: 1 1 auto;
+  align-items: center;
+  gap: 4px;
+}
+
+.sync-failed-bar__retry {
+  flex: 0 0 auto;
+  border: 1px solid currentColor;
+  border-radius: var(--radius);
+  background: transparent;
+  padding: 1px 6px;
+  font-size: 10px;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  transition: background 0.12s, color 0.12s;
+}
+
+.sync-failed-bar__retry:hover:not(:disabled) {
+  background: var(--bauhaus-red, #ff4d4d);
+  border-color: var(--bauhaus-red, #ff4d4d);
+  color: #ffffff;
+}
+
+.sync-failed-bar__retry:disabled {
+  cursor: not-allowed;
+  opacity: 0.6;
 }
 
 .tag-row {
@@ -401,13 +595,35 @@ html[data-theme="dark"] .gallery-image-card.gallery-item {
   /* 深色 ink 近白，硬阴影变白框；用柔和深色投影 */
   --gallery-card-shadow: 0 3px 9px rgba(0, 0, 0, 0.55);
   --gallery-media-bg: hsl(0 0% 14%);
-  --gallery-badge-bg: rgba(22, 22, 22, 0.72);
-  --gallery-badge-fg: rgba(255, 255, 255, 0.88);
+  --gallery-badge-bg: rgba(22, 22, 22, 0.78);
+  --gallery-badge-fg: rgba(255, 255, 255, 0.9);
   --gallery-float-bg: rgba(22, 22, 22, 0.78);
   --gallery-float-border: rgba(255, 255, 255, 0.18);
   --gallery-float-fg: rgba(255, 255, 255, 0.9);
   --gallery-float-hover-bg: rgba(255, 255, 255, 0.9);
   --gallery-float-hover-fg: hsl(0 0% 8%);
+}
+
+html[data-theme="dark"] .gallery-image-card.gallery-item .media-badge.info {
+  background: rgba(34, 72, 118, 0.9);
+  border-color: #6ab0f3;
+  color: #e6f2ff;
+}
+
+html[data-theme="dark"] .gallery-image-card.gallery-item .media-badge.warning {
+  background: rgba(88, 72, 24, 0.92);
+  border-color: #e7c96f;
+  color: #fff6d6;
+}
+
+html[data-theme="dark"] .gallery-image-card.gallery-item .file-remote-note {
+  color: #7cc0ff;
+}
+
+html[data-theme="dark"] .gallery-image-card.gallery-item .sync-failed-bar {
+  background: rgba(120, 28, 28, 0.35);
+  border-color: rgba(248, 113, 113, 0.45);
+  color: #fecaca;
 }
 
 html[data-theme="dark"] .gallery-image-card.gallery-item.is-selected {

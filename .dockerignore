@@ -1,24 +1,31 @@
 .git
 .gitignore
-.omo
+.github
 config.json
+config.local*.json
+.env
+.env.*
 .idea
+.vscode
 .venv
+venv
 __pycache__
 *.pyc
 *.pyo
 *.pyd
+*.exe
 logs
+*.log
 runtime
 standalone
 data
 *.db
 *.sqlite
 *.sqlite3
-test
-tests
-docs/*.md
-scripts/test_*.py
+*-wal
+*-shm
+*.bak
+*.bak-*
 
 web
 web-vue/dist
@@ -27,24 +34,34 @@ node_modules
 web_dist
 
 assets
+docs
 README.md
+README.en.md
+CLAUDE.md
+AGENTS.md
+GEMINI.md
+CHANGELOG.md
+scripts/test_*.py
 
-# 本地工作树、代理临时目录与参考资料（不进入 CI 构建上下文）
+# 本地工作树、AI 协作目录与参考资料（不进入构建上下文）
+.agent/
+.agent-patches/
+.agents/
 .claude/
+.codegraph/
 .codex/
 .cursor/
+.dsh/
+.gemini/
 .grok/
+.omo/
 .opencode/
-.agents/
-.codegraph/
-.trellis/
+.pi/
 .playwright-cli/
+.playwright-mcp/
+.trellis/
+.worktrees/
 _isolated_run/
 参考/
-*.bak
-*.bak-*
+日志
 日志.md
-
-# 已移除的独立旁路项目
-gptimage2-openai/
-gptimage2plus-openai/

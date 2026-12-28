@@ -3,8 +3,9 @@ import { proxyReferenceLabel } from '@/api/proxy'
 import { channelCredentialType, channelMeterKind, channelShortName, getChannel, resolveAccountChannelId } from '@/config/channels'
 import { maskToken } from '@/lib/mask'
 
-export type QuotaKey = 'fast' | 'thinking' | 'pro' | 'image' | 'music' | 'video'
+export type QuotaKey = 'fast' | 'thinking' | 'pro' | 'image'
 export type AccountStatusFilter = 'all' | 'normal' | 'limited' | 'abnormal' | 'disabled'
+export type AccountQuotaState = 'known_positive' | 'known_zero' | 'unknown' | 'unconfirmed'
 
 export type QuotaLine = {
   used: number
@@ -13,37 +14,6 @@ export type QuotaLine = {
   limited: boolean
 }
 
-type GroupLevel = 'ok' | 'warn' | 'error'
-type GroupStatus = 'ok' | 'cooldown' | 'local_full' | 'upstream_hint'
-
-type GroupState = {
-  id: 'pro' | 'image' | 'music' | 'video'
-  title: string
-  quotaKey: QuotaKey
-  status: GroupStatus
-  level: GroupLevel
-  detail: string
-}
-
-type GroupEvalContext = {
-  item: Account
-  line: QuotaLine
-  resetHint: string
-}
-
-type GroupDefinition = {
-  id: GroupState['id']
-  title: string
-  quotaKey: QuotaKey
-  evaluate: (ctx: GroupEvalContext) => GroupState
-}
-
-export const quotaOrder: QuotaKey[] = ['fast', 'thinking', 'pro', 'image', 'music', 'video']
-
-const laneOrder: AccountLane[] = ['fast', 'thinking', 'pro']
-
-/* 状态徽标：浅色=饱和实色块；深色降明度压饱和（暗底淡字），不荧光刺眼。
- * 整行另由 rowClass 加状态色 tint，双层可辨。 */
 const PILL_TONE_CLASS = {
   success: 'border-transparent font-bold bg-[var(--bauhaus-blue)] text-white dark:bg-[hsl(var(--tone-info-bg))] dark:text-[hsl(var(--tone-info-foreground))] dark:border-[hsl(var(--tone-info-border)/0.5)]',
   warning: 'border-transparent font-bold bg-[var(--bauhaus-yellow)] text-[#221c12] dark:bg-[hsl(var(--tone-warning-bg))] dark:text-[hsl(var(--tone-warning-foreground))] dark:border-[hsl(var(--tone-warning-border)/0.5)]',
@@ -52,51 +22,30 @@ const PILL_TONE_CLASS = {
   neutral: 'border-transparent font-bold bg-[hsl(var(--muted-foreground)/0.35)] text-[hsl(var(--foreground))] dark:bg-[hsl(var(--muted))] dark:text-[hsl(var(--muted-foreground))]',
 } as const
 
-const IMAGE_UNAVAILABLE_HINTS = [
-  '不能创建图片',
-  '无法生成更多图像',
-  '今天无法为您生成更多图像',
-  '请明天再来',
-  "can't create any",
-  'cannot create any',
-  "can't seem to create any",
-  "image creation isn't available",
-  'image creation may not be available',
-  'unable to generate more images',
-  "can't generate more images",
-  'generate more images today',
-]
-
 function cleanString(value: unknown): string {
   return String(value || '').trim()
 }
 
-function includesHint(input: unknown, hints: string[]): boolean {
-  const text = String(input || '').toLowerCase()
-  return Boolean(text) && hints.some((hint) => text.includes(hint.toLowerCase()))
+function parseTimestampMs(value: unknown): number {
+  const raw = cleanString(value)
+  if (!raw) return Number.NaN
+  return Date.parse(raw.replace(' ', 'T'))
 }
 
-function normalizeLimit(value: unknown): number {
-  const n = Number(value)
-  return Number.isFinite(n) ? Math.trunc(n) : -1
+function hasActiveTimestamp(value: unknown): boolean {
+  const raw = cleanString(value)
+  if (!raw) return false
+  const parsed = parseTimestampMs(raw)
+  if (Number.isNaN(parsed)) return true
+  return parsed > Date.now()
 }
 
-function normalizeUsed(value: unknown): number {
-  const n = Number(value)
-  return Number.isFinite(n) ? Math.max(0, Math.trunc(n)) : 0
-}
-
-function buildQuotaLine(used: number, limit: number): QuotaLine {
-  if (limit < 0) {
-    return { used, limit: -1, remaining: -1, limited: false }
-  }
-  const safeLimit = Math.max(0, limit)
-  return {
-    used,
-    limit: safeLimit,
-    remaining: Math.max(0, safeLimit - used),
-    limited: true,
-  }
+function formatCooldownTime(value: unknown): string {
+  const raw = cleanString(value)
+  if (!raw) return ''
+  const parsed = parseTimestampMs(raw)
+  if (Number.isNaN(parsed)) return raw
+  return formatDateTime(Math.floor(parsed / 1000))
 }
 
 function formatDateTime(timestampSeconds: number): string {
@@ -124,209 +73,73 @@ export function formatDuration(seconds: number): string {
   return `${Math.max(1, minutes)}m`
 }
 
-function quotaResetHint(item: Account): string {
-  const resetInSeconds = Number(item.quota_summary?.reset_in_seconds || 0)
-  return resetInSeconds > 0 ? `约 ${formatDuration(resetInSeconds)} 后重置` : ''
+/** 账号所属渠道 id（chatgpt / vivify / igly / unknown） */
+export function accountChannelId(item: Account): string {
+  return resolveAccountChannelId(item.source_type, item.channel_id)
 }
 
-export function quotaLine(item: Account, key: QuotaKey): QuotaLine {
-  const usage = item.daily_usage || { fast: 0, thinking: 0, pro: 0, image: 0, music: 0, video: 0 }
-  const limits = item.quota_limits || { enabled: true, fast: -1, thinking: -1, pro: -1, image: -1, music: -1, video: -1 }
-  return buildQuotaLine(normalizeUsed(usage[key]), normalizeLimit(limits[key]))
+/**
+ * 判断 ChatGPT 账号是否已自动识别为 Codex 账号：
+ * - 后端返回 is_codex === true 时始终展示 Codex 徽标；
+ * - 后端显式返回 is_codex === false 时不展示；
+ * - 缺省时兼容按 source_type === 'codex' 判断。
+ */
+export function isCodexAccount(item: Account): boolean {
+  if (accountChannelId(item) !== 'chatgpt') return false
+  if (item.is_codex === true) return true
+  if (item.is_codex === false) return false
+  return cleanString(item.source_type).toLowerCase() === 'codex'
 }
 
-const GROUPS: GroupDefinition[] = [
-  {
-    id: 'pro',
-    title: 'Pro',
-    quotaKey: 'pro',
-    evaluate: ({ item, line, resetHint }) => {
-      const cooldownSeconds = Number(item.pro_cooldown_seconds || 0)
-      if (cooldownSeconds > 0) {
-        return {
-          id: 'pro',
-          title: 'Pro',
-          quotaKey: 'pro',
-          status: 'cooldown',
-          level: 'warn',
-          detail: `Pro：冷却 ${formatDuration(cooldownSeconds)}（到 ${formatDateTime(Number(item.pro_cooldown_until || 0))}）`,
-        }
-      }
-      if (line.limited && line.remaining <= 0) {
-        return {
-          id: 'pro',
-          title: 'Pro',
-          quotaKey: 'pro',
-          status: 'local_full',
-          level: 'error',
-          detail: resetHint ? `Pro：本地配额已满，${resetHint}` : 'Pro：本地配额已满',
-        }
-      }
-      return {
-        id: 'pro',
-        title: 'Pro',
-        quotaKey: 'pro',
-        status: 'ok',
-        level: 'ok',
-        detail: 'Pro：正常',
-      }
-    },
-  },
-  {
-    id: 'image',
-    title: '图片',
-    quotaKey: 'image',
-    evaluate: ({ item, line, resetHint }) => {
-      if (line.limited && line.remaining <= 0) {
-        return {
-          id: 'image',
-          title: '图片',
-          quotaKey: 'image',
-          status: 'local_full',
-          level: 'error',
-          detail: resetHint ? `图片：本地配额已满，${resetHint}` : '图片：本地配额已满',
-        }
-      }
-
-      if (item.status_reason_code === 'image_degraded_to_fast' || String(item.last_error_kind || '') === 'media_degraded') {
-        return {
-          id: 'image',
-          title: '图片',
-          quotaKey: 'image',
-          status: 'upstream_hint',
-          level: 'warn',
-          detail: '图片：本次请求被降级到 Fast，建议检查登录状态或上游能力',
-        }
-      }
-
-      if (
-        item.status_reason_code === 'image_generation_unavailable' ||
-        String(item.last_error_kind || '') === 'media_generation_unavailable' ||
-        includesHint(item.status_reason, IMAGE_UNAVAILABLE_HINTS) ||
-        includesHint(item.last_error, IMAGE_UNAVAILABLE_HINTS)
-      ) {
-        const detail = String(item.status_reason || item.last_error || '').trim()
-        return {
-          id: 'image',
-          title: '图片',
-          quotaKey: 'image',
-          status: 'upstream_hint',
-          level: 'warn',
-          detail: detail ? `图片：${detail}` : '图片：上游暂时不可用',
-        }
-      }
-
-      return {
-        id: 'image',
-        title: '图片',
-        quotaKey: 'image',
-        status: 'ok',
-        level: 'ok',
-        detail: '图片：正常',
-      }
-    },
-  },
-  {
-    id: 'video',
-    title: '视频',
-    quotaKey: 'video',
-    evaluate: ({ item, line, resetHint }) => {
-      const cooldownSeconds = Number(item.video_cooldown_seconds || 0)
-      if (cooldownSeconds > 0) {
-        return {
-          id: 'video',
-          title: '视频',
-          quotaKey: 'video',
-          status: 'cooldown',
-          level: 'warn',
-          detail: `视频：冷却 ${formatDuration(cooldownSeconds)}（到 ${formatDateTime(Number(item.video_cooldown_until || 0))}）`,
-        }
-      }
-      if (line.limited && line.remaining <= 0) {
-        return {
-          id: 'video',
-          title: '视频',
-          quotaKey: 'video',
-          status: 'local_full',
-          level: 'error',
-          detail: resetHint ? `视频：本地配额已满，${resetHint}` : '视频：本地配额已满',
-        }
-      }
-      return {
-        id: 'video',
-        title: '视频',
-        quotaKey: 'video',
-        status: 'ok',
-        level: 'ok',
-        detail: '视频：正常',
-      }
-    },
-  },
-  {
-    id: 'music',
-    title: '音乐',
-    quotaKey: 'music',
-    evaluate: ({ line, resetHint }) => {
-      if (line.limited && line.remaining <= 0) {
-        return {
-          id: 'music',
-          title: '音乐',
-          quotaKey: 'music',
-          status: 'local_full',
-          level: 'error',
-          detail: resetHint ? `音乐：本地配额已满，${resetHint}` : '音乐：本地配额已满',
-        }
-      }
-      return {
-        id: 'music',
-        title: '音乐',
-        quotaKey: 'music',
-        status: 'ok',
-        level: 'ok',
-        detail: '音乐：正常',
-      }
-    },
-  },
-]
-
-function getGroupStates(item: Account): GroupState[] {
-  const resetHint = quotaResetHint(item)
-  return GROUPS.map((group) => group.evaluate({ item, line: quotaLine(item, group.quotaKey), resetHint }))
+/** 判断账号当前是否存在冷却期、账号待验证暂停或限流状态 */
+export function hasAccountCooldown(item: Account): boolean {
+  if (!item) return false
+  const reasonCode = cleanString(item.reason_code).toLowerCase()
+  if (item.verification_required === true || reasonCode === 'account_verification_required') return true
+  if (reasonCode === 'image_cooldown' || reasonCode === 'upload_cooldown') return true
+  if (hasActiveTimestamp(item.image_cooldown_until)) return true
+  if (hasActiveTimestamp(item.upload_cooldown_until)) return true
+  if (cleanString(item.backend_status) === '限流') return true
+  if (statusCategory(item) === 'limited') return true
+  return false
 }
 
-function laneBackoffDetailLines(item: Account): string[] {
-  const summary = item.lane_backoff_summary
-  if (!summary?.active || !Array.isArray(summary.items)) return []
-  return summary.items.map((entry) => {
-    const lane = String(entry.lane || '').trim()
-    const waitSeconds = Number(entry.wait_seconds || 0)
-    const untilLocal = String(entry.until_local || '').trim()
-    const reason = String(entry.reason || '').trim()
-    const base = lane
-      ? `${lane}：临时避让 ${formatDuration(waitSeconds)}`
-      : `临时避让 ${formatDuration(waitSeconds)}`
-    const withUntil = untilLocal ? `${base}（到 ${untilLocal}）` : base
-    return reason ? `${withUntil}；原因：${reason}` : withUntil
-  })
+/** 汇总账号当前冷却与账号待验证暂停信息，供详情浮层与确认弹窗展示 */
+export function accountCooldownSummary(item: Account): string {
+  const parts: string[] = []
+  const reasonCode = cleanString(item.reason_code).toLowerCase()
+  if (item.verification_required === true || reasonCode === 'account_verification_required') {
+    const reason = cleanString(item.verification_reason)
+    parts.push(reason ? `账号待验证暂停（${reason}）` : '账号待验证暂停')
+  }
+  if (hasActiveTimestamp(item.image_cooldown_until)) {
+    parts.push(`生图冷却至 ${formatCooldownTime(item.image_cooldown_until)}`)
+  }
+  if (hasActiveTimestamp(item.upload_cooldown_until)) {
+    parts.push(`上传冷却至 ${formatCooldownTime(item.upload_cooldown_until)}`)
+  }
+  if (!parts.length && (cleanString(item.backend_status) === '限流' || statusCategory(item) === 'limited')) {
+    if (reasonCode === 'credits_insufficient') {
+      parts.push('已知积分低于最低出图成本')
+    } else if (reasonCode === 'quota_exhausted' || reasonCode === 'image_quota_exhausted') {
+      parts.push('已确认额度耗尽')
+    } else {
+      parts.push('限流/冷却中')
+    }
+  }
+  return parts.join(' · ')
 }
 
-function getStateByQuotaKey(states: GroupState[], key: QuotaKey): GroupState | null {
-  return states.find((state) => state.quotaKey === key) || null
+/** 积分制渠道（档案 meter_kind=credits，如 Vivify / igly）；ChatGPT 为次数 quota */
+export function accountUsesCreditsMeter(item: Account): boolean {
+  return channelMeterKind(accountChannelId(item)) === 'credits'
 }
 
-export function quotaIssueDetailLines(item: Account): string[] {
-  return [
-    ...laneBackoffDetailLines(item),
-    ...getGroupStates(item)
-    .filter((state) => state.status !== 'ok')
-    .map((state) => state.detail),
-  ]
-}
-
-/** 读账号本地余额（积分渠道）；对齐后端 read_credits_balance。无法解析返回 null */
-function accountCreditsBalance(item: Account): number | null {
+/** 读账号本地数值余额；无法解析返回 null */
+export function accountNumericBalance(item: Account): number | null {
   const credits = item.credits
   const candidates: unknown[] = [
+    item.remaining_credits,
     credits?.available,
     credits?.total != null && credits?.used != null ? credits.total - credits.used : undefined,
     credits?.total,
@@ -340,18 +153,54 @@ function accountCreditsBalance(item: Account): number | null {
   return null
 }
 
-/** 积分渠道余额不足最便宜一档（vivify=6 等，min_cost 由后端透出）→ 视为「限流」 */
+/**
+ * 清晰区分四态额度语义：
+ * - known_positive：已知正余额
+ * - known_zero：远程探活/限流已确认零值（耗尽）
+ * - unknown：显式标记未知（image_quota_unknown）
+ * - unconfirmed：本地零值但尚未经远程探活确认
+ */
+export function resolveAccountQuotaState(item: Account): AccountQuotaState {
+  const probe = cleanString(item.last_probe_result).toLowerCase()
+  const hasExplicitCredits = item.remaining_credits != null || item.credits?.available != null
+  if (item.image_quota_unknown && !hasExplicitCredits) {
+    return 'unknown'
+  }
+  const balance = accountNumericBalance(item)
+  if (balance != null && balance > 0) {
+    return 'known_positive'
+  }
+  const isConfirmedZero = (
+    cleanString(item.backend_status) === '限流'
+    || probe === 'exhausted'
+    || Boolean(cleanString(item.last_remote_checked_at))
+    || hasExplicitCredits
+  )
+  return isConfirmedZero ? 'known_zero' : 'unconfirmed'
+}
+
+/** 积分渠道已确认余额低于最低出图成本（min_cost）→ 视为限流 */
 function accountCreditsInsufficient(item: Account): boolean {
   if (!accountUsesCreditsMeter(item)) return false
-  const channelId = resolveAccountChannelId(item.source_type)
+  const state = resolveAccountQuotaState(item)
+  if (state !== 'known_positive' && state !== 'known_zero') return false
+  const channelId = accountChannelId(item)
   const minCost = getChannel(channelId)?.min_cost
   if (minCost == null || !Number.isFinite(minCost)) return false
-  const balance = accountCreditsBalance(item)
+  const balance = accountNumericBalance(item)
   if (balance == null) return false
   return balance < minCost
 }
 
-export function statusText(item: Account): string {
+function normalizeEffectiveStatus(value: unknown): Exclude<AccountStatusFilter, 'all'> | null {
+  const raw = cleanString(value).toLowerCase()
+  if (raw === 'normal' || raw === 'limited' || raw === 'abnormal' || raw === 'disabled') {
+    return raw
+  }
+  return null
+}
+
+function legacyStatusText(item: Account): string {
   const reasonCode = String(item.status_reason_code || '').toLowerCase()
   const errorKind = String(item.last_error_kind || '').toLowerCase()
   const laneBackoffLanes = Array.isArray(item.lane_backoff_summary?.lanes)
@@ -361,53 +210,98 @@ export function statusText(item: Account): string {
   if (!item.enabled || item.status === 'disabled') return '已禁用'
   if (item.status === 'incomplete') return '不完整'
   if (
-    item.status === 'invalid' ||
-    reasonCode === 'snlm0e_refresh_failed' ||
-    reasonCode === 'account_invalid' ||
-    reasonCode === 'parse_failure' ||
-    reasonCode === 'upstream_error' ||
-    errorKind === 'auth_invalid' ||
-    errorKind === 'parse_failure' ||
-    errorKind === 'upstream_error'
+    item.status === 'invalid'
+    || reasonCode === 'snlm0e_refresh_failed'
+    || reasonCode === 'account_invalid'
+    || reasonCode === 'parse_failure'
+    || reasonCode === 'upstream_error'
+    || errorKind === 'auth_invalid'
+    || errorKind === 'parse_failure'
+    || errorKind === 'upstream_error'
   ) return '异常'
+  if (item.verification_required === true) return '账号待验证'
   if (reasonCode === 'lane_backoff' || laneBackoffLanes.length > 0) {
     if (laneBackoffLanes.length === 1) return `${laneBackoffLanes[0]} 避让`
     if (laneBackoffLanes.length > 1) return '多路避让'
     return '临时避让'
   }
+  if (hasActiveTimestamp(item.image_cooldown_until) || hasActiveTimestamp(item.upload_cooldown_until)) {
+    return '冷却中'
+  }
   if (
-    reasonCode === 'pro_cooldown' ||
-    reasonCode === 'video_cooldown' ||
-    reasonCode === 'image_generation_unavailable' ||
-    reasonCode === 'image_degraded_to_fast' ||
-    reasonCode === 'lane_degraded' ||
-    reasonCode === 'text_pending' ||
-    errorKind === 'quota_exhausted' ||
-    errorKind === 'media_pending' ||
-    errorKind === 'media_generation_unavailable' ||
-    errorKind === 'media_degraded' ||
-    errorKind === 'lane_degraded' ||
-    errorKind === 'text_pending'
+    cleanString(item.backend_status) === '限流'
+    || reasonCode === 'image_quota_exhausted'
+    || reasonCode === 'image_generation_unavailable'
+    || errorKind === 'quota_exhausted'
+    || errorKind === 'media_generation_unavailable'
   ) return '限流'
-  // 积分渠道余额不足最便宜一档（连最便宜的图都出不了）→ 视同限流
   if (accountCreditsInsufficient(item)) return '限流'
   return '正常'
 }
 
+export function statusText(item: Account): string {
+  const effective = normalizeEffectiveStatus(item.effective_status)
+  const reason = cleanString(item.reason_code).toLowerCase()
+  const laneBackoffLanes = Array.isArray(item.lane_backoff_summary?.lanes)
+    ? item.lane_backoff_summary.lanes.filter(Boolean)
+    : []
+
+  if (effective) {
+    if (effective === 'disabled') return '已禁用'
+    if (effective === 'abnormal') {
+      if (reason === 'account_incomplete' || item.status === 'incomplete') return '不完整'
+      return '异常'
+    }
+    if (effective === 'limited') {
+      if (reason === 'account_verification_required' || item.verification_required === true) {
+        return '账号待验证'
+      }
+      if (reason === 'image_cooldown') return '生图冷却'
+      if (reason === 'upload_cooldown') return '上传冷却'
+      if (reason === 'lane_backoff') {
+        if (laneBackoffLanes.length === 1) return `${laneBackoffLanes[0]} 避让`
+        if (laneBackoffLanes.length > 1) return '多路避让'
+        return '临时避让'
+      }
+      if (reason === 'credits_insufficient') return '积分不足'
+      if (reason === 'quota_exhausted' || reason === 'image_quota_exhausted') return '额度耗尽'
+      return '限流'
+    }
+    return '正常'
+  }
+
+  return legacyStatusText(item)
+}
+
 export function statusCategory(item: Account): Exclude<AccountStatusFilter, 'all'> {
-  const text = statusText(item)
+  const effective = normalizeEffectiveStatus(item.effective_status)
+  if (effective) return effective
+  const text = legacyStatusText(item)
   if (text === '已禁用') return 'disabled'
   if (text === '正常') return 'normal'
-  if (text === '限流' || text.includes('避让')) return 'limited'
+  if (
+    text === '限流'
+    || text === '账号待验证'
+    || text === '待验证'
+    || text === '冷却中'
+    || text === '生图冷却'
+    || text === '上传冷却'
+    || text === '积分不足'
+    || text === '额度耗尽'
+    || text.includes('避让')
+  ) {
+    return 'limited'
+  }
   return 'abnormal'
 }
 
 export function statusClass(item: Account): string {
-  const text = statusText(item)
-  if (text === '正常') return PILL_TONE_CLASS.success
-  if (text === '限流' || text.includes('避让')) return PILL_TONE_CLASS.warning
-  if (text === '异常') return PILL_TONE_CLASS.danger
-  if (text === '不完整') return PILL_TONE_CLASS.info
+  const category = statusCategory(item)
+  if (category === 'normal') return PILL_TONE_CLASS.success
+  if (category === 'limited') return PILL_TONE_CLASS.warning
+  if (category === 'abnormal') {
+    return statusText(item) === '不完整' ? PILL_TONE_CLASS.info : PILL_TONE_CLASS.danger
+  }
   return PILL_TONE_CLASS.neutral
 }
 
@@ -415,17 +309,50 @@ export function statusReason(item: Account): string {
   const explicitReason = String(item.status_reason || '').trim()
   if (explicitReason) return explicitReason
 
-  if (String(item.last_error_kind || '').toLowerCase() === 'auth_invalid') {
-    return '登录态失效'
+  const reasonCode = cleanString(item.reason_code).toLowerCase()
+  switch (reasonCode) {
+    case 'account_disabled':
+      return '账号已禁用'
+    case 'account_incomplete':
+      return '配置不完整，请检查凭据、来源类型或代理'
+    case 'account_verification_required':
+      return cleanString(item.verification_reason) || '账号触发风控待验证已暂停，核实后可点击「解除冷却」恢复'
+    case 'image_cooldown':
+      return '账号当前处于生图冷却期，等待恢复或手动解除冷却'
+    case 'upload_cooldown':
+      return '账号当前处于参考图上传冷却期，纯文生图不受影响'
+    case 'lane_backoff':
+      return '当前线路临时避让中'
+    case 'credits_insufficient':
+      return '账号已知积分低于该渠道最低出图成本'
+    case 'quota_exhausted':
+    case 'image_quota_exhausted':
+      return '账号已确认生图额度耗尽'
+    case 'image_generation_unavailable':
+      return '当前账号暂不可用于图片生成'
+    case 'rate_limited':
+      return '账号处于限流状态'
+    case 'account_invalid':
+      return '登录态或凭据失效'
+    case 'snlm0e_refresh_failed':
+    case 'parse_failure':
+    case 'upstream_error':
+    case 'account_abnormal':
+      return '账号状态异常'
+    case 'normal':
+      return '账号正常可用'
+    default:
+      break
   }
 
-  const issueLines = quotaIssueDetailLines(item)
-  if (issueLines.length > 0) return issueLines.join('；')
+  if (String(item.last_error_kind || '').toLowerCase() === 'auth_invalid') {
+    return '登录态或凭据失效'
+  }
 
   const lastError = String(item.last_error || '').trim()
   if (lastError) return lastError
   if (!item.enabled || item.status === 'disabled') return '账号已禁用'
-  if (item.status === 'incomplete') return '配置不完整，请检查 access token、账号类型或代理'
+  if (item.status === 'incomplete') return '配置不完整，请检查凭据、来源类型或代理'
   if (item.status === 'invalid') return '账号鉴权异常'
   return '账号正常可用'
 }
@@ -437,98 +364,19 @@ export function statusRawError(item: Account): string {
   return raw === human ? '' : raw
 }
 
-/* 整行状态染色：异常泛淡红、限流泛淡黄、禁用泛灰，深浅色下都能一眼扫出状态。
- * 用 tone-* 令牌（深色自动适配暗底），左侧另配状态色条（见账号表 CSS）。 */
 export function rowClass(item: Account): string {
   const category = statusCategory(item)
   if (category === 'disabled') return 'bg-[hsl(var(--muted-foreground)/0.10)]'
   if (category === 'abnormal') return 'bg-[hsl(var(--tone-error-bg)/0.55)]'
   if (category === 'limited') return 'bg-[hsl(var(--tone-warning-bg)/0.6)]'
-  if (!item.access_token && !item.cookie) return 'bg-[hsl(var(--muted-foreground)/0.08)]'
+  if (!item.access_token && !item.cookie && !item.session_token && !item.backend_id) {
+    return 'bg-[hsl(var(--muted-foreground)/0.08)]'
+  }
   return ''
-}
-
-export function quotaLabel(key: QuotaKey): string {
-  if (key === 'fast') return '文本 fast'
-  if (key === 'thinking') return '文本 thinking'
-  if (key === 'pro') return '文本 pro'
-  if (key === 'image') return '图片'
-  if (key === 'music') return '音乐'
-  return '视频'
-}
-
-export function quotaLineText(line: QuotaLine): string {
-  if (line.limit < 0 || !line.limited) return `${line.used}/∞`
-  return `${line.used}/${line.limit}`
-}
-
-function isLowRemaining(line: QuotaLine): boolean {
-  if (line.limit < 0 || !line.limited || line.remaining <= 0) return false
-  const threshold = Math.max(1, Math.min(3, Math.floor(line.limit * 0.1)))
-  return line.remaining <= threshold
-}
-
-export function quotaLineClass(item: Account, key: QuotaKey, line?: QuotaLine): string {
-  const target = line || quotaLine(item, key)
-  const state = getStateByQuotaKey(getGroupStates(item), key)
-
-  if (state?.level === 'error') return PILL_TONE_CLASS.danger
-  if (state?.level === 'warn' && !(target.limited && target.remaining <= 0)) return PILL_TONE_CLASS.warning
-  if (target.limit < 0 || !target.limited) return PILL_TONE_CLASS.neutral
-  if (target.remaining <= 0) return PILL_TONE_CLASS.danger
-  if (isLowRemaining(target)) return PILL_TONE_CLASS.warning
-  return PILL_TONE_CLASS.success
-}
-
-export function quotaSummaryClass(item: Account): string {
-  if (item.lane_backoff_summary?.active) return PILL_TONE_CLASS.warning
-
-  const proEnabled = Array.isArray(item.lanes) && item.lanes.includes('pro')
-  if (!proEnabled) return PILL_TONE_CLASS.neutral
-
-  const proState = getStateByQuotaKey(getGroupStates(item), 'pro')
-  const proLine = quotaLine(item, 'pro')
-
-  if (proState?.status === 'cooldown') return PILL_TONE_CLASS.warning
-  if (proLine.limited && proLine.remaining <= 0) return PILL_TONE_CLASS.danger
-  if (proLine.limit < 0 || !proLine.limited) return PILL_TONE_CLASS.neutral
-  if (isLowRemaining(proLine)) return PILL_TONE_CLASS.warning
-  return PILL_TONE_CLASS.success
-}
-
-export function quotaSummaryText(): string {
-  return '图片额度'
 }
 
 export function laneEnabled(lanes: AccountLane[], lane: AccountLane): boolean {
   return lanes.includes(lane)
-}
-
-function laneCount(lanes: AccountLane[]): number {
-  return laneOrder.filter((lane) => lanes.includes(lane)).length
-}
-
-export function laneSummaryClass(lanes: AccountLane[]): string {
-  const enabledCount = laneCount(lanes)
-  if (enabledCount === laneOrder.length) return PILL_TONE_CLASS.success
-  if (enabledCount === 0) return PILL_TONE_CLASS.neutral
-  return PILL_TONE_CLASS.warning
-}
-
-export function laneSummaryText(lanes: AccountLane[]): string {
-  return `${laneCount(lanes)}/${laneOrder.length}`
-}
-
-export function laneLineClass(lane: AccountLane, lanes: AccountLane[]): string {
-  if (!laneEnabled(lanes, lane)) return 'text-muted-foreground'
-  // 成功语义=蓝；thinking 用 info 令牌，避免 emerald/cyan-700 深色糊
-  if (lane === 'fast') {
-    return 'bg-[color-mix(in_srgb,var(--bauhaus-blue)_12%,transparent)] text-[var(--bauhaus-blue)]'
-  }
-  if (lane === 'thinking') {
-    return 'bg-[hsl(var(--tone-info-bg))] text-[hsl(var(--tone-info-foreground))]'
-  }
-  return 'bg-[color-mix(in_srgb,var(--bauhaus-blue)_12%,transparent)] text-[var(--bauhaus-blue)]'
 }
 
 export function accountPrimaryText(item: Account): string {
@@ -546,31 +394,26 @@ export function accountSecondaryText(item: Account): string {
   if (displayName && email) return email
   if (email && userId) return userId
   if (email && email !== accountPrimaryText(item)) return email
-  return item.id
+  return cleanString(item.backend_id) || item.id
 }
 
 export function accountSourceText(item: Account): string {
   const type = cleanString(item.type) || 'free'
   const sourceType = cleanString(item.source_type) || 'web'
-  const channelId = resolveAccountChannelId(sourceType)
+  const channelId = accountChannelId(item)
   if (channelCredentialType(channelId) === 'cookie') {
     const shortName = channelShortName(channelId) || channelId
-    return `${shortName} / ${type || 'adobe'}`
+    return type && type !== channelId ? `${shortName} / ${type}` : shortName
   }
   return `${type} / ${sourceType}`
 }
 
-/** 账号所属渠道 id（chatgpt / firefly …）；渠道列主展示用 */
-export function accountChannelId(item: Account): string {
-  return resolveAccountChannelId(item.source_type)
-}
-
 /**
- * 渠道列次要文案：仅 source_type（web / cpa / codex / register …）。
- * 与渠道 id 相同（如 firefly）时不重复显示。
+ * 渠道列次要文案：展示具体线路 source_type（如 web / codex）。
+ * 与渠道 id 相同（如 vivify / igly）时不重复显示。
  */
 export function accountSourceTypeSecondary(item: Account): string {
-  const source = cleanString(item.source_type) || 'web'
+  const source = cleanString(item.source_type)
   const channelId = accountChannelId(item)
   if (!source || source === channelId) return ''
   return source
@@ -581,82 +424,74 @@ export function accountProxyText(item: Account): string {
 }
 
 export function accountTokenPreview(item: Account): string {
-  const isCookieChannel = channelCredentialType(resolveAccountChannelId(item.source_type)) === 'cookie'
+  const channelId = accountChannelId(item)
+  const isCookieChannel = channelCredentialType(channelId) === 'cookie'
   if (isCookieChannel) {
+    const sessionToken = cleanString(item.session_token)
     const cookie = cleanString(item.cookie)
+    if (sessionToken === '[REDACTED]') return 'Session [已脱敏]'
+    if (sessionToken) return maskToken(sessionToken)
+    if (cookie === '[REDACTED]') return 'Cookie [已脱敏]'
     if (cookie) return maskToken(cookie)
+    if (cleanString(item.backend_id)) return cleanString(item.backend_id)
     const token = cleanString(item.access_token)
     if (token) return maskToken(token)
-    return '凭证缺失'
+    return '凭据缺失'
   }
   const token = cleanString(item.access_token)
+  if (token === '[REDACTED]') return 'Token [已脱敏]'
   if (token) return maskToken(token)
+  const refreshToken = cleanString(item.refresh_token)
+  if (refreshToken && refreshToken !== '[REDACTED]') return maskToken(refreshToken)
+  const sessionToken = cleanString(item.session_token)
+  if (sessionToken && sessionToken !== '[REDACTED]') return maskToken(sessionToken)
   const cookie = cleanString(item.cookie)
-  if (cookie) return cookie.includes('...') ? cookie : maskToken(cookie)
-  return '凭证缺失'
-}
-
-/** 积分制渠道（档案 meter_kind=credits）；ChatGPT 为次数 quota */
-export function accountUsesCreditsMeter(item: Account): boolean {
-  const channelId = resolveAccountChannelId(item.source_type)
-  return channelMeterKind(channelId) === 'credits'
+  if (cookie && cookie !== '[REDACTED]') return cookie.includes('...') ? cookie : maskToken(cookie)
+  return '凭据缺失'
 }
 
 export function accountQuotaText(item: Account): string {
-  const credits = item.credits
+  const state = resolveAccountQuotaState(item)
   const usesCredits = accountUsesCreditsMeter(item)
-  if (credits && (credits.available != null || credits.total != null || credits.used != null)) {
-    const available = credits.available
-    const total = credits.total
-    const used = credits.used
-    if (available != null && total != null) {
-      return usesCredits ? `${available}/${total}积分` : `${available}/${total}`
+  const unit = usesCredits ? '积分' : ''
+
+  if (state === 'unknown') return '未知'
+  if (state === 'unconfirmed') return '待确认'
+  if (state === 'known_zero') return usesCredits ? '0积分 · 已耗尽' : '0 · 已耗尽'
+
+  const credits = item.credits
+  if (credits && (credits.available != null || credits.total != null)) {
+    if (credits.available != null && credits.total != null) {
+      return `${credits.available}/${credits.total}${unit}`
     }
-    if (available != null && used != null) {
-      return usesCredits
-        ? `${available}积分 · 已用 ${used}`
-        : `${available} 可用 / 已用 ${used}`
+    if (credits.available != null) {
+      return `${credits.available}${unit}`
     }
-    if (available != null) return usesCredits ? `${available}积分` : String(available)
-    if (total != null && used != null) {
-      const left = Math.max(0, total - used)
-      return usesCredits ? `${left}/${total}积分` : `${left}/${total}`
-    }
-    if (total != null) return usesCredits ? `${total}积分` : String(total)
   }
-  if (item.image_quota_unknown) return '未知'
-  return `${Math.max(0, Number(item.quota || 0))}`
+  const balance = accountNumericBalance(item) ?? 0
+  return `${balance}${unit}`
 }
 
 export function accountCreditsText(item: Account): string {
+  const parts: string[] = []
   const credits = item.credits
-  if (!credits) return ''
-  const usesCredits = accountUsesCreditsMeter(item)
-  // 积分渠道：徽标已展示可用积分；副文案只补「已用 / 总计」
-  if (usesCredits) {
-    const parts: string[] = []
+  if (credits) {
     if (credits.used != null) parts.push(`已用 ${credits.used}`)
-    if (credits.total != null && credits.available == null) {
-      parts.push(`总计 ${credits.total}积分`)
-    } else if (credits.total != null && credits.available != null && credits.total !== credits.available) {
+    if (credits.total != null && credits.available != null && credits.total !== credits.available) {
       parts.push(`总计 ${credits.total}`)
     }
-    return parts.join(' · ')
   }
-  const parts: string[] = []
-  if (credits.available != null) parts.push(`可用 ${credits.available}`)
-  if (credits.used != null) parts.push(`已用 ${credits.used}`)
-  if (credits.total != null) parts.push(`总计 ${credits.total}`)
+  if (item.last_remote_checked_at) {
+    parts.push('已探活')
+  }
   return parts.join(' · ')
 }
 
-/** 图片额度列表头说明（各渠道计量含义，面向运营） */
 export const IMAGE_QUOTA_COLUMN_HINT =
-  '各渠道「图片额度」含义不同：\n'
-  + '· ChatGPT：剩余可生成图片次数（用 1 次减 1）\n'
-  + '· Vivify：剩余积分，按分辨率扣费——1K 扣 6、2K 扣 10、4K 扣 16；新号约 12≈两张 1K。'
-  + 'Studio 里「分辨率」直接对应 1K/2K/4K；「质量」只是兼容别名（高≈2K，低/中≈1K，自动时跟分辨率走）\n'
-  + '· Firefly：Adobe Credits 余额'
+  '各保留渠道额度计量与四态说明：\n'
+  + '· ChatGPT（Web / Codex）：按剩余可生成图片次数（quota）计量\n'
+  + '· Vivify / igly：按剩余积分（credits）计量\n'
+  + '· 四态区分：正数值（已知余额）、0 · 已耗尽（已确认零值）、未知（上游未返回额度）、待确认（尚未执行远程探活）'
 
 export function accountCreatedText(item: Account): string {
   return formatAccountDate(item.created_at)

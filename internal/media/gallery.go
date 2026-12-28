@@ -1,22 +1,40 @@
 package media
 
 import (
+	"context"
 	"path"
 	"strings"
 	"time"
 )
 
+// PagedCatalog 是支持数据库索引分页与聚合统计的可选 Catalog 扩展接口，
+// 避免在十万级以上图库条目下通过 All() 将整表加载进内存。
+type PagedCatalog interface {
+	ListPage(ctx context.Context, query ListQuery) (GalleryResponse, error)
+}
+
+type strictCatalogAll interface {
+	AllStrict(ctx context.Context) ([]MediaMetadata, error)
+}
+
+type strictTagStoreAll interface {
+	AllStrict(ctx context.Context) (map[string][]string, error)
+}
+
 type ListQuery struct {
-	StartDate     string
-	EndDate       string
-	MediaType     MediaType
-	Tag           string
-	Search        string
-	Limit         int
-	Offset        int
-	BaseURL       string
-	RetentionDays int
-	Now           time.Time
+	Channel             string
+	StartDate           string
+	EndDate             string
+	MediaType           MediaType
+	Tag                 string
+	Search              string
+	Limit               int
+	Offset              int
+	BaseURL             string
+	RetentionDays       int
+	WebDAVRetentionDays int
+	WebDAVAutoCleanup   bool
+	Now                 time.Time
 }
 
 type Counts struct {
@@ -54,31 +72,93 @@ type Gallery struct {
 	// Thumbnails 是独立缩略图缓存根上的 BlobStore（磁盘名 `<rel>.png`）。
 	// 只读静态装配只服务已存在文件，不生成/删除/修改；与 Blobs root 重叠时不得装配。
 	Thumbnails BlobStore
+	// Replicas 为可选的 P4 统一副本管理器（支持本地/私有暂存/WebDAV 按需读取与缩略图缓存）。
+	Replicas *ReplicaManager
 }
 
 func (g Gallery) List(query ListQuery) GalleryResponse {
-	now := query.Now
-	if now.IsZero() {
-		now = time.Now()
+	if paged, ok := g.Catalog.(PagedCatalog); ok && canDelegatePagedTags(g.Catalog, g.Tags) {
+		if resp, err := paged.ListPage(context.Background(), query); err == nil {
+			return resp
+		}
 	}
 	items := []MediaMetadata{}
 	if g.Catalog != nil {
 		items = g.Catalog.All()
 	}
+	return g.buildListResponse(items, nil, query)
+}
+
+// ListStrict 查询图库分页列表，并在底层 PagedCatalog / SQLCatalog / SQLTagStore
+// 发生数据库故障时显式向上传播错误，绝不回落为空结果遮蔽存储异常。
+func (g Gallery) ListStrict(ctx context.Context, query ListQuery) (GalleryResponse, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return GalleryResponse{}, err
+	}
+	if paged, ok := g.Catalog.(PagedCatalog); ok && canDelegatePagedTags(g.Catalog, g.Tags) {
+		return paged.ListPage(ctx, query)
+	}
+
+	items := []MediaMetadata{}
+	if g.Catalog != nil {
+		if sc, ok := g.Catalog.(strictCatalogAll); ok {
+			loaded, err := sc.AllStrict(ctx)
+			if err != nil {
+				return GalleryResponse{}, err
+			}
+			items = loaded
+		} else {
+			items = g.Catalog.All()
+		}
+	}
+
+	var preloadedTags map[string][]string
+	if g.Tags != nil {
+		if st, ok := g.Tags.(strictTagStoreAll); ok {
+			loadedTags, err := st.AllStrict(ctx)
+			if err != nil {
+				return GalleryResponse{}, err
+			}
+			preloadedTags = loadedTags
+		}
+	}
+	return g.buildListResponse(items, preloadedTags, query), nil
+}
+
+func (g Gallery) buildListResponse(items []MediaMetadata, preloadedTags map[string][]string, query ListQuery) GalleryResponse {
+	now := query.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	channelFilter := normalizeGalleryChannelFilter(query.Channel)
+	startDate := strings.TrimSpace(query.StartDate)
+	endDate := strings.TrimSpace(query.EndDate)
 	filtered := make([]MediaMetadata, 0, len(items))
 	for _, item := range items {
-		if g.Tags != nil {
+		if channelFilter != "" && mediaItemChannelID(item) != channelFilter {
+			continue
+		}
+		if startDate != "" && item.Date < startDate {
+			continue
+		}
+		if endDate != "" && item.Date > endDate {
+			continue
+		}
+		if preloadedTags != nil {
+			if t := preloadedTags[item.Rel]; len(t) > 0 {
+				item.Tags = append([]string{}, t...)
+			} else {
+				item.Tags = []string{}
+			}
+		} else if g.Tags != nil {
 			item.Tags = g.Tags.Get(item.Rel)
 		}
 		item.Type = DetectMediaType(string(item.Type), item.Rel)
-		item = ApplyExpiry(item, now, query.RetentionDays)
+		item = ApplyReplicaExpiry(item, now, query.RetentionDays, query.WebDAVRetentionDays, query.WebDAVAutoCleanup)
 		item = withPublicURLs(item, query.BaseURL)
-		if query.StartDate != "" && item.Date < query.StartDate {
-			continue
-		}
-		if query.EndDate != "" && item.Date > query.EndDate {
-			continue
-		}
 		filtered = append(filtered, item)
 	}
 
@@ -129,16 +209,9 @@ func (g Gallery) List(query ListQuery) GalleryResponse {
 	page, pageSize, pageCount, offset := pageMeta(total, query.Limit, query.Offset)
 	pageItems := selected
 	if query.Limit > 0 {
-		if offset >= total && total > 0 {
-			offset = (pageCount - 1) * pageSize
-			page = pageCount
-		}
 		end := offset + pageSize
 		if end > total {
 			end = total
-		}
-		if offset > total {
-			offset = total
 		}
 		pageItems = selected[offset:end]
 	}
@@ -169,6 +242,24 @@ func (g Gallery) List(query ListQuery) GalleryResponse {
 		HasMore:       page < pageCount,
 		MediaType:     wanted,
 	}
+}
+
+func normalizeGalleryChannelFilter(raw string) string {
+	v := strings.ToLower(strings.TrimSpace(raw))
+	if v == "" || v == "all" {
+		return ""
+	}
+	return v
+}
+
+// mediaItemChannelID 读取图库条目的结构化渠道归属，不依据文件名、标签或模型名猜测历史渠道。
+func mediaItemChannelID(item MediaMetadata) string {
+	return strings.ToLower(strings.TrimSpace(firstNonEmpty(
+		item.ChannelID,
+		item.Provenance.ChannelID,
+		asString(item.Extra["channel_id"]),
+		asString(item.Extra["channel"]),
+	)))
 }
 
 func withPublicURLs(item MediaMetadata, baseURL string) MediaMetadata {
@@ -228,10 +319,15 @@ func pageMeta(total, limit, offset int) (page, pageSize, pageCount, safeOffset i
 		offset = 0
 	}
 	pageSize = limit
-	page = offset/limit + 1
-	pageCount = 1
-	if total > 0 {
-		pageCount = (total + limit - 1) / limit
+	if total <= 0 {
+		return 1, pageSize, 1, 0
+	}
+	pageCount = (total + limit - 1) / limit
+	if offset >= total {
+		offset = (pageCount - 1) * pageSize
+		page = pageCount
+	} else {
+		page = offset/limit + 1
 	}
 	return page, pageSize, pageCount, offset
 }

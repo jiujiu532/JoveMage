@@ -35,11 +35,27 @@ type CircuitSnapshot struct {
 }
 
 type circuitState struct {
-	failCount int
-	openUntil time.Time
-	openedAt  time.Time
-	halfOpen  bool
-	probeHeld bool
+	failCount  int
+	openUntil  time.Time
+	openedAt   time.Time
+	halfOpen   bool
+	probeHeld  bool
+	generation uint64
+}
+
+// CircuitPermit 携带本次放行时的熔断器世代，用于避免「熔断前已发出的慢请求在熔断开启后才返回」
+// 时错误清除熔断状态或释放属于半开探针的占用权。
+type CircuitPermit struct {
+	channel    string
+	resource   string
+	generation uint64
+	halfOpen   bool
+	valid      bool
+}
+
+// HalfOpen 报告该放行凭据是否为半开恢复探针。
+func (p CircuitPermit) HalfOpen() bool {
+	return p.valid && p.halfOpen
 }
 
 // CircuitBreaker 按 channel/resource 隔离的进程内熔断器。
@@ -76,21 +92,39 @@ func NewCircuitBreaker(cfg CircuitConfig) *CircuitBreaker {
 }
 
 func (c *CircuitBreaker) Allow(channel, resource string) bool {
+	_, ok := c.AllowWithPermit(channel, resource)
+	return ok
+}
+
+// AllowWithPermit 在放行时返回携带当前世代的 CircuitPermit。
+func (c *CircuitBreaker) AllowWithPermit(channel, resource string) (CircuitPermit, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	snap := c.snapshotLocked(channel, resource, c.now())
 	if snap.State == StateOpen {
-		return false
-	}
-	if snap.State != StateHalfOpen {
-		return true
+		return CircuitPermit{}, false
 	}
 	state := c.stateLocked(channel, resource)
+	if snap.State != StateHalfOpen {
+		return CircuitPermit{
+			channel:    channel,
+			resource:   resource,
+			generation: state.generation,
+			halfOpen:   false,
+			valid:      true,
+		}, true
+	}
 	if state.probeHeld {
-		return false
+		return CircuitPermit{}, false
 	}
 	state.probeHeld = true
-	return true
+	return CircuitPermit{
+		channel:    channel,
+		resource:   resource,
+		generation: state.generation,
+		halfOpen:   true,
+		valid:      true,
+	}, true
 }
 
 func (c *CircuitBreaker) Status(channel, resource string) CircuitSnapshot {
@@ -108,7 +142,34 @@ func (c *CircuitBreaker) RecordSuccess(channel, resource string) CircuitSnapshot
 	state.openedAt = time.Time{}
 	state.halfOpen = false
 	state.probeHeld = false
+	state.generation++
 	return c.snapshotLocked(channel, resource, c.now())
+}
+
+// RecordSuccessWithPermit 仅允许与当前熔断器世代匹配的请求（或半开探针本身）记录成功并关闭熔断；
+// 若熔断器已因后续失败进入新一世代的 Open/HalfOpen，旧世代慢请求的迟到成功会被安全忽略，不会误清熔断。
+func (c *CircuitBreaker) RecordSuccessWithPermit(permit CircuitPermit) CircuitSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if !permit.valid {
+		return c.snapshotLocked(permit.channel, permit.resource, now)
+	}
+	snap := c.snapshotLocked(permit.channel, permit.resource, now)
+	state := c.stateLocked(permit.channel, permit.resource)
+	if snap.State == StateOpen || state.generation != permit.generation {
+		return snap
+	}
+	if snap.State == StateHalfOpen && !permit.halfOpen {
+		return snap
+	}
+	state.failCount = 0
+	state.openUntil = time.Time{}
+	state.openedAt = time.Time{}
+	state.halfOpen = false
+	state.probeHeld = false
+	state.generation++
+	return c.snapshotLocked(permit.channel, permit.resource, now)
 }
 
 func (c *CircuitBreaker) RecordFailure(channel, resource string) CircuitSnapshot {
@@ -126,6 +187,7 @@ func (c *CircuitBreaker) RecordFailure(channel, resource string) CircuitSnapshot
 		state.probeHeld = false
 		state.openUntil = now.Add(c.cooldown)
 		state.openedAt = now
+		state.generation++
 		out := c.snapshotLocked(channel, resource, now)
 		out.OpenedNow = true
 		return out
@@ -136,9 +198,56 @@ func (c *CircuitBreaker) RecordFailure(channel, resource string) CircuitSnapshot
 		state.openedAt = now
 		state.halfOpen = false
 		state.probeHeld = false
+		state.generation++
 		opened = true
 	}
 	out := c.snapshotLocked(channel, resource, now)
+	out.OpenedNow = opened
+	return out
+}
+
+// RecordFailureWithPermit 仅允许与当前熔断器世代匹配的请求（或当前世代的半开探针本身）计入失败；
+// 若熔断器已进入新一世代（如旧世代慢请求在熔断开启或进入半开后才迟到失败），则安全忽略，
+// 避免旧请求误打断新一世代的半开恢复探针或触发重复 reopen。
+func (c *CircuitBreaker) RecordFailureWithPermit(permit CircuitPermit) CircuitSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	if !permit.valid {
+		return c.snapshotLocked(permit.channel, permit.resource, now)
+	}
+	snap := c.snapshotLocked(permit.channel, permit.resource, now)
+	state := c.stateLocked(permit.channel, permit.resource)
+	if state.generation != permit.generation {
+		return snap
+	}
+	if snap.State == StateHalfOpen && !permit.halfOpen {
+		return snap
+	}
+	state.failCount++
+	if snap.State == StateOpen {
+		return c.snapshotLocked(permit.channel, permit.resource, now)
+	}
+	if snap.State == StateHalfOpen {
+		state.halfOpen = false
+		state.probeHeld = false
+		state.openUntil = now.Add(c.cooldown)
+		state.openedAt = now
+		state.generation++
+		out := c.snapshotLocked(permit.channel, permit.resource, now)
+		out.OpenedNow = true
+		return out
+	}
+	opened := false
+	if state.failCount >= c.threshold {
+		state.openUntil = now.Add(c.cooldown)
+		state.openedAt = now
+		state.halfOpen = false
+		state.probeHeld = false
+		state.generation++
+		opened = true
+	}
+	out := c.snapshotLocked(permit.channel, permit.resource, now)
 	out.OpenedNow = opened
 	return out
 }
@@ -153,6 +262,22 @@ func (c *CircuitBreaker) ReleaseProbe(channel, resource string) CircuitSnapshot 
 	state := c.stateLocked(channel, resource)
 	state.probeHeld = false
 	return c.snapshotLocked(channel, resource, now)
+}
+
+// ReleaseProbeWithPermit 仅当凭据就是当前世代的半开探针时才释放 probeHeld，避免旧慢请求误释放他人探针。
+func (c *CircuitBreaker) ReleaseProbeWithPermit(permit CircuitPermit) CircuitSnapshot {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	now := c.now()
+	snap := c.snapshotLocked(permit.channel, permit.resource, now)
+	if !permit.valid || !permit.halfOpen {
+		return snap
+	}
+	state := c.stateLocked(permit.channel, permit.resource)
+	if state.generation == permit.generation {
+		state.probeHeld = false
+	}
+	return c.snapshotLocked(permit.channel, permit.resource, now)
 }
 
 func (c *CircuitBreaker) Reset(channel, resource string) {
@@ -185,6 +310,7 @@ func (c *CircuitBreaker) snapshotLocked(channel, resource string, now time.Time)
 		state.halfOpen = true
 		state.openUntil = time.Time{}
 		state.probeHeld = false
+		state.generation++
 	}
 	name := StateClosed
 	if state.halfOpen {

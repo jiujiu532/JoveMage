@@ -118,11 +118,10 @@ func TestAPIProxyRequiresAdminBearer(t *testing.T) {
 		t.Fatalf("x-api-key must not authenticate, status=%d %s", rec.Code, rec.Body.String())
 	}
 
-	// 普通 user 密钥 → 403 admin-only
+	// 应用 API Key → 401
 	keys := []map[string]any{{
 		"id":       "user-1",
 		"name":     "Studio",
-		"role":     "user",
 		"key_hash": auth.HashKey("sk-user-live"),
 		"enabled":  true,
 	}}
@@ -131,13 +130,13 @@ func TestAPIProxyRequiresAdminBearer(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-user-live")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// 管理员 Bearer → 200
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -148,7 +147,7 @@ func TestAPIProxyRequiresAdminBearer(t *testing.T) {
 func TestAPIProxyHEADHasNoBody(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
 	req := httptest.NewRequest(http.MethodHead, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -165,7 +164,7 @@ func TestAPIProxyHEADHasNoBody(t *testing.T) {
 func TestAPIProxyMethodNotAllowed(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
 	req := httptest.NewRequest(http.MethodPost, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -176,7 +175,7 @@ func TestAPIProxyMethodNotAllowed(t *testing.T) {
 func TestAPIProxyReturnsPublicProjectionAndRedactsSecrets(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -262,7 +261,7 @@ func TestAPIProxyReturnsPublicProjectionAndRedactsSecrets(t *testing.T) {
 func TestAPIProxyEmptyRegistryUsesEmptyArrays(t *testing.T) {
 	handler := proxyReadHandler(t, proxy.NewGroupRegistry(), nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -289,7 +288,7 @@ func TestAPIProxyWithoutWiredRegistryStillServesEmpty(t *testing.T) {
 	}
 	handler := NewWithOptions(Options{Config: store, Storage: storage.Memory{}})
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -340,11 +339,10 @@ func TestAPIProxySubEndpointsRequireAdmin(t *testing.T) {
 			t.Fatalf("%s x-api-key must not authenticate, status=%d %s", path, rec.Code, rec.Body.String())
 		}
 
-		// 普通 user 密钥 → 403 admin-only
+		// 应用 API Key → 401
 		keys := []map[string]any{{
 			"id":       "user-1",
 			"name":     "Studio",
-			"role":     "user",
 			"key_hash": auth.HashKey("sk-user-live"),
 			"enabled":  true,
 		}}
@@ -353,13 +351,13 @@ func TestAPIProxySubEndpointsRequireAdmin(t *testing.T) {
 		req.Header.Set("Authorization", "Bearer sk-user-live")
 		rec = httptest.NewRecorder()
 		userHandler.ServeHTTP(rec, req)
-		if rec.Code != http.StatusForbidden {
-			t.Fatalf("%s user key status = %d %s", path, rec.Code, rec.Body.String())
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("%s api key status = %d %s", path, rec.Code, rec.Body.String())
 		}
 
 		// 管理员 Bearer → 200
 		req = httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		attachAdminSession(t, handler, req, "test-auth")
 		rec = httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -372,7 +370,7 @@ func TestAPIProxySubEndpointsHEADNoBody(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
 	for _, path := range proxySubEndpointPaths {
 		req := httptest.NewRequest(http.MethodHead, path, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		attachAdminSession(t, handler, req, "test-auth")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -392,7 +390,7 @@ func TestAPIProxySubEndpointsRouteMethods(t *testing.T) {
 
 	// runtime 是纯只读端点：POST 仍 405。
 	req := httptest.NewRequest(http.MethodPost, "/api/proxy/runtime", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -404,7 +402,7 @@ func TestAPIProxySubEndpointsRouteMethods(t *testing.T) {
 	for _, path := range []string{"/api/proxy/profiles", "/api/proxy/groups"} {
 		for _, method := range []string{http.MethodPut, http.MethodPatch, http.MethodDelete} {
 			req := httptest.NewRequest(method, path, nil)
-			req.Header.Set("Authorization", "Bearer test-auth")
+			attachAdminSession(t, handler, req, "test-auth")
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusMethodNotAllowed {
@@ -419,7 +417,7 @@ func TestAPIProxyAggregateCoexistsWithSubEndpoints(t *testing.T) {
 
 	// 聚合端点仍返回五个顶层投影字段
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -437,7 +435,7 @@ func TestAPIProxyAggregateCoexistsWithSubEndpoints(t *testing.T) {
 
 	// 子端点只返回各自专属 key，不与聚合端点混淆
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -475,7 +473,7 @@ func TestAPIProxyProfilesRawEditRead(t *testing.T) {
 
 	// admin → 200，返回 raw config 的 proxy URL（含 userinfo，供 Vue 回显/编辑）。
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -494,9 +492,9 @@ func TestAPIProxyProfilesRawEditRead(t *testing.T) {
 	if profile["id"] != "office" || profile["name"] != "Office" {
 		t.Fatalf("profile edit-read = %#v", profile)
 	}
-	// 编辑读取必须回传原始 proxy 字段（含 userinfo），否则 Vue 无法回显。
-	if proxyURL := profile["proxy"]; proxyURL != "socks5://bob:hunter2@127.0.0.1:1080" {
-		t.Fatalf("profile raw proxy = %#v", profile["proxy"])
+	// R6：代理凭据不进入应用响应，proxy URL userinfo 必须统一脱敏为 [REDACTED]@。
+	if proxyURL := profile["proxy"]; proxyURL != "socks5://[REDACTED]@127.0.0.1:1080" {
+		t.Fatalf("profile masked proxy = %#v, want socks5://[REDACTED]@127.0.0.1:1080", profile["proxy"])
 	}
 	if profile["no_proxy"] != "127.0.0.1,localhost" || profile["enabled"] != true || profile["notes"] != "main" {
 		t.Fatalf("profile edit-read fields = %#v", profile)
@@ -531,7 +529,7 @@ func TestAPIProxyGroupsRawEditRead(t *testing.T) {
 
 	// admin → 200，返回 raw config 的 node url（含 userinfo）。
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/groups", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -555,9 +553,9 @@ func TestAPIProxyGroupsRawEditRead(t *testing.T) {
 		t.Fatalf("nodes = %#v", group["nodes"])
 	}
 	node := nodes[0].(map[string]any)
-	// 编辑读取必须回传原始 node url（含 userinfo）。
-	if url := node["url"]; url != "http://alice:s3cret@10.0.0.8:8080" {
-		t.Fatalf("node raw url = %#v", node["url"])
+	// R6：代理凭据不进入应用响应，node url userinfo 必须统一脱敏为 [REDACTED]@。
+	if url := node["url"]; url != "http://[REDACTED]@10.0.0.8:8080" {
+		t.Fatalf("node masked url = %#v, want http://[REDACTED]@10.0.0.8:8080", node["url"])
 	}
 	if node["id"] != "n1" || node["image_concurrency_limit"] != float64(3) {
 		t.Fatalf("node edit-read fields = %#v", node)
@@ -595,11 +593,10 @@ func TestAPIProxyRawEditReadRequiresAdmin(t *testing.T) {
 		t.Fatalf("x-api-key must not authenticate, status=%d %s", rec.Code, rec.Body.String())
 	}
 
-	// 普通 user 密钥 → 403 admin-only
+	// 应用 API Key → 401
 	keys := []map[string]any{{
 		"id":       "user-1",
 		"name":     "Studio",
-		"role":     "user",
 		"key_hash": auth.HashKey("sk-user-live"),
 		"enabled":  true,
 	}}
@@ -608,8 +605,8 @@ func TestAPIProxyRawEditReadRequiresAdmin(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer sk-user-live")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 }
 
@@ -628,7 +625,7 @@ func TestAPIProxyRawEditReadHEADNoBody(t *testing.T) {
 	}, nil, nil)
 	for _, path := range []string{"/api/proxy/profiles", "/api/proxy/groups"} {
 		req := httptest.NewRequest(http.MethodHead, path, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		attachAdminSession(t, handler, req, "test-auth")
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -659,7 +656,7 @@ func TestAPIProxyAggregateRedactsWhileEditReadExposesRaw(t *testing.T) {
 
 	// 聚合 /api/proxy 仍必须脱敏：不得泄漏 userinfo 明文。
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -675,21 +672,21 @@ func TestAPIProxyAggregateRedactsWhileEditReadExposesRaw(t *testing.T) {
 		t.Fatalf("aggregate expected masked urls, got %s", text)
 	}
 
-	// 编辑读取 profiles 仍允许回显原始 proxy URL（含 userinfo）。
+	// 编辑读取 profiles 同样必须脱敏 userinfo（R6）。
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("profiles status = %d %s", rec.Code, rec.Body.String())
 	}
-	if !strings.Contains(rec.Body.String(), "hunter2") {
-		t.Fatalf("profiles edit-read must expose raw proxy url: %s", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "hunter2") || !strings.Contains(rec.Body.String(), "[REDACTED]@") {
+		t.Fatalf("profiles edit-read must mask proxy credentials: %s", rec.Body.String())
 	}
 
 	// runtime 仍脱敏：不得回传 raw proxy_url / cookie / solver url 明文。
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -706,7 +703,7 @@ func TestAPIProxyAggregateRedactsWhileEditReadExposesRaw(t *testing.T) {
 func TestAPIProxyRuntimeReturnsPublicProjectionAndRedacts(t *testing.T) {
 	handler := proxyReadHandler(t, populatedProxyRegistry(t), nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -784,7 +781,7 @@ func TestAPIProxySubEndpointsEmptyRegistry(t *testing.T) {
 
 	// profiles → 空数组
 	req := httptest.NewRequest(http.MethodGet, "/api/proxy/profiles", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -800,7 +797,7 @@ func TestAPIProxySubEndpointsEmptyRegistry(t *testing.T) {
 
 	// groups → 空数组
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy/groups", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -816,7 +813,7 @@ func TestAPIProxySubEndpointsEmptyRegistry(t *testing.T) {
 
 	// runtime → 默认直连运行状态（enabled=false）
 	req = httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {

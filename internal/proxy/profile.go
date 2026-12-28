@@ -2,6 +2,9 @@ package proxy
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
 	"strings"
 )
 
@@ -11,6 +14,53 @@ const (
 	EgressModeDirect      = "direct"
 	EgressModeSingleProxy = "single_proxy"
 )
+
+var (
+	// ErrProxyRequired 表示出口策略显式要求走代理，但当前没有解析出有效代理地址。
+	ErrProxyRequired = errors.New("outbound proxy is required")
+	// ErrProxyUnavailable 表示出口代理配置缺失、不可用或语法非法，严禁静默退回直连。
+	ErrProxyUnavailable = errors.New("outbound proxy is unavailable")
+	// ErrProxyBusy 表示代理节点组全部达到并发上限，当前出口繁忙。
+	ErrProxyBusy = errors.New("outbound proxy pool is busy")
+)
+
+// EgressError 描述出口代理校验失败的脱敏可诊断错误。
+type EgressError struct {
+	Source string
+	Busy   bool
+	Reason string
+}
+
+func (e *EgressError) Error() string {
+	if e == nil {
+		return ""
+	}
+	source := strings.TrimSpace(e.Source)
+	if source == "" {
+		source = SourceDirect
+	}
+	reason := MaskProxyCredentials(strings.TrimSpace(e.Reason))
+	if e.Busy {
+		if reason == "" {
+			reason = "all proxy nodes are busy"
+		}
+		return fmt.Sprintf("proxy egress busy (source=%s): %s", source, reason)
+	}
+	if reason == "" {
+		reason = "no usable proxy egress"
+	}
+	return fmt.Sprintf("proxy egress unavailable (source=%s): %s", source, reason)
+}
+
+func (e *EgressError) Is(target error) bool {
+	if e == nil {
+		return false
+	}
+	if e.Busy {
+		return target == ErrProxyBusy || target == ErrProxyUnavailable
+	}
+	return target == ErrProxyUnavailable || target == ErrProxyRequired
+}
 
 // RuntimeProfile 是解析后的不可变出口描述。内部可持有完整 proxy_url；
 // JSON / Public 投影必须走脱敏路径，禁止回传密码或完整敏感 URL。
@@ -73,7 +123,13 @@ func (p RuntimeProfile) ClearanceEnabled() bool {
 }
 
 func (p RuntimeProfile) UnresolvedTerminal() bool {
-	if !p.Terminal || strings.TrimSpace(p.ProxyURL) != "" || p.Busy {
+	if strings.TrimSpace(p.ProxyURL) != "" || p.Busy {
+		return false
+	}
+	if p.RequiresProxy() {
+		return true
+	}
+	if !p.Terminal {
 		return false
 	}
 	source := strings.ToLower(strings.TrimSpace(p.ProxySource))
@@ -81,6 +137,87 @@ func (p RuntimeProfile) UnresolvedTerminal() bool {
 		return false
 	}
 	return strings.HasSuffix(source, "_group") || strings.HasSuffix(source, "_profile")
+}
+
+// IsExplicitDirect 报告当前出口是否由账号、分组或调用方显式指定为 direct 直连。
+func (p RuntimeProfile) IsExplicitDirect() bool {
+	source := strings.ToLower(strings.TrimSpace(p.ProxySource))
+	return strings.HasSuffix(source, "_direct")
+}
+
+// RequiresProxy 报告当前解析出的出口策略是否要求必须通过代理出站（严禁静默直连）。
+// 命中场景包括：已解析出非空 ProxyURL、节点池 Busy、Terminal 引用未解析出节点、
+// 或全局开启了 single_proxy 模式且未显式指定 direct。
+func (p RuntimeProfile) RequiresProxy() bool {
+	if p.IsExplicitDirect() {
+		return false
+	}
+	if strings.TrimSpace(p.ProxyURL) != "" {
+		return true
+	}
+	if p.Busy {
+		return true
+	}
+	source := strings.ToLower(strings.TrimSpace(p.ProxySource))
+	if p.Terminal && source != "" && source != SourceDirect {
+		return true
+	}
+	if p.RuntimeEnabled && strings.EqualFold(strings.TrimSpace(p.EgressMode), EgressModeSingleProxy) {
+		return true
+	}
+	return false
+}
+
+// ValidateEgress 校验出口配置是否允许发起出站请求。
+// 当策略要求走代理但节点全忙、引用失效、全局 single_proxy 缺代理地址或 URL 语法非法时，
+// 明确返回 *EgressError（匹配 ErrProxyBusy / ErrProxyUnavailable / ErrProxyRequired），绝不放行直连。
+func (p RuntimeProfile) ValidateEgress() error {
+	if p.Busy {
+		return &EgressError{
+			Source: p.ProxySource,
+			Busy:   true,
+			Reason: "all selectable proxy nodes are at concurrency limit",
+		}
+	}
+	if !p.RequiresProxy() {
+		return nil
+	}
+	rawURL := strings.TrimSpace(p.ProxyURL)
+	if rawURL == "" {
+		return &EgressError{
+			Source: p.ProxySource,
+			Reason: "egress policy requires proxy but no active proxy URL is available",
+		}
+	}
+	normalized := NormalizeProxyURL(rawURL)
+	parsed, err := url.Parse(normalized)
+	if err != nil || parsed == nil || strings.TrimSpace(parsed.Host) == "" {
+		return &EgressError{
+			Source: p.ProxySource,
+			Reason: "resolved proxy URL is malformed",
+		}
+	}
+	switch strings.ToLower(strings.TrimSpace(parsed.Scheme)) {
+	case "http", "https", "socks5", "socks5h":
+		return nil
+	default:
+		return &EgressError{
+			Source: p.ProxySource,
+			Reason: fmt.Sprintf("unsupported proxy scheme %q", parsed.Scheme),
+		}
+	}
+}
+
+// TransportProxy 返回可直接绑定到 transport.Request 的规范化代理地址与 RequireProxy 标志。
+func (p RuntimeProfile) TransportProxy() (proxyURL string, requireProxy bool, err error) {
+	if err := p.ValidateEgress(); err != nil {
+		return "", true, err
+	}
+	reqProxy := p.RequiresProxy()
+	if !reqProxy {
+		return "", false, nil
+	}
+	return NormalizeProxyURL(p.ProxyURL), true, nil
 }
 
 func (p RuntimeProfile) Public() PublicProfile {

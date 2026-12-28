@@ -48,7 +48,7 @@
       <RouterLink
         v-else
         class="channel-card__empty-link"
-        to="/settings"
+        :to="channelSettingsTarget"
       >
         去设置启用渠道
       </RouterLink>
@@ -143,6 +143,8 @@ import {
   shouldBadgeChannel,
   type ChannelDescriptor,
 } from '@/config/channels'
+import { buildSettingsTarget } from '@/router/target'
+import type { SettingsTabId } from '@/router/pages'
 
 const props = withDefaults(defineProps<{
   descriptor: ChannelDescriptor
@@ -156,6 +158,13 @@ const props = withDefaults(defineProps<{
 })
 
 const shouldColor = computed(() => shouldBadgeChannel(props.descriptor))
+const channelSettingsTarget = computed(() => {
+  const id = String(props.descriptor.id || '').trim().toLowerCase()
+  if (id === 'chatgpt' || id === 'vivify' || id === 'igly') {
+    return buildSettingsTarget(`channel:${id}` as SettingsTabId).fullPath
+  }
+  return buildSettingsTarget('basic').fullPath
+})
 const titleText = computed(() => {
   const short = channelShortName(props.descriptor)
   return `${short} 池`

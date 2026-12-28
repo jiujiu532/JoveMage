@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"strings"
 	"time"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
@@ -13,9 +14,73 @@ import (
 )
 
 type Client struct {
-	Transport    transport.Transport
-	Requirements RequirementsPort
-	Timeout      time.Duration
+	Transport        transport.Transport
+	Requirements     RequirementsPort
+	BaseURL          string
+	Timeout          time.Duration
+	ImageModelName   string
+	WebUpstreamModel string
+	CodexModel       string
+	CodexImageModel  string
+	CodexTimeout     time.Duration
+}
+
+// effectiveImageModelName 返回当前生效的对外图片模型名，留空时回落默认值。
+func (c Client) effectiveImageModelName() string {
+	if trimmed := strings.TrimSpace(c.ImageModelName); trimmed != "" {
+		return trimmed
+	}
+	return DefaultImageModelName
+}
+
+// effectiveWebUpstreamModel 返回 Web 图片线路提交上游会话时使用的模型标识，留空时回落默认值。
+func (c Client) effectiveWebUpstreamModel() string {
+	if trimmed := strings.TrimSpace(c.WebUpstreamModel); trimmed != "" {
+		return trimmed
+	}
+	return DefaultWebUpstreamModel
+}
+
+// effectiveCodexModel 返回 Codex Responses 顶层请求模型标识，留空时回落默认值。
+func (c Client) effectiveCodexModel() string {
+	if trimmed := strings.TrimSpace(c.CodexModel); trimmed != "" {
+		return trimmed
+	}
+	return DefaultCodexModel
+}
+
+// effectiveCodexImageModel 返回 Codex image_generation 工具使用的图片模型标识，留空时回落默认值。
+func (c Client) effectiveCodexImageModel() string {
+	if trimmed := strings.TrimSpace(c.CodexImageModel); trimmed != "" {
+		return trimmed
+	}
+	return DefaultCodexImageModel
+}
+
+// effectiveCodexTimeout 返回 Codex 图片生成单次请求超时，<=0 时回落默认 1200 秒。
+func (c Client) effectiveCodexTimeout() time.Duration {
+	if c.CodexTimeout > 0 {
+		return c.CodexTimeout
+	}
+	return time.Duration(DefaultCodexTimeoutSeconds) * time.Second
+}
+
+func (c Client) baseURL() string {
+	if trimmed := strings.TrimRight(strings.TrimSpace(c.BaseURL), "/"); trimmed != "" {
+		return trimmed
+	}
+	return BaseURL
+}
+
+func (c Client) isImageConversation(req channels.ChatRequest) bool {
+	return isImageConversationWithModel(req, c.effectiveImageModelName())
+}
+
+func (c Client) conversationURL(req channels.ChatRequest) string {
+	if c.isImageConversation(req) {
+		return c.baseURL() + ImageConversationPath
+	}
+	return c.baseURL() + TextConversationPath
 }
 
 func (c Client) StreamConversation(ctx context.Context, req channels.ChatRequest, sink func(channels.ChatEvent) error) (channels.ChatResult, error) {
@@ -28,7 +93,8 @@ func (c Client) StreamConversation(ctx context.Context, req channels.ChatRequest
 	if c.Transport == nil {
 		return channels.ChatResult{}, TemporaryError("chatgpt transport is required", 0)
 	}
-	cred, err := NormalizeCredential(accountView(req))
+	view := accountView(req)
+	cred, err := NormalizeCredential(view)
 	if err != nil {
 		return channels.ChatResult{}, err
 	}
@@ -36,22 +102,29 @@ func (c Client) StreamConversation(ctx context.Context, req channels.ChatRequest
 	if token == "" {
 		return channels.ChatResult{}, AuthError("access_token is required", 401)
 	}
-	fp := NormalizeFingerprint(accountView(req))
+	proxyURL, requireProxy := resolveEgress(req.Proxy, false, view)
+	view = mergeAccountView(view, token, proxyURL, requireProxy, asBool(view["skip_ssl_verify"]))
+	fp := NormalizeFingerprint(view)
+
 	requirements := Requirements{}
 	if c.Requirements != nil {
-		resolved, reqErr := c.Requirements.Resolve(ctx, accountView(req), fp)
+		resolved, reqErr := c.Requirements.Resolve(ctx, view, fp)
 		if reqErr != nil && !errorsIsUnimplemented(reqErr) {
 			return channels.ChatResult{}, reqErr
 		}
 		requirements = resolved
 	}
+	base := c.baseURL()
 	payload := BuildConversationPayload(req)
+	if c.isImageConversation(req) && !HasHint(payload.SystemHints, ImageHint) {
+		payload.SystemHints = append(payload.SystemHints, ImageHint)
+	}
 	body, _ := json.Marshal(payload)
 	headers := ConversationHeaders(requirements, map[string]string{
 		"Authorization": "Bearer " + token,
 		"User-Agent":    firstNonEmpty(fp.UserAgent, DefaultUserAgent),
-		"Origin":        BaseURL,
-		"Referer":       BaseURL + "/",
+		"Origin":        base,
+		"Referer":       base + "/",
 	})
 	if fp.DeviceID != "" {
 		headers["OAI-Device-Id"] = fp.DeviceID
@@ -67,20 +140,19 @@ func (c Client) StreamConversation(ctx context.Context, req channels.ChatRequest
 		timeout = time.Duration(DefaultConversationTimeoutSeconds) * time.Second
 	}
 	stream, err := c.Transport.Stream(ctx, transport.Request{
-		Method:  "POST",
-		URL:     ConversationURL(req),
-		Headers: headers,
-		Body:    body,
-		Proxy:   req.Proxy,
-		Timeout: timeout,
-		Stream:  true,
+		Method:       "POST",
+		URL:          c.conversationURL(req),
+		Headers:      headers,
+		Body:         body,
+		Proxy:        proxyURL,
+		RequireProxy: requireProxy,
+		Timeout:      timeout,
+		Stream:       true,
 	})
 	if err != nil {
 		if ctx.Err() != nil {
 			return channels.ChatResult{}, ctx.Err()
 		}
-		// 迁移期 bridge 会保留上游 HTTP 状态（transport.StatusError）；必须按
-		// 429/401/5xx 分类，而不是把所有 bridge 错误压成 503 暂时不可用。
 		if statusErr := asStatusError(err); statusErr != nil {
 			return channels.ChatResult{}, ClassifyHTTP(statusErr.StatusCode(), nil, statusErr.Message, "conversation")
 		}
@@ -137,12 +209,13 @@ func accountView(req channels.ChatRequest) map[string]any {
 	if req.AccessToken != "" {
 		view["access_token"] = req.AccessToken
 	}
+	if req.Proxy != "" {
+		view["proxy"] = req.Proxy
+	}
 	return view
 }
 
 func errorsIsUnimplemented(err error) bool {
-	// 只有「端口未接线」的哨兵才允许静默跳过 requirements；Arkose-required 等
-	// 真实上游条件必须失败，不能因为错误文案含 "not implemented" 被吞掉。
 	return errors.Is(err, ErrRequirementsUnimplemented)
 }
 
@@ -150,8 +223,7 @@ func errorsIsEOF(err error) bool {
 	return errors.Is(err, io.EOF)
 }
 
-// asStatusError 从任意错误链中提取 transport.StatusError（迁移期 bridge 的上游
-// HTTP 状态）；未命中时返回 nil，由调用方回退到通用 TemporaryError。
+// asStatusError 从任意错误链中提取 transport.StatusError。
 func asStatusError(err error) *transport.StatusError {
 	var statusErr *transport.StatusError
 	if errors.As(err, &statusErr) {

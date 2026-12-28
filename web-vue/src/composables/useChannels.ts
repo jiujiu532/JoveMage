@@ -16,13 +16,13 @@ import {
 /**
  * 渠道数据接入：拉 GET /api/channels → setChannelsFromApi。
  * 失败保持本地 DEFAULT_CHANNELS，页面不空。
- * 模块级状态：多处 useChannels() 共享同一加载结果。
  */
 
 const isLoading = ref(false)
 const loadError = ref('')
 const hasLoadedOnce = ref(false)
 let inflight: Promise<ChannelDescriptor[]> | null = null
+let requestSeq = 0
 
 export function useChannels() {
   const registry = useChannelRegistry()
@@ -31,63 +31,60 @@ export function useChannels() {
   const enabledChannels = computed(() => listEnabledChannels())
   const bypassChannels = computed(() => listBypassChannels())
   const enabledBypassChannels = computed(() => listEnabledBypassChannels())
-  /** 可注册渠道（registerable=true）：注册页、域名黑名单渠道 tab 用 */
-  const registerableChannels = computed(() => {
-    void registry.value
-    return listChannels().filter((channel) => channel.registerable)
-  })
 
-  /** Studio 能力面 = 启用渠道 capabilities 并集；依赖 registry 响应式 */
-  const studioCapabilities = computed<ChannelCapability[]>(() => {
+  const enabledCapabilities = computed<ChannelCapability[]>(() => {
     void registry.value
     return unionEnabledCapabilities()
   })
 
-  const canChat = computed(() => {
-    void registry.value
-    return enabledHasCapability('chat')
-  })
   const canImage = computed(() => {
     void registry.value
     return enabledHasCapability('image')
   })
-  /** 图生图 / 参考图入口 */
+
   const canEdit = computed(() => {
     void registry.value
     return enabledHasCapability('edit')
   })
-  const canVideo = computed(() => {
-    void registry.value
-    return enabledHasCapability('video')
-  })
 
   async function loadChannels(force = false): Promise<ChannelDescriptor[]> {
-    if (!force && hasLoadedOnce.value && !inflight) {
-      return listChannels()
+    if (!force) {
+      if (inflight) return inflight
+      if (hasLoadedOnce.value) return listChannels()
     }
-    if (inflight) return inflight
 
+    // force=true 时不复用旧 inflight，发起新请求并按递增序号拦截乱序旧响应
+    const seq = ++requestSeq
     isLoading.value = true
     loadError.value = ''
-    inflight = (async () => {
+
+    const request = (async () => {
       try {
         const response = await channelsApi.list()
+        if (seq !== requestSeq) {
+          return inflight ?? listChannels()
+        }
         const next = setChannelsFromApi(response?.channels)
         hasLoadedOnce.value = true
         return next
       } catch (error: unknown) {
+        if (seq !== requestSeq) {
+          return inflight ?? listChannels()
+        }
         const message = error instanceof Error ? error.message : '加载渠道列表失败'
         loadError.value = message
-        // 失败回落本地默认表，不抛给调用方打断壳层
-        hasLoadedOnce.value = true
+        // 请求失败时不锁死 hasLoadedOnce，允许切页或重试重新拉取
         return listChannels()
       } finally {
-        isLoading.value = false
-        inflight = null
+        if (seq === requestSeq) {
+          isLoading.value = false
+          inflight = null
+        }
       }
     })()
 
-    return inflight
+    inflight = request
+    return request
   }
 
   return {
@@ -95,12 +92,9 @@ export function useChannels() {
     enabledChannels,
     bypassChannels,
     enabledBypassChannels,
-    registerableChannels,
-    studioCapabilities,
-    canChat,
+    enabledCapabilities,
     canImage,
     canEdit,
-    canVideo,
     isLoading,
     loadError,
     hasLoadedOnce,

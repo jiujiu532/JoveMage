@@ -5,13 +5,12 @@ import (
 	"sort"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/tasks"
 )
 
-// 本文件实现 Go TaskManager 任务状态只读 API 切片（admin-only、Bearer、非 /v1 错误使用 detail envelope）。
+// 本文件实现 Go TaskManager 任务状态只读 API 切片（仅管理员会话 Cookie，非 /v1 错误使用 detail envelope）。
 // 只读：不提交、不取消、不重试、不删除任务，也不启动后台 worker。
 
 // handleAPITasks 兼容 Python GET /api/tasks（进行中任务快照列表）并新增
@@ -29,8 +28,7 @@ func (s *Server) handleAPITasks(w http.ResponseWriter, r *http.Request) {
 
 // handleAPITasksList 兼容 Python GET /api/tasks：返回进行中的任务快照列表（按创建时间升序）。
 func (s *Server) handleAPITasksList(w http.ResponseWriter, r *http.Request) {
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	snapshots := s.tasks().Export()
@@ -53,8 +51,7 @@ func (s *Server) handleAPITaskByID(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	id := strings.TrimSpace(r.PathValue("id"))

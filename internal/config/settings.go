@@ -10,13 +10,10 @@ import (
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
-// 本文件实现 Phase C1 Settings 写核心：raw-safe Update（白名单过滤、legacy
-// promotion、channels 一层深合并、turnstile 仅 solver_urls、flat→namespace 同步、
-// masked secret 保留、分节归一化、generation/expected_generation、idempotency、
+// 本文件实现 Settings 写核心：raw-safe Update（白名单过滤、legacy promotion、
+// 保留三渠道一层深合并与已删四渠道显式拒绝、flat→namespace 同步、masked secret 保留、
+// 分节归一化、进程内单调 generation/expected_generation、idempotency、
 // 原子写 + read-back/checksum 与 BackupError degraded 语义）。
-//
-// owner gate（active+go 且 flag 开启）由 internal/httpapi 在调用 Update 前通过
-// control.Manager.WithWrite 统一施加；本包不依赖 control，保持低层可测试。
 
 const (
 	// SecretSentinel 与 Python _SECRET_SENTINEL 一致：脱敏回传值，不得当真值写回。
@@ -34,9 +31,10 @@ const (
 // flat POST：没有 patch 包装时把白名单字段视为 patch）。expected_generation 与
 // idempotency_key 只作为控制元信息，绝不写入 config.json。
 type SettingsUpdateRequest struct {
-	Patch              map[string]any `json:"patch,omitempty"`
-	ExpectedGeneration *uint64        `json:"expected_generation,omitempty"`
-	IdempotencyKey     string         `json:"idempotency_key,omitempty"`
+	Patch              map[string]any                            `json:"patch,omitempty"`
+	ExpectedGeneration *uint64                                   `json:"expected_generation,omitempty"`
+	IdempotencyKey     string                                    `json:"idempotency_key,omitempty"`
+	BeforeCommit       func(prevRaw, nextRaw map[string]any) error `json:"-"`
 }
 
 // SettingsUpdateResult 是一次 Settings 写的结果投影。
@@ -83,32 +81,109 @@ type settingsIdemRecord struct {
 	Result      SettingsUpdateResult
 }
 
-// settingsUpdateKeys 与 Python api/system.py SETTINGS_UPDATE_KEYS 一致。
+// retainedChannelIDs 是首版唯一保留的三个渠道 ID（R12、R13）。
+var retainedChannelIDs = map[string]struct{}{
+	"chatgpt": {},
+	"vivify":  {},
+	"igly":    {},
+}
+
+// deletedChannelIDs 是彻底删除、禁止写入配置或投影默认块的四个旧渠道 ID（R11）。
+var deletedChannelIDs = map[string]struct{}{
+	"firefly":   {},
+	"gptimage2": {},
+	"elss":      {},
+	"tokshub":   {},
+}
+
+// settingsUpdateKeys 定义允许通过 Settings Update 更新的顶层配置键白名单。
 var settingsUpdateKeys = map[string]struct{}{
 	"proxy": {}, "fallback_proxy": {}, "proxy_runtime": {}, "base_url": {},
 	"refresh_account_interval_minute": {}, "image_retention_days": {}, "log_retention_days": {},
 	"image_poll_timeout_secs": {}, "image_stream_timeout_secs": {},
 	"image_poll_interval_secs": {}, "image_poll_initial_wait_secs": {},
+	"image_model_name": {}, "default_upstream_model_name": {},
+	"image_codex_model": {}, "image_codex_image_model": {},
+	"image_codex_timeout_secs": {}, "image_account_daily_limit": {},
 	"image_account_concurrency": {}, "image_parallel_generation": {},
 	"image_remove_conversation_after_result": {}, "image_error_friendly_enabled": {},
 	"image_error_messages": {}, "image_settle_enabled": {}, "image_check_before_hit_enabled": {},
 	"image_settle_secs": {}, "image_timeout_retry_secs": {},
 	"auto_remove_invalid_accounts": {}, "auto_remove_rate_limited_accounts": {},
 	"unreachable_threshold": {}, "image_upscale_enabled": {}, "image_upscale_engine": {},
-	"channels": {}, "turnstile": {}, "log_levels": {}, "global_system_prompt": {},
-	"sensitive_words": {}, "ai_review": {}, "public_display": {}, "image_generation": {},
+	"channels": {}, "log_levels": {}, "global_system_prompt": {},
+	"sensitive_words": {}, "ai_review": {}, "image_generation": {},
 	"quota_limits": {}, "runtime_capacity": {}, "image_storage": {}, "backup": {},
-	"chat_completion_cache": {}, "third_party_apps": {}, "domain_ban_rules": {},
-	"firefly_enabled": {}, "firefly_poll_interval_sec": {}, "firefly_gen_timeout_sec": {},
-	"firefly_retry_max_attempts": {}, "firefly_refresh_interval_hours": {},
-	"firefly_default_model": {}, "firefly_video_enabled": {},
-	"firefly_video_poll_interval_sec": {}, "firefly_video_timeout_sec": {},
-	"firefly_video_default_model": {},
-	"vivify_enabled":              {}, "vivify_poll_interval_sec": {}, "vivify_gen_timeout_sec": {},
+	"chat_completion_cache": {}, "third_party_apps": {},
+	"vivify_enabled": {}, "vivify_poll_interval_sec": {}, "vivify_gen_timeout_sec": {},
 	"vivify_retry_max_attempts": {}, "vivify_default_model": {}, "vivify_base_url": {},
 	"vivify_credits_ttl_minutes": {},
-	"gptimage2_enabled":          {}, "gptimage2_poll_interval_sec": {}, "gptimage2_gen_timeout_sec": {},
-	"gptimage2_retry_max_attempts": {}, "gptimage2_base_url": {}, "gptimage2_credits_ttl_minutes": {},
+}
+
+// validateSettingsPatchChannels 显式拒绝向已删除的四个渠道（firefly/gptimage2/elss/tokshub）
+// 或未知渠道写入配置，仅允许保留渠道 chatgpt、vivify、igly。
+func validateSettingsPatchChannels(patch map[string]any) error {
+	if len(patch) == 0 {
+		return nil
+	}
+	for rawKey := range patch {
+		lowerKey := strings.ToLower(strings.TrimSpace(rawKey))
+		for deleted := range deletedChannelIDs {
+			if lowerKey == deleted || strings.HasPrefix(lowerKey, deleted+"_") {
+				return &SettingsValidationError{
+					Message: fmt.Sprintf("渠道 %q 已移除，不支持写入配置项 %q", deleted, rawKey),
+				}
+			}
+		}
+	}
+	rawChannels, hasChannels := patch["channels"]
+	if !hasChannels {
+		return nil
+	}
+	channelsMap, ok := rawChannels.(map[string]any)
+	if !ok || channelsMap == nil {
+		return &SettingsValidationError{Message: "channels 配置必须是 JSON 对象"}
+	}
+	for rawCID, sectionValue := range channelsMap {
+		cid := strings.ToLower(strings.TrimSpace(rawCID))
+		if _, deleted := deletedChannelIDs[cid]; deleted {
+			return &SettingsValidationError{
+				Message: fmt.Sprintf("渠道 %q 已移除，拒绝写入渠道配置", cid),
+			}
+		}
+		if _, retained := retainedChannelIDs[cid]; !retained {
+			return &SettingsValidationError{
+				Message: fmt.Sprintf("不支持的渠道 %q：仅允许配置 chatgpt、vivify、igly", rawCID),
+			}
+		}
+		if sectionValue == nil || mapOf(sectionValue) == nil {
+			return &SettingsValidationError{
+				Message: fmt.Sprintf("channels.%s 配置必须是 JSON 对象", cid),
+			}
+		}
+	}
+	return nil
+}
+
+// stripDeletedChannelEntries 从投影字典中剔除四个已删除渠道的命名空间与平铺键。
+func stripDeletedChannelEntries(target map[string]any) {
+	if target == nil {
+		return
+	}
+	if channels := mapOf(target["channels"]); channels != nil {
+		for deleted := range deletedChannelIDs {
+			delete(channels, deleted)
+		}
+	}
+	for key := range target {
+		lower := strings.ToLower(strings.TrimSpace(key))
+		for deleted := range deletedChannelIDs {
+			if lower == deleted || strings.HasPrefix(lower, deleted+"_") {
+				delete(target, key)
+				break
+			}
+		}
+	}
 }
 
 // SettingsUpdateKeys 返回 Settings 白名单键集合（用于 handler 空 patch 预检与测试）。
@@ -188,6 +263,9 @@ func (s *Store) updateLocked(ctx context.Context, req SettingsUpdateRequest, act
 	if req.ExpectedGeneration != nil && *req.ExpectedGeneration != prevGen {
 		return SettingsUpdateResult{}, &GenerationConflictError{Domain: "settings", Expected: *req.ExpectedGeneration, Current: prevGen}
 	}
+	if err := validateSettingsPatchChannels(req.Patch); err != nil {
+		return SettingsUpdateResult{}, err
+	}
 	if len(patch) == 0 {
 		return SettingsUpdateResult{
 			Config:             s.publicLocked(),
@@ -196,14 +274,15 @@ func (s *Store) updateLocked(ctx context.Context, req SettingsUpdateRequest, act
 			ApplyMode:          ApplyModeHot,
 		}, nil
 	}
-	// C6-P1：空 patch / 幂等重放 / expected_generation 冲突已提前返回；即将真实写
-	// config.json 前必须过 fencing 校验（外部改写/stale checksum 拒绝）。
-	if err := s.checkConfigFencingLocked(); err != nil {
-		return SettingsUpdateResult{}, err
-	}
-	nextData, err := s.mergeSettingsPatch(s.loadRaw(), patch)
+	prevRaw := s.loadRaw()
+	nextData, err := s.mergeSettingsPatch(prevRaw, patch)
 	if err != nil {
 		return SettingsUpdateResult{}, err
+	}
+	if req.BeforeCommit != nil {
+		if err := req.BeforeCommit(cloneMap(prevRaw), cloneMap(nextData)); err != nil {
+			return SettingsUpdateResult{}, err
+		}
 	}
 	result, err := s.writeSettings(ctx, nextData, prevGen, patch)
 	if err != nil {
@@ -249,17 +328,17 @@ func (s *Store) reloadIfChangedLocked() {
 	s.loadedMtimeNs = mtime
 }
 
-// mergeSettingsPatch 按 Python ConfigStore.update() 语义合并候选 raw：
-// legacy promotion → flat 整键替换 → channels 一层深合并 → turnstile 仅
-// solver_urls → masked secret 保留 → 分节归一化（含校验）→ flat→namespace
-// 同步/迁移 → legacy basic 重建。
+// mergeSettingsPatch 合并候选 raw：
+// 渠道合法性校验 → legacy promotion → flat 整键替换 → channels 一层深合并 →
+// masked secret 保留 → 分节归一化（含校验）→ flat→namespace 同步/迁移 → legacy basic 重建。
 func (s *Store) mergeSettingsPatch(current, patch map[string]any) (map[string]any, error) {
+	if err := validateSettingsPatchChannels(patch); err != nil {
+		return nil, err
+	}
 	nextData := promoteLegacySettings(cloneMap(current))
 	incoming := promoteLegacySettings(cloneMap(patch))
 	incomingChannels := mapOf(incoming["channels"])
-	incomingTurnstile := mapOf(incoming["turnstile"])
 	delete(incoming, "channels")
-	delete(incoming, "turnstile")
 	for key, value := range incoming {
 		nextData[key] = value
 	}
@@ -291,23 +370,13 @@ func (s *Store) mergeSettingsPatch(current, patch map[string]any) (map[string]an
 		}
 		nextData["channels"] = mergedChannels
 	}
-	if incomingTurnstile != nil {
-		mergedTurnstile := map[string]any{}
-		if existing := mapOf(nextData["turnstile"]); existing != nil {
-			mergedTurnstile = cloneMap(existing)
-		}
-		if mergedTurnstile == nil {
-			mergedTurnstile = map[string]any{}
-		}
-		if urls, ok := incomingTurnstile["solver_urls"]; ok {
-			mergedTurnstile["solver_urls"] = normalizeSolverURLs(urls)
-		}
-		nextData["turnstile"] = mergedTurnstile
-	}
 	nextData = promoteLegacySettings(nextData)
 	preserveMaskedSecrets(current, nextData)
 	preserveMaskedProxies(current, nextData)
 	if err := normalizeSettingsSections(current, nextData); err != nil {
+		return nil, err
+	}
+	if err := normalizeAndSyncChatGPTSettings(nextData, patch); err != nil {
 		return nil, err
 	}
 	syncFlatIntoNamespace(nextData, patch)
@@ -374,12 +443,6 @@ func (s *Store) writeSettings(ctx context.Context, nextData map[string]any, prev
 	}
 	s.storeRaw(readback)
 	s.settingsGen = prevGen + 1
-	s.configChecksum = readChecksum
-	// C6-P1：config.json 已原子提交并 read-back/checksum 验证通过，原子提交 fencing
-	// sidecar。sidecar 失败是持久 fail-closed：无法证明 fencing 状态，后续写全部拒绝。
-	if err := s.persistConfigFencingLocked(); err != nil {
-		return SettingsUpdateResult{}, s.fencingPersistFailLocked(err)
-	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}
@@ -435,10 +498,8 @@ func settingsApplyMode(patch map[string]any) string {
 	return ApplyModeHot
 }
 
-// restartRequiredSettingsKeys 是需要重启后台 daemon/scheduler 才生效的字段。
+// restartRequiredSettingsKeys 是需要重启后台调度任务才生效的字段。
 var restartRequiredSettingsKeys = map[string]struct{}{
-	"firefly_enabled":                   {},
-	"firefly_video_enabled":             {},
 	"image_retention_days":              {},
 	"log_retention_days":                {},
 	"refresh_account_interval_minute":   {},
@@ -446,4 +507,194 @@ var restartRequiredSettingsKeys = map[string]struct{}{
 	"auto_remove_rate_limited_accounts": {},
 	"proxy_runtime":                     {},
 	"backup":                            {},
+}
+
+// isBusinessSettingsKey 报告顶层键是否属于逻辑备份与原地恢复允许迁移的业务配置白名单
+// （覆盖 settingsUpdateKeys 以及代理池配置 proxy_profiles / proxy_groups，严禁包含实例身份、
+// 管理员密码哈希、数据库连接配置或网络监听地址）。
+func isBusinessSettingsKey(key string) bool {
+	if _, ok := settingsUpdateKeys[key]; ok {
+		return true
+	}
+	return key == "proxy_profiles" || key == "proxy_groups"
+}
+
+// BusinessSettingsKeys 返回逻辑备份白名单允许导出的顶层业务配置键集合副本。
+func BusinessSettingsKeys() map[string]struct{} {
+	out := SettingsUpdateKeys()
+	out["proxy_profiles"] = struct{}{}
+	out["proxy_groups"] = struct{}{}
+	return out
+}
+
+// ExtractBusinessSettings 从原始配置字典中按白名单提取可跨实例/跨库迁移的业务配置，
+// 剔除安装元数据、管理员口令、数据库连接串与已删除渠道。
+func ExtractBusinessSettings(raw map[string]any) map[string]any {
+	out := map[string]any{}
+	if len(raw) == 0 {
+		return out
+	}
+	promoted := promoteLegacySettings(cloneMap(raw))
+	stripDeletedChannelEntries(promoted)
+	for key, value := range promoted {
+		if !isBusinessSettingsKey(key) {
+			continue
+		}
+		out[key] = cloneBusinessValue(value)
+	}
+	return out
+}
+
+// ExportBusinessSettings 在写锁一致性快照下导出当前允许备份的业务配置白名单子集。
+func (s *Store) ExportBusinessSettings() map[string]any {
+	if s == nil {
+		return map[string]any{}
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.reloadIfChangedLocked()
+	return ExtractBusinessSettings(s.loadRaw())
+}
+
+// ApplyBusinessSettingsPatch 在 Q4/Q5 备份恢复或失败回滚时原子替换全部白名单业务配置：
+//   - 严格保留目标实例的 instance_id、install_state、admin_password_hash、storage、listen/host/port 等部署标识；
+//   - 完整回退至传入 settings 的白名单业务配置（原配置中多出但备份不存在的白名单键会被清除）；
+//   - 显式拒绝旧版禁止字段及已删除四渠道；
+//   - 经原子落盘与 read-back 校验成功后同步推进 settingsGen/proxyGen 并清空旧幂等缓存。
+func (s *Store) ApplyBusinessSettingsPatch(ctx context.Context, settings map[string]any) error {
+	if s == nil {
+		return errors.New("config: nil store cannot apply business settings")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	if legacy := detectLegacyConfigKeys(settings); len(legacy) > 0 {
+		return &LegacyConfigError{Keys: legacy}
+	}
+	if err := validateSettingsPatchChannels(settings); err != nil {
+		return err
+	}
+
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+
+	if err := s.unavailableErrorLocked(); err != nil {
+		return err
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	path := strings.TrimSpace(s.path)
+	if path == "" {
+		return errors.New("config: apply business settings requires a config.json path")
+	}
+	s.reloadIfChangedLocked()
+	prevRaw := s.loadRaw()
+
+	// 从当前配置复制，仅保留非白名单部署/身份字段，清除所有白名单业务键后再回填目标业务配置。
+	nextData := cloneMap(prevRaw)
+	if nextData == nil {
+		nextData = map[string]any{}
+	}
+	for key := range nextData {
+		if isBusinessSettingsKey(key) || key == "basic" || key == "backup_state" {
+			delete(nextData, key)
+		}
+	}
+
+	filtered := ExtractBusinessSettings(settings)
+	for key, value := range filtered {
+		nextData[key] = value
+	}
+	if _, hasLogLevels := nextData["log_levels"]; !hasLogLevels {
+		nextData["log_levels"] = []string{"info", "warning", "error"}
+	}
+	if err := normalizeSettingsSections(nil, nextData); err != nil {
+		return err
+	}
+	if err := normalizeAndSyncChatGPTSettings(nextData, filtered); err != nil {
+		return err
+	}
+	syncFlatIntoNamespace(nextData, filtered)
+	nextData, _ = migrateFlatToNamespace(nextData)
+	stripDeletedChannelEntries(nextData)
+	nextData["basic"] = legacyBasicFromSettings(nextData)
+	delete(nextData, "backup_state")
+
+	// 双重守卫：确保实例部署标识、数据库配置与管理员密码哈希与恢复前逐键一致。
+	for _, protectedKey := range []string{
+		InstanceIDKey,
+		InstallStateKey,
+		StorageConfigKey,
+		AdminPasswordHashKey,
+		"auth-key",
+		"listen",
+		"host",
+		"port",
+	} {
+		if v, existed := prevRaw[protectedKey]; existed {
+			nextData[protectedKey] = cloneBusinessValue(v)
+		} else {
+			delete(nextData, protectedKey)
+		}
+	}
+
+	degraded := false
+	if err := s.writeConfigFile(ctx, path, nextData); err != nil {
+		var backupErr *jsonio.BackupError
+		if errors.As(err, &backupErr) {
+			degraded = true
+		} else {
+			restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+			return fmt.Errorf("config: apply business settings failed: %w (restore: %v)", err, restoreErr)
+		}
+	}
+
+	readback, readErr := readSettingsPrimary(path)
+	if readErr != nil {
+		if degraded {
+			s.unavailableErr = fmt.Errorf("config: apply business settings read-back failed: %w", readErr)
+			return &ConfigUnavailableError{Err: s.unavailableErr}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		return fmt.Errorf("config: apply business settings read-back failed: %w (restore: %v)", readErr, restoreErr)
+	}
+	candSum, err := jsonio.Checksum(nextData)
+	if err != nil {
+		return err
+	}
+	readSum, err := jsonio.Checksum(readback)
+	if err != nil {
+		return err
+	}
+	if candSum != readSum {
+		if degraded {
+			s.unavailableErr = errors.New("config: apply business settings checksum mismatch")
+			return &ConfigUnavailableError{Err: s.unavailableErr}
+		}
+		restoreErr := s.restoreConfigFileLocked(path, prevRaw)
+		return fmt.Errorf("config: apply business settings checksum mismatch (restore: %v)", restoreErr)
+	}
+
+	s.storeRaw(readback)
+	s.settingsGen++
+	s.proxyGen++
+	s.idempotency = nil
+	s.idemOrder = nil
+	s.proxyIdem = nil
+	s.proxyIdemOrder = nil
+	if info, statErr := os.Stat(path); statErr == nil {
+		s.loadedMtimeNs = info.ModTime().UnixNano()
+	}
+	return nil
+}
+
+func cloneBusinessValue(v any) any {
+	if v == nil {
+		return nil
+	}
+	return cloneMap(map[string]any{"v": v})["v"]
 }

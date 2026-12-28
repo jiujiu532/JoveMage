@@ -16,14 +16,13 @@ type GithubRelease = {
 /** 本地兜底（无网络 / 尚未发版时展示） */
 export const FALLBACK_RELEASES: ReleaseInfo[] = [
   {
-    version: '0.1.0',
-    date: '2026-07-27',
+    version: '0.9.1',
+    date: '2026-08-18',
     items: [
-      { type: '变更', content: '项目正式更名为 JoveMage，仓库迁移至 jiujiu532/JoveMage' },
-      { type: '变更', content: '版本号重置为 0.1.0' },
-      { type: '变更', content: 'Docker 镜像改为 ghcr.io/jiujiu532/jovemage' },
-      { type: '变更', content: '控制台品牌、favicon 与奶油纸面主题统一' },
-      { type: '兼容', content: '环境变量 CHATGPT2API_* 仍可继续使用' },
+      { type: '重构', content: '纯 Go 单进程多渠道图片生成网关（ChatGPT / Vivify / igly），零 Python 运行时依赖' },
+      { type: '新增', content: 'ChatGPT 统一可热配置生图模型（默认 gpt-image-2.6）、JWT 自动识别 Codex 账号与 API 密钥线路授权（allowed_routes）' },
+      { type: '新增', content: '上传/生图双轨动态冷却、人机风控待验证暂停与一键解除冷却，以及 jovemage-v2 快照备份与隔离恢复' },
+      { type: '优化', content: '收紧 Docker 构建上下文与版本一致性检查，当前版本对齐 0.9.1' },
     ],
   },
 ]

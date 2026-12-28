@@ -28,6 +28,9 @@ func (f *FakeTransport) Do(ctx context.Context, req Request) (Response, error) {
 	if err := ctx.Err(); err != nil {
 		return Response{}, err
 	}
+	if req.RequireProxy && req.Proxy == "" {
+		return Response{}, ErrProxyRequired
+	}
 	cloned := cloneRequest(req)
 	f.mu.Lock()
 	f.Calls = append(f.Calls, cloned)
@@ -87,6 +90,10 @@ func (f *FakeTransport) Snapshot() []Request {
 
 func cloneRequest(req Request) Request {
 	out := req
+	if req.FollowRedirects != nil {
+		v := *req.FollowRedirects
+		out.FollowRedirects = &v
+	}
 	if req.Headers != nil {
 		out.Headers = map[string]string{}
 		for key, value := range req.Headers {
@@ -103,46 +110,4 @@ func cloneRequest(req Request) Request {
 		}
 	}
 	return out
-}
-
-// UnimplementedCurlAdapter 明确 curl_cffi 桥尚未接线。
-type UnimplementedCurlAdapter struct{}
-
-func (UnimplementedCurlAdapter) Kind() Kind { return KindCurlCFFI }
-
-func (UnimplementedCurlAdapter) Do(context.Context, Request) (Response, error) {
-	return Response{}, ErrCurlAdapterDeferred
-}
-
-func (UnimplementedCurlAdapter) Stream(context.Context, Request) (Stream, error) {
-	return nil, ErrCurlAdapterDeferred
-}
-
-func (UnimplementedCurlAdapter) Upload(context.Context, Request) (Response, error) {
-	return Response{}, ErrCurlAdapterDeferred
-}
-
-func (UnimplementedCurlAdapter) Download(context.Context, Request) (Response, error) {
-	return Response{}, ErrCurlAdapterDeferred
-}
-
-// UnimplementedGoTLS 明确 Go TLS/HTTP2 留到 Slice 7。
-type UnimplementedGoTLS struct{}
-
-func (UnimplementedGoTLS) Kind() Kind { return KindGoTLS }
-
-func (UnimplementedGoTLS) Do(context.Context, Request) (Response, error) {
-	return Response{}, ErrGoTLSDeferred
-}
-
-func (UnimplementedGoTLS) Stream(context.Context, Request) (Stream, error) {
-	return nil, ErrGoTLSDeferred
-}
-
-func (UnimplementedGoTLS) Upload(context.Context, Request) (Response, error) {
-	return Response{}, ErrGoTLSDeferred
-}
-
-func (UnimplementedGoTLS) Download(context.Context, Request) (Response, error) {
-	return Response{}, ErrGoTLSDeferred
 }

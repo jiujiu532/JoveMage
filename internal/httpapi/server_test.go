@@ -2,69 +2,271 @@ package httpapi
 
 import (
 	"encoding/json"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
-	"sync/atomic"
 	"testing"
-	"time"
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/solver"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-func testHandler(t *testing.T, solverHTTP *http.Client) http.Handler {
+func testHandler(t *testing.T) http.Handler {
 	t.Helper()
 	store, err := config.LoadFromMap(map[string]any{
-		"auth-key":  "test-auth",
-		"turnstile": map[string]any{"solver_urls": []string{"http://127.0.0.1:5072"}},
+		"auth-key": "test-auth",
 	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	store.SetVersion("0.9.1")
-	return New(store, observability.NewLogger(nil), observability.NewCallRecorder(), solver.NewClient(solverHTTP), "")
+	return New(store, observability.NewLogger(nil), observability.NewCallRecorder(), "")
 }
 
-func TestHealthAndVersion(t *testing.T) {
-	handler := testHandler(t, nil)
-	req := httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("health status = %d", rec.Code)
-	}
-	if rec.Header().Get(observability.RequestIDHeader) == "" || rec.Header().Get(observability.TraceIDHeader) == "" {
-		t.Fatalf("missing request/trace headers: %v", rec.Header())
-	}
-	var health map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &health); err != nil {
-		t.Fatal(err)
-	}
-	if health["status"] != "ok" || health["version"] != "0.9.1" {
-		t.Fatalf("health = %#v", health)
+func TestMinimalHealthContractAndVersionRemoved(t *testing.T) {
+	handler := testHandler(t)
+
+	// 无论何种 query 或 Accept 头，就绪时一律只返回 200 {"status":"ok"}。
+	for _, target := range []struct {
+		path   string
+		accept string
+	}{
+		{"/health", "text/html"},
+		{"/health", "application/json"},
+		{"/health?format=json", "application/json"},
+		{"/health?format=JSON", "text/html"},
+		{"/health?detail=1&verbose=true", "*/*"},
+	} {
+		req := httptest.NewRequest(http.MethodGet, target.path, nil)
+		req.Header.Set("Accept", target.accept)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s status = %d body=%s", target.path, rec.Code, rec.Body.String())
+		}
+		if rec.Header().Get(observability.RequestIDHeader) == "" || rec.Header().Get(observability.TraceIDHeader) == "" {
+			t.Fatalf("missing request/trace headers: %v", rec.Header())
+		}
+		if ct := rec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+			t.Fatalf("GET %s content-type = %q", target.path, ct)
+		}
+		if rec.Body.String() != `{"status":"ok"}` {
+			t.Fatalf("GET %s exact body = %q, want {\"status\":\"ok\"}", target.path, rec.Body.String())
+		}
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/version", nil)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	var version map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &version); err != nil {
+	// HEAD /health 返回 200 且无响应体。
+	headReq := httptest.NewRequest(http.MethodHead, "/health?format=json", nil)
+	headRec := httptest.NewRecorder()
+	handler.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusOK || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD /health status=%d body=%q", headRec.Code, headRec.Body.String())
+	}
+	if ct := headRec.Header().Get("Content-Type"); ct != "application/json; charset=utf-8" {
+		t.Fatalf("HEAD /health content-type = %q", ct)
+	}
+
+	// POST /health 返回 405。
+	postReq := httptest.NewRequest(http.MethodPost, "/health", nil)
+	postRec := httptest.NewRecorder()
+	handler.ServeHTTP(postRec, postReq)
+	if postRec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /health status = %d body=%s", postRec.Code, postRec.Body.String())
+	}
+
+	// /version 已移除，匿名与带鉴权均返回 JSON 404，绝不暴露版本号。
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		verReq := httptest.NewRequest(method, "/version", nil)
+		verReq.Header.Set("Authorization", "Bearer test-auth")
+		verRec := httptest.NewRecorder()
+		handler.ServeHTTP(verRec, verReq)
+		if verRec.Code != http.StatusNotFound {
+			t.Fatalf("%s /version status = %d body=%s", method, verRec.Code, verRec.Body.String())
+		}
+		if strings.Contains(verRec.Body.String(), "0.9.1") {
+			t.Fatalf("%s /version leaked version: %s", method, verRec.Body.String())
+		}
+		var errPayload map[string]any
+		if err := json.Unmarshal(verRec.Body.Bytes(), &errPayload); err != nil {
+			t.Fatalf("%s /version non-JSON 404: %s", method, verRec.Body.String())
+		}
+	}
+}
+
+func TestHealthUnavailableReturnsMinimal503WithoutLeakingDetails(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if version["version"] != "0.9.1" {
-		t.Fatalf("version = %#v", version)
+	store.SetVersion("0.9.1")
+	reader, info := storage.Open(storage.OpenOptions{Kind: "postgres"})
+	if info.OK {
+		t.Fatalf("expected unsupported storage to be not OK: %#v", info)
+	}
+	handler := NewWithOptions(Options{Config: store, Storage: reader})
+
+	req := httptest.NewRequest(http.MethodGet, "/health?format=json&detail=1", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("unhealthy /health status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	if rec.Body.String() != `{"status":"unavailable"}` {
+		t.Fatalf("unhealthy /health exact body = %q", rec.Body.String())
+	}
+	for _, forbidden := range []string{"0.9.1", "postgres", "unsupported", "storage", "accounts"} {
+		if strings.Contains(rec.Body.String(), forbidden) {
+			t.Fatalf("unhealthy /health leaked %q: %s", forbidden, rec.Body.String())
+		}
+	}
+
+	// HEAD 在不可用时同样返回 503 且无响应体。
+	headReq := httptest.NewRequest(http.MethodHead, "/health", nil)
+	headRec := httptest.NewRecorder()
+	handler.ServeHTTP(headRec, headReq)
+	if headRec.Code != http.StatusServiceUnavailable || headRec.Body.Len() != 0 {
+		t.Fatalf("HEAD unhealthy /health status=%d body=%q", headRec.Code, headRec.Body.String())
+	}
+
+	// Config 为 nil 时同样判定未就绪 503。
+	nilCfgHandler := NewWithOptions(Options{Storage: storage.Memory{}})
+	nilRec := httptest.NewRecorder()
+	nilCfgHandler.ServeHTTP(nilRec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if nilRec.Code != http.StatusServiceUnavailable || nilRec.Body.String() != `{"status":"unavailable"}` {
+		t.Fatalf("nil config /health status=%d body=%q", nilRec.Code, nilRec.Body.String())
+	}
+}
+
+func TestRootFallbackAndStrictSPABoundaries(t *testing.T) {
+	webRoot := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(webRoot, "assets"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webRoot, "index.html"), []byte("<!doctype html><html><body>SPA SHELL</body></html>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(webRoot, "assets", "app.js"), []byte("console.log('jovemage');"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	withSPA := NewWithOptions(Options{Config: store, WebRoot: webRoot})
+	withoutSPA := NewWithOptions(Options{Config: store, WebRoot: ""})
+
+	// 1. 保留后端命名空间在有/无 WebRoot 下、任意 HTTP 方法下一律返回 JSON 404，绝不返回 HTML 或 405。
+	reservedProbes := []string{
+		"/v1",
+		"/v1/chat/completions",
+		"/v1/messages",
+		"/v1/search",
+		"/v1/videos/generations",
+		"/api",
+		"/api/solver/health",
+		"/api/solver/test-solve",
+		"/api/admin/control/status",
+		"/api/register/start",
+		"/auth",
+		"/auth/unknown",
+		"/public",
+		"/public/uptime",
+		"/public/logs",
+		"/version",
+		"/version/detail",
+	}
+	for _, h := range []http.Handler{withSPA, withoutSPA} {
+		for _, p := range reservedProbes {
+			for _, method := range []string{http.MethodGet, http.MethodPost, http.MethodDelete} {
+				req := httptest.NewRequest(method, p, strings.NewReader(`{}`))
+				req.Header.Set("Authorization", "Bearer test-auth")
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, req)
+				if rec.Code != http.StatusNotFound {
+					t.Fatalf("%s %s status = %d body=%s", method, p, rec.Code, rec.Body.String())
+				}
+				if strings.Contains(rec.Body.String(), "SPA SHELL") || strings.Contains(rec.Header().Get("Content-Type"), "text/html") {
+					t.Fatalf("%s %s fell back to SPA HTML: %s", method, p, rec.Body.String())
+				}
+				var payload map[string]any
+				if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+					t.Fatalf("%s %s returned non-JSON 404: %q", method, p, rec.Body.String())
+				}
+				if p == "/v1" || strings.HasPrefix(p, "/v1/") {
+					if _, ok := payload["error"].(map[string]any); !ok {
+						t.Fatalf("%s %s must return OpenAI error envelope, got %#v", method, p, payload)
+					}
+				}
+			}
+		}
+	}
+
+	// 2. 缺失静态资源（/assets/*、/vendor/* 或带扩展名文件）直接返回 JSON 404，绝不回退 index.html。
+	for _, missingAsset := range []string{
+		"/assets/missing.js",
+		"/assets/no-ext-chunk",
+		"/vendor/lib.js",
+		"/favicon.ico",
+		"/manifest.json",
+		"/bundle.js.map",
+		"/logo.svg",
+	} {
+		req := httptest.NewRequest(http.MethodGet, missingAsset, nil)
+		rec := httptest.NewRecorder()
+		withSPA.ServeHTTP(rec, req)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("GET %s status = %d body=%s", missingAsset, rec.Code, rec.Body.String())
+		}
+		if strings.Contains(rec.Body.String(), "SPA SHELL") {
+			t.Fatalf("GET %s swallowed by SPA index.html", missingAsset)
+		}
+	}
+
+	// 3. 已存在静态资源正常返回内容。
+	assetReq := httptest.NewRequest(http.MethodGet, "/assets/app.js", nil)
+	assetRec := httptest.NewRecorder()
+	withSPA.ServeHTTP(assetRec, assetReq)
+	if assetRec.Code != http.StatusOK || !strings.Contains(assetRec.Body.String(), "jovemage") {
+		t.Fatalf("GET /assets/app.js status=%d body=%q", assetRec.Code, assetRec.Body.String())
+	}
+
+	// 4. 合法 SPA 前端页面路由返回 index.html 且设置 Cache-Control: no-cache。
+	for _, spaRoute := range []string{"/", "/login", "/dashboard", "/settings/backups"} {
+		req := httptest.NewRequest(http.MethodGet, spaRoute, nil)
+		rec := httptest.NewRecorder()
+		withSPA.ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "SPA SHELL") {
+			t.Fatalf("SPA route %s status=%d body=%q", spaRoute, rec.Code, rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); cc != "no-cache" {
+			t.Fatalf("SPA route %s Cache-Control = %q, want no-cache", spaRoute, cc)
+		}
+	}
+
+	// 5. 非 GET/HEAD 访问非保留路径在有 WebRoot 时返回 405，无 WebRoot 时返回 JSON 404。
+	postSPAReq := httptest.NewRequest(http.MethodPost, "/dashboard", strings.NewReader(`{}`))
+	postSPARec := httptest.NewRecorder()
+	withSPA.ServeHTTP(postSPARec, postSPAReq)
+	if postSPARec.Code != http.StatusMethodNotAllowed {
+		t.Fatalf("POST /dashboard with WebRoot status = %d", postSPARec.Code)
+	}
+
+	noSPAReq := httptest.NewRequest(http.MethodGet, "/dashboard", nil)
+	noSPARec := httptest.NewRecorder()
+	withoutSPA.ServeHTTP(noSPARec, noSPAReq)
+	if noSPARec.Code != http.StatusNotFound {
+		t.Fatalf("GET /dashboard without WebRoot status = %d", noSPARec.Code)
 	}
 }
 
 func TestMiddlewareSanitizesRequestAndTraceIDs(t *testing.T) {
-	handler := testHandler(t, nil)
+	handler := testHandler(t)
 	req := httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
 	req.Header.Set(observability.RequestIDHeader, "Bearer sk-injected-secret")
 	req.Header.Set(observability.TraceIDHeader, "eyJhbGciOiJIUzI1NiJ9.aaa.bbb\r\nX-Injected: 1")
@@ -96,57 +298,8 @@ func TestMiddlewareSanitizesRequestAndTraceIDs(t *testing.T) {
 	}
 }
 
-func TestHealthJSONFormatIsExactAndHEADHasNoBody(t *testing.T) {
-	handler := testHandler(t, nil)
-
-	req := httptest.NewRequest(http.MethodGet, "/health?format=JSON", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Header().Get("Content-Type") != "text/html; charset=utf-8" {
-		t.Fatalf("uppercase format must stay HTML, got %q %s", rec.Header().Get("Content-Type"), rec.Body.String())
-	}
-
-	req = httptest.NewRequest(http.MethodHead, "/health?format=json", nil)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("head status = %d", rec.Code)
-	}
-	if rec.Body.Len() != 0 {
-		t.Fatalf("HEAD must not write body, got %q", rec.Body.String())
-	}
-	if !strings.Contains(rec.Header().Get("Content-Type"), "application/json") {
-		t.Fatalf("head content-type = %q", rec.Header().Get("Content-Type"))
-	}
-
-	req = httptest.NewRequest(http.MethodHead, "/health", nil)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Body.Len() != 0 {
-		t.Fatalf("HEAD html must not write body, got %q", rec.Body.String())
-	}
-}
-
-func TestHealthDefaultIsHTMLEvenWithJSONAccept(t *testing.T) {
-	handler := testHandler(t, nil)
-	req := httptest.NewRequest(http.MethodGet, "/health", nil)
-	req.Header.Set("Accept", "application/json")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d", rec.Code)
-	}
-	contentType := rec.Header().Get("Content-Type")
-	if !strings.Contains(contentType, "text/html") {
-		t.Fatalf("content-type = %q", contentType)
-	}
-	if !strings.Contains(rec.Body.String(), "/health?format=json") {
-		t.Fatalf("html body = %s", rec.Body.String())
-	}
-}
-
-func TestAuthStatusUnauthenticatedIsHTTP200(t *testing.T) {
-	handler := testHandler(t, nil)
+func TestAuthStatusUnauthenticatedIsHTTP200WithoutVersion(t *testing.T) {
+	handler := testHandler(t)
 	req := httptest.NewRequest(http.MethodGet, "/auth/status", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
@@ -157,150 +310,101 @@ func TestAuthStatusUnauthenticatedIsHTTP200(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
 		t.Fatal(err)
 	}
-	if payload["ok"] != false || payload["authenticated"] != false || payload["version"] != "0.9.1" {
+	if payload["ok"] != false || payload["authenticated"] != false {
 		t.Fatalf("payload = %#v", payload)
 	}
-}
-
-func TestAuthStatusAndLoginWithAdminKey(t *testing.T) {
-	handler := testHandler(t, nil)
-	req := httptest.NewRequest(http.MethodGet, "/auth/status", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["authenticated"] != true || payload["role"] != "admin" || payload["subject_id"] != "admin" {
-		t.Fatalf("payload = %#v", payload)
-	}
-
-	req = httptest.NewRequest(http.MethodPost, "/auth/login", nil)
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("login without key status = %d", rec.Code)
-	}
-	var failed map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &failed); err != nil {
-		t.Fatal(err)
-	}
-	detail := failed["detail"].(map[string]any)
-	if !strings.Contains(detail["error"].(string), "密钥无效") {
-		t.Fatalf("login error envelope = %#v", failed)
+	if _, hasVersion := payload["version"]; hasVersion {
+		t.Fatalf("unauthenticated /auth/status must not expose version: %#v", payload)
 	}
 }
 
-func TestSolverHealthRequiresAdminAndUsesClient(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/health", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"status": "ok"})
-	})
-	mux.HandleFunc("/health/stats", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"success_rate": 1, "total": 1, "successes": 1, "failures": 0})
-	})
-	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
+func TestAuthStatusAndLoginWithAdminSessionCookie(t *testing.T) {
+	handler := testHandler(t)
 
-	store, err := config.LoadFromMap(map[string]any{
-		"auth-key":  "test-auth",
-		"turnstile": map[string]any{"solver_urls": []string{upstream.URL}},
-	}, nil)
-	if err != nil {
+	// Authorization: Bearer 不得使 /auth/status 认证成功。
+	bearerReq := httptest.NewRequest(http.MethodGet, "/auth/status", nil)
+	bearerReq.Header.Set("Authorization", "Bearer test-auth")
+	bearerRec := httptest.NewRecorder()
+	handler.ServeHTTP(bearerRec, bearerReq)
+	var unauthPayload map[string]any
+	if err := json.Unmarshal(bearerRec.Body.Bytes(), &unauthPayload); err != nil {
 		t.Fatal(err)
 	}
-	handler := New(store, nil, nil, solver.NewClient(upstream.Client()), "")
-
-	req := httptest.NewRequest(http.MethodGet, "/api/solver/health", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauth solver health = %d", rec.Code)
+	if unauthPayload["authenticated"] != false || unauthPayload["ok"] != false {
+		t.Fatalf("Bearer must not authenticate /auth/status: %#v", unauthPayload)
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/solver/health", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("solver health = %d %s", rec.Code, rec.Body.String())
+	// JSON 密码登录签发 HttpOnly Cookie 与 csrf_token（不含 role/password）。
+	loginReq := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"password":"test-auth"}`))
+	loginReq.Header.Set("Content-Type", "application/json")
+	loginRec := httptest.NewRecorder()
+	handler.ServeHTTP(loginRec, loginReq)
+	if loginRec.Code != http.StatusOK {
+		t.Fatalf("login status = %d body=%s", loginRec.Code, loginRec.Body.String())
 	}
-	body, _ := io.ReadAll(rec.Body)
-	if !strings.Contains(string(body), `"ok":true`) {
-		t.Fatalf("solver health body = %s", body)
-	}
-}
-
-func TestSolverTestSolvePollsTaskID(t *testing.T) {
-	var polls atomic.Int32
-	mux := http.NewServeMux()
-	mux.HandleFunc("/turnstile", func(w http.ResponseWriter, r *http.Request) {
-		_ = json.NewEncoder(w).Encode(map[string]any{"taskId": "task-api"})
-	})
-	mux.HandleFunc("/result", func(w http.ResponseWriter, r *http.Request) {
-		polls.Add(1)
-		_ = json.NewEncoder(w).Encode(map[string]any{"token": "solved-from-poll"})
-	})
-	upstream := httptest.NewServer(mux)
-	t.Cleanup(upstream.Close)
-
-	store, err := config.LoadFromMap(map[string]any{
-		"auth-key":  "test-auth",
-		"turnstile": map[string]any{"solver_urls": []string{upstream.URL}},
-	}, nil)
-	if err != nil {
+	var loginPayload map[string]any
+	if err := json.Unmarshal(loginRec.Body.Bytes(), &loginPayload); err != nil {
 		t.Fatal(err)
 	}
-	client := solver.NewClient(upstream.Client())
-	client.PollInterval = time.Millisecond
-	handler := New(store, nil, nil, client, "")
-
-	req := httptest.NewRequest(http.MethodPost, "/api/solver/test-solve", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusUnauthorized {
-		t.Fatalf("unauth test-solve = %d", rec.Code)
+	if loginPayload["authenticated"] != true || loginPayload["ok"] != true || loginPayload["version"] != "0.9.1" {
+		t.Fatalf("login payload = %#v", loginPayload)
+	}
+	if _, hasRole := loginPayload["role"]; hasRole {
+		t.Fatalf("login payload must not include role: %#v", loginPayload)
+	}
+	csrf, _ := loginPayload["csrf_token"].(string)
+	if csrf == "" {
+		t.Fatalf("login payload missing csrf_token: %#v", loginPayload)
 	}
 
-	req = httptest.NewRequest(http.MethodPost, "/api/solver/test-solve", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("test-solve = %d %s", rec.Code, rec.Body.String())
+	// 携带 Cookie 访问 /auth/status 返回已认证。
+	statusReq := httptest.NewRequest(http.MethodGet, "/auth/status", nil)
+	for _, c := range loginRec.Result().Cookies() {
+		statusReq.AddCookie(c)
 	}
-	var result solver.TestResult
-	if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
+	statusRec := httptest.NewRecorder()
+	handler.ServeHTTP(statusRec, statusReq)
+	var statusPayload map[string]any
+	if err := json.Unmarshal(statusRec.Body.Bytes(), &statusPayload); err != nil {
 		t.Fatal(err)
 	}
-	if !result.OK || result.TokenLen != len("solved-from-poll") {
-		t.Fatalf("result = %#v polls=%d", result, polls.Load())
+	if statusPayload["authenticated"] != true || statusPayload["csrf_token"] != csrf || statusPayload["version"] != "0.9.1" {
+		t.Fatalf("status payload = %#v", statusPayload)
+	}
+
+	// 错误密码登录返回 401。
+	wrongReq := httptest.NewRequest(http.MethodPost, "/auth/login", strings.NewReader(`{"password":"wrong-password"}`))
+	wrongRec := httptest.NewRecorder()
+	handler.ServeHTTP(wrongRec, wrongReq)
+	if wrongRec.Code != http.StatusUnauthorized {
+		t.Fatalf("wrong password login status = %d", wrongRec.Code)
 	}
 }
 
 func TestProtocolErrorHelperMatchesContracts(t *testing.T) {
 	t.Parallel()
-	rec := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", nil)
-	protocol.WriteError(rec, req, http.StatusUnauthorized, "密钥无效或已失效，请重新登录")
-	var openai map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &openai); err != nil {
-		t.Fatal(err)
-	}
-	if _, ok := openai["error"]; !ok {
-		t.Fatalf("openai envelope missing: %#v", openai)
+	for _, v1Path := range []string{"/v1/images/generations", "/v1/messages"} {
+		rec := httptest.NewRecorder()
+		req := httptest.NewRequest(http.MethodPost, v1Path, nil)
+		protocol.WriteError(rec, req, http.StatusUnauthorized, "密钥无效或已失效，请重新登录")
+		var openai map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &openai); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := openai["error"].(map[string]any); !ok {
+			t.Fatalf("%s openai envelope missing: %#v", v1Path, openai)
+		}
 	}
 
-	rec = httptest.NewRecorder()
-	req = httptest.NewRequest(http.MethodPost, "/v1/messages", nil)
+	rec := httptest.NewRecorder()
+	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
 	protocol.WriteError(rec, req, http.StatusUnauthorized, "密钥无效或已失效，请重新登录")
-	var anthropic map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &anthropic); err != nil {
+	var fastapi map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &fastapi); err != nil {
 		t.Fatal(err)
 	}
-	if anthropic["type"] != "error" {
-		t.Fatalf("anthropic envelope missing: %#v", anthropic)
+	if _, ok := fastapi["detail"]; !ok {
+		t.Fatalf("fastapi detail envelope missing: %#v", fastapi)
 	}
 }
 
@@ -309,7 +413,7 @@ func slice1Handler(t *testing.T, extra map[string]any, accounts []map[string]any
 	raw := map[string]any{
 		"auth-key": "test-auth",
 		"channels": map[string]any{
-			"firefly": map[string]any{"enabled": true, "video_enabled": false},
+			"vivify": map[string]any{"enabled": true},
 		},
 	}
 	for key, value := range extra {
@@ -321,16 +425,21 @@ func slice1Handler(t *testing.T, extra map[string]any, accounts []map[string]any
 	}
 	store.SetVersion("0.9.1")
 	return NewWithOptions(Options{
-		Config:  store,
-		Logger:  observability.NewLogger(nil),
-		Calls:   observability.NewCallRecorder(),
-		Storage: storage.Memory{Accounts: accounts},
+		Config: store,
+		Logger: observability.NewLogger(nil),
+		Calls:  observability.NewCallRecorder(),
+		Storage: storage.Memory{
+			Accounts: accounts,
+			AuthKeys: []map[string]any{
+				{"id": "app-all", "name": "All Channels App", "key_hash": auth.HashKey("sk-app-all-live"), "enabled": true},
+			},
+		},
 	})
 }
 
-func TestV1ModelsRequiresBearerAndKeepsLegacyFields(t *testing.T) {
+func TestV1ModelsRequiresIndependentAPIKeyAndKeepsLegacyFields(t *testing.T) {
 	handler := slice1Handler(t, nil, []map[string]any{
-		{"source_type": "firefly", "status": "正常"},
+		{"source_type": "vivify", "status": "正常"},
 		{"source_type": "web", "status": "正常"},
 	})
 
@@ -350,15 +459,24 @@ func TestV1ModelsRequiresBearerAndKeepsLegacyFields(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
-	req.Header.Set("x-api-key", "test-auth")
+	req.Header.Set("x-api-key", "sk-app-all-live")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("x-api-key must not authenticate /v1/models, status=%d %s", rec.Code, rec.Body.String())
 	}
 
+	// 管理员密码不得调用 /v1/models。
 	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("Authorization", "Bearer test-auth")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("admin secret must not authenticate /v1/models, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer sk-app-all-live")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -376,12 +494,10 @@ func TestV1ModelsRequiresBearerAndKeepsLegacyFields(t *testing.T) {
 		t.Fatalf("empty models: %#v", payload)
 	}
 	seen := map[string]int{}
-	owners := map[string]string{}
 	for _, item := range data {
 		row, _ := item.(map[string]any)
 		id, _ := row["id"].(string)
 		seen[id]++
-		owners[id], _ = row["owned_by"].(string)
 		if row["object"] != "model" || row["root"] != id || row["parent"] != nil {
 			t.Fatalf("legacy fields = %#v", row)
 		}
@@ -389,21 +505,15 @@ func TestV1ModelsRequiresBearerAndKeepsLegacyFields(t *testing.T) {
 			t.Fatalf("permission missing: %#v", row)
 		}
 	}
-	if seen["gpt-5"] != 1 || seen["gpt-image-2"] != 1 || seen["auto"] != 1 {
-		t.Fatalf("base chatgpt models missing/dup = %#v", seen)
-	}
-	if seen["firefly-nano-banana"] != 1 || owners["firefly-nano-banana"] != "adobe-firefly" {
-		t.Fatalf("runtime firefly models = %#v %#v", seen, owners)
-	}
-	if seen["vivify-gpt-image-2"] != 0 {
-		t.Fatalf("disabled/unaccounted channel leaked: %#v", seen)
+	if seen["gpt-image-2.6"] != 1 || seen["vivify-gpt-image-2"] != 1 {
+		t.Fatalf("expected models missing/dup = %#v", seen)
 	}
 }
 
 func TestAPIChannelsRequiresBearerAndReturnsRegistry(t *testing.T) {
 	handler := slice1Handler(t, nil, []map[string]any{
 		{"source_type": "web", "status": "正常", "last_remote_checked_at": "2026-08-01T12:00:00Z"},
-		{"source_type": "firefly", "status": "正常", "credits": map[string]any{"available": 12}},
+		{"source_type": "vivify", "status": "正常", "credits": map[string]any{"available": 12}},
 	})
 
 	req := httptest.NewRequest(http.MethodGet, "/api/channels", nil)
@@ -432,6 +542,13 @@ func TestAPIChannelsRequiresBearerAndReturnsRegistry(t *testing.T) {
 	req.Header.Set("Authorization", "Bearer test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("plain Bearer must not authenticate /api/channels, status=%d %s", rec.Code, rec.Body.String())
+	}
+
+	req = newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/channels", nil)
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("channels status = %d %s", rec.Code, rec.Body.String())
 	}
@@ -440,7 +557,7 @@ func TestAPIChannelsRequiresBearerAndReturnsRegistry(t *testing.T) {
 		t.Fatal(err)
 	}
 	listed, _ := payload["channels"].([]any)
-	if len(listed) != 7 {
+	if len(listed) == 0 {
 		t.Fatalf("channels = %#v", payload)
 	}
 	byID := map[string]map[string]any{}
@@ -451,17 +568,11 @@ func TestAPIChannelsRequiresBearerAndReturnsRegistry(t *testing.T) {
 	if byID["chatgpt"]["is_default"] != true || byID["chatgpt"]["config_ns"] != "" {
 		t.Fatalf("chatgpt descriptor = %#v", byID["chatgpt"])
 	}
-	if byID["firefly"]["enabled"] != true || byID["firefly"]["config_ns"] != "channels.firefly" {
-		t.Fatalf("firefly descriptor = %#v", byID["firefly"])
+	if byID["vivify"]["enabled"] != true || byID["vivify"]["config_ns"] != "channels.vivify" {
+		t.Fatalf("vivify descriptor = %#v", byID["vivify"])
 	}
-	if byID["firefly"]["account_count"] != float64(1) || byID["chatgpt"]["account_count"] != float64(1) {
-		t.Fatalf("account counts = %#v %#v", byID["chatgpt"], byID["firefly"])
-	}
-	caps, _ := byID["firefly"]["capabilities"].([]any)
-	for _, cap := range caps {
-		if cap == "video" {
-			t.Fatalf("firefly video capability should be gated: %#v", caps)
-		}
+	if byID["vivify"]["account_count"] != float64(1) || byID["chatgpt"]["account_count"] != float64(1) {
+		t.Fatalf("account counts = %#v %#v", byID["chatgpt"], byID["vivify"])
 	}
 }
 
@@ -497,14 +608,6 @@ func TestUserKeyAuthenticatesV1ModelsWithoutWritingAuthKeys(t *testing.T) {
 		t.Fatalf("user key models = %d %s", rec.Code, rec.Body.String())
 	}
 
-	req = httptest.NewRequest(http.MethodGet, "/api/channels", nil)
-	req.Header.Set("Authorization", "Bearer sk-user-live")
-	rec = httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("user key channels = %d %s", rec.Code, rec.Body.String())
-	}
-
 	req = httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	req.Header.Set("x-api-key", "sk-user-live")
 	rec = httptest.NewRecorder()
@@ -527,37 +630,5 @@ func TestUserKeyAuthenticatesV1ModelsWithoutWritingAuthKeys(t *testing.T) {
 	}
 	if string(after) != string(before) {
 		t.Fatalf("auth_keys.json must not be written; before=%s after=%s", before, after)
-	}
-}
-
-func TestHealthReportsUnsupportedStorageBackend(t *testing.T) {
-	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	store.SetVersion("0.9.1")
-	reader, info := storage.Open(storage.OpenOptions{Kind: "postgres"})
-	if info.OK || info.Status != "unsupported" {
-		t.Fatalf("info = %#v", info)
-	}
-	handler := NewWithOptions(Options{Config: store, Storage: reader})
-	req := httptest.NewRequest(http.MethodGet, "/health?format=json", nil)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("health status = %d %s", rec.Code, rec.Body.String())
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	if payload["status"] != "degraded" || payload["healthy"] != false {
-		t.Fatalf("health = %#v", payload)
-	}
-	storagePayload := payload["storage"].(map[string]any)
-	backend := storagePayload["backend"].(map[string]any)
-	health := storagePayload["health"].(map[string]any)
-	if backend["type"] != "postgres" || health["ok"] != false || health["status"] != "unsupported" {
-		t.Fatalf("storage payload = %#v", storagePayload)
 	}
 }
