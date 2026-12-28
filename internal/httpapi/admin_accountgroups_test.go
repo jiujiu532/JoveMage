@@ -12,22 +12,16 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// 本文件覆盖 Phase C3b Account Groups 域 HTTP 写 handler
-// （internal/httpapi/admin_accountgroups.go）：owner gate（active+go + flag）、
-// malformed/空 body 400（gate 前）、generation/idempotency 409、404、items
-// admin 投影（access_token 可见 / refresh/cookie [REDACTED]）、非 JSON 后端 503。
-
 func accountGroupsNoopEnv(string) (string, bool) { return "", false }
 
 // accountGroupsWriteServer 构造带 Account Groups 写仓库的 handler；accounts 非空时
 // 先写入 accounts.json。configBody 必须包含 auth-key。
-func accountGroupsWriteServer(t *testing.T, mgr *control.Manager, configBody string, accountsList []map[string]any) (http.Handler, *config.Store, string) {
+func accountGroupsWriteServer(t *testing.T, configBody string, accountsList []map[string]any) (http.Handler, *config.Store, string) {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "config.json"), []byte(configBody), 0o644); err != nil {
@@ -54,7 +48,6 @@ func accountGroupsWriteServer(t *testing.T, mgr *control.Manager, configBody str
 		Calls:         observability.NewCallRecorder(),
 		Storage:       reader,
 		Channels:      channels.Default(),
-		Control:       mgr,
 		AccountGroups: repo,
 		Proxy:         registry,
 		Accounts:      pool,
@@ -62,20 +55,8 @@ func accountGroupsWriteServer(t *testing.T, mgr *control.Manager, configBody str
 	return h, store, dir
 }
 
-// activeAccountsManager 返回已切换 active+go 且 flag 开启的 accounts owner 管理器。
-func activeAccountsManager(t *testing.T) *control.Manager {
-	t.Helper()
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{control.DomainAccounts: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
-	return mgr
-}
-
 func TestAccountGroupsGetList(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t),
+	handler, _, _ := accountGroupsWriteServer(t,
 		`{"auth-key":"test-auth","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""}],"proxy_groups":[{"id":"east","name":"East","strategy":"request_random","enabled":true,"nodes":[]}]}`,
 		[]map[string]any{{"access_token": "tok-a", "source_type": "web", "group_id": "sales"}})
 
@@ -99,7 +80,7 @@ func TestAccountGroupsGetList(t *testing.T) {
 }
 
 func TestAccountGroupsRequireAdmin(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "", `{"id":"g","name":"G"}`)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("no-auth status = %d", rec.Code)
@@ -107,7 +88,7 @@ func TestAccountGroupsRequireAdmin(t *testing.T) {
 }
 
 func TestAccountGroupsUpsertSuccess(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth",
 		`{"id":"sales","name":"Sales","proxy":"http://alice:s3cret@10.0.0.9:8080","enabled":true,"notes":"main"}`)
 	if rec.Code != http.StatusOK {
@@ -115,8 +96,11 @@ func TestAccountGroupsUpsertSuccess(t *testing.T) {
 	}
 	payload := decodeAuthResult(t, rec)
 	group, _ := payload["group"].(map[string]any)
-	if group == nil || group["id"] != "sales" {
+	if group == nil || group["id"] != "sales" || group["proxy"] != "http://[REDACTED]@10.0.0.9:8080" {
 		t.Fatalf("group = %#v", payload["group"])
+	}
+	if strings.Contains(rec.Body.String(), "s3cret") {
+		t.Fatalf("POST /api/account-groups leaked proxy password: %s", rec.Body.String())
 	}
 	if _, ok := payload["groups"].([]any); !ok {
 		t.Fatalf("groups missing: %#v", payload)
@@ -130,8 +114,7 @@ func TestAccountGroupsUpsertSuccess(t *testing.T) {
 }
 
 func TestAccountGroupsUpsertMalformedJSON400BeforeGate(t *testing.T) {
-	// malformed JSON 即使控制面未装配也返回 400。
-	handler, _, _ := accountGroupsWriteServer(t, control.NewManager(nil, controlFlags{}), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{bad json`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -143,7 +126,7 @@ func TestAccountGroupsUpsertMalformedJSON400BeforeGate(t *testing.T) {
 }
 
 func TestAccountGroupsUpsertEmptyBody400(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", "")
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -155,7 +138,7 @@ func TestAccountGroupsUpsertEmptyBody400(t *testing.T) {
 }
 
 func TestAccountGroupsUpsertValidation400(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	// id/name 都为空 → 400 validation_error。
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{"name":""}`)
 	if rec.Code != http.StatusBadRequest {
@@ -167,40 +150,18 @@ func TestAccountGroupsUpsertValidation400(t *testing.T) {
 	}
 }
 
-func TestAccountGroupsControlNil503(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, nil, `{"auth-key":"test-auth"}`, nil)
-	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	detail := decodeAuthResult(t, rec)["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("code = %#v", detail)
-	}
-}
-
-func TestAccountGroupsOwnerInactive503(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{})
-	handler, _, _ := accountGroupsWriteServer(t, mgr, `{"auth-key":"test-auth"}`, nil)
-	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	detail := decodeAuthResult(t, rec)["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("code = %#v", detail)
-	}
-}
-
-func TestAccountGroupsOwnerActiveFlagOff503(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainAccounts}, controlFlags{})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainAccounts, "snap-c3b", "operator"); err != nil {
+func TestAccountGroupsNilRepoJSONBackend503(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainAccounts)
-	handler, _, _ := accountGroupsWriteServer(t, mgr, `{"auth-key":"test-auth"}`, nil)
-	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
+	h := NewWithOptions(Options{
+		Config:  store,
+		Logger:  observability.NewLogger(nil),
+		Calls:   observability.NewCallRecorder(),
+		Storage: storage.NewJSONReader(storage.JSONOptions{DataDir: t.TempDir()}),
+	})
+	rec := authUsersRequest(t, h, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
 	if rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -221,7 +182,6 @@ func TestAccountGroupsBackendUnsupported503(t *testing.T) {
 		Logger:  observability.NewLogger(nil),
 		Calls:   observability.NewCallRecorder(),
 		Storage: storage.Memory{},
-		Control: activeAccountsManager(t),
 	})
 	rec := authUsersRequest(t, h, http.MethodPost, "/api/account-groups", "test-auth", `{"id":"g","name":"G"}`)
 	if rec.Code != http.StatusServiceUnavailable {
@@ -234,7 +194,7 @@ func TestAccountGroupsBackendUnsupported503(t *testing.T) {
 }
 
 func TestAccountGroupsGenerationConflict409(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth",
 		`{"id":"g","name":"G","expected_generation":99}`)
 	if rec.Code != http.StatusConflict {
@@ -250,7 +210,7 @@ func TestAccountGroupsGenerationConflict409(t *testing.T) {
 }
 
 func TestAccountGroupsIdempotentReplay(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	body := `{"id":"g","name":"G","idempotency_key":"ag-1"}`
 	first := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", body)
 	if first.Code != http.StatusOK {
@@ -270,7 +230,7 @@ func TestAccountGroupsIdempotentReplay(t *testing.T) {
 }
 
 func TestAccountGroupsIdempotencyConflict409(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	body := `{"id":"g","name":"G","idempotency_key":"ag-1"}`
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/account-groups", "test-auth", body)
 	if rec.Code != http.StatusOK {
@@ -288,7 +248,7 @@ func TestAccountGroupsIdempotencyConflict409(t *testing.T) {
 }
 
 func TestAccountGroupsBindSuccess(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t),
+	handler, _, _ := accountGroupsWriteServer(t,
 		`{"auth-key":"test-auth","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""}]}`,
 		[]map[string]any{{"access_token": "tok-a", "source_type": "web"}})
 
@@ -326,7 +286,7 @@ func TestAccountGroupsBindSuccess(t *testing.T) {
 }
 
 func TestAccountGroupsBindUnbindSentinel(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t),
+	handler, _, _ := accountGroupsWriteServer(t,
 		`{"auth-key":"test-auth","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""}]}`,
 		[]map[string]any{{"access_token": "tok-a", "source_type": "web", "group_id": "sales"}})
 
@@ -346,7 +306,7 @@ func TestAccountGroupsBindUnbindSentinel(t *testing.T) {
 }
 
 func TestAccountGroupsBindRequiresTokens400(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/group", "test-auth", `{"group_id":"sales"}`)
 	if rec.Code != http.StatusBadRequest {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -358,7 +318,7 @@ func TestAccountGroupsBindRequiresTokens400(t *testing.T) {
 }
 
 func TestAccountGroupsBindGroupNotFound404(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, []map[string]any{
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, []map[string]any{
 		{"access_token": "tok-a", "source_type": "web"},
 	})
 	rec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/group", "test-auth",
@@ -373,7 +333,7 @@ func TestAccountGroupsBindGroupNotFound404(t *testing.T) {
 }
 
 func TestAccountGroupsDeleteSuccess(t *testing.T) {
-	handler, _, dir := accountGroupsWriteServer(t, activeAccountsManager(t),
+	handler, _, dir := accountGroupsWriteServer(t,
 		`{"auth-key":"test-auth","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""},{"id":"other","name":"Other","proxy":"","enabled":true,"notes":""}]}`,
 		[]map[string]any{{"access_token": "tok-a", "source_type": "web", "group_id": "sales"}})
 
@@ -409,7 +369,7 @@ func TestAccountGroupsDeleteSuccess(t *testing.T) {
 }
 
 func TestAccountGroupsDeleteNotFound404(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := authUsersRequest(t, handler, http.MethodDelete, "/api/account-groups/ghost", "test-auth", "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -421,12 +381,14 @@ func TestAccountGroupsDeleteNotFound404(t *testing.T) {
 }
 
 func TestAccountGroupsItemsRedactCredentials(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t),
+	handler, _, _ := accountGroupsWriteServer(t,
 		`{"auth-key":"test-auth","account_groups":[{"id":"sales","name":"Sales","proxy":"","enabled":true,"notes":""}]}`,
 		[]map[string]any{{
 			"access_token":  "tok-a",
 			"refresh_token": "refresh-secret",
 			"cookie":        "session-cookie",
+			"id_token":      "nested-id-secret",
+			"proxy":         "http://u:proxy-secret@127.0.0.1:8080",
 			"source_type":   "web",
 		}})
 
@@ -436,11 +398,12 @@ func TestAccountGroupsItemsRedactCredentials(t *testing.T) {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
 	body := rec.Body.String()
-	if !strings.Contains(body, "tok-a") {
-		t.Fatalf("access_token must be exposed: %s", body)
+	// 管理员绑定响应按 AdminProjectAccounts 规范允许查看顶层四类凭据，但 id_token 与代理密码仍严格脱敏。
+	if !strings.Contains(body, "tok-a") || !strings.Contains(body, "refresh-secret") || !strings.Contains(body, "session-cookie") {
+		t.Fatalf("admin four credentials must be exposed to authenticated admin: %s", body)
 	}
-	if strings.Contains(body, "refresh-secret") || strings.Contains(body, "session-cookie") {
-		t.Fatalf("credential leaked in bind response: %s", body)
+	if strings.Contains(body, "nested-id-secret") || strings.Contains(body, "proxy-secret") {
+		t.Fatalf("non-four secret leaked in bind response: %s", body)
 	}
 	if !strings.Contains(body, "[REDACTED]") {
 		t.Fatalf("redacted placeholder missing: %s", body)
@@ -448,9 +411,8 @@ func TestAccountGroupsItemsRedactCredentials(t *testing.T) {
 }
 
 func TestAccountGroupsHeadNoBody(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
-	req := httptest.NewRequest(http.MethodHead, "/api/account-groups", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, "/api/account-groups", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -464,7 +426,7 @@ func TestAccountGroupsHeadNoBody(t *testing.T) {
 // TestAccountGroupsStrictTypeValidation400：C3b 写字段必须按类型严格校验，非法类型
 // 一律 400 invalid_request（不做 cleanString/bodyBool 静默强转）。
 func TestAccountGroupsStrictTypeValidation400(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	cases := []struct {
 		name   string
 		method string
@@ -500,7 +462,7 @@ func TestAccountGroupsStrictTypeValidation400(t *testing.T) {
 }
 
 func TestAccountGroupsMethodNotAllowed(t *testing.T) {
-	handler, _, _ := accountGroupsWriteServer(t, activeAccountsManager(t), `{"auth-key":"test-auth"}`, nil)
+	handler, _, _ := accountGroupsWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	for _, tc := range []struct{ method, path string }{
 		{http.MethodPut, "/api/account-groups"},
 		{http.MethodPatch, "/api/account-groups"},

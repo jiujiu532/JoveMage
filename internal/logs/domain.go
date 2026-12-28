@@ -1,16 +1,12 @@
-// Package logs 实现 Phase C5b Logs 的 owner-gated 管理写域（LogsDomain）。
+// Package logs 实现纯 Go 单进程下的 logs.jsonl 管理删除写域（LogsDomain）。
 //
-// 本切片只接管 `logs.jsonl` 的 admin 管理删除（POST /api/logs/delete）：
+// 本域负责 `logs.jsonl` 的管理员删除（POST /api/logs/delete）：
 //   - 按 id 删除完整 JSONL raw line；保留其它行的原始字节（含坏行、空行、CRLF、
 //     尾部未换行半行、unknown 字段与大整数），绝不把 JSONL 改写成 JSON array，
 //     也绝不重排或重序列化未删除的行。
-//   - 唯一 transaction mutex 串行全部删除；每次写先 reload 最新 raw 内容，按行
-//     解析 id（缺失 id 用与只读 reader 一致的 LegacyLogID），再做原子重写 + `.bak`，
-//     read-back/checksum 对照后才推进 generation。
-//   - 顶层删除仅一次进入 control.Manager.WithWrite(control.DomainLogs, ...)
-//     （单次 owner permit）。调用方（HTTP handler）不得再用 WithWrite 包裹本域
-//     Delete，否则 WriterOwner 非可重入 mutex 会自死锁。
-//   - 锁序固定为 owner.mu → LogsDomain.mu。
+//   - 唯一进程内互斥锁串行全部删除；每次写先 reload 最新 raw 内容，按行解析 id
+//     （缺失 id 用与只读 reader 一致的 LegacyLogID），再做原子重写 + `.bak`，
+//     read-back 对照后才推进内存单调 generation。
 //
 // 安全约束：
 //   - idempotency record 只保存 actor、canonical fingerprint、removed 计数与 scalar
@@ -19,10 +15,8 @@
 //     idempotency key。
 //   - 主文件替换成功但 `.bak` 失败是 durable committed-degraded：以 primary
 //     read-back 为准推进 generation 并标记 degraded，不得错误恢复旧快照覆盖已提交
-//     primary。其它写/read-back/checksum 失败用写前快照恢复；恢复失败后本域
-//     fail-closed，后续写全部拒绝。
-//   - Python 仍是生产 type=call writer；本域不做 append、retention、runtime 日志
-//     文件来源或 scheduler。Usage/聚合行不在本切片。
+//     primary。其它写/read-back 失败用写前快照恢复；恢复失败后本域 fail-closed，
+//     后续写全部拒绝。
 package logs
 
 import (
@@ -38,7 +32,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -86,7 +79,7 @@ type AuditFunc func(AuditEvent)
 
 // DeleteResult 是一次 logs 删除的结果投影。Generation 是本次/原提交的域 generation，
 // CurrentGeneration 是响应时域的当前 generation（避免 replay 后把旧 generation
-// 当作当前 fencing token）。
+// 当作当前版本）。
 type DeleteResult struct {
 	Removed            int    `json:"removed"`
 	Generation         uint64 `json:"generation"`
@@ -97,8 +90,7 @@ type DeleteResult struct {
 	SnapshotID         string `json:"snapshot_id,omitempty"`
 }
 
-// LogRepository 是 C5b 组合根对 HTTP 暴露的日志管理写端口。Delete 已在内部应用
-// DomainLogs owner gate（单次 permit）；handler 不应再包裹 control.Manager.WithWrite。
+// LogRepository 是组合根对 HTTP 暴露的日志管理写端口。
 type LogRepository interface {
 	Generation() uint64
 	Delete(context.Context, []string, WriteMeta, Actor) (DeleteResult, error)
@@ -124,7 +116,14 @@ func (e *LogsIdempotencyConflictError) Error() string {
 	return fmt.Sprintf("logs idempotency conflict: key %q was already used with a different request", e.Key)
 }
 
-// LogsValidationError 表示业务校验失败（对应 Python 400）。
+// StaleLogsError 表示日志底层状态冲突（保留类型兼容 HTTP 错误映射层）。
+type StaleLogsError struct{}
+
+func (*StaleLogsError) Error() string {
+	return "logs: write rejected: logs.jsonl state conflict"
+}
+
+// LogsValidationError 表示业务校验失败（400）。
 type LogsValidationError struct {
 	Message string
 }
@@ -143,11 +142,11 @@ func (e *LogsUnavailableError) Error() string {
 
 func (e *LogsUnavailableError) Unwrap() error { return e.Err }
 
-// LogsWriteNotEnabledError 表示 logs 域未装配 owner gate（control 为 nil），写入不启用。
+// LogsWriteNotEnabledError 表示 logs 域未配置有效路径，写入不启用。
 type LogsWriteNotEnabledError struct{}
 
 func (e *LogsWriteNotEnabledError) Error() string {
-	return "logs write not enabled: control plane not configured"
+	return "logs write not enabled: logs path not configured"
 }
 
 // logsIdemRecord 记录 logs 域 idempotency_key 的绑定信息。只保存脱敏/标量 public
@@ -164,16 +163,12 @@ type logsIdemRecord struct {
 	SnapshotID         string
 }
 
-// LogsDomain 是 logs.jsonl 域写的共享事务状态。组合根创建一个实例并注入唯一
-// control.Manager（DomainLogs owner）；写先经本域 mutex 串行，成功后一次推进共享
-// generation。
+// LogsDomain 是 logs.jsonl 域写的进程内共享事务状态。
 type LogsDomain struct {
-	control *control.Manager
-	path    string
+	path string
 
 	// writeFn 是 logs.jsonl 的低层原子写边界；nil 时使用 writeLogsAtomic
-	// （primary + `.bak`）。测试通过它注入写故障（BackupError / read-back /
-	// checksum 校验路径）。
+	// （primary + `.bak`）。测试通过它注入写故障（BackupError / read-back 校验路径）。
 	writeFn func(ctx context.Context, path string, content []byte) error
 
 	mu             sync.Mutex
@@ -181,48 +176,17 @@ type LogsDomain struct {
 	idem           map[string]logsIdemRecord
 	idemOrder      []string
 	unavailableErr error
-	fence          *logsFenceMarker
 	// audit 是可选审计回调；nil 时不发事件。回调在锁外同步调用，必须快速返回，
 	// 且不得再次调用本域任何方法（否则会自死锁或重入）。
 	audit AuditFunc
 }
 
-// NewLogsDomain 构造 logs 删除事务域。path 是 logs.jsonl 的实际路径（与只读 reader
-// 同源）；ctrl 为 nil 时所有写 fail-closed（不创建目录、不猜测路径）。
-func NewLogsDomain(ctrl *control.Manager, path string) *LogsDomain {
-	domain := &LogsDomain{
-		control: ctrl,
-		path:    strings.TrimSpace(path),
-		idem:    map[string]logsIdemRecord{},
-	}
-	domain.restoreFence()
-	return domain
-}
-
-func (d *LogsDomain) restoreFence() {
-	if d.path == "" {
-		return
-	}
-	marker, err := loadLogsFence(d.path)
-	if err == nil {
-		marker, err = recoverLogsFence(d.path, marker)
-	}
-	if err != nil {
-		d.unavailableErr = err
-		return
-	}
-	if marker == nil {
-		return
-	}
-	sum, exists, err := logsFenceChecksum(d.path)
-	if err != nil || !exists || sum != marker.Checksum {
-		d.unavailableErr = errors.New("logs: generation checksum mismatch")
-		return
-	}
-	d.fence, d.gen = marker, marker.Generation
-	for _, rec := range marker.Idempotency {
-		d.idem[rec.Key] = logsIdemRecord{Actor: rec.Actor, Fingerprint: rec.Fingerprint, Op: rec.Op, Removed: rec.Removed, Generation: rec.Generation, PreviousGeneration: rec.PreviousGeneration, SnapshotID: rec.SnapshotID}
-		d.idemOrder = append(d.idemOrder, rec.Key)
+// NewLogsDomain 构造 logs 删除事务域。path 是 logs.jsonl 的实际路径；path 为空时所有写
+// 返回 *LogsWriteNotEnabledError（不创建目录、不猜测路径）。
+func NewLogsDomain(path string) *LogsDomain {
+	return &LogsDomain{
+		path: strings.TrimSpace(path),
+		idem: map[string]logsIdemRecord{},
 	}
 }
 
@@ -265,14 +229,11 @@ func (d *LogsDomain) Generation() uint64 {
 	return d.gen
 }
 
-// Delete 是 POST /api/logs/delete 的域入口：删除 ids 命中的 JSONL raw line，返回
-// 删除数量。内部应用 DomainLogs owner gate（单次 permit）。
-// 空 ids 是纯 no-op：不要求 owner gate，直接返回 removed=0（Python 兼容）。
-// 文件缺失 / 无匹配行同样是 no-op（不写盘、不推进 generation、不占用 idempotency
-// key），但非空 ids 仍先经过 owner gate；owner 未激活或 flag 关闭时返回 503
-// write_not_enabled，符合写路由默认只读语义。
+// Delete 是 POST /api/logs/delete 的域入口：删除 ids 命中的 JSONL raw line，返回删除数量。
+// 当 d 为 nil 或 path 为空白时返回 *LogsWriteNotEnabledError。
+// 空 ids / 文件缺失 / 无匹配行均为 no-op（不写盘、不推进 generation、不占用 idempotency key）。
 func (d *LogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta, actor Actor) (DeleteResult, error) {
-	if d == nil {
+	if d == nil || strings.TrimSpace(d.path) == "" {
 		return DeleteResult{}, &LogsWriteNotEnabledError{}
 	}
 	if err := ctx.Err(); err != nil {
@@ -283,26 +244,16 @@ func (d *LogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta, a
 		gen := d.Generation()
 		return DeleteResult{Removed: 0, Generation: gen, CurrentGeneration: gen, PreviousGeneration: gen}, nil
 	}
-	if d.control == nil {
-		return DeleteResult{}, &LogsWriteNotEnabledError{}
-	}
-	var result DeleteResult
-	var auditEv *AuditEvent
-	gateErr := d.control.WithWrite(control.DomainLogs, ctx, func(ctx context.Context) error {
-		var innerErr error
-		result, auditEv, innerErr = d.deleteLocked(ctx, targets, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		return DeleteResult{}, gateErr
+	result, auditEv, err := d.deleteLocked(ctx, targets, meta, actor)
+	if err != nil {
+		return DeleteResult{}, err
 	}
 	d.emitAudit(auditEv)
 	return result, nil
 }
 
-// deleteLocked 执行删除语义。调用方必须已持有 owner gate；本方法内取 d.mu。
+// deleteLocked 在 d.mu 互斥锁内执行删除事务。
 // 返回的 auditEv 只在真实提交（非 no-op、非 replay）时非 nil，由外层在锁外发送。
-// targets 已由 normalizeLogIDs 去重。
 func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct{}, meta WriteMeta, actor Actor) (DeleteResult, *AuditEvent, error) {
 	if err := ctx.Err(); err != nil {
 		return DeleteResult{}, nil, err
@@ -317,7 +268,7 @@ func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct
 	}
 	path := strings.TrimSpace(d.path)
 	if path == "" {
-		return DeleteResult{}, nil, &LogsUnavailableError{Err: errors.New("logs path is empty")}
+		return DeleteResult{}, nil, &LogsWriteNotEnabledError{}
 	}
 	raw, present, err := readRawLogs(path)
 	if err != nil {
@@ -340,7 +291,7 @@ func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct
 		result := DeleteResult{Removed: 0, Generation: prevGen, CurrentGeneration: prevGen, PreviousGeneration: prevGen}
 		return result, nil, nil
 	}
-	snapshotID, degraded, err := d.commitLogsLocked(ctx, content, raw, present, key, actor.ID, fp)
+	snapshotID, degraded, err := d.commitLogsLocked(ctx, content, raw, present)
 	if err != nil {
 		return DeleteResult{}, nil, err
 	}
@@ -383,33 +334,19 @@ func (d *LogsDomain) deleteLocked(ctx context.Context, targets map[string]struct
 	return result, auditEv, nil
 }
 
-// commitLogsLocked 执行 logs.jsonl 原子重写（含 `.bak`）并 read-back/checksum 校验，
-// 成功后返回 (snapshotID, degraded)。snapshotID 是提交后内容的 SHA-256 checksum
-// （即 read-back 对照的 candidate checksum），用作结果与审计的稳定快照标识。
-// degraded 表示 BackupError 语义（主文件替换成功但 `.bak` 失败）。其它写/read-back/
-// checksum 失败用写前快照恢复，恢复失败则本域 fail-closed。调用方必须已持有 d.mu。
-func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte, prevExists bool, idemKey, actorID, fp string) (snapshotID string, degraded bool, err error) {
+// commitLogsLocked 执行 logs.jsonl 原子重写（含 `.bak`）并 read-back 校验，
+// 成功后返回 (snapshotID, degraded)。snapshotID 是提交后内容的 SHA-256 checksum，
+// 用作结果与审计的稳定快照标识。degraded 表示 BackupError 语义（主文件替换成功但
+// `.bak` 失败）。其它写/read-back 失败用写前快照恢复，恢复失败则本域 fail-closed。
+// 调用方必须已持有 d.mu。
+func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte, prevExists bool) (snapshotID string, degraded bool, err error) {
 	path := strings.TrimSpace(d.path)
 	if path == "" {
-		return "", false, &LogsUnavailableError{Err: errors.New("logs path is empty")}
+		return "", false, &LogsWriteNotEnabledError{}
 	}
-	base, exists, ce := logsFenceChecksum(path)
-	if d.fence != nil && (ce != nil || !exists || base != d.fence.Checksum) {
-		return "", false, &StaleLogsError{}
-	}
-	if d.fence == nil && ce != nil {
-		base = ""
-	}
-	s := sha256.Sum256(content)
-	cand := hex.EncodeToString(s[:])
-	next := logsFenceMarker{SchemaVersion: logsFenceSchema, Resource: logsFenceResource, Generation: d.gen + 1, Checksum: cand}
-	if idemKey != "" {
-		next.Idempotency = append(next.Idempotency, logsFenceIdemRecord{Key: idemKey, Actor: actorID, Fingerprint: fp, Op: "delete_logs", Generation: d.gen + 1, PreviousGeneration: d.gen, SnapshotID: cand})
-	}
-	if err = persistLogsFenceJournal(ctx, path, base, next); err != nil {
-		return "", false, &LogsUnavailableError{Err: err}
-	}
-	journal := logsFenceJournalPath(path)
+	sum := sha256.Sum256(content)
+	cand := hex.EncodeToString(sum[:])
+
 	err = d.writeLogsFile(ctx, path, content)
 	if err != nil {
 		var be *jsonio.BackupError
@@ -417,7 +354,6 @@ func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte,
 			degraded = true
 		} else {
 			re := d.restoreLogsLocked(path, prev, prevExists)
-			removeLogsFenceJournal(journal)
 			return "", false, fmt.Errorf("logs: write failed: %w (restore: %v)", err, re)
 		}
 	}
@@ -432,19 +368,11 @@ func (d *LogsDomain) commitLogsLocked(ctx context.Context, content, prev []byte,
 	if !bytes.Equal(readback, content) {
 		if !degraded {
 			d.restoreLogsLocked(path, prev, prevExists)
+			return "", false, errors.New("logs: read-back mismatch")
 		}
-		_ = removeLogsFenceJournal(journal)
-		return "", degraded, errors.New("logs: read-back mismatch")
+		d.unavailableErr = errors.New("logs: read-back mismatch after degraded commit")
+		return "", true, &LogsUnavailableError{Err: d.unavailableErr}
 	}
-	if e = persistLogsFenceMarker(ctx, path, next); e != nil {
-		d.unavailableErr = e
-		return "", degraded, &LogsUnavailableError{Err: e}
-	}
-	if e = removeLogsFenceJournal(journal); e != nil {
-		d.unavailableErr = e
-		return "", degraded, &LogsUnavailableError{Err: e}
-	}
-	d.fence = &next
 	return cand, degraded, nil
 }
 
@@ -510,8 +438,8 @@ func (d *LogsDomain) checkIdemLocked(key, actorID, fp string) (*logsIdemRecord, 
 	}
 	if rec, ok := d.idem[key]; ok {
 		if rec.Actor == actorID && rec.Fingerprint == fp {
-			copy := rec
-			return &copy, nil
+			copied := rec
+			return &copied, nil
 		}
 		return nil, &LogsIdempotencyConflictError{Key: key}
 	}
@@ -558,9 +486,8 @@ func (d *LogsDomain) replayIdemLocked(rec *logsIdemRecord) (DeleteResult, *Audit
 	return result, nil, nil
 }
 
-// readRawLogs 读取 logs.jsonl 的原始字节。present=false 表示主文件不存在（Python
-// delete 对缺失文件返回 removed=0，不创建文件）；其它读错误原样返回由调用方
-// fail-closed。空文件视为 present=true（content 为空，删除必然 no-op）。
+// readRawLogs 读取 logs.jsonl 的原始字节。present=false 表示主文件不存在（对缺失文件
+// 返回 removed=0，不创建文件）；其它读错误原样返回由调用方 fail-closed。
 func readRawLogs(path string) ([]byte, bool, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -574,7 +501,6 @@ func readRawLogs(path string) ([]byte, bool, error) {
 
 // filterLogLines 按 id 过滤完整 JSONL 行。不匹配的行以原始字节保留（含行尾换行/
 // 空行/坏行/尾部半行），只有 id 命中 target 的完整行被删除。
-// present=false 时返回空内容与 removed=0。
 func filterLogLines(raw []byte, present bool, targets map[string]struct{}) (kept []byte, removed int) {
 	if !present || len(raw) == 0 {
 		return nil, 0

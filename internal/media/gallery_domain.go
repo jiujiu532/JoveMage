@@ -1,19 +1,15 @@
 package media
 
-// 本文件实现 Phase C4 Gallery 的 owner-gated tags 写域（GalleryDomain）：
+// 本文件实现纯 Go 单进程下的 Gallery tags 写域（GalleryDomain）：
 //   - 只接管 `image_tags.json` 的 admin metadata set/delete；`image_index.json` 是
-//     只读授权依据，本切片绝不以「更新 metadata」为名重建、扫描或写入 index。
-//   - 唯一 transaction mutex 串行全部 tags mutation；每个写操作先 reload 最新
+//     只读授权依据，绝不以「更新 metadata」为名重建、扫描或写入 index。
+//   - 唯一进程内互斥锁串行全部 tags mutation；每个写操作先 reload 最新
 //     catalog/tags primary/.bak，严格校验 []string 与安全 relative path，再做
-//     catalog/local 授权，然后原子写 + read-back/checksum，成功后才推进 generation。
-//   - 顶层写操作仅一次进入 control.Manager.WithWrite(control.DomainGallery, ...)
-//     （单次 owner permit）。调用方（HTTP handler）不得再用 WithWrite 包裹本域
-//     SetTags/DeleteTag，否则 WriterOwner 非可重入 mutex 会自死锁。
-//   - 锁序固定为 owner.mu → GalleryDomain.mu。
+//     catalog/local 授权，然后原子写 + read-back/checksum，成功后才推进内存单调 generation。
 //
 // 安全约束：
-//   - idempotency record 只保存 actor、canonical fingerprint、opaque rel/tag 与
-//     scalar public result，不保存 raw 请求体、绝对路径或 credential。
+//   - idempotency record 只保存 actor、canonical fingerprint 与 scalar public result，
+//     不保存 raw 请求体、绝对路径或 credential。
 //   - 真正 no-op（同 tags set、删除未出现的 tag）不写盘、不推进 generation、不占用
 //     idempotency key。
 //   - 主文件替换成功但 `.bak` 失败是 durable committed-degraded：以 primary
@@ -31,7 +27,6 @@ import (
 	"sync"
 	"time"
 
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
 
@@ -119,14 +114,21 @@ func (e *GalleryIdempotencyConflictError) Error() string {
 	return fmt.Sprintf("gallery idempotency conflict: key %q was already used with a different request", e.Key)
 }
 
-// GalleryNotFoundError 表示目标 catalog item 不存在或不可本地授权（对应 Python 404）。
+// StaleGalleryTagsError 表示 Gallery 标签底层状态冲突（保留类型兼容 HTTP 错误映射层）。
+type StaleGalleryTagsError struct{}
+
+func (*StaleGalleryTagsError) Error() string {
+	return "gallery: write rejected: image_tags.json state conflict"
+}
+
+// GalleryNotFoundError 表示目标 catalog item 不存在或不可本地授权（404）。
 type GalleryNotFoundError struct {
 	Message string
 }
 
 func (e *GalleryNotFoundError) Error() string { return e.Message }
 
-// GalleryValidationError 表示业务校验失败（对应 Python ValueError → 400）。
+// GalleryValidationError 表示业务校验失败（400）。
 type GalleryValidationError struct {
 	Message string
 }
@@ -145,12 +147,11 @@ func (e *GalleryUnavailableError) Error() string {
 
 func (e *GalleryUnavailableError) Unwrap() error { return e.Err }
 
-// GalleryWriteNotEnabledError 表示 gallery 域未装配 owner gate（control 为 nil），
-// 写入不启用。
+// GalleryWriteNotEnabledError 表示 gallery 域未配置有效标签路径，写入不启用。
 type GalleryWriteNotEnabledError struct{}
 
 func (e *GalleryWriteNotEnabledError) Error() string {
-	return "gallery write not enabled: control plane not configured"
+	return "gallery write not enabled: tags path not configured"
 }
 
 // galleryIdemRecord 记录 gallery 域 idempotency_key 的绑定信息。只保存脱敏/标量
@@ -168,11 +169,8 @@ type galleryIdemRecord struct {
 	SnapshotID         string
 }
 
-// GalleryDomain 是 image_tags.json 域写的共享事务状态。组合根创建一个实例并注入
-// 唯一 control.Manager（DomainGallery owner）；写先经本域 mutex 串行，成功后一次
-// 推进共享 generation。
+// GalleryDomain 是 image_tags.json 域写的进程内共享事务状态。
 type GalleryDomain struct {
-	control  *control.Manager
 	tagsPath string
 	catalog  Catalog
 	// readTags 是 Gallery GET/list 使用的只读 cache。commit 成功后只替换其内存
@@ -180,13 +178,11 @@ type GalleryDomain struct {
 	readTags TagStore
 
 	// writeFn 是 image_tags.json 的低层原子写边界；nil 时使用 jsonio.WriteJSON
-	// （WithBackup + Python-compatible HTML literal encoding）。测试通过它注入写故障
-	// （read-back / checksum 校验路径）。
+	// （WithBackup）。测试通过它注入写故障（read-back / checksum 校验路径）。
 	writeFn func(ctx context.Context, path string, value any) error
 
 	mu             sync.Mutex
 	gen            uint64
-	fence          *galleryFenceMarker
 	idem           map[string]galleryIdemRecord
 	idemOrder      []string
 	unavailableErr error
@@ -195,57 +191,14 @@ type GalleryDomain struct {
 	audit GalleryAuditFunc
 }
 
-// NewGalleryDomain 构造 gallery tags 事务域。tagsPath 是 image_tags.json 的实际
-// 路径（与只读 reader 同源）；catalog 是只读授权依据（nil 时 SetTags 拒绝）。
-// ctrl 为 nil 时所有写 fail-closed（不创建目录、不猜测路径）。
-// 构造期只读地恢复 durable generation/idempotency：没有 sidecar/journal 时不写任何
-// 文件；sidecar 或 journal 无法证明当前 data 时本域持久 fail-closed。
-func NewGalleryDomain(ctrl *control.Manager, tagsPath string, catalog Catalog) *GalleryDomain {
-	domain := &GalleryDomain{
-		control:  ctrl,
+// NewGalleryDomain 构造 gallery tags 事务域。tagsPath 是 image_tags.json 的实际路径；
+// catalog 是只读授权依据（nil 时 SetTags/DeleteTag 拒绝）。
+// tagsPath 为空时所有写返回 *GalleryWriteNotEnabledError（不创建目录、不猜测路径）。
+func NewGalleryDomain(tagsPath string, catalog Catalog) *GalleryDomain {
+	return &GalleryDomain{
 		tagsPath: strings.TrimSpace(tagsPath),
 		catalog:  catalog,
 		idem:     map[string]galleryIdemRecord{},
-	}
-	domain.restoreFence()
-	return domain
-}
-
-// restoreFence 在构造期恢复 durable fence。只有 marker checksum 与主文件当前内容
-// 一致时才接受 generation/idempotency；否则本域 fail-closed，绝不静默重置。
-func (d *GalleryDomain) restoreFence() {
-	if d.tagsPath == "" {
-		return
-	}
-	marker, err := loadGalleryFence(d.tagsPath)
-	if err == nil {
-		marker, err = recoverGalleryFence(d.tagsPath, marker)
-	}
-	if err != nil {
-		d.unavailableErr = err
-		return
-	}
-	if marker == nil {
-		return
-	}
-	checksum, exists, err := galleryFenceChecksum(d.tagsPath)
-	if err != nil || !exists || checksum != marker.Checksum {
-		d.unavailableErr = errors.New("gallery: generation checksum mismatch")
-		return
-	}
-	d.fence = marker
-	d.gen = marker.Generation
-	for _, rec := range marker.Idempotency {
-		d.idem[rec.Key] = galleryIdemRecord{
-			Actor:              rec.Actor,
-			Fingerprint:        rec.Fingerprint,
-			Op:                 rec.Op,
-			RemovedFrom:        rec.RemovedFrom,
-			Generation:         rec.Generation,
-			PreviousGeneration: rec.PreviousGeneration,
-			SnapshotID:         rec.SnapshotID,
-		}
-		d.idemOrder = append(d.idemOrder, rec.Key)
 	}
 }
 
@@ -301,46 +254,34 @@ func (d *GalleryDomain) Generation() uint64 {
 }
 
 // SetTags 是 POST /api/images/tags 的域入口：把 rel 的 tags 设为规范化的新值
-// （set 语义，空结果删除 rel key）。内部应用 DomainGallery owner gate（单次 permit）。
+// （set 语义，空结果删除 rel key）。
 func (d *GalleryDomain) SetTags(ctx context.Context, rel string, tags []string, meta GalleryWriteMeta, actor GalleryActor) (GalleryTagResult, error) {
-	if d == nil || d.control == nil {
+	if d == nil || strings.TrimSpace(d.tagsPath) == "" {
 		return GalleryTagResult{}, &GalleryWriteNotEnabledError{}
 	}
 	if err := ctx.Err(); err != nil {
 		return GalleryTagResult{}, err
 	}
-	var result GalleryTagResult
-	var auditEv *GalleryAuditEvent
-	gateErr := d.control.WithWrite(control.DomainGallery, ctx, func(ctx context.Context) error {
-		var innerErr error
-		result, auditEv, innerErr = d.setTagsLocked(ctx, rel, tags, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		return GalleryTagResult{}, gateErr
+	result, auditEv, err := d.setTagsLocked(ctx, rel, tags, meta, actor)
+	if err != nil {
+		return GalleryTagResult{}, err
 	}
 	d.emitAudit(auditEv)
 	return result, nil
 }
 
 // DeleteTag 是 DELETE /api/images/tags/{tag} 的域入口：从全部合法现有记录移除
-// 该 tag，返回受影响项目数。内部应用 DomainGallery owner gate（单次 permit）。
+// 该 tag，返回受影响项目数。
 func (d *GalleryDomain) DeleteTag(ctx context.Context, tag string, meta GalleryWriteMeta, actor GalleryActor) (GalleryTagResult, error) {
-	if d == nil || d.control == nil {
+	if d == nil || strings.TrimSpace(d.tagsPath) == "" {
 		return GalleryTagResult{}, &GalleryWriteNotEnabledError{}
 	}
 	if err := ctx.Err(); err != nil {
 		return GalleryTagResult{}, err
 	}
-	var result GalleryTagResult
-	var auditEv *GalleryAuditEvent
-	gateErr := d.control.WithWrite(control.DomainGallery, ctx, func(ctx context.Context) error {
-		var innerErr error
-		result, auditEv, innerErr = d.deleteTagLocked(ctx, tag, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		return GalleryTagResult{}, gateErr
+	result, auditEv, err := d.deleteTagLocked(ctx, tag, meta, actor)
+	if err != nil {
+		return GalleryTagResult{}, err
 	}
 	d.emitAudit(auditEv)
 	return result, nil
@@ -405,7 +346,7 @@ func (d *GalleryDomain) setTagsLocked(ctx context.Context, rel string, tags []st
 	} else {
 		next[normRel] = normTags
 	}
-	snapshotID, degraded, err := d.commitTagsLocked(ctx, next, prev, prevExists, key, actor.ID, fp, "set_tags", 0)
+	snapshotID, degraded, err := d.commitTagsLocked(ctx, next, prev, prevExists)
 	if err != nil {
 		return GalleryTagResult{}, nil, err
 	}
@@ -517,7 +458,7 @@ func (d *GalleryDomain) deleteTagLocked(ctx context.Context, tag string, meta Ga
 		result.PreviousGeneration = prevGen
 		return result, nil, nil
 	}
-	snapshotID, degraded, err := d.commitTagsLocked(ctx, next, prev, prevExists, key, actor.ID, fp, "delete_tag", removedFrom)
+	snapshotID, degraded, err := d.commitTagsLocked(ctx, next, prev, prevExists)
 	if err != nil {
 		return GalleryTagResult{}, nil, err
 	}
@@ -669,94 +610,24 @@ func (d *GalleryDomain) replayIdemLocked(rec *galleryIdemRecord, replayTags []st
 	return result, nil, nil
 }
 
-// nextFenceLocked 构建本次即将提交的 marker：复制现存 FIFO idempotency 记录并追加
-// 本次记录，裁剪到上界。marker 只含 opaque key/actor/fingerprint 与标量结果，
-// 不含 rel、tag、请求体或任何路径。调用方必须已持有 d.mu。
-func (d *GalleryDomain) nextFenceLocked(checksum, idemKey, actorID, fp, op string, removedFrom int) galleryFenceMarker {
-	records := make([]galleryFenceIdemRecord, 0, len(d.idemOrder)+1)
-	for _, key := range d.idemOrder {
-		rec, ok := d.idem[key]
-		if !ok {
-			continue
-		}
-		records = append(records, galleryFenceIdemRecord{
-			Key:                key,
-			Actor:              rec.Actor,
-			Fingerprint:        rec.Fingerprint,
-			Op:                 rec.Op,
-			RemovedFrom:        rec.RemovedFrom,
-			Generation:         rec.Generation,
-			PreviousGeneration: rec.PreviousGeneration,
-			SnapshotID:         rec.SnapshotID,
-		})
-	}
-	if idemKey != "" {
-		records = append(records, galleryFenceIdemRecord{
-			Key:                idemKey,
-			Actor:              actorID,
-			Fingerprint:        fp,
-			Op:                 op,
-			RemovedFrom:        removedFrom,
-			Generation:         d.gen + 1,
-			PreviousGeneration: d.gen,
-			SnapshotID:         checksum,
-		})
-	}
-	if len(records) > galleryIdemMaxRecords {
-		records = records[len(records)-galleryIdemMaxRecords:]
-	}
-	return galleryFenceMarker{
-		SchemaVersion: galleryFenceSchema,
-		Resource:      galleryFenceResource,
-		Generation:    d.gen + 1,
-		Checksum:      checksum,
-		Idempotency:   records,
-	}
-}
-
-// commitTagsLocked 执行 image_tags.json 的 durable fence 提交：写前 checksum fencing →
-// prepared journal → 原子写（含 `.bak`）+ read-back/checksum → generation sidecar →
-// journal cleanup。成功后返回 (snapshotID, degraded)。snapshotID 是提交后 tags 状态的
-// canonical checksum（即 read-back 对照的 candChecksum），用作结果、审计与 marker 的稳定
-// 快照标识。degraded 表示 BackupError 语义（主文件替换成功但 `.bak` 失败）。其它写/
-// read-back/checksum 失败用写前快照恢复并清理 journal；恢复失败或 sidecar 无法证明时
-// 本域 fail-closed。调用方必须已持有 d.mu。
-func (d *GalleryDomain) commitTagsLocked(ctx context.Context, next, prev map[string][]string, prevExists bool, idemKey, actorID, fp, op string, removedFrom int) (snapshotID string, degraded bool, err error) {
+// commitTagsLocked 执行 image_tags.json 的原子写（含 `.bak`）+ read-back/checksum 校验，
+// 成功后返回 (snapshotID, degraded)。snapshotID 是提交后 tags 状态的 canonical checksum，
+// 用作结果与审计的稳定快照标识。degraded 表示 BackupError 语义（主文件替换成功但 `.bak`
+// 失败）。其它写/read-back/checksum 失败用写前快照恢复；恢复失败时本域 fail-closed。
+// 调用方必须已持有 d.mu。
+func (d *GalleryDomain) commitTagsLocked(ctx context.Context, next, prev map[string][]string, prevExists bool) (snapshotID string, degraded bool, err error) {
 	if err := ctx.Err(); err != nil {
 		return "", false, err
 	}
 	if strings.TrimSpace(d.tagsPath) == "" {
-		return "", false, &GalleryUnavailableError{Err: errors.New("gallery tags path is empty")}
+		return "", false, &GalleryWriteNotEnabledError{}
 	}
 	if next == nil {
 		next = map[string][]string{}
 	}
-	// 写前 fencing：主文件当前内容必须仍等于上次 Go 提交的 checksum，否则说明有
-	// 外部 writer 改写过 image_tags.json，本次写必须拒绝而不是覆盖。
-	prevChecksum, prevPrimaryExists, checksumErr := galleryFenceChecksum(d.tagsPath)
-	if d.fence != nil && (checksumErr != nil || !prevPrimaryExists || prevChecksum != d.fence.Checksum) {
-		return "", false, &StaleGalleryTagsError{}
-	}
-	if d.fence == nil && checksumErr != nil {
-		// 尚无 durable marker 时允许主文件损坏后由 `.bak` 快照继续（既有恢复语义），
-		// 但 baseline 不可证明，只能以空 baseline 起步。
-		prevChecksum = ""
-	}
 	candChecksum, err := jsonio.Checksum(next)
 	if err != nil {
 		return "", false, fmt.Errorf("gallery: checksum encode: %w", err)
-	}
-	marker := d.nextFenceLocked(candChecksum, idemKey, actorID, fp, op, removedFrom)
-	journalPath := galleryFenceJournalPath(d.tagsPath)
-	if err := persistGalleryFenceJournal(ctx, d.tagsPath, prevChecksum, marker); err != nil {
-		return "", false, &GalleryUnavailableError{Err: err}
-	}
-	// cleanupJournal 在任何未提交结局上移除 prepared journal；清理失败本身不可证明，
-	// 必须持久 fail-closed。
-	cleanupJournal := func() {
-		if err := removeGalleryFenceJournal(journalPath); err != nil {
-			d.unavailableErr = errors.New("gallery: generation journal cleanup failed")
-		}
 	}
 	degraded = false
 	err = d.writeTagsFile(ctx, d.tagsPath, next)
@@ -766,7 +637,6 @@ func (d *GalleryDomain) commitTagsLocked(ctx context.Context, next, prev map[str
 			degraded = true
 		} else {
 			restoreErr := d.restoreTagsLocked(d.tagsPath, prev, prevExists)
-			cleanupJournal()
 			return "", false, fmt.Errorf("gallery: write failed: %w (restore: %v)", err, restoreErr)
 		}
 	}
@@ -775,12 +645,10 @@ func (d *GalleryDomain) commitTagsLocked(ctx context.Context, next, prev map[str
 			// BackupError 表示 primary 已经替换；此时不能再用旧 snapshot 覆盖
 			// primary。无法 read-back/checksum 证明提交内容时保留现状并持久
 			// fail-closed，等待人工/运维恢复，而不是伪造一次回滚成功。
-			cleanupJournal()
 			d.unavailableErr = fmt.Errorf("%s: %w", message, cause)
 			return "", true, &GalleryUnavailableError{Err: d.unavailableErr}
 		}
 		restoreErr := d.restoreTagsLocked(d.tagsPath, prev, prevExists)
-		cleanupJournal()
 		return "", false, fmt.Errorf("%s: %w (restore: %v)", message, cause, restoreErr)
 	}
 	readback, readErr := readTagsPrimary(d.tagsPath)
@@ -794,17 +662,6 @@ func (d *GalleryDomain) commitTagsLocked(ctx context.Context, next, prev map[str
 	if candChecksum != readChecksum {
 		return failAfterCommit("gallery: read-back checksum mismatch: primary changed unexpectedly", errors.New("checksum mismatch"))
 	}
-	// 数据已可证明提交，接下来只能向前收敛：sidecar 或 journal 清理失败都不能回滚
-	// primary，只能持久 fail-closed。
-	if err := persistGalleryFenceMarker(ctx, d.tagsPath, marker); err != nil {
-		d.unavailableErr = errors.New("gallery: generation marker persist failed")
-		return "", degraded, &GalleryUnavailableError{Err: d.unavailableErr}
-	}
-	if err := removeGalleryFenceJournal(journalPath); err != nil {
-		d.unavailableErr = errors.New("gallery: generation journal cleanup failed")
-		return "", degraded, &GalleryUnavailableError{Err: d.unavailableErr}
-	}
-	d.fence = &marker
 	return candChecksum, degraded, nil
 }
 

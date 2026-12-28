@@ -1,29 +1,33 @@
 import { ref, type Ref } from 'vue'
 import { accountsApi } from '@/api/accounts'
+import { statsApi, useAccountsSummaryState } from '@/api/stats'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import {
   IMPORT_BATCH_SIZE,
+  classifyCookieOrSessionCredential,
+  dedupeStructuredChatGPTAccounts,
   normalizeErrorMessage,
-  parseCPAJsonTokens,
-  parseSessionJsonTokens,
+  parseCPAJsonAccounts,
+  parseSessionJsonAccounts,
   parseTokenLines,
   uniqueTokens,
   type SetErrorFn,
+  type StructuredChatGPTAccountImport,
 } from './accountPageShared'
 
 export type AccountImportMode =
   | 'access_token'
   | 'session_json'
   | 'cpa_json'
-  | 'remote_cpa'
-  | 'sub2api'
-  | 'firefly_cookie'
+  | 'vivify_credential'
+  | 'igly_credential'
+
+export type CookieCredentialFieldMode = 'auto' | 'session_token' | 'cookie'
 
 export type UseAccountImportOptions = {
   setError: SetErrorFn
   loadData: (options?: { silentErrorToast?: boolean }) => Promise<void>
-  /** 本地前端分批进度（不占后端档位锁） */
   openLocalProgress: (title: string, total: number) => void
   updateLocalProgress: (patch: {
     processed?: number
@@ -35,7 +39,7 @@ export type UseAccountImportOptions = {
 }
 
 /**
- * 多模式账号导入：ChatGPT token/session/CPA + Firefly Cookie，复用 bulk 进度 UI。
+ * 多模式账号导入：ChatGPT（Web / Codex 线路）+ Vivify（Session Token / Cookie）+ igly（Session Token / Cookie）。
  */
 export function useAccountImport(options: UseAccountImportOptions) {
   const {
@@ -51,11 +55,25 @@ export function useAccountImport(options: UseAccountImportOptions) {
   const importBusy = ref(false)
   const showImportModal = ref(false)
   const importMode = ref<AccountImportMode>('access_token')
+  const chatgptImportLine = ref<'web' | 'codex'>('web')
+  const credentialFieldMode = ref<CookieCredentialFieldMode>('auto')
   const manualTokenText = ref('')
   const sessionJsonText = ref('')
-  const fireflyCookieText = ref('')
+  const vivifyCredentialText = ref('')
+  const iglyCredentialText = ref('')
 
-  /** 侧栏分组：ChatGPT 与 Firefly 分列，避免混用导入格式 */
+  const chatgptLineOptions = [
+    { label: 'ChatGPT · Web 线路 (web)', value: 'web' },
+    { label: 'ChatGPT · Codex 线路 (codex)', value: 'codex' },
+  ] as const
+
+  const credentialFieldModeOptions = [
+    { label: '自动识别（Session Token 或 Cookie）', value: 'auto' },
+    { label: '按 Session Token 导入', value: 'session_token' },
+    { label: '按完整 Cookie 导入', value: 'cookie' },
+  ] as const
+
+  /** 侧栏分组：三渠道独立分列，保持各自真实的 source_type / channel_id */
   const importModeSections: Array<{
     key: string
     title: string
@@ -68,15 +86,20 @@ export function useAccountImport(options: UseAccountImportOptions) {
         { label: '导入 Access Token', value: 'access_token' },
         { label: '导入 Session JSON', value: 'session_json' },
         { label: '导入 CPA JSON 文件', value: 'cpa_json' },
-        { label: '从远程 CPA 服务器导入', value: 'remote_cpa' },
-        { label: '从 Sub2API 服务器导入', value: 'sub2api' },
       ],
     },
     {
-      key: 'firefly',
-      title: 'Firefly',
+      key: 'vivify',
+      title: 'Vivify',
       options: [
-        { label: '导入 Express Cookie', value: 'firefly_cookie' },
+        { label: '导入 Session / Cookie', value: 'vivify_credential' },
+      ],
+    },
+    {
+      key: 'igly',
+      title: 'igly',
+      options: [
+        { label: '导入 Session / Cookie', value: 'igly_credential' },
       ],
     },
   ]
@@ -97,72 +120,46 @@ export function useAccountImport(options: UseAccountImportOptions) {
     showImportModal.value = false
   }
 
-  async function promptRemoveImportedAbnormalAccounts(importedTokens: string[], errorCount: number) {
-    if (errorCount <= 0 || localStopRequested.value) return
-
-    let preview: Awaited<ReturnType<typeof accountsApi.cleanupImportedAbnormalAccounts>>
-    try {
-      preview = await accountsApi.cleanupImportedAbnormalAccounts(importedTokens, false)
-    } catch (error) {
-      setError('检查本次异常账号失败，已先保留', error)
+  async function importStructuredChatGPTBatch(
+    records: StructuredChatGPTAccountImport[],
+    sourceType: 'web' | 'codex',
+    title: string,
+  ) {
+    const normalizedAccounts = dedupeStructuredChatGPTAccounts(records)
+    if (!normalizedAccounts.length) {
+      toast.warning('没有可导入的 Access Token')
       return
     }
 
-    if (!preview.abnormal) {
-      toast.info('本次导入有刷新异常，但没有找到可清理的异常账号，可能未写入本地或状态已变化')
-      return
-    }
-
-    const confirmed = await confirmDialog.ask({
-      title: '移除本次异常账号？',
-      message: `本次导入刷新返回 ${errorCount} 条异常。\n后端确认 ${preview.abnormal} 个本次导入账号当前状态为异常，是否直接删除？\n\n只会删除本次导入且状态为异常的账号，正常、限流和历史账号会保留。`,
-      confirmText: `删除 ${preview.abnormal} 个`,
-      cancelText: '先保留',
-    })
-
-    if (!confirmed) return
-
-    try {
-      const result = await accountsApi.cleanupImportedAbnormalAccounts(importedTokens, true)
-      toast.success(`已移除 ${result.removed || 0} 个本次异常账号`)
-    } catch (error) {
-      setError('移除本次异常账号失败', error)
-    } finally {
-      await loadData({ silentErrorToast: true })
-    }
-  }
-
-  async function importTokenBatch(tokens: string[], sourceType: string, title: string) {
-    const normalizedTokens = uniqueTokens(tokens)
-    if (!normalizedTokens.length) {
-      toast.warning('没有可导入的 access token')
-      return
-    }
-
+    const lineLabel = sourceType === 'codex' ? 'ChatGPT Codex 线路' : 'ChatGPT Web 线路'
+    const withRefreshCount = normalizedAccounts.filter((item) => Boolean(item.refresh_token)).length
+    const refreshHint = withRefreshCount > 0 ? `（其中 ${withRefreshCount} 个含 refresh_token 续期凭据）` : ''
     const confirmed = await confirmDialog.ask({
       title,
-      message: `即将导入 ${normalizedTokens.length} 个账号，已存在账号会刷新远端信息。是否继续？`,
+      message: `即将导入 ${normalizedAccounts.length} 个账号至「${lineLabel}」（source_type=${sourceType}）${refreshHint}。是否继续？`,
       confirmText: '确认导入',
       cancelText: '取消',
     })
     if (!confirmed) return
 
     importBusy.value = true
-    openLocalProgress(title, normalizedTokens.length)
+    openLocalProgress(title, normalizedAccounts.length)
     let addedCount = 0
     let skippedCount = 0
     let refreshedCount = 0
     let processed = 0
     const errors: string[] = []
     try {
-      for (let index = 0; index < normalizedTokens.length; index += IMPORT_BATCH_SIZE) {
+      for (let index = 0; index < normalizedAccounts.length; index += IMPORT_BATCH_SIZE) {
         if (localStopRequested.value) break
-        const batch = normalizedTokens.slice(index, index + IMPORT_BATCH_SIZE)
+        const batch = normalizedAccounts.slice(index, index + IMPORT_BATCH_SIZE)
         try {
           const result = await accountsApi.importAccounts(
-            batch.map((accessToken) => ({
-              access_token: accessToken,
-              type: 'free',
+            batch.map((record) => ({
+              ...record,
+              access_token: record.access_token,
+              channel_id: 'chatgpt',
+              type: record.type || (sourceType === 'codex' ? 'plus' : 'free'),
               source_type: sourceType,
             })),
             sourceType,
@@ -173,18 +170,21 @@ export function useAccountImport(options: UseAccountImportOptions) {
           refreshedCount += Number(result.refreshed || 0)
           errors.push(...(Array.isArray(result.errors) ? result.errors.filter(Boolean) : []))
         } catch (error) {
-          errors.push(`${batch[0]?.slice(0, 6) || '-'}... 等 ${batch.length} 个账号：${normalizeErrorMessage(error)}`)
+          errors.push(`${batch[0]?.access_token?.slice(0, 6) || '-'}... 等 ${batch.length} 个账号：${normalizeErrorMessage(error)}`)
         } finally {
-          processed = Math.min(normalizedTokens.length, processed + batch.length)
-          updateLocalProgress({ total: normalizedTokens.length, processed, done: processed >= normalizedTokens.length })
+          processed = Math.min(normalizedAccounts.length, processed + batch.length)
+          updateLocalProgress({ total: normalizedAccounts.length, processed, done: processed >= normalizedAccounts.length })
         }
       }
 
       await loadData({ silentErrorToast: true })
-      const stopped = localStopRequested.value && processed < normalizedTokens.length
-      updateLocalProgress({ total: normalizedTokens.length, processed, done: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
+      const stopped = localStopRequested.value && processed < normalizedAccounts.length
+      updateLocalProgress({ total: normalizedAccounts.length, processed, done: true })
       if (stopped) {
-        toast.warning(`${title}已停止：已处理 ${processed}/${normalizedTokens.length} 个`)
+        toast.warning(`${title}已停止：已处理 ${processed}/${normalizedAccounts.length} 个`)
       } else if (errors.length > 0) {
         toast.warning(`${title}完成：新增 ${addedCount}，跳过 ${skippedCount}，刷新 ${refreshedCount}，失败 ${errors.length}`)
       } else {
@@ -194,56 +194,65 @@ export function useAccountImport(options: UseAccountImportOptions) {
         manualTokenText.value = ''
         sessionJsonText.value = ''
       }
-      if (!stopped && errors.length > 0) {
-        await promptRemoveImportedAbnormalAccounts(normalizedTokens, errors.length)
-      }
     } catch (error) {
-      updateLocalProgress({ total: normalizedTokens.length, processed, done: true, error: normalizeErrorMessage(error) })
+      updateLocalProgress({ total: normalizedAccounts.length, processed, done: true, error: normalizeErrorMessage(error) })
       setError(`${title}失败`, error)
     } finally {
       importBusy.value = false
     }
   }
 
+  async function importTokenBatch(tokens: string[], sourceType: 'web' | 'codex', title: string) {
+    const records: StructuredChatGPTAccountImport[] = uniqueTokens(tokens).map((accessToken) => ({
+      access_token: accessToken,
+    }))
+    await importStructuredChatGPTBatch(records, sourceType, title)
+  }
+
   /**
-   * Firefly：一行一个 Express Cookie（或 cookie JSON 里的 cookie 字段）。
-   * 后端用 cookie 走 IMS 换 access_token，不走 ChatGPT OAuth 刷新。
+   * Vivify / igly 凭据批量导入：一行一个 Session Token 或 Cookie，
+   * 严格保持 source_type = 'vivify' 或 'igly'，绝不错误改写到其他渠道。
    */
-  async function importFireflyCookieBatch(cookies: string[], title = '导入 Express Cookie') {
-    const normalizedCookies = uniqueTokens(cookies)
-    if (!normalizedCookies.length) {
-      toast.warning('没有可导入的 Express Cookie')
+  async function importCookieChannelBatch(
+    lines: string[],
+    channel: 'vivify' | 'igly',
+    title: string,
+  ) {
+    const normalizedLines = uniqueTokens(lines)
+    const channelLabel = channel === 'igly' ? 'igly' : 'Vivify'
+    if (!normalizedLines.length) {
+      toast.warning(`没有可导入的 ${channelLabel} 凭据`)
       return
     }
 
     const confirmed = await confirmDialog.ask({
       title,
-      message: `即将导入 ${normalizedCookies.length} 个 Firefly 账号。Cookie 会在服务端换取 access_token；同一 Adobe 账号（按 account_id）已存在时会跳过并复用原账号。是否继续？`,
+      message: `即将导入 ${normalizedLines.length} 个 ${channelLabel} 账号（source_type=${channel}）。已存在相同凭据的账号会自动跳过。是否继续？`,
       confirmText: '确认导入',
       cancelText: '取消',
     })
     if (!confirmed) return
 
     importBusy.value = true
-    openLocalProgress(title, normalizedCookies.length)
+    openLocalProgress(title, normalizedLines.length)
     let addedCount = 0
     let skippedCount = 0
     let refreshedCount = 0
     let processed = 0
     const errors: string[] = []
     try {
-      for (let index = 0; index < normalizedCookies.length; index += IMPORT_BATCH_SIZE) {
+      for (let index = 0; index < normalizedLines.length; index += IMPORT_BATCH_SIZE) {
         if (localStopRequested.value) break
-        const batch = normalizedCookies.slice(index, index + IMPORT_BATCH_SIZE)
+        const batch = normalizedLines.slice(index, index + IMPORT_BATCH_SIZE)
         try {
           const result = await accountsApi.importAccounts(
-            batch.map((cookie) => ({
-              cookie,
-              type: 'firefly',
-              source_type: 'firefly',
+            batch.map((line) => ({
+              ...classifyCookieOrSessionCredential(line, credentialFieldMode.value),
+              channel_id: channel,
+              type: channel,
+              source_type: channel,
             })),
-            'firefly',
-            // Firefly 创建时后端会跳过 ChatGPT refresh；cookie→token 已在 normalize 完成
+            channel,
             { refresh: false, returnItems: false },
           )
           addedCount += Number(result.added || 0)
@@ -253,26 +262,30 @@ export function useAccountImport(options: UseAccountImportOptions) {
         } catch (error) {
           errors.push(`${batch[0]?.slice(0, 10) || '-'}... 等 ${batch.length} 个：${normalizeErrorMessage(error)}`)
         } finally {
-          processed = Math.min(normalizedCookies.length, processed + batch.length)
-          updateLocalProgress({ total: normalizedCookies.length, processed, done: processed >= normalizedCookies.length })
+          processed = Math.min(normalizedLines.length, processed + batch.length)
+          updateLocalProgress({ total: normalizedLines.length, processed, done: processed >= normalizedLines.length })
         }
       }
 
       await loadData({ silentErrorToast: true })
-      const stopped = localStopRequested.value && processed < normalizedCookies.length
-      updateLocalProgress({ total: normalizedCookies.length, processed, done: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
+      const stopped = localStopRequested.value && processed < normalizedLines.length
+      updateLocalProgress({ total: normalizedLines.length, processed, done: true })
       if (stopped) {
-        toast.warning(`${title}已停止：已处理 ${processed}/${normalizedCookies.length} 个`)
+        toast.warning(`${title}已停止：已处理 ${processed}/${normalizedLines.length} 个`)
       } else if (errors.length > 0) {
         toast.warning(`${title}完成：新增 ${addedCount}，跳过 ${skippedCount}，失败 ${errors.length}`)
       } else {
         toast.success(`${title}完成：新增 ${addedCount}，跳过 ${skippedCount}`)
       }
       if (addedCount + skippedCount + refreshedCount > 0) {
-        fireflyCookieText.value = ''
+        if (channel === 'vivify') vivifyCredentialText.value = ''
+        else iglyCredentialText.value = ''
       }
     } catch (error) {
-      updateLocalProgress({ total: normalizedCookies.length, processed, done: true, error: normalizeErrorMessage(error) })
+      updateLocalProgress({ total: normalizedLines.length, processed, done: true, error: normalizeErrorMessage(error) })
       setError(`${title}失败`, error)
     } finally {
       importBusy.value = false
@@ -280,7 +293,7 @@ export function useAccountImport(options: UseAccountImportOptions) {
   }
 
   async function importManualTokenText() {
-    await importTokenBatch(parseTokenLines(manualTokenText.value), 'manual', '导入 Access Token')
+    await importTokenBatch(parseTokenLines(manualTokenText.value), chatgptImportLine.value, '导入 Access Token')
   }
 
   async function importTokenTextFile(file: File | null | undefined) {
@@ -291,7 +304,12 @@ export function useAccountImport(options: UseAccountImportOptions) {
   }
 
   async function importSessionJson() {
-    await importTokenBatch(parseSessionJsonTokens(sessionJsonText.value), 'session_json', '导入 Session JSON')
+    try {
+      const accounts = parseSessionJsonAccounts(sessionJsonText.value)
+      await importStructuredChatGPTBatch(accounts, chatgptImportLine.value, '导入 Session JSON')
+    } catch (error) {
+      setError('解析 Session JSON 失败', error)
+    }
   }
 
   async function importLocalCPAFiles(files: FileList | File[] | null | undefined) {
@@ -299,13 +317,13 @@ export function useAccountImport(options: UseAccountImportOptions) {
     if (!fileList.length) return
     importBusy.value = true
     try {
-      const tokens: string[] = []
+      const accounts: StructuredChatGPTAccountImport[] = []
       for (const file of fileList) {
         const text = await file.text()
-        tokens.push(...parseCPAJsonTokens(text, file.name))
+        accounts.push(...parseCPAJsonAccounts(text, file.name))
       }
       importBusy.value = false
-      await importTokenBatch(tokens, 'cpa_json', '导入 CPA JSON 文件')
+      await importStructuredChatGPTBatch(accounts, chatgptImportLine.value, '导入 CPA JSON 文件')
     } catch (error) {
       setError('导入 CPA JSON 文件失败', error)
     } finally {
@@ -313,15 +331,26 @@ export function useAccountImport(options: UseAccountImportOptions) {
     }
   }
 
-  async function importFireflyCookieText() {
-    await importFireflyCookieBatch(parseTokenLines(fireflyCookieText.value), '导入 Express Cookie')
+  async function importVivifyCredentialText() {
+    await importCookieChannelBatch(parseTokenLines(vivifyCredentialText.value), 'vivify', '导入 Vivify 凭据')
   }
 
-  async function importFireflyCookieFile(file: File | null | undefined) {
+  async function importVivifyCredentialFile(file: File | null | undefined) {
     if (!file) return
     const text = await file.text()
-    fireflyCookieText.value = text
-    await importFireflyCookieText()
+    vivifyCredentialText.value = text
+    await importVivifyCredentialText()
+  }
+
+  async function importIglyCredentialText() {
+    await importCookieChannelBatch(parseTokenLines(iglyCredentialText.value), 'igly', '导入 igly 凭据')
+  }
+
+  async function importIglyCredentialFile(file: File | null | undefined) {
+    if (!file) return
+    const text = await file.text()
+    iglyCredentialText.value = text
+    await importIglyCredentialText()
   }
 
   return {
@@ -330,9 +359,14 @@ export function useAccountImport(options: UseAccountImportOptions) {
     importMode,
     importModeOptions,
     importModeSections,
+    chatgptImportLine,
+    chatgptLineOptions,
+    credentialFieldMode,
+    credentialFieldModeOptions,
     manualTokenText,
     sessionJsonText,
-    fireflyCookieText,
+    vivifyCredentialText,
+    iglyCredentialText,
     setImportMode,
     openImportModal,
     closeImportModal,
@@ -340,7 +374,9 @@ export function useAccountImport(options: UseAccountImportOptions) {
     importTokenTextFile,
     importSessionJson,
     importLocalCPAFiles,
-    importFireflyCookieText,
-    importFireflyCookieFile,
+    importVivifyCredentialText,
+    importVivifyCredentialFile,
+    importIglyCredentialText,
+    importIglyCredentialFile,
   }
 }

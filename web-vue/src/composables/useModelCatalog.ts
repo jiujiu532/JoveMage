@@ -1,17 +1,8 @@
 import { computed, ref } from 'vue'
-import { modelsApi } from '@/api/models'
-import type { ModelCatalogResponse, ModelListResponse } from '@/api/models'
+import { modelsApi, type ModelCatalogLine, type ModelCatalogResponse } from '@/api/models'
 import type { Settings } from '@/types/api'
-import {
-  ensureChannelImageModels,
-  isChannelImageModel,
-  isImageModelId,
-  isVideoModelId,
-  resolveChatModels,
-  resolveImageModels,
-  resolveVideoModels,
-} from '@/config/modelCatalog'
-import { listChannels } from '@/config/channels'
+import { isRetainedChannelId, setRuntimeModelChannels } from '@/config/channels'
+import { isImageModelId, resolveImageModels } from '@/config/modelCatalog'
 
 type SettingsResolver = () => Settings | null | undefined
 
@@ -21,6 +12,15 @@ const isLoading = ref(false)
 
 let hasLoaded = false
 let inflight: Promise<ModelCatalogResponse | null> | null = null
+let requestSeq = 0
+
+const DELETED_MODEL_PREFIXES = ['firefly-', 'gptimage2-', 'elss-', 'tokshub-']
+
+function isAllowedCatalogModel(model: string): boolean {
+  const lower = String(model || '').trim().toLowerCase()
+  if (!lower) return false
+  return !DELETED_MODEL_PREFIXES.some((prefix) => lower.startsWith(prefix))
+}
 
 function normalizeList(raw: unknown): string[] {
   if (!Array.isArray(raw)) return []
@@ -33,138 +33,115 @@ function normalizeList(raw: unknown): string[] {
   return result
 }
 
-function normalizeCatalog(payload: ModelCatalogResponse | null | undefined): ModelCatalogResponse | null {
-  if (!payload) return null
-  const chatModels = normalizeList(payload.chat_models)
-  // 后端 image_models 可能混入视频族；前端拆开
-  const rawImageModels = normalizeList(payload.image_models)
-  const imageModels = rawImageModels.filter((model) => !isVideoModelId(model))
-  const videoModels = normalizeList([
-    ...normalizeList(payload.video_models),
-    ...rawImageModels.filter((model) => isVideoModelId(model)),
-    ...normalizeList(payload.all_models).filter((model) => isVideoModelId(model)),
-  ])
-  return {
-    ...payload,
-    chat_models: chatModels,
-    image_models: imageModels,
-    video_models: videoModels,
-    all_models: normalizeList(payload.all_models).length
-      ? normalizeList(payload.all_models)
-      : normalizeList([...chatModels, ...imageModels, ...videoModels]),
-    capabilities: {
-      image_upscale: Boolean(payload.capabilities?.image_upscale),
-    },
-  }
+function normalizeLines(raw: unknown): ModelCatalogLine[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object'))
+    .map((item) => ({
+      channel_id: String(item.channel_id || '').trim().toLowerCase(),
+      line_id: String(item.line_id || '').trim().toLowerCase(),
+      enabled: Boolean(item.enabled),
+      wired: item.wired === undefined ? true : Boolean(item.wired),
+      configured_accounts: Math.max(0, Number(item.configured_accounts || 0) || 0),
+      available_accounts: Math.max(0, Number(item.available_accounts || 0) || 0),
+      status: String(item.status || 'unavailable').trim(),
+      supports_image: item.supports_image === undefined ? true : Boolean(item.supports_image),
+      supports_edit: Boolean(item.supports_edit),
+      models: normalizeList(item.models).filter(isAllowedCatalogModel),
+    }))
+    .filter((line) => Boolean(line.channel_id && line.line_id && isRetainedChannelId(line.channel_id)))
 }
 
-function catalogFromOpenAIModels(response: ModelListResponse): ModelCatalogResponse | null {
-  const ids = normalizeList((Array.isArray(response.data) ? response.data : []).map(item => item?.id))
-  if (ids.length === 0) return null
-  const videoModels = ids.filter((model) => isVideoModelId(model))
-  const imageModels = ids.filter((model) => isImageModelId(model) && !isVideoModelId(model))
-  const chatModels = ids.filter((model) => !isImageModelId(model) && !isVideoModelId(model))
+function normalizeCatalog(
+  payload: ModelCatalogResponse | null | undefined,
+  chatGptImageModelName?: string,
+): ModelCatalogResponse | null {
+  if (!payload) return null
+  const lines = normalizeLines(payload.lines)
+  const lineModelSet = new Set(lines.flatMap((line) => line.models))
+  const keepModel = (model: string) => (
+    isAllowedCatalogModel(model)
+    && (lineModelSet.has(model) || isImageModelId(model, chatGptImageModelName))
+  )
+  const imageModels = normalizeList(payload.image_models).filter(keepModel)
+  const allModels = normalizeList(payload.all_models).filter(keepModel)
   return {
-    object: 'model_catalog',
-    chat_models: chatModels,
+    object: payload.object || 'model_catalog',
     image_models: imageModels,
-    video_models: videoModels,
-    all_models: ids,
-    capabilities: {
-      image_upscale: false,
-    },
+    all_models: allModels.length ? allModels : [...imageModels],
+    lines,
     source: {
-      chat: 'openai_models_endpoint',
-      image: 'openai_models_endpoint',
-      video: 'openai_models_endpoint',
+      image: payload.source?.image || (imageModels.length ? 'runtime' : 'empty'),
     },
-    openai_models_endpoint: '/v1/models',
+    openai_models_endpoint: payload.openai_models_endpoint || '/v1/models',
   }
 }
 
 export function useModelCatalog(resolveSettings: SettingsResolver) {
-  const chatModels = computed(() => {
-    const fromCatalog = normalizeList(sharedCatalog.value?.chat_models)
-    return fromCatalog.length > 0 ? fromCatalog : resolveChatModels(resolveSettings())
-  })
-
   const imageModels = computed(() => {
     const settings = resolveSettings()
-    const fromCatalog = normalizeList(sharedCatalog.value?.image_models).filter(
-      (model) => !isVideoModelId(model),
-    )
-    // catalog 非空也不能短路：后端 /api/model-catalog 会返回 ChatGPT 图像，
-    // 但不一定注入旁路图像。注册表驱动：列表缺哪个渠道就从 all_models 补，再不够走兜底。
-    if (fromCatalog.length > 0) {
-      let next = fromCatalog
-      for (const channel of listChannels()) {
-        if (channel.is_default || !channel.enabled) continue
-        if (!channel.capabilities.includes('image')) continue
-        if (!next.some((model) => isChannelImageModel(model, channel.id))) {
-          const fromAll = normalizeList(sharedCatalog.value?.all_models).filter(
-            (model) => isChannelImageModel(model, channel.id) && !isVideoModelId(model),
-          )
-          next = fromAll.length > 0
-            ? normalizeList([...next, ...fromAll])
-            : ensureChannelImageModels(next, channel.id, settings)
-        }
-      }
-      return next
+    if (sharedCatalog.value) {
+      const fromRuntime = normalizeList(sharedCatalog.value.image_models).filter(isAllowedCatalogModel)
+      if (fromRuntime.length > 0) return fromRuntime
+      const fromLines = normalizeList(
+        (sharedCatalog.value.lines || [])
+          .filter((line) => line.enabled)
+          .flatMap((line) => line.models),
+      )
+      if (fromLines.length > 0) return fromLines
     }
     return resolveImageModels(settings)
   })
 
-  const videoModels = computed(() => {
-    const fromCatalog = normalizeList(sharedCatalog.value?.video_models)
-    if (fromCatalog.length > 0) return fromCatalog
-    // catalog 未拆 video_models 时，从 all_models 回落
-    const fromAll = normalizeList(sharedCatalog.value?.all_models).filter((model) => isVideoModelId(model))
-    if (fromAll.length > 0) return fromAll
-    // 后端空列表表示视频未启用/无账号：不要硬塞 FALLBACK 误导用户
-    if (sharedCatalog.value && Array.isArray(sharedCatalog.value.video_models)) {
-      return []
-    }
-    return resolveVideoModels(resolveSettings())
-  })
+  const catalogLines = computed<ModelCatalogLine[]>(() => sharedCatalog.value?.lines || [])
 
   async function loadModelCatalog(force = false) {
-    if (!force && hasLoaded) return sharedCatalog.value
-    if (inflight) return inflight
+    if (!force) {
+      if (inflight) return inflight
+      if (hasLoaded) return sharedCatalog.value
+    }
 
+    // force=true 时不复用旧 inflight，发起新请求并按递增序号防乱序覆盖
+    const seq = ++requestSeq
     isLoading.value = true
-    inflight = (async () => {
-      hasLoaded = true
+    loadError.value = null
+
+    const request = (async () => {
       try {
-        const catalog = normalizeCatalog(await modelsApi.catalog())
+        const rawCatalog = await modelsApi.catalog()
+        const configuredChatGptModel = String(resolveSettings()?.image_model_name || '').trim()
+        const catalog = normalizeCatalog(rawCatalog, configuredChatGptModel)
+        if (seq !== requestSeq) {
+          return inflight ?? sharedCatalog.value
+        }
+        hasLoaded = true
         sharedCatalog.value = catalog
+        setRuntimeModelChannels(catalog?.lines)
         loadError.value = null
         return catalog
-      } catch (catalogError) {
-        try {
-          const fallback = normalizeCatalog(catalogFromOpenAIModels(await modelsApi.list()))
-          sharedCatalog.value = fallback
-          loadError.value = null
-          return fallback
-        } catch (listError) {
-          sharedCatalog.value = null
-          loadError.value = listError instanceof Error ? listError : new Error('Failed to load model catalog')
-          console.error('Failed to load model catalog:', catalogError, listError)
-          return null
+      } catch (error) {
+        if (seq !== requestSeq) {
+          return inflight ?? sharedCatalog.value
         }
+        // 请求失败时不锁死 hasLoaded；已有有效目录时保留上次缓存与自定义模型渠道映射
+        loadError.value = error instanceof Error ? error : new Error('Failed to load model catalog')
+        return sharedCatalog.value
       } finally {
-        isLoading.value = false
-        inflight = null
+        if (seq === requestSeq) {
+          isLoading.value = false
+          inflight = null
+        }
       }
     })()
 
-    return inflight
+    inflight = request
+    return request
   }
 
   return {
     catalog: sharedCatalog,
-    chatModels,
+    catalogLines,
     imageModels,
-    videoModels,
     isLoading,
     loadError,
     loadModelCatalog,

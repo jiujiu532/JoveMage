@@ -14,19 +14,13 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-type logsHTTPFlags map[string]bool
-
-func (f logsHTTPFlags) DomainEnabled(domain string) bool { return f[domain] }
-
-// logsWriteHTTPFixture 构造 POST /api/logs/delete 的 httptest fixture。active=true
-// 时切换 logs owner 到 active+go 且 flag 开启；否则保持 inactive/python。
-func logsWriteHTTPFixture(t *testing.T, active bool) (http.Handler, *logs.LogsDomain, string) {
+// logsWriteHTTPFixture 构造 POST /api/logs/delete 的 httptest fixture。
+func logsWriteHTTPFixture(t *testing.T) (http.Handler, *logs.LogsDomain, string) {
 	t.Helper()
 	dir := t.TempDir()
 	logsPath := filepath.Join(dir, "logs.jsonl")
@@ -39,15 +33,7 @@ func logsWriteHTTPFixture(t *testing.T, active bool) (http.Handler, *logs.LogsDo
 	if err := os.WriteFile(logsPath+".bak", []byte(initial), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	flags := logsHTTPFlags{control.DomainLogs: active}
-	mgr := control.NewManager([]string{control.DomainLogs}, flags)
-	if active {
-		if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-http-c5b", "operator"); err != nil {
-			t.Fatal(err)
-		}
-		persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
-	}
-	domain := logs.NewLogsDomain(mgr, logsPath)
+	domain := logs.NewLogsDomain(logsPath)
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -56,7 +42,6 @@ func logsWriteHTTPFixture(t *testing.T, active bool) (http.Handler, *logs.LogsDo
 		Config:   store,
 		Logger:   observability.NewLogger(nil),
 		Storage:  storage.Memory{},
-		Control:  mgr,
 		LogsRepo: domain,
 		LogsPath: logsPath,
 	})
@@ -72,10 +57,7 @@ func doLogsDelete(t *testing.T, handler http.Handler, body, key string) *httptes
 	} else {
 		reader = bytes.NewReader([]byte(body))
 	}
-	req := httptest.NewRequest(http.MethodPost, "/api/logs/delete", reader)
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
+	req := newAdminAuthedRequest(t, handler, key, http.MethodPost, "/api/logs/delete", reader)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
@@ -91,7 +73,7 @@ func decodeLogsMap(t *testing.T, rec *httptest.ResponseRecorder) map[string]any 
 }
 
 func TestLogsDeleteRoutesRequireAdminBearer(t *testing.T) {
-	handler, _, _ := logsWriteHTTPFixture(t, true)
+	handler, _, _ := logsWriteHTTPFixture(t)
 
 	// 无认证 → 401。
 	req := httptest.NewRequest(http.MethodPost, "/api/logs/delete", strings.NewReader(`{"ids":["a"]}`))
@@ -113,26 +95,33 @@ func TestLogsDeleteRoutesRequireAdminBearer(t *testing.T) {
 		t.Fatalf("x-api-key must not authenticate admin write route, status=%d", rec.Code)
 	}
 
-	// 已认证普通 user → 403。
+	// 应用 API Key 不能认证 admin 写路由 → 401；缺 CSRF 的管理会话 → 403。
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	userStore := storage.Memory{AuthKeys: []map[string]any{
-		{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
+		{"id": "user-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
 	}}
-	userHandler := NewServer(Options{Config: store, Storage: userStore, Control: control.NewManager([]string{control.DomainLogs}, logsHTTPFlags{control.DomainLogs: true})}).Handler()
+	userHandler := NewServer(Options{Config: store, Storage: userStore}).Handler()
 	rec = doLogsDelete(t, userHandler, `{"ids":["a"]}`, "sk-user-live")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cookie, _ := loginAdminTestSession(t, handler, "test-admin")
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/logs/delete", strings.NewReader(`{"ids":["a"]}`))
+	noCSRFReq.AddCookie(cookie)
+	noCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d body=%s", noCSRFRec.Code, noCSRFRec.Body.String())
 	}
 }
 
 func TestLogsDeleteMethodNotAllowed(t *testing.T) {
-	handler, _, _ := logsWriteHTTPFixture(t, true)
+	handler, _, _ := logsWriteHTTPFixture(t)
 	for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch} {
-		req := httptest.NewRequest(method, "/api/logs/delete", nil)
-		req.Header.Set("Authorization", "Bearer test-admin")
+		req := newAdminAuthedRequest(t, handler, "test-admin", method, "/api/logs/delete", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusMethodNotAllowed {
@@ -142,7 +131,7 @@ func TestLogsDeleteMethodNotAllowed(t *testing.T) {
 }
 
 func TestLogsDeleteMalformedBody(t *testing.T) {
-	handler, _, _ := logsWriteHTTPFixture(t, true)
+	handler, _, _ := logsWriteHTTPFixture(t)
 	cases := map[string]string{
 		"bad_json":        `{not-json`,
 		"non_object":      `[1,2,3]`,
@@ -168,7 +157,7 @@ func TestLogsDeleteMalformedBody(t *testing.T) {
 }
 
 func TestLogsDeleteSuccessAndRawPreservation(t *testing.T) {
-	handler, _, logsPath := logsWriteHTTPFixture(t, true)
+	handler, _, logsPath := logsWriteHTTPFixture(t)
 	rec := doLogsDelete(t, handler, `{"ids":["a","b"]}`, "test-admin")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -197,7 +186,7 @@ func TestLogsDeleteSuccessAndRawPreservation(t *testing.T) {
 }
 
 func TestLogsDeleteNoopDoesNotWriteOrAdvance(t *testing.T) {
-	handler, domain, logsPath := logsWriteHTTPFixture(t, true)
+	handler, domain, logsPath := logsWriteHTTPFixture(t)
 	before, err := os.ReadFile(logsPath)
 	if err != nil {
 		t.Fatal(err)
@@ -232,42 +221,23 @@ func TestLogsDeleteNoopDoesNotWriteOrAdvance(t *testing.T) {
 	}
 }
 
-func TestLogsDeleteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
-	// 默认 inactive/python + flag 关 → 503 write_not_enabled。
-	handler, _, logsPath := logsWriteHTTPFixture(t, false)
-	rec := doLogsDelete(t, handler, `{"ids":["a"]}`, "test-admin")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
-		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	got, err := os.ReadFile(logsPath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(got), "\"id\":\"a\"") {
-		t.Fatalf("rejected write modified file: %q", got)
-	}
-
+func TestLogsDeleteUnwiredFailClosed(t *testing.T) {
 	// LogsRepo nil（路径未装配）→ 503 write_not_enabled，不 panic。
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr := control.NewManager([]string{control.DomainLogs}, logsHTTPFlags{control.DomainLogs: true})
-	if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-c5b-nil", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
 	nilRepoHandler := NewServer(Options{
-		Config: store, Storage: storage.Memory{}, Control: mgr, LogsPath: filepath.Join(t.TempDir(), "logs.jsonl"),
+		Config: store, Storage: storage.Memory{}, LogsPath: filepath.Join(t.TempDir(), "logs.jsonl"),
 	}).Handler()
-	rec = doLogsDelete(t, nilRepoHandler, `{"ids":["a"]}`, "test-admin")
+	rec := doLogsDelete(t, nilRepoHandler, `{"ids":["a"]}`, "test-admin")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
 		t.Fatalf("nil repo status = %d body=%s", rec.Code, rec.Body.String())
 	}
 }
 
 func TestLogsDeleteGenerationAndIdempotencyConflict(t *testing.T) {
-	handler, _, logsPath := logsWriteHTTPFixture(t, true)
+	handler, _, logsPath := logsWriteHTTPFixture(t)
 	// 先删一条推进 generation=1。
 	rec := doLogsDelete(t, handler, `{"ids":["a"]}`, "test-admin")
 	if rec.Code != http.StatusOK {
@@ -304,7 +274,7 @@ func TestLogsDeleteGenerationAndIdempotencyConflict(t *testing.T) {
 
 // TestLogsDeleteResponseHasNoSecret 验证响应（含审计/错误）不携带 raw credential。
 func TestLogsDeleteResponseHasNoSecret(t *testing.T) {
-	handler, _, _ := logsWriteHTTPFixture(t, true)
+	handler, _, _ := logsWriteHTTPFixture(t)
 	rec := doLogsDelete(t, handler, `{"ids":["b"]}`, "test-admin")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
@@ -318,13 +288,9 @@ func TestLogsDeleteResponseHasNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr := control.NewManager([]string{control.DomainLogs}, logsHTTPFlags{control.DomainLogs: true})
-	if err := control.NewController(mgr, nil).Switch(control.DomainLogs, "snap-c5b-500", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainLogs)
 	errServer := NewServer(Options{
-		Config: store, Storage: storage.Memory{}, Control: mgr,
+		Config:   store,
+		Storage:  storage.Memory{},
 		LogsRepo: &logsErrRepo{},
 	}).Handler()
 	rec = doLogsDelete(t, errServer, `{"ids":["a"]}`, "test-admin")

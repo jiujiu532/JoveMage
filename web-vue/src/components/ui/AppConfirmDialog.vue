@@ -3,16 +3,19 @@
     <div
       v-if="open"
       class="confirm-dialog"
+      data-testid="app-confirm-dialog"
       @click.self="emit('cancel')"
     >
-      <div class="confirm-dialog__stage">
+      <div class="confirm-dialog__stage" @click.self="emit('cancel')">
         <div
           class="confirm-dialog__panel"
           role="dialog"
           aria-modal="true"
+          :aria-labelledby="titleId"
+          data-testid="app-confirm-dialog-panel"
         >
           <div class="px-5 pb-0 pt-5">
-            <h4 class="ui-dialog-title">{{ title || '确认操作' }}</h4>
+            <h4 :id="titleId" class="ui-dialog-title">{{ title || '确认操作' }}</h4>
           </div>
           <div class="ui-dialog-body whitespace-pre-line px-5 pb-5 pt-3">
             {{ message }}
@@ -22,6 +25,7 @@
               size="xs"
               variant="outline"
               root-class="min-w-14 justify-center text-muted-foreground"
+              data-testid="app-confirm-cancel"
               @click="emit('cancel')"
             >
               {{ cancelText || '取消' }}
@@ -30,6 +34,7 @@
               size="xs"
               variant="primary"
               root-class="min-w-14 justify-center"
+              data-testid="app-confirm-confirm"
               @click="emit('confirm')"
             >
               {{ confirmText || '确定' }}
@@ -42,8 +47,10 @@
 </template>
 
 <script setup lang="ts">
-import { onBeforeUnmount, watch } from 'vue'
+import { onBeforeUnmount, useId, watch } from 'vue'
 import { Button } from 'nanocat-ui'
+
+const titleId = `app-confirm-dialog-title-${useId()}`
 
 const props = defineProps<{
   open: boolean

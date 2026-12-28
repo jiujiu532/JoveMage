@@ -27,13 +27,10 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
-	"github.com/jiujiu532/jovemage/internal/state"
 )
 
 // handleAPIProxyProfileUpsert 处理 POST /api/proxy/profiles（创建或更新命名 profile）。
@@ -48,9 +45,8 @@ func (s *Server) handleAPIProxyGroupUpsert(w http.ResponseWriter, r *http.Reques
 
 // handleProxyUpsert 是 profile/group upsert 的公共 handler。
 func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind string) {
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := ""
@@ -74,38 +70,28 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 		return
 	}
 
-	if s.Control == nil {
+	cfg := s.config()
+	if cfg == nil {
 		s.writeProxyError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Proxy 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+			"Proxy 写入未启用：配置存储未装配", nil)
 		return
 	}
 
-	var result config.ProxyUpdateResult
-	gateErr := s.Control.WithWriteResource(control.DomainProxy, configResource(s.Config, control.DomainProxy), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		if kind == "profile" {
-			result, innerErr = s.Config.UpsertProxyProfile(ctx, profileInput, meta, actor)
-		} else {
-			result, innerErr = s.Config.UpsertProxyGroup(ctx, groupInput, meta, actor)
-		}
-		return innerErr
-	})
-	if gateErr != nil {
-		var denied *state.WriteDeniedError
-		if errors.As(gateErr, &denied) {
-			s.writeProxyError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-				"Proxy 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
-			return
-		}
-		if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
-			s.writeProxyError(w, r, http.StatusServiceUnavailable, "cancelled", "Proxy 写入已取消", nil)
-			return
-		}
-		s.writeProxyUpdateError(w, r, gateErr)
+	var (
+		result    config.ProxyUpdateResult
+		updateErr error
+	)
+	if kind == "profile" {
+		result, updateErr = cfg.UpsertProxyProfile(r.Context(), profileInput, meta, actor)
+	} else {
+		result, updateErr = cfg.UpsertProxyGroup(r.Context(), groupInput, meta, actor)
+	}
+	if updateErr != nil {
+		s.writeProxyUpdateError(w, r, updateErr)
 		return
 	}
 	s.reloadProxyRegistry()
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, maskProxyUpdateResult(result))
 }
 
 // handleAPIProxyProfileDelete 处理 DELETE /api/proxy/profiles/{profile_id}。
@@ -125,9 +111,8 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := ""
@@ -141,49 +126,65 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		return
 	}
 
-	if s.Control == nil {
+	cfg := s.config()
+	if cfg == nil {
 		s.writeProxyError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Proxy 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+			"Proxy 写入未启用：配置存储未装配", nil)
 		return
 	}
 
-	accounts := s.storage().LoadAccounts()
-	var result config.ProxyUpdateResult
-	gateErr := s.Control.WithWriteResource(control.DomainProxy, configResource(s.Config, control.DomainProxy), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		if kind == "profile" {
-			result, innerErr = s.Config.DeleteProxyProfile(ctx, id, accounts, meta, actor)
-		} else {
-			result, innerErr = s.Config.DeleteProxyGroup(ctx, id, accounts, meta, actor)
-		}
-		return innerErr
-	})
-	if gateErr != nil {
-		var denied *state.WriteDeniedError
-		if errors.As(gateErr, &denied) {
-			s.writeProxyError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-				"Proxy 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+	accounts, loadErr := s.loadAccountsForAPI(r.Context())
+	if loadErr != nil {
+		s.writeProxyError(w, r, http.StatusServiceUnavailable, "accounts_read_failed", "账号引用检查失败，请检查数据库连接后重试", nil)
+		return
+	}
+	var sqlGroups []map[string]any
+	s.runtimeMu.RLock()
+	grpRepo := s.AccountGroups
+	accRepo := s.AccountsRepo
+	s.runtimeMu.RUnlock()
+	if reader, ok := grpRepo.(sqlAccountGroupsReader); ok && reader != nil {
+		var grpErr error
+		sqlGroups, grpErr = reader.LoadAccountGroups(r.Context())
+		if grpErr != nil {
+			s.writeProxyError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组引用检查失败，请检查数据库连接后重试", nil)
 			return
 		}
-		if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
-			s.writeProxyError(w, r, http.StatusServiceUnavailable, "cancelled", "Proxy 写入已取消", nil)
+	} else if reader, ok := accRepo.(sqlAccountGroupsReader); ok && reader != nil {
+		var grpErr error
+		sqlGroups, grpErr = reader.LoadAccountGroups(r.Context())
+		if grpErr != nil {
+			s.writeProxyError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组引用检查失败，请检查数据库连接后重试", nil)
 			return
 		}
-		s.writeProxyUpdateError(w, r, gateErr)
+	}
+	var (
+		result    config.ProxyUpdateResult
+		deleteErr error
+	)
+	if kind == "profile" {
+		result, deleteErr = cfg.DeleteProxyProfileWithAccountGroups(r.Context(), id, accounts, sqlGroups, meta, actor)
+	} else {
+		result, deleteErr = cfg.DeleteProxyGroupWithAccountGroups(r.Context(), id, accounts, sqlGroups, meta, actor)
+	}
+	if deleteErr != nil {
+		s.writeProxyUpdateError(w, r, deleteErr)
 		return
 	}
 	s.reloadProxyRegistry()
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, maskProxyUpdateResult(result))
+}
+
+func maskProxyUpdateResult(res config.ProxyUpdateResult) config.ProxyUpdateResult {
+	res.Profile = maskProxyProfileItem(res.Profile)
+	res.Profiles = maskProxyProfileList(res.Profiles)
+	res.Group = maskProxyGroupItem(res.Group)
+	res.Groups = maskProxyGroupList(res.Groups)
+	return res
 }
 
 // writeProxyUpdateError 把 config.Store proxy 写返回的错误映射为 HTTP 语义。
 func (s *Server) writeProxyUpdateError(w http.ResponseWriter, r *http.Request, err error) {
-	var stale *config.StaleConfigError
-	if errors.As(err, &stale) {
-		s.writeProxyError(w, r, http.StatusConflict, "stale_config",
-			"Proxy 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
-		return
-	}
 	var generation *config.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeProxyError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)

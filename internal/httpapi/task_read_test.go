@@ -73,22 +73,22 @@ func TestAPITasksRequiresAdminBearerOnly(t *testing.T) {
 		t.Fatalf("wrong key status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// 普通 user 密钥 -> 403。
+	// 应用 API Key -> 401。
 	userStore := storage.Memory{AuthKeys: []map[string]any{
-		{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true},
+		{"id": "user-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "enabled": true},
 	}}
 	handler = taskReadHandler(t, tasks.NewManager(), userStore)
 	req = httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
 	req.Header.Set("Authorization", "Bearer sk-user-live")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
 
 	// admin Bearer -> 200。
 	req = httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -104,7 +104,7 @@ func TestAPITasksListsOnlyNonTerminalTasks(t *testing.T) {
 
 	handler := taskReadHandler(t, mgr, nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -150,7 +150,7 @@ func TestAPITaskByIDReturnsSnapshotOr404(t *testing.T) {
 	handler := taskReadHandler(t, mgr, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks/inspect-1", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -168,7 +168,7 @@ func TestAPITaskByIDReturnsSnapshotOr404(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/tasks/missing", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {
@@ -200,7 +200,7 @@ func TestAPITaskSnapshotSanitizesSensitiveFields(t *testing.T) {
 
 	handler := taskReadHandler(t, mgr, nil)
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks/sensitive", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -230,7 +230,7 @@ func TestAPITasksHEADAndMethodNotAllowed(t *testing.T) {
 	handler := taskReadHandler(t, mgr, nil)
 
 	req := httptest.NewRequest(http.MethodHead, "/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -244,7 +244,7 @@ func TestAPITasksHEADAndMethodNotAllowed(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodPut, "/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusMethodNotAllowed {
@@ -256,7 +256,7 @@ func TestAPITasksNilManagerDefaultsEmpty(t *testing.T) {
 	handler := taskReadHandler(t, nil, nil)
 
 	req := httptest.NewRequest(http.MethodGet, "/api/tasks", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -272,7 +272,7 @@ func TestAPITasksNilManagerDefaultsEmpty(t *testing.T) {
 	}
 
 	req = httptest.NewRequest(http.MethodGet, "/api/tasks/nope", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	attachAdminSession(t, handler, req, "test-auth")
 	rec = httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusNotFound {

@@ -93,7 +93,7 @@ func TestProbeRefresherStaleSelectionAndInMemoryApply(t *testing.T) {
 		{"access_token": "tok-stale", "source_type": "web", "status": StatusNormal, "quota": 5, "last_remote_checked_at": now.Add(-10 * time.Minute).Format(time.RFC3339Nano)},
 		{"access_token": "tok-fresh", "source_type": "web", "status": StatusNormal, "quota": 3, "last_remote_checked_at": now.Format(time.RFC3339Nano)},
 		{"access_token": "tok-limited", "source_type": "web", "status": StatusLimited, "quota": 0, "last_remote_checked_at": now.Add(-20 * time.Minute).Format(time.RFC3339Nano)},
-		{"cookie": "firefly-session", "source_type": "firefly", "status": StatusNormal, "last_remote_checked_at": now.Add(-20 * time.Minute).Format(time.RFC3339Nano)},
+		{"cookie": "vivify-session", "source_type": "vivify", "status": StatusNormal, "last_remote_checked_at": now.Add(-20 * time.Minute).Format(time.RFC3339Nano)},
 	}, PoolConfig{Now: func() time.Time { return now }})
 
 	probe := fakeQuotaProbe{results: map[string]channels.QuotaProbeResult{
@@ -116,7 +116,7 @@ func TestProbeRefresherStaleSelectionAndInMemoryApply(t *testing.T) {
 		t.Fatalf("probed = %+v", result.Probed)
 	}
 	// tok-stale 应被探活为 image_quota_unknown=true（quota 0），并进入 fresh 窗口。
-	// 默认快照排除旁路 firefly（cookie-only），因此只有 3 个 web 账号。
+	// 默认快照排除旁路 vivify（cookie-only），因此只有 3 个 web 账号。
 	stale := pool.Snapshot(Filter{SourceType: "web"})
 	if len(stale) != 3 {
 		t.Fatalf("snapshot len = %d", len(stale))
@@ -302,6 +302,106 @@ func TestProbeRefresherNoProbeRecordsAttempt(t *testing.T) {
 	}
 	if _, ok := snaps[0].Fields["last_remote_check_attempt_at"]; !ok {
 		t.Fatalf("attempt trace missing: %+v", snaps[0].Fields)
+	}
+}
+
+// TestP9_LimitedAccountShortRestoreAtBypassesRecentAttempt 验证 Major-2：
+// 10:00:00 探活得 ProbeExhausted 且 restore_at=10:02:00，在 10:02:30（<5m 新鲜窗口内）触发 PlanProbe 必须放行到期复查；
+// 若 10:02:30 复查仍不可达，则 10:03:00（attemptedAt >= resetAt 且在新鲜窗口内）才拦截，避免热重试。
+func TestP9_LimitedAccountShortRestoreAtBypassesRecentAttempt(t *testing.T) {
+	t0 := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	restoreAt := t0.Add(2 * time.Minute) // 10:02:00（短于 5m 新鲜窗口）
+	now := t0
+
+	pool := NewPoolFromRaw([]map[string]any{
+		{
+			"access_token":           "tok-short-reset",
+			"source_type":            "web",
+			"status":                 StatusNormal,
+			"quota":                  5,
+			"last_remote_checked_at": t0.Add(-10 * time.Minute).Format(time.RFC3339Nano),
+		},
+	}, PoolConfig{Now: func() time.Time { return now }, Freshness: 5 * time.Minute})
+
+	probeOutcome := channels.QuotaProbeResult{
+		Outcome:   channels.ProbeExhausted,
+		RestoreAt: restoreAt.Format(time.RFC3339),
+	}
+	refresher := &ProbeRefresher{
+		Pool: pool,
+		ProbeFor: chatgptResolver(fakeQuotaProbe{
+			results: map[string]channels.QuotaProbeResult{
+				"tok-short-reset": probeOutcome,
+			},
+		}),
+		Now:       func() time.Time { return now },
+		Freshness: 5 * time.Minute,
+	}
+
+	// 1. 10:00:00 探活得 ProbeExhausted + restore_at=10:02:00。
+	firstRes, err := refresher.Refresh(context.Background(), ProbeOptions{})
+	if err != nil {
+		t.Fatalf("initial probe failed: %v", err)
+	}
+	if firstRes.Probed.Exhausted != 1 {
+		t.Fatalf("expected 1 exhausted, got %+v", firstRes.Probed)
+	}
+
+	// 2. 10:01:30 尚未到 restore_at，不放行。
+	now = t0.Add(90 * time.Second)
+	earlyPlan, err := refresher.PlanProbe(context.Background(), ProbeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(earlyPlan.Updates) != 0 {
+		t.Fatalf("must not recheck before restore_at, got %d updates", len(earlyPlan.Updates))
+	}
+
+	// 3. 10:02:30（距离 10:00:00 仅 2m30s < 5m 新鲜窗口）必须放行到期复查！
+	now = t0.Add(2*time.Minute + 30*time.Second)
+	refresher.ProbeFor = chatgptResolver(fakeQuotaProbe{
+		results: map[string]channels.QuotaProbeResult{
+			"tok-short-reset": {Outcome: channels.ProbeUnreachable},
+		},
+	})
+	duePlan, err := refresher.PlanProbe(context.Background(), ProbeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(duePlan.Updates) != 1 {
+		t.Fatalf("expected PlanProbe to recheck limited account at 10:02:30 after restore_at=10:02:00, got %d updates", len(duePlan.Updates))
+	}
+	if _, err := refresher.Commit(context.Background(), duePlan); err != nil {
+		t.Fatal(err)
+	}
+
+	// 4. 10:03:00：因 10:02:30 >= restore_at 已尝试过且在 5m 新鲜窗口内，此时应拦截避免热重试。
+	now = t0.Add(3 * time.Minute)
+	throttledPlan, err := refresher.PlanProbe(context.Background(), ProbeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(throttledPlan.Updates) != 0 {
+		t.Fatalf("expected post-reset recent attempt to throttle at 10:03:00, got %d updates", len(throttledPlan.Updates))
+	}
+
+	// 5. 10:08:00（过了 10:02:30 后的 5m 新鲜窗口）：再次放行复查并恢复正常。
+	now = t0.Add(8 * time.Minute)
+	refresher.ProbeFor = chatgptResolver(fakeQuotaProbe{
+		results: map[string]channels.QuotaProbeResult{
+			"tok-short-reset": {Outcome: channels.ProbeOK, Quota: intPtr(6), ImageQuotaUnknown: boolPtr(false)},
+		},
+	})
+	recRes, err := refresher.Refresh(context.Background(), ProbeOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if recRes.Probed.OK != 1 {
+		t.Fatalf("expected recovery probe OK=1, got %+v", recRes.Probed)
+	}
+	snap, _ := pool.GetAccount("tok-short-reset")
+	if snap.Status != StatusNormal || snap.Quota != 6 {
+		t.Fatalf("expected recovered normal account quota=6, got %+v", snap)
 	}
 }
 

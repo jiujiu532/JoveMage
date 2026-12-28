@@ -14,16 +14,11 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
-
-type usageHTTPFlags map[string]bool
-
-func (f usageHTTPFlags) DomainEnabled(domain string) bool { return f[domain] }
 
 // usageJSONPathlessReader 是 JSON backend 但未暴露 channel_usage_path 的只读 reader 桩，
 // 用于验证「路径未装配 → 503 write_not_enabled」分支（区别于非 JSON backend 的
@@ -41,9 +36,8 @@ func (usageJSONPathlessReader) Backend() storage.BackendInfo {
 }
 
 // usageWriteHTTPFixture 构造 /api/usage/append 与 /api/usage/retention 的 httptest
-// fixture。active=true 时切换 usage owner 到 active+go 且 flag 开启；否则保持
-// inactive/python。initial 非空时先写入 channel_usage.json 与 `.bak`。
-func usageWriteHTTPFixture(t *testing.T, active bool, initial string) (http.Handler, *usage.UsageDomain, string) {
+// fixture。initial 非空时先写入 channel_usage.json 与 `.bak`。
+func usageWriteHTTPFixture(t *testing.T, initial string) (http.Handler, *usage.UsageDomain, string) {
 	t.Helper()
 	dir := t.TempDir()
 	usagePath := filepath.Join(dir, "channel_usage.json")
@@ -56,15 +50,7 @@ func usageWriteHTTPFixture(t *testing.T, active bool, initial string) (http.Hand
 			t.Fatal(err)
 		}
 	}
-	flags := usageHTTPFlags{control.DomainUsage: active}
-	mgr := control.NewManager([]string{control.DomainUsage}, flags)
-	if active {
-		if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-http-c5c", "operator"); err != nil {
-			t.Fatal(err)
-		}
-		persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
-	}
-	domain := usage.NewUsageDomain(mgr, usagePath)
+	domain := usage.NewUsageDomain(usagePath)
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -73,7 +59,6 @@ func usageWriteHTTPFixture(t *testing.T, active bool, initial string) (http.Hand
 		Config:    store,
 		Logger:    observability.NewLogger(nil),
 		Storage:   storage.Memory{},
-		Control:   mgr,
 		UsageRepo: domain,
 	})
 	return server.Handler(), domain, usagePath
@@ -88,17 +73,14 @@ func doUsageRequest(t *testing.T, handler http.Handler, method, path, body, key 
 	} else {
 		reader = strings.NewReader(body)
 	}
-	req := httptest.NewRequest(method, path, reader)
-	if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
+	req := newAdminAuthedRequest(t, handler, key, method, path, reader)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
 }
 
 func TestUsageAppendRoutesRequireAdminBearer(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 
 	// 无认证 → 401。
 	req := httptest.NewRequest(http.MethodPost, "/api/usage/append", strings.NewReader(`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`))
@@ -120,23 +102,31 @@ func TestUsageAppendRoutesRequireAdminBearer(t *testing.T) {
 		t.Fatalf("x-api-key must not authenticate admin write route, status=%d", rec.Code)
 	}
 
-	// 已认证普通 user → 403。
+	// 应用 API Key → 401；缺 CSRF 的管理会话 → 403。
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
 	userStore := storage.Memory{AuthKeys: []map[string]any{
-		{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
+		{"id": "user-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
 	}}
-	userHandler := NewServer(Options{Config: store, Storage: userStore, Control: control.NewManager([]string{control.DomainUsage}, usageHTTPFlags{control.DomainUsage: true})}).Handler()
+	userHandler := NewServer(Options{Config: store, Storage: userStore}).Handler()
 	rec = doUsageRequest(t, userHandler, http.MethodPost, "/api/usage/append", `{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "sk-user-live")
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user key status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	cookie, _ := loginAdminTestSession(t, handler, "test-admin")
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/usage/append", strings.NewReader(`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`))
+	noCSRFReq.AddCookie(cookie)
+	noCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d body=%s", noCSRFRec.Code, noCSRFRec.Body.String())
 	}
 }
 
 func TestUsageWriteRoutesMethodNotAllowed(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	for _, path := range []string{"/api/usage/append", "/api/usage/retention"} {
 		for _, method := range []string{http.MethodGet, http.MethodPut, http.MethodDelete, http.MethodPatch} {
 			rec := doUsageRequest(t, handler, method, path, "", "test-admin")
@@ -148,7 +138,7 @@ func TestUsageWriteRoutesMethodNotAllowed(t *testing.T) {
 }
 
 func TestUsageAppendMalformedBody(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	cases := map[string]string{
 		"bad_json":         `{not-json`,
 		"non_object":       `[1,2,3]`,
@@ -173,7 +163,7 @@ func TestUsageAppendMalformedBody(t *testing.T) {
 }
 
 func TestUsageRetentionMalformedBody(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	cases := map[string]string{
 		"bad_json":        `{not-json`,
 		"non_object":      `[1,2,3]`,
@@ -197,7 +187,7 @@ func TestUsageRetentionMalformedBody(t *testing.T) {
 }
 
 func TestUsageAppendSuccessPersistsAndReturnsMeta(t *testing.T) {
-	handler, domain, usagePath := usageWriteHTTPFixture(t, true, "")
+	handler, domain, usagePath := usageWriteHTTPFixture(t, "")
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
 		`{"id":"app-1","trace_id":"tr-1","channel":"test","account_id":"acc1","action":"chat","result":"success","cost":{"credits":1.5,"quota":2}}`,
 		"test-admin")
@@ -246,7 +236,7 @@ func readUsageFile(t *testing.T, path string) ([]map[string]any, error) {
 }
 
 func TestUsageAppendValidationError(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	// 缺 trace_id → 域 Normalize 拒绝 → 400 validation_error。
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
 		`{"channel":"test","account_id":"acc1","action":"chat","result":"success"}`, "test-admin")
@@ -260,46 +250,32 @@ func TestUsageAppendValidationError(t *testing.T) {
 	}
 }
 
-func TestUsageWriteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
-	// 默认 inactive/python + flag 关 → 503 write_not_enabled。
-	handler, domain, usagePath := usageWriteHTTPFixture(t, false, "")
-	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
-		`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "test-admin")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
-		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	// 拒绝写不创建文件。
-	if _, statErr := os.Stat(usagePath); !os.IsNotExist(statErr) {
-		t.Fatal("rejected write created file")
-	}
-	if got := domain.Generation(); got != 0 {
-		t.Fatalf("generation advanced on rejected write: %d", got)
-	}
-
+func TestUsageWriteUnwiredFailClosed(t *testing.T) {
 	// UsageRepo nil（路径未装配，JSON backend）→ 503 write_not_enabled，不 panic。
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-admin"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr := control.NewManager([]string{control.DomainUsage}, usageHTTPFlags{control.DomainUsage: true})
-	if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-c5c-nil", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
 	nilRepoHandler := NewServer(Options{
-		Config: store, Storage: usageJSONPathlessReader{}, Control: mgr,
+		Config: store, Storage: usageJSONPathlessReader{},
 	}).Handler()
-	rec = doUsageRequest(t, nilRepoHandler, http.MethodPost, "/api/usage/append",
+	rec := doUsageRequest(t, nilRepoHandler, http.MethodPost, "/api/usage/append",
 		`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "test-admin")
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
 		t.Fatalf("nil repo status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	// retention 同样在未装配时返回 503 write_not_enabled。
+	retRec := doUsageRequest(t, nilRepoHandler, http.MethodPost, "/api/usage/retention",
+		`{"retention_days":0}`, "test-admin")
+	if retRec.Code != http.StatusServiceUnavailable || !strings.Contains(retRec.Body.String(), "write_not_enabled") {
+		t.Fatalf("nil repo retention status = %d body=%s", retRec.Code, retRec.Body.String())
 	}
 
 	// 非 JSON backend（仓库 nil）→ 503 storage_backend_unsupported，不连库。
 	nonJSONHandler := NewServer(Options{
 		Config:  store,
 		Storage: storage.Unsupported{Kind: storage.BackendPostgres},
-		Control: mgr,
 	}).Handler()
 	rec = doUsageRequest(t, nonJSONHandler, http.MethodPost, "/api/usage/append",
 		`{"trace_id":"t","channel":"c","account_id":"a","action":"chat","result":"success"}`, "test-admin")
@@ -309,7 +285,7 @@ func TestUsageWriteDefaultOwnerAndUnwiredFailClosed(t *testing.T) {
 }
 
 func TestUsageAppendGenerationAndIdempotencyConflict(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	// 先写入一条推进 generation=1。
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
 		`{"id":"a","trace_id":"tr-a","channel":"c","account_id":"acc","action":"chat","result":"success"}`, "test-admin")
@@ -347,7 +323,7 @@ func TestUsageAppendGenerationAndIdempotencyConflict(t *testing.T) {
 
 // TestUsageWriteResponseHasNoSecret 验证响应不携带 raw credential（note/extra/cost 脱敏）。
 func TestUsageWriteResponseHasNoSecret(t *testing.T) {
-	handler, _, _ := usageWriteHTTPFixture(t, true, "")
+	handler, _, _ := usageWriteHTTPFixture(t, "")
 	// note 含 Bearer 裸 token；extra 的敏感键值与字符串值都含凭证；cost 的
 	// access_token/password 也必须被 SanitizeValue 脱敏后才落盘与回显。
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/append",
@@ -364,13 +340,9 @@ func TestUsageWriteResponseHasNoSecret(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	mgr := control.NewManager([]string{control.DomainUsage}, usageHTTPFlags{control.DomainUsage: true})
-	if err := control.NewController(mgr, nil).Switch(control.DomainUsage, "snap-c5c-500", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainUsage)
 	errServer := NewServer(Options{
-		Config: store, Storage: storage.Memory{}, Control: mgr,
+		Config:    store,
+		Storage:   storage.Memory{},
 		UsageRepo: &usageErrRepo{},
 	}).Handler()
 	rec = doUsageRequest(t, errServer, http.MethodPost, "/api/usage/append",
@@ -390,7 +362,7 @@ func TestUsageRetentionSuccessAggregatesAndDeletes(t *testing.T) {
 	initial := `[{"id":"old-1","ts":` + itoa(oldDay.Unix()) + `,"trace_id":"tr-o1","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":1,"quota":2}},` +
 		`{"id":"old-2","ts":` + itoa(oldDay.Unix()) + `,"trace_id":"tr-o2","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":2,"quota":1}},` +
 		`{"id":"recent","ts":` + itoa(recent.Unix()) + `,"trace_id":"tr-r","channel":"test","account_id":"acc1","action":"image","result":"success","cost":{"credits":9,"quota":9}}]`
-	handler, domain, usagePath := usageWriteHTTPFixture(t, true, initial)
+	handler, domain, usagePath := usageWriteHTTPFixture(t, initial)
 
 	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/retention", `{"retention_days":0}`, "test-admin")
 	if rec.Code != http.StatusOK {
@@ -433,31 +405,6 @@ func TestUsageRetentionSuccessAggregatesAndDeletes(t *testing.T) {
 	}
 	if !foundAgg || !foundRecent {
 		t.Fatalf("aggregate/recent missing: %+v", items)
-	}
-}
-
-func TestUsageRetentionDefaultOwnerFailClosed(t *testing.T) {
-	now := time.Now().UTC()
-	oldDay := now.AddDate(0, 0, -40)
-	initial := `[{"id":"old","ts":` + itoa(oldDay.Unix()) + `,"trace_id":"tr-o","channel":"test","account_id":"acc1","action":"image","result":"success"}]`
-	handler, domain, usagePath := usageWriteHTTPFixture(t, false, initial)
-	before, err := os.ReadFile(usagePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := doUsageRequest(t, handler, http.MethodPost, "/api/usage/retention", `{"retention_days":0}`, "test-admin")
-	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), "write_not_enabled") {
-		t.Fatalf("default owner status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	if got := domain.Generation(); got != 0 {
-		t.Fatalf("generation advanced: %d", got)
-	}
-	after, err := os.ReadFile(usagePath)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(before) != string(after) {
-		t.Fatal("rejected retention modified file")
 	}
 }
 

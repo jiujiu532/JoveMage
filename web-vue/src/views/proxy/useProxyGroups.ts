@@ -425,63 +425,6 @@ export function useProxyGroups() {
     defaultTestResult.value = null
   }
 
-  async function testDefaultProxy() {
-    if (defaultProxyMode.value === 'direct') {
-      toast.info('直连模式无需测试出口')
-      return
-    }
-    if (defaultProxyMode.value === 'group' && !selectedDefaultProxyGroupId.value) {
-      toast.warning('请选择默认出口代理组')
-      return
-    }
-    if (defaultProxyMode.value === 'custom' && !defaultCustomProxyInput.value.trim()) {
-      toast.warning('请先填写自定义代理 URL')
-      return
-    }
-    const confirmed = await confirmDialog.ask({
-      title: '确认测试默认出口',
-      message: '即将使用当前默认出口发起外部网络测试请求。请确认当前允许测试该出口连接。',
-      confirmText: '开始测试',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    testingKey.value = DEFAULT_TEST_KEY
-    try {
-      if (defaultProxyMode.value === 'group') {
-        const response = await proxyApi.testGroup({ id: selectedDefaultProxyGroupId.value })
-        if (response.groups) updateGroups(response.groups)
-        const results = response.results || []
-        const failed = results.filter((item) => !item.result.ok)
-        const firstResult = results[0]?.result
-        const maxLatency = results.reduce((max, item) => Math.max(max, Number(item.result.latency_ms || 0)), 0)
-        defaultTestResult.value = {
-          ok: results.length > 0 && failed.length === 0,
-          status: firstResult?.status || 0,
-          latency_ms: maxLatency,
-          error: failed.length ? `代理组检测完成，失败 ${failed.length} 个节点` : null,
-        }
-        if (defaultTestResult.value.ok) toast.success(`默认出口代理组可用，共 ${results.length} 个节点`)
-        else toast.warning(defaultTestResult.value.error || '默认出口代理组测试失败')
-        return
-      }
-      const response = await proxyApi.test(defaultCustomProxyInput.value.trim())
-      defaultTestResult.value = response.result
-      if (response.result.ok) toast.success(`默认出口可用，耗时 ${response.result.latency_ms}ms`)
-      else toast.warning(response.result.error || '默认出口测试失败')
-    } catch (error: any) {
-      defaultTestResult.value = {
-        ok: false,
-        status: 0,
-        latency_ms: 0,
-        error: error.message || '默认出口测试失败',
-      }
-      toast.error(error.message || '默认出口测试失败')
-    } finally {
-      testingKey.value = ''
-    }
-  }
-
   function resetGroupForm() {
     editingGroupId.value = ''
     Object.assign(groupForm, createDefaultGroupForm())
@@ -607,15 +550,7 @@ export function useProxyGroups() {
   }
 
   function proxyGroupActionItems(group: ProxyGroup): ActionMenuItem[] {
-    const allKey = `group:${group.id}:all`
     return actionMenuGroups(
-      [
-        {
-          key: 'test-all',
-          label: testingKey.value === allKey ? '检测中...' : '检测全部节点',
-          disabled: testingKey.value === allKey || group.nodes.length === 0,
-        },
-      ],
       [
         {
           key: 'toggle-enabled',
@@ -637,70 +572,8 @@ export function useProxyGroups() {
   }
 
   function handleProxyGroupAction(group: ProxyGroup, action: string) {
-    if (action === 'test-all') void testProxyGroupAll(group)
     if (action === 'toggle-enabled') void toggleProxyGroup(group)
     if (action === 'delete') void deleteProxyGroup(group)
-  }
-
-  async function testProxyGroupNode(group: Pick<ProxyGroup, 'id' | 'name'>, node: ProxyNode) {
-    const confirmed = await confirmDialog.ask({
-      title: '确认测试代理节点',
-      message: `即将使用代理组 ${group.name || group.id} 的节点 ${node.name || node.id} 发起外部网络测试请求。请确认当前允许测试该代理连接。`,
-      confirmText: '开始测试',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    const key = `group:${group.id}:${node.id}`
-    testingKey.value = key
-    try {
-      const response = await proxyApi.testGroup({ id: group.id, node_id: node.id })
-      if (response.groups) updateGroups(response.groups)
-      const result = response.result || response.results?.[0]?.result
-      if (result) testResults[key] = result
-      if (result?.ok) toast.success(`节点检测通过，耗时 ${result.latency_ms}ms`)
-      else toast.warning(result?.error || '节点检测失败')
-    } catch (error: any) {
-      testResults[key] = {
-        ok: false,
-        status: 0,
-        latency_ms: 0,
-        error: error.message || '节点检测失败',
-      }
-      toast.error(error.message || '节点检测失败')
-    } finally {
-      testingKey.value = ''
-    }
-  }
-
-  async function testProxyGroupAll(group: ProxyGroup) {
-    const confirmed = await confirmDialog.ask({
-      title: '确认测试代理组',
-      message: `即将测试代理组 ${group.name || group.id} 内的 ${group.nodes.length} 个节点。每个节点都会发起外部网络测试请求，是否继续？`,
-      confirmText: '开始测试',
-      cancelText: '取消',
-    })
-    if (!confirmed) return
-
-    const key = `group:${group.id}:all`
-    testingKey.value = key
-    try {
-      const response = await proxyApi.testGroup({ id: group.id })
-      if (response.groups) updateGroups(response.groups)
-      const results = response.results || []
-      for (const item of results) {
-        if (item.node_id && item.result) {
-          testResults[`group:${group.id}:${item.node_id}`] = item.result
-        }
-      }
-      const failed = results.filter((item) => !item.result.ok)
-      if (failed.length) toast.warning(`代理组检测完成，失败 ${failed.length} 个节点`)
-      else toast.success(`代理组检测通过，共 ${results.length} 个节点`)
-    } catch (error: any) {
-      toast.error(error.message || '代理组检测失败')
-    } finally {
-      testingKey.value = ''
-    }
   }
 
   function groupStrategyLabel(strategy: ProxyGroup['strategy']) {
@@ -812,7 +685,6 @@ export function useProxyGroups() {
     loadData,
     saveDefaultProxy,
     setDefaultProxyDirect,
-    testDefaultProxy,
     openCreateGroupModal,
     openEditGroupModal,
     closeGroupModal,
@@ -821,7 +693,6 @@ export function useProxyGroups() {
     saveProxyGroup,
     proxyGroupActionItems,
     handleProxyGroupAction,
-    testProxyGroupNode,
     groupStrategyLabel,
     isGroupExpanded,
     toggleGroupExpanded,

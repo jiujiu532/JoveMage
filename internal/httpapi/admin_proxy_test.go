@@ -10,17 +10,15 @@ import (
 	"testing"
 
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// 本文件覆盖 Phase C2 Proxy 域 HTTP 写 handler（internal/httpapi/admin_proxy.go）：
+// 本文件覆盖 Proxy 域 HTTP 写 handler（internal/httpapi/admin_proxy.go）：
 // POST /api/proxy/profiles|groups upsert 与 DELETE /api/proxy/profiles/{id}|
-// groups/{id}，含 admin 鉴权、owner gate（control.DomainProxy）、generation/
-// idempotency、引用保护与写后注册表重建。
+// groups/{id}，含 admin 鉴权、generation/idempotency、引用保护与写后注册表重建。
 
-func proxyWriteServer(t *testing.T, body string, mgr *control.Manager, accounts []map[string]any) (http.Handler, string) {
+func proxyWriteServer(t *testing.T, body string, accounts []map[string]any) (http.Handler, string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -36,20 +34,8 @@ func proxyWriteServer(t *testing.T, body string, mgr *control.Manager, accounts 
 		Logger:  observability.NewLogger(nil),
 		Calls:   observability.NewCallRecorder(),
 		Storage: storage.Memory{Accounts: accounts},
-		Control: mgr,
 	})
 	return h, path
-}
-
-func activeProxyManager(t *testing.T) *control.Manager {
-	t.Helper()
-	mgr := control.NewManager([]string{control.DomainProxy}, controlFlags{control.DomainProxy: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainProxy, "snap-c2", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainProxy)
-	return mgr
 }
 
 func proxyAdminRequest(t *testing.T, handler http.Handler, method, path, token, body string) *httptest.ResponseRecorder {
@@ -60,18 +46,16 @@ func proxyAdminRequest(t *testing.T, handler http.Handler, method, path, token, 
 	} else {
 		reader = strings.NewReader(body)
 	}
-	req := httptest.NewRequest(method, path, reader)
-	req.Header.Set("Authorization", "Bearer "+token)
+	req := newAdminAuthedRequest(t, handler, token, method, path, reader)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
 }
 
 func TestProxyProfileUpsertRequiresAdmin(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
-	// 无 token → 401
+	// 无凭据 → 401
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/proxy/profiles", strings.NewReader(`{"name":"x"}`))
 	handler.ServeHTTP(rec, req)
@@ -79,50 +63,29 @@ func TestProxyProfileUpsertRequiresAdmin(t *testing.T) {
 		t.Fatalf("no-auth status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	// user key → 403
+	// 应用 API Key → 401
 	userHandlerWithKeys := NewWithOptions(Options{
 		Config:  mustLoadFromMap(t, map[string]any{"auth-key": "test-auth"}),
 		Storage: storage.Memory{AuthKeys: userKeyStore()},
-		Control: mgr,
 	})
 	rec = proxyAdminRequest(t, userHandlerWithKeys, http.MethodPost, "/api/proxy/profiles", "sk-user-live", `{"name":"x"}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user status = %d %s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s", rec.Code, rec.Body.String())
 	}
-}
 
-func TestProxyProfileUpsertOwnerGateDisabled(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainProxy}, controlFlags{control.DomainProxy: true})
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
-
-	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"name":"office","proxy":"http://x:8080"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("inactive owner status = %d %s", rec.Code, rec.Body.String())
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	detail, _ := payload["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("detail = %#v", detail)
-	}
-	if raw := readRaw(t, path); raw["proxy_profiles"] != nil {
-		t.Fatalf("file must be unchanged: %#v", raw["proxy_profiles"])
-	}
-}
-
-func TestProxyProfileUpsertControlNil(t *testing.T) {
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil, nil)
-	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"name":"office","proxy":"http://x:8080"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("control-nil status = %d %s", rec.Code, rec.Body.String())
+	// 有效会话但缺 CSRF → 403
+	cookie, _ := loginAdminTestSession(t, handler, "test-auth")
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/proxy/profiles", strings.NewReader(`{"name":"x"}`))
+	noCSRFReq.AddCookie(cookie)
+	noCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d %s", noCSRFRec.Code, noCSRFRec.Body.String())
 	}
 }
 
 func TestProxyProfileUpsertSuccessfulWritesAndReloadsRegistry(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth",
 		`{"id":"office","name":"Office","proxy":"http://alice:s3cret@10.0.0.8:8080","enabled":true,"notes":"main"}`)
@@ -137,15 +100,27 @@ func TestProxyProfileUpsertSuccessfulWritesAndReloadsRegistry(t *testing.T) {
 		t.Fatalf("idempotent = %#v", payload["idempotent"])
 	}
 	profile, _ := payload["profile"].(map[string]any)
-	if profile == nil || profile["id"] != "office" || profile["proxy"] != "http://alice:s3cret@10.0.0.8:8080" {
+	if profile == nil || profile["id"] != "office" || profile["proxy"] != "http://[REDACTED]@10.0.0.8:8080" {
 		t.Fatalf("profile = %#v", payload["profile"])
 	}
+	if strings.Contains(rec.Body.String(), "s3cret") {
+		t.Fatalf("POST /api/proxy/profiles leaked proxy password: %s", rec.Body.String())
+	}
 
-	// 写回磁盘
+	// 写回磁盘保留原始未脱敏凭据；随后以脱敏 [REDACTED]@ URL 二次编辑名称时，磁盘原始凭据不丢失（round-trip）
 	raw := readRaw(t, path)
 	profiles, _ := raw["proxy_profiles"].([]any)
-	if len(profiles) != 1 {
+	if len(profiles) != 1 || profiles[0].(map[string]any)["proxy"] != "http://alice:s3cret@10.0.0.8:8080" {
 		t.Fatalf("on-disk profiles = %#v", raw["proxy_profiles"])
+	}
+	roundTripRec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth",
+		`{"id":"office","name":"Office Renamed","proxy":"http://[REDACTED]@10.0.0.8:8080","enabled":true,"notes":"updated"}`)
+	if roundTripRec.Code != http.StatusOK {
+		t.Fatalf("masked round-trip status = %d %s", roundTripRec.Code, roundTripRec.Body.String())
+	}
+	rawAfter := readRaw(t, path)
+	if rawAfter["proxy_profiles"].([]any)[0].(map[string]any)["proxy"] != "http://alice:s3cret@10.0.0.8:8080" {
+		t.Fatalf("masked round-trip overwrote raw proxy credential: %#v", rawAfter["proxy_profiles"])
 	}
 	if _, err := os.Stat(path + ".bak"); err != nil {
 		t.Fatalf("backup missing: %v", err)
@@ -174,8 +149,7 @@ func TestProxyProfileUpsertSuccessfulWritesAndReloadsRegistry(t *testing.T) {
 }
 
 func TestProxyProfileUpsertCreateOnlyConflict(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, nil)
 
 	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"id":"office","proxy":"http://new:8080","create_only":true}`)
 	if rec.Code != http.StatusBadRequest {
@@ -195,9 +169,8 @@ func TestProxyProfileUpsertCreateOnlyConflict(t *testing.T) {
 }
 
 func TestProxyProfileDeleteReferenceProtected(t *testing.T) {
-	mgr := activeProxyManager(t)
 	accounts := []map[string]any{{"access_token": "tok", "proxy": "profile:office"}}
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, mgr, accounts)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, accounts)
 
 	rec := proxyAdminRequest(t, handler, http.MethodDelete, "/api/proxy/profiles/office", "test-auth", "")
 	if rec.Code != http.StatusConflict {
@@ -217,8 +190,7 @@ func TestProxyProfileDeleteReferenceProtected(t *testing.T) {
 }
 
 func TestProxyProfileDeleteNotFound(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	rec := proxyAdminRequest(t, handler, http.MethodDelete, "/api/proxy/profiles/ghost", "test-auth", "")
 	if rec.Code != http.StatusNotFound {
 		t.Fatalf("status = %d %s", rec.Code, rec.Body.String())
@@ -234,8 +206,7 @@ func TestProxyProfileDeleteNotFound(t *testing.T) {
 }
 
 func TestProxyProfileDeleteSuccessful(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://old:8080","enabled":true,"notes":""}]}`, nil)
 
 	rec := proxyAdminRequest(t, handler, http.MethodDelete, "/api/proxy/profiles/office", "test-auth", "")
 	if rec.Code != http.StatusOK {
@@ -255,8 +226,7 @@ func TestProxyProfileDeleteSuccessful(t *testing.T) {
 }
 
 func TestProxyGroupUpsertAndDelete(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	body := `{"id":"east","name":"East","strategy":"round_robin","rotation_interval_minutes":10,"enabled":true,"nodes":[{"id":"n1","name":"n1","url":"http://node:8080","enabled":true,"image_concurrency_limit":3}]}`
 	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/groups", "test-auth", body)
@@ -290,8 +260,7 @@ func TestProxyGroupUpsertAndDelete(t *testing.T) {
 }
 
 func TestProxyWriteGenerationConflict(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	// 第一次写入 generation=1
 	rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", `{"id":"office","proxy":"http://one:8080"}`)
@@ -323,8 +292,7 @@ func TestProxyWriteGenerationConflict(t *testing.T) {
 }
 
 func TestProxyWriteIdempotencyReplay(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
 	body := `{"id":"office","proxy":"http://x:8080","idempotency_key":"proxy-op-1"}`
 	first := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", body)
@@ -350,8 +318,7 @@ func TestProxyWriteIdempotencyReplay(t *testing.T) {
 }
 
 func TestProxyWriteMalformedBody(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, _ := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 	for _, body := range []string{"not-json", "", `{"patch":123}`} {
 		rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/profiles", "test-auth", body)
 		if rec.Code != http.StatusBadRequest {
@@ -360,14 +327,12 @@ func TestProxyWriteMalformedBody(t *testing.T) {
 	}
 }
 
-// TestProxyWriteFailsClosedAfterRestoreFailure 是回归测试：写失败且恢复也失败后
-// Store 必须持久 fail-closed —— 触发写失败的请求按普通失败处理（500），后续 Proxy
+// TestProxyWriteFailsClosedAfterRestoreFailure 验证写失败且恢复也失败后
+// Store 持久 fail-closed：触发写失败的请求按普通失败处理（500），后续 Proxy
 // 写一律 503 proxy_unavailable。
 func TestProxyWriteFailsClosedAfterRestoreFailure(t *testing.T) {
-	mgr := activeProxyManager(t)
-	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, mgr, nil)
+	handler, path := proxyWriteServer(t, `{"auth-key":"test-auth"}`, nil)
 
-	// 把 config.json 换成同名目录：主写与恢复写都失败 → Store 持久 fail-closed。
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}

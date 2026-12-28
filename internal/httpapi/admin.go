@@ -1,23 +1,24 @@
 package httpapi
 
 import (
+	"context"
 	"fmt"
 	"net/http"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
-	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/protocol"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// 本文件实现管理台 HTTP API 切片（admin-only，Bearer，非 /v1 错误使用 detail envelope）。
-// 除 handleAPISettingsPost（C1 Settings 写，经 control.Manager.WithWrite owner gate）
-// 外，其余 handler 只读：不写入 accounts/auth_keys/channel_usage/其他 data/ 文件。
+// 本文件实现管理台 HTTP API 切片（仅管理员会话 Cookie + 写操作 CSRF/同源校验，非 /v1 错误使用 detail envelope）。
+// 除 handleAPISettingsPost（配置更新写路径）外，其余 handler 只读：不写入 accounts/auth_keys/channel_usage/其他 data/ 文件。
 
 func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -31,17 +32,21 @@ func (s *Server) handleAPISettings(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPISettingsGet(w http.ResponseWriter, r *http.Request) {
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	config := map[string]any{}
+	cfgMap := map[string]any{}
 	generation := uint64(0)
-	if s.Config != nil {
-		config, generation = s.Config.PublicWithGeneration()
+	cfg := s.config()
+	if cfg != nil {
+		cfgMap, generation = cfg.PublicWithGeneration()
+	}
+	if err := s.enrichSettingsWithIPPolicy(r.Context(), cfgMap); err != nil {
+		s.writeIPPolicyStoreError(w, r, err)
+		return
 	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
-		"config":     config,
+		"config":     cfgMap,
 		"generation": generation,
 	})
 }
@@ -51,12 +56,10 @@ func (s *Server) handleAPIModelCatalog(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	accountsRaw := channels.AccountsFromRaw(s.storage().LoadAccounts())
-	payload := channels.ModelCatalog(s.registry(), s.Config, accountsRaw)
+	payload := channels.ModelCatalogWithWired(s.registry(), s.config(), s.catalogAccounts(), s.WiredChannels)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
@@ -65,16 +68,15 @@ func (s *Server) handleAPIStorageInfo(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
 	info := s.storage().Backend()
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, info.Payload())
 }
 
-// handleAPIAccounts 兼容 Python /api/accounts：GET/HEAD 分页列表（admin projection，
-// 仅顶层 access_token raw），POST create/import，DELETE 同步批量删除。
+// handleAPIAccounts 兼容 Python /api/accounts：GET/HEAD 分页列表（已登录管理员投影，
+// 支持查看四类上游凭据原文与稳定 id），POST create/import，DELETE 同步批量删除。
 func (s *Server) handleAPIAccounts(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -88,17 +90,85 @@ func (s *Server) handleAPIAccounts(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// handleAPIAccountsList 兼容 Python GET /api/accounts：分页 + keyword/status/group_id/source_type 筛选。
-// 返回的 items 使用 AdminProjectAccounts：递归 secret 投影后只恢复顶层 access_token
-// （Vue 需要它建立逐账号 token 映射），cookie / refresh/id token 等其余凭据 [REDACTED]。
+type sqlRawAccountsReader interface {
+	LoadRawAccounts(ctx context.Context) ([]map[string]any, error)
+}
+
+type sqlAccountGroupsReader interface {
+	LoadAccountGroups(ctx context.Context) ([]map[string]any, error)
+}
+
+func (s *Server) loadAccountsForAPI(ctx context.Context) ([]map[string]any, error) {
+	if s != nil {
+		s.runtimeMu.RLock()
+		accRepo := s.AccountsRepo
+		grpRepo := s.AccountGroups
+		s.runtimeMu.RUnlock()
+		if reader, ok := accRepo.(sqlRawAccountsReader); ok && reader != nil {
+			return reader.LoadRawAccounts(ctx)
+		}
+		if reader, ok := grpRepo.(sqlRawAccountsReader); ok && reader != nil {
+			return reader.LoadRawAccounts(ctx)
+		}
+	}
+	return s.storage().LoadAccounts(), nil
+}
+
+func (s *Server) loadAccountGroupsPayloadForAPI(ctx context.Context) (map[string]any, error) {
+	accs, err := s.loadAccountsForAPI(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if s != nil {
+		s.runtimeMu.RLock()
+		grpRepo := s.AccountGroups
+		accRepo := s.AccountsRepo
+		s.runtimeMu.RUnlock()
+		if reader, ok := grpRepo.(sqlAccountGroupsReader); ok && reader != nil {
+			rawGroups, grpErr := reader.LoadAccountGroups(ctx)
+			if grpErr != nil {
+				return nil, grpErr
+			}
+			return accountGroupsPayloadFromRaw(s.config(), rawGroups, accs), nil
+		}
+		if reader, ok := accRepo.(sqlAccountGroupsReader); ok && reader != nil {
+			rawGroups, grpErr := reader.LoadAccountGroups(ctx)
+			if grpErr != nil {
+				return nil, grpErr
+			}
+			return accountGroupsPayloadFromRaw(s.config(), rawGroups, accs), nil
+		}
+	}
+	return accountGroupsPayload(s.config(), accs), nil
+}
+
+// handleAPIAccountsList 兼容 Python GET /api/accounts：分页 + keyword/status/status_mode/group_id/source_type/channel 筛选。
+// 返回的 items 使用 AdminProjectAccounts：保留稳定不透明 id 与顶层四类上游凭据原文
+// （access_token / refresh_token / cookie / session_token）供已登录管理员按需查看与管理，
+// 代理密码、嵌套敏感字段与非白名单密钥仍严格脱敏。
 func (s *Server) handleAPIAccountsList(w http.ResponseWriter, r *http.Request) {
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	all := s.storage().LoadAccounts()
 	query := r.URL.Query()
-	filtered := filterAccounts(s.registry(), all, query)
+	statusMode, modeErr := parseAccountStatusMode(query)
+	if modeErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", modeErr.Error(), nil)
+		return
+	}
+	if s.AccountsRepo == nil && s.domainNotReady(storage.DomainAccounts) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
+		return
+	}
+	asOf := adminAccountsClock().UTC()
+	all, err := s.loadAccountsForAPI(r.Context())
+	if err != nil {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "accounts_read_failed", "账号数据读取失败，请检查数据库连接后重试", nil)
+		return
+	}
+	runtimeMap := s.accountRuntimeSnapshotMap()
+	filtered := filterAccountsWithEffective(s.registry(), all, runtimeMap, query, statusMode, asOf)
 	page, pageSize := parseAccountPage(query)
 	start := (page - 1) * pageSize
 	if start > len(filtered) {
@@ -108,55 +178,201 @@ func (s *Server) handleAPIAccountsList(w http.ResponseWriter, r *http.Request) {
 	if end > len(filtered) {
 		end = len(filtered)
 	}
+	pageRows := filtered[start:end]
+	pageSlice := make([]map[string]any, len(pageRows))
+	pageClassifications := make([]accounts.EffectiveClassification, len(pageRows))
+	for i, row := range pageRows {
+		pageSlice[i] = row.raw
+		pageClassifications[i] = row.cls
+	}
+	projected := storage.AdminProjectAccounts(pageSlice)
+	s.enrichAdminAccountRuntimeAt(projected, pageSlice, runtimeMap, pageClassifications, asOf)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
-		"items":     storage.AdminProjectAccounts(filtered[start:end]),
+		"items":     projected,
 		"total":     len(filtered),
 		"all_total": len(all),
 		"page":      page,
 		"page_size": pageSize,
+		"as_of":     asOf.Format(time.RFC3339),
 	})
 }
 
-// handleAPIAccountIDs 兼容 Python GET /api/accounts/ids：按 keyword/status/group_id/source_type
-// 筛选并排除 demo 账号，返回全部匹配 access_token（不分页）。
-// 这是唯一允许 admin 读取原始 token 的端点；其余端点一律经 storage.ProjectRecords 投影。
+// enrichAdminAccountRuntime 将号池实时运行态（id、status、quota、image_quota_unknown、is_codex、
+// 当日已生图张数、双轨冷却、人工验证暂停与统一有效状态）附加到管理员账号列表投影中，
+// 保证管理台展示与操作使用的 ID 及实时配额/状态与号池完全一致。
+func (s *Server) enrichAdminAccountRuntime(projected []map[string]any, rawSlice []map[string]any) {
+	s.enrichAdminAccountRuntimeAt(projected, rawSlice, s.accountRuntimeSnapshotMap(), nil, adminAccountsClock().UTC())
+}
+
+func (s *Server) enrichAdminAccountRuntimeAt(
+	projected []map[string]any,
+	rawSlice []map[string]any,
+	runtimeMap map[string]accounts.AccountSnapshot,
+	classifications []accounts.EffectiveClassification,
+	now time.Time,
+) {
+	if now.IsZero() {
+		now = time.Now().UTC()
+	} else {
+		now = now.UTC()
+	}
+	today := accounts.DailyImageDateInShanghai(now)
+	reg := s.registry()
+	for i, item := range projected {
+		if item == nil {
+			continue
+		}
+		var (
+			rawRef   map[string]any
+			snap     accounts.AccountSnapshot
+			ok       bool
+			fromPool bool
+		)
+		if i < len(rawSlice) {
+			rawRef = rawSlice[i]
+		}
+		if len(runtimeMap) > 0 {
+			if rawRef != nil {
+				if found := accounts.LookupRuntimeSnapshot(rawRef, runtimeMap); found != nil {
+					snap = *found
+					ok = true
+				}
+			}
+			if !ok {
+				if found := accounts.LookupRuntimeSnapshot(item, runtimeMap); found != nil {
+					snap = *found
+					ok = true
+				}
+			}
+			fromPool = ok
+		} else if s != nil && s.Accounts != nil {
+			if id := cleanString(item["id"]); id != "" {
+				snap, ok = s.Accounts.GetAccount(id)
+			}
+			if !ok && rawRef != nil {
+				if rawSnap, rawOK := accounts.SnapshotFromRaw(rawRef); rawOK && rawSnap.Identity() != "" {
+					snap, ok = s.Accounts.GetAccount(rawSnap.Identity())
+				}
+			}
+			if !ok {
+				if tok := cleanString(item["access_token"]); tok != "" {
+					snap, ok = s.Accounts.GetAccount(tok)
+				} else if sess := cleanString(item["session_token"]); sess != "" {
+					snap, ok = s.Accounts.GetAccount(sess)
+				}
+			}
+			fromPool = ok
+		}
+		if !ok && rawRef != nil {
+			snap, ok = accounts.SnapshotFromRaw(rawRef)
+		}
+		if ok {
+			if id := snap.Identity(); id != "" {
+				item["id"] = id
+			}
+			if fromPool {
+				if snap.Status != "" {
+					item["status"] = snap.Status
+				}
+				item["quota"] = snap.Quota
+				item["image_quota_unknown"] = snap.ImageQuotaUnknown
+			}
+			item["is_codex"] = snap.IsCodex
+			if snap.DailyImageDate == today && snap.DailyImageCount > 0 {
+				item["daily_image_count"] = snap.DailyImageCount
+			} else {
+				item["daily_image_count"] = 0
+			}
+			if snap.InImageCooldown(now) {
+				item["image_cooldown_until"] = snap.ImageCooldownUntil.UTC().Format(time.RFC3339)
+			} else {
+				delete(item, "image_cooldown_until")
+			}
+			if snap.InUploadCooldown(now) {
+				item["upload_cooldown_until"] = snap.UploadCooldownUntil.UTC().Format(time.RFC3339)
+			} else {
+				delete(item, "upload_cooldown_until")
+			}
+			if snap.IsVerificationPaused() {
+				item["verification_required"] = true
+				if strings.TrimSpace(snap.VerificationReason) != "" {
+					item["verification_reason"] = snap.VerificationReason
+				}
+			} else {
+				delete(item, "verification_required")
+				delete(item, "verification_reason")
+			}
+		}
+
+		var cls accounts.EffectiveClassification
+		if i < len(classifications) && classifications[i].EffectiveStatus != "" {
+			cls = classifications[i]
+		} else {
+			sourceRaw := rawRef
+			if sourceRaw == nil {
+				sourceRaw = item
+			}
+			var rtPtr *accounts.AccountSnapshot
+			if fromPool {
+				copySnap := snap
+				rtPtr = &copySnap
+			}
+			cls = accounts.ClassifyEffectiveAccount(sourceRaw, rtPtr, reg, now)
+		}
+		item["effective_status"] = cls.EffectiveStatus
+		item["reason_code"] = cls.ReasonCode
+	}
+}
+
+// handleAPIAccountIDs 兼容 Python GET /api/accounts/ids：按 keyword/status/status_mode/group_id/source_type/channel
+// 筛选并排除 demo 账号，返回全部匹配标识（不分页）。
+// 当 status_mode=effective 时与 /api/accounts?status_mode=effective 复用完全一致的有效状态筛选逻辑。
 func (s *Server) handleAPIAccountIDs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	all := s.storage().LoadAccounts()
-	filtered := filterAccounts(s.registry(), all, r.URL.Query())
+	query := r.URL.Query()
+	statusMode, modeErr := parseAccountStatusMode(query)
+	if modeErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", modeErr.Error(), nil)
+		return
+	}
+	if s.AccountsRepo == nil && s.domainNotReady(storage.DomainAccounts) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
+		return
+	}
+	asOf := adminAccountsClock().UTC()
+	all, err := s.loadAccountsForAPI(r.Context())
+	if err != nil {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "accounts_read_failed", "账号数据读取失败，请检查数据库连接后重试", nil)
+		return
+	}
+	runtimeMap := s.accountRuntimeSnapshotMap()
+	filtered := filterAccountsWithEffective(s.registry(), all, runtimeMap, query, statusMode, asOf)
 	tokens := make([]string, 0, len(filtered))
-	for _, item := range filtered {
+	for _, row := range filtered {
+		item := row.raw
 		if item == nil || truthy(item["is_demo"]) {
 			continue
 		}
 		if token := cleanString(item["access_token"]); token != "" {
 			tokens = append(tokens, token)
+		} else if snap, ok := accounts.SnapshotFromRaw(item); ok && snap.Identity() != "" {
+			tokens = append(tokens, snap.Identity())
+		} else if rawID := cleanString(item["id"]); rawID != "" {
+			tokens = append(tokens, rawID)
 		}
 	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"tokens": tokens,
 		"total":  len(tokens),
+		"as_of":  asOf.Format(time.RFC3339),
 	})
-}
-
-// handleAPIAuthUsers 兼容 Python /api/auth/users：GET/HEAD 只读列表，POST 创建
-// role=user 密钥（C3a 写，见 admin_authusers.go）。
-func (s *Server) handleAPIAuthUsers(w http.ResponseWriter, r *http.Request) {
-	switch r.Method {
-	case http.MethodGet, http.MethodHead:
-		s.handleAuthUsersList(w, r)
-	case http.MethodPost:
-		s.handleAuthUsersCreate(w, r)
-	default:
-		s.methodNotAllowed(w, r)
-	}
 }
 
 // truthy 对齐 Python bool(value)：nil/空串/空集合为 false，布尔/数值/非空字符串按真值处理。
@@ -192,11 +408,18 @@ func truthy(value any) bool {
 func (s *Server) handleAPIAccountGroups(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
-		if _, err := auth.RequireAdmin(s.Config, r, s.storage()); err != nil {
-			protocol.WriteError(w, r, err.Status, err.Detail)
+		if _, ok := s.requireAdmin(w, r); !ok {
 			return
 		}
-		payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
+		if s.AccountGroups == nil && s.domainNotReady(storage.DomainAccountGroups) {
+			s.writeBusinessStorageNotReady(w, r, storage.DomainAccountGroups)
+			return
+		}
+		payload, err := s.loadAccountGroupsPayloadForAPI(r.Context())
+		if err != nil {
+			s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
+			return
+		}
 		protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 	case http.MethodPost:
 		s.handleAPIAccountGroupUpsert(w, r)
@@ -205,21 +428,55 @@ func (s *Server) handleAPIAccountGroups(w http.ResponseWriter, r *http.Request) 
 	}
 }
 
-// filterAccounts 对齐 Python api/accounts.py _filter_accounts。
-func filterAccounts(reg *channels.Registry, items []map[string]any, query map[string][]string) []map[string]any {
+type classifiedAccountRow struct {
+	raw map[string]any
+	cls accounts.EffectiveClassification
+}
+
+func parseAccountStatusMode(query map[string][]string) (string, error) {
+	if query == nil {
+		return "stored", nil
+	}
+	values := query["status_mode"]
+	if len(values) == 0 {
+		return "stored", nil
+	}
+	if len(values) > 1 {
+		return "", fmt.Errorf("status_mode 不支持重复参数")
+	}
+	mode := strings.ToLower(strings.TrimSpace(values[0]))
+	switch mode {
+	case "", "stored":
+		return "stored", nil
+	case "effective":
+		return "effective", nil
+	default:
+		return "", fmt.Errorf("status_mode 仅支持 stored 或 effective")
+	}
+}
+
+// filterAccountsWithEffective 在固定 asOf 与轻量运行态映射下先计算有效状态、再按 status_mode 与多维条件筛选。
+// /api/accounts 与 /api/accounts/ids 共用本函数，保证列表与 IDs 集合严格一致。
+func filterAccountsWithEffective(
+	reg *channels.Registry,
+	items []map[string]any,
+	runtimeMap map[string]accounts.AccountSnapshot,
+	query map[string][]string,
+	statusMode string,
+	asOf time.Time,
+) []classifiedAccountRow {
 	keyword := strings.TrimSpace(firstQuery(query, "keyword"))
 	status := strings.TrimSpace(firstQuery(query, "status"))
 	groupID := strings.TrimSpace(firstQuery(query, "group_id"))
 	sourceType := strings.TrimSpace(firstQuery(query, "source_type"))
-	out := make([]map[string]any, 0, len(items))
+	channelParam := strings.TrimSpace(firstQuery(query, "channel"))
+
+	out := make([]classifiedAccountRow, 0, len(items))
 	for _, item := range items {
 		if item == nil {
 			continue
 		}
 		if !accountMatchesKeyword(item, keyword) {
-			continue
-		}
-		if !accountMatchesStatus(item, status) {
 			continue
 		}
 		if !accountMatchesGroup(item, groupID) {
@@ -228,9 +485,50 @@ func filterAccounts(reg *channels.Registry, items []map[string]any, query map[st
 		if !accountMatchesSourceType(reg, item, sourceType) {
 			continue
 		}
-		out = append(out, item)
+		if !accountMatchesSourceType(reg, item, channelParam) {
+			continue
+		}
+		runtimeSnap := accounts.LookupRuntimeSnapshot(item, runtimeMap)
+		cls := accounts.ClassifyEffectiveAccount(item, runtimeSnap, reg, asOf)
+		if statusMode == "effective" {
+			if !accountMatchesEffectiveStatus(cls.EffectiveStatus, status) {
+				continue
+			}
+		} else if !accountMatchesStatus(item, status) {
+			continue
+		}
+		out = append(out, classifiedAccountRow{raw: item, cls: cls})
 	}
 	return out
+}
+
+// filterAccounts 保留原有 stored 筛选签名供旧内部调用与单测兼容。
+func filterAccounts(reg *channels.Registry, items []map[string]any, query map[string][]string) []map[string]any {
+	rows := filterAccountsWithEffective(reg, items, nil, query, "stored", adminAccountsClock().UTC())
+	out := make([]map[string]any, len(rows))
+	for i, row := range rows {
+		out[i] = row.raw
+	}
+	return out
+}
+
+func accountMatchesEffectiveStatus(effectiveStatus, statusFilter string) bool {
+	filter := strings.ToLower(strings.TrimSpace(statusFilter))
+	if filter == "" || filter == "all" {
+		return true
+	}
+	switch filter {
+	case "normal", "正常":
+		return effectiveStatus == accounts.EffectiveStatusNormal
+	case "limited", "限流":
+		return effectiveStatus == accounts.EffectiveStatusLimited
+	case "abnormal", "异常":
+		return effectiveStatus == accounts.EffectiveStatusAbnormal
+	case "disabled", "禁用":
+		return effectiveStatus == accounts.EffectiveStatusDisabled
+	default:
+		return effectiveStatus == filter
+	}
 }
 
 func accountMatchesKeyword(account map[string]any, keyword string) bool {
@@ -238,7 +536,7 @@ func accountMatchesKeyword(account map[string]any, keyword string) bool {
 	if needle == "" {
 		return true
 	}
-	for _, field := range []string{"access_token", "email", "user_id", "type", "source_type", "status", "proxy", "group_id"} {
+	for _, field := range []string{"id", "access_token", "email", "user_id", "type", "source_type", "status", "proxy", "group_id"} {
 		if strings.Contains(strings.ToLower(cleanString(account[field])), needle) {
 			return true
 		}
@@ -282,13 +580,9 @@ func accountMatchesSourceType(reg *channels.Registry, account map[string]any, so
 		return true
 	}
 	current := strings.ToLower(cleanString(account["source_type"]))
-	if needle == "chatgpt" {
-		channelID := accounts.ChannelIDOf(current, cleanString(account["channel_id"]))
-		if reg == nil {
-			reg = channels.Default()
-		}
-		_, bypass := reg.BypassIDs()[channelID]
-		return !bypass
+	if accounts.IsRetainedChannelID(needle) {
+		_, cid, ok := accounts.ResolveAccountSourceAndChannel(current, cleanString(account["channel_id"]))
+		return ok && cid == needle
 	}
 	return current == needle
 }
@@ -316,6 +610,14 @@ func parseAccountPage(query map[string][]string) (page, pageSize int) {
 // account_groups / proxy_groups 使用 config.Store 的最新 raw 读取（mtime reload），
 // 避免外部配置变更后编辑面陈旧；account_count 由调用方传入的 accounts 计算。
 func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[string]any {
+	var rawGroups []map[string]any
+	if cfg != nil {
+		rawGroups = cfg.AccountGroups()
+	}
+	return accountGroupsPayloadFromRaw(cfg, rawGroups, accounts)
+}
+
+func accountGroupsPayloadFromRaw(cfg *config.Store, rawGroups []map[string]any, accounts []map[string]any) map[string]any {
 	counts := map[string]int{}
 	for _, account := range accounts {
 		if account == nil {
@@ -325,8 +627,8 @@ func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[stri
 			counts[groupID]++
 		}
 	}
-	groups := make([]map[string]any, 0)
-	for _, raw := range cfg.AccountGroups() {
+	groups := make([]map[string]any, 0, len(rawGroups))
+	for _, raw := range rawGroups {
 		groupID := slugID(raw["id"])
 		if groupID == "" {
 			continue
@@ -335,18 +637,21 @@ func accountGroupsPayload(cfg *config.Store, accounts []map[string]any) map[stri
 		if name == "" {
 			name = groupID
 		}
-		proxy := accountGroupProxyReference(raw["proxy"], raw["proxy_group_id"])
+		rawProxy := accountGroupProxyReference(raw["proxy"], raw["proxy_group_id"])
 		groups = append(groups, map[string]any{
 			"id":             groupID,
 			"name":           name,
-			"proxy":          proxy,
-			"proxy_group_id": proxyGroupIDFromReference(proxy),
+			"proxy":          proxy.MaskProxyCredentials(rawProxy),
+			"proxy_group_id": proxyGroupIDFromReference(rawProxy),
 			"enabled":        groupEnabled(raw["enabled"]),
 			"notes":          cleanString(raw["notes"]),
 			"account_count":  counts[groupID],
 		})
 	}
-	proxyGroups := cfg.ProxyGroups()
+	var proxyGroups []map[string]any
+	if cfg != nil {
+		proxyGroups = maskProxyGroupList(cfg.ProxyGroups())
+	}
 	if proxyGroups == nil {
 		proxyGroups = []map[string]any{}
 	}

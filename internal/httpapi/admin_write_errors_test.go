@@ -2,40 +2,60 @@ package httpapi
 
 import (
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
+	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/config"
 )
 
-func TestWriteUpdateErrorsMapStaleConfigToConflict(t *testing.T) {
+func TestWriteUpdateErrorsMapUnavailableAndRedactInternalSecrets(t *testing.T) {
+	internalSecretErr := errors.New(`write failed at D:\secret\config.json with Authorization: Bearer sk-internal-secret`)
 	cases := []struct {
-		name  string
-		write func(*Server, *httptest.ResponseRecorder, *http.Request, error)
-		want  string
+		name     string
+		err      error
+		wantCode int
+		wantType string
+		write    func(*Server, *httptest.ResponseRecorder, *http.Request, error)
 	}{
 		{
-			name: "settings",
+			name:     "settings unavailable",
+			err:      &config.ConfigUnavailableError{Err: internalSecretErr},
+			wantCode: http.StatusServiceUnavailable,
+			wantType: "settings_unavailable",
 			write: func(s *Server, w *httptest.ResponseRecorder, r *http.Request, err error) {
 				s.writeSettingsUpdateError(w, r, err)
 			},
-			want: "Settings 写入被拒绝",
 		},
 		{
-			name: "proxy",
+			name:     "proxy unavailable",
+			err:      &config.ConfigUnavailableError{Err: internalSecretErr},
+			wantCode: http.StatusServiceUnavailable,
+			wantType: "proxy_unavailable",
 			write: func(s *Server, w *httptest.ResponseRecorder, r *http.Request, err error) {
 				s.writeProxyUpdateError(w, r, err)
 			},
-			want: "Proxy 写入被拒绝",
 		},
 		{
-			name: "account groups",
+			name:     "account groups unavailable",
+			err:      &accounts.UnavailableError{Err: internalSecretErr},
+			wantCode: http.StatusServiceUnavailable,
+			wantType: "accounts_unavailable",
 			write: func(s *Server, w *httptest.ResponseRecorder, r *http.Request, err error) {
 				s.writeAccountGroupsUpdateError(w, r, err)
 			},
-			want: "Account Groups 写入被拒绝",
+		},
+		{
+			name:     "settings generic 500 redacted",
+			err:      internalSecretErr,
+			wantCode: http.StatusInternalServerError,
+			wantType: "settings_write_failed",
+			write: func(s *Server, w *httptest.ResponseRecorder, r *http.Request, err error) {
+				s.writeSettingsUpdateError(w, r, err)
+			},
 		},
 	}
 
@@ -43,13 +63,9 @@ func TestWriteUpdateErrorsMapStaleConfigToConflict(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
 			r := httptest.NewRequest(http.MethodPost, "/api/write", nil)
-			err := &config.StaleConfigError{
-				CurrentChecksum:  "current-checksum-secret",
-				BaselineChecksum: "baseline-checksum-secret",
-			}
-			tc.write(&Server{}, w, r, err)
-			if w.Code != http.StatusConflict {
-				t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
+			tc.write(&Server{}, w, r, tc.err)
+			if w.Code != tc.wantCode {
+				t.Fatalf("status = %d, want %d; body=%s", w.Code, tc.wantCode, w.Body.String())
 			}
 			var payload struct {
 				Detail struct {
@@ -60,13 +76,10 @@ func TestWriteUpdateErrorsMapStaleConfigToConflict(t *testing.T) {
 			if decodeErr := json.Unmarshal(w.Body.Bytes(), &payload); decodeErr != nil {
 				t.Fatalf("decode response: %v; body=%s", decodeErr, w.Body.String())
 			}
-			if payload.Detail.Code != "stale_config" {
-				t.Fatalf("code = %q, want stale_config; body=%s", payload.Detail.Code, w.Body.String())
+			if payload.Detail.Code != tc.wantType {
+				t.Fatalf("code = %q, want %q; body=%s", payload.Detail.Code, tc.wantType, w.Body.String())
 			}
-			if !strings.Contains(payload.Detail.Error, tc.want) {
-				t.Fatalf("error = %q, want %q", payload.Detail.Error, tc.want)
-			}
-			for _, secret := range []string{"current-checksum-secret", "baseline-checksum-secret", "config.json"} {
+			for _, secret := range []string{"sk-internal-secret", "config.json", `D:\secret`, "Authorization"} {
 				if strings.Contains(w.Body.String(), secret) {
 					t.Fatalf("response leaked %q: %s", secret, w.Body.String())
 				}

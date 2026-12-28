@@ -4,7 +4,7 @@
       collapsible
       icon="mdi:chat-outline"
       title="ChatGPT"
-      subtitle="主体渠道：探活、出图节奏与官网会话清理。账号策略未覆盖时跟随全局默认。"
+      subtitle="主体渠道：模型与线路配置、探活、出图节奏与官网会话清理。账号策略未覆盖时跟随全局默认。"
     >
       <div class="cg-stack">
         <div class="cg-hero cg-hero--on">
@@ -14,13 +14,89 @@
           <div class="cg-hero__text">
             <p class="cg-hero__title">ChatGPT 渠道</p>
             <p class="cg-hero__desc">
-              默认主体渠道，始终可用。本页只收 ChatGPT 私货：探活、出图节奏、图片确认与渠道账号策略。
+              默认主体渠道，始终可用。支持统一对外模型配置、Web / Codex 自动分流、探活、出图节奏与渠道账号策略。
             </p>
           </div>
           <div class="cg-hero__control">
             <span class="cg-hero__badge">主体 · 默认开</span>
           </div>
         </div>
+
+        <!-- 模型与线路配置 -->
+        <section class="cg-card">
+          <header class="cg-card__header">
+            <span class="cg-card__icon" aria-hidden="true"><Icon icon="mdi:tune-variant" class="h-4 w-4" /></span>
+            <div class="cg-card__headtext">
+              <p class="cg-card__title">模型与线路配置</p>
+              <p class="cg-card__desc">统一对外生图模型名、Web / Codex 上游参数与单号每日生图软上限。</p>
+            </div>
+            <span class="cg-card__tag">model · route</span>
+          </header>
+          <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <FormField label="对外生图模型名称">
+              <template #label-extra>
+                <HelpTip text="对外 /v1/models 与 /v1/images/* 提供的 ChatGPT 生图模型名，留空默认 gpt-image-2.6，以后出新模型可直接在此修改。" />
+              </template>
+              <Input
+                v-model.trim="settings.image_model_name"
+                block
+                root-class="font-mono"
+                placeholder="gpt-image-2.6"
+              />
+            </FormField>
+            <FormField label="网页端上游模型">
+              <template #label-extra>
+                <HelpTip text="ChatGPT 网页线路发给上游的模型参数，默认 auto。" />
+              </template>
+              <Input
+                v-model.trim="settings.default_upstream_model_name"
+                block
+                root-class="font-mono"
+                placeholder="auto"
+              />
+            </FormField>
+            <FormField label="Codex 编排模型">
+              <template #label-extra>
+                <HelpTip text="Codex 线路顶层编排模型，默认 gpt-6-luna。" />
+              </template>
+              <Input
+                v-model.trim="settings.image_codex_model"
+                block
+                root-class="font-mono"
+                placeholder="gpt-6-luna"
+              />
+            </FormField>
+            <FormField label="Codex 画图模型">
+              <template #label-extra>
+                <HelpTip text="Codex 画图工具实际使用的模型，默认 gpt-image-2.6。" />
+              </template>
+              <Input
+                v-model.trim="settings.image_codex_image_model"
+                block
+                root-class="font-mono"
+                placeholder="gpt-image-2.6"
+              />
+            </FormField>
+            <FormField label="单号每日生图软上限">
+              <template #label-extra>
+                <HelpTip text="按北京时间自然日统计，0 表示不限制，仅按上游限流动态冷却。" />
+              </template>
+              <Input
+                :model-value="imageAccountDailyLimitField.input.value"
+                type="number"
+                step="1"
+                min="0"
+                block
+                placeholder="0"
+                @update:model-value="imageAccountDailyLimitField.update"
+                @blur="imageAccountDailyLimitField.blur"
+              />
+            </FormField>
+          </div>
+          <p class="cg-card__hint">
+            对外模型名留空时自动回落 <code class="font-mono text-foreground">gpt-image-2.6</code>；单号每日软上限按北京时间自然日统计，0 表示不限制。
+          </p>
+        </section>
 
         <!-- 账号策略：三态（跟随全局 / 开 / 关） -->
         <section class="cg-card">
@@ -67,9 +143,11 @@
                 :model-value="probeIntervalField.input.value"
                 type="number"
                 step="1"
+                min="1"
                 block
                 placeholder="5"
                 @update:model-value="probeIntervalField.update"
+                @blur="probeIntervalField.blur"
               />
             </FormField>
           </div>
@@ -78,51 +156,106 @@
           </p>
         </section>
 
-        <!-- 出图节奏：从基础配置挪来的 ChatGPT 超时 -->
+        <!-- 出图节奏：ChatGPT 轮询、SSE 流与 Codex 超时 -->
         <section class="cg-card">
           <header class="cg-card__header">
             <span class="cg-card__icon" aria-hidden="true"><Icon icon="mdi:timer-sand" class="h-4 w-4" /></span>
             <div class="cg-card__headtext">
               <p class="cg-card__title">出图节奏</p>
-              <p class="cg-card__desc">ChatGPT 官网生图的轮询、SSE 流与超时后额外等待。</p>
+              <p class="cg-card__desc">ChatGPT 网页端轮询节奏、SSE 流超时、超时后额外等待与 Codex 生图超时。</p>
             </div>
-            <span class="cg-card__tag">poll · stream</span>
+            <span class="cg-card__tag">poll · stream · codex</span>
           </header>
           <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-            <FormField label="图片轮询超时">
+            <FormField label="轮询首轮等待（秒）">
               <template #label-extra>
-                <HelpTip text="单位秒，等待上游图片结果的最长时间。" />
+                <HelpTip text="发起生图任务后首次轮询前等待的秒数，默认 10 秒。" />
+              </template>
+              <Input
+                :model-value="imagePollInitialWaitField.input.value"
+                type="number"
+                step="1"
+                min="0"
+                block
+                placeholder="10"
+                @update:model-value="imagePollInitialWaitField.update"
+                @blur="imagePollInitialWaitField.blur"
+              />
+            </FormField>
+            <FormField label="轮询间隔（秒）">
+              <template #label-extra>
+                <HelpTip text="两次轮询任务状态之间的等待秒数，默认 5 秒（最小 1 秒，整数）。" />
+              </template>
+              <Input
+                :model-value="imagePollIntervalField.input.value"
+                type="number"
+                step="1"
+                min="1"
+                block
+                placeholder="5"
+                @update:model-value="imagePollIntervalField.update"
+                @blur="imagePollIntervalField.blur"
+              />
+            </FormField>
+            <FormField label="图片轮询超时（秒）">
+              <template #label-extra>
+                <HelpTip text="单位秒，等待上游图片结果的最长时间，默认 300 秒。" />
               </template>
               <Input
                 :model-value="imagePollTimeoutField.input.value"
                 type="number"
+                step="1"
+                min="1"
                 block
-                placeholder="120"
+                placeholder="300"
                 @update:model-value="imagePollTimeoutField.update"
+                @blur="imagePollTimeoutField.blur"
               />
             </FormField>
-            <FormField label="上游流超时">
+            <FormField label="Codex 生图超时（秒）">
               <template #label-extra>
-                <HelpTip text="单位秒，限制 ChatGPT 生图 SSE 流最长等待时间。" />
+                <HelpTip text="单位秒，Codex 线路单次生图最长时间，范围 30–3600 秒，默认 1200 秒。" />
+              </template>
+              <Input
+                :model-value="imageCodexTimeoutField.input.value"
+                type="number"
+                step="1"
+                min="30"
+                max="3600"
+                block
+                placeholder="1200"
+                @update:model-value="imageCodexTimeoutField.update"
+                @blur="imageCodexTimeoutField.blur"
+              />
+            </FormField>
+            <FormField label="上游流超时（秒）">
+              <template #label-extra>
+                <HelpTip text="单位秒，限制 ChatGPT 生图 SSE 流最长等待时间，默认 300 秒。" />
               </template>
               <Input
                 :model-value="imageStreamTimeoutField.input.value"
                 type="number"
+                step="1"
+                min="1"
                 block
                 placeholder="300"
                 @update:model-value="imageStreamTimeoutField.update"
+                @blur="imageStreamTimeoutField.blur"
               />
             </FormField>
-            <FormField label="超时继续等待">
+            <FormField label="超时继续等待（秒）">
               <template #label-extra>
-                <HelpTip text="单位秒，图片超时后继续等待的额外时间。" />
+                <HelpTip text="单位秒，图片超时后继续等待的额外时间，默认 30 秒。" />
               </template>
               <Input
                 :model-value="imageTimeoutRetryField.input.value"
                 type="number"
+                step="1"
+                min="1"
                 block
                 placeholder="30"
                 @update:model-value="imageTimeoutRetryField.update"
+                @blur="imageTimeoutRetryField.blur"
               />
             </FormField>
           </div>
@@ -163,17 +296,20 @@
               <Input
                 :model-value="imageSettleSecondsField.input.value"
                 type="number"
+                step="0.5"
+                min="0.5"
                 block
                 placeholder="5"
                 :disabled="!settings.image_settle_enabled"
                 @update:model-value="imageSettleSecondsField.update"
+                @blur="imageSettleSecondsField.blur"
               />
             </FormField>
           </div>
         </section>
 
         <SurfaceBox tone="muted" density="compact" class="text-xs leading-5 text-muted-foreground">
-          稳定代理 / CF 清障仍在「基础配置」公共区。本页超时与会话清理只影响 ChatGPT 出图链路。
+          出站代理与基础运维参数仍在「基础配置」公共区。本页模型配置、超时与会话清理只影响 ChatGPT 出图链路。
         </SurfaceBox>
       </div>
     </FormSection>
@@ -187,12 +323,14 @@ import { Checkbox, FormField, HelpTip, Input } from 'nanocat-ui'
 import FormSection from '@/components/ai/FormSection.vue'
 import SurfaceBox from '@/components/ai/SurfaceBox.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
+import { useToast } from '@/composables/useToast'
 import type { ChannelSettingsEntry, Settings } from '@/types/api'
 
 const props = defineProps<{
   settings: Settings
 }>()
 
+const toast = useToast()
 const CHANNEL_ID = 'chatgpt'
 
 /** 三态：follow=null 跟随全局；on/off 写入 channels.<id> */
@@ -205,6 +343,7 @@ const triStateOptions = [
 type NumberFieldBinding = {
   input: ReturnType<typeof ref<string>>
   update: (value: string) => void
+  blur: () => void
 }
 
 function intValue(value: number, fallback: number, min = 0, max?: number) {
@@ -224,7 +363,7 @@ function numberValue(value: number, fallback: number, min = 0, max?: number) {
 function createNumberField(
   getter: () => number,
   setter: (value: number) => void,
-  options: { integer?: boolean; min?: number; max?: number; fallback?: number } = {},
+  options: { integer?: boolean; min?: number; max?: number; fallback?: number; label?: string } = {},
 ): NumberFieldBinding {
   const input = ref('')
 
@@ -233,19 +372,59 @@ function createNumberField(
     if (input.value !== next) input.value = next
   }, { immediate: true })
 
+  const commit = (raw: string) => {
+    const min = options.min ?? 0
+    const current = getter()
+    // 空串或 NaN 优先回弹当前有效值，避免静默覆盖用户已保存的自定义配置
+    const fallback = Number.isFinite(current) ? current : (options.fallback ?? min)
+    const trimmed = raw.trim()
+    const parsed = trimmed === '' ? Number.NaN : Number(trimmed)
+    const next = !Number.isFinite(parsed)
+      ? fallback
+      : (options.integer
+        ? intValue(parsed, fallback, min, options.max)
+        : numberValue(parsed, fallback, min, options.max))
+    // 仅在规范化后的值确实发生变化时写入，杜绝无修改失焦触发误脏状态
+    if (next !== current) {
+      setter(next)
+    }
+    input.value = String(next)
+    if (Number.isFinite(parsed) && parsed !== next) {
+      const label = options.label ? `「${options.label}」` : '当前配置项'
+      const rangeText = typeof options.max === 'number' ? `${min}–${options.max}` : `≥ ${min}`
+      if (parsed < min || (typeof options.max === 'number' && parsed > options.max)) {
+        toast.info(`${label}超出允许范围（${rangeText}），已自动调整为 ${next}`)
+      } else {
+        toast.info(`${label}已按允许范围自动调整为 ${next}`)
+      }
+    }
+  }
+
   const update = (value: string) => {
     input.value = value
-    const parsed = Number(value)
-    if (value.trim() === '' || !Number.isFinite(parsed)) return
+    const trimmed = value.trim()
+    if (trimmed === '') return
+    const parsed = Number(trimmed)
+    if (!Number.isFinite(parsed)) return
     const min = options.min ?? 0
-    const fallback = options.fallback ?? getter()
+    if (parsed < min) return
+    if (typeof options.max === 'number' && parsed > options.max) return
+    if (options.integer && !Number.isInteger(parsed)) return
+    const current = getter()
+    const fallback = Number.isFinite(current) ? current : (options.fallback ?? min)
     const next = options.integer
       ? intValue(parsed, fallback, min, options.max)
       : numberValue(parsed, fallback, min, options.max)
-    setter(next)
+    if (next !== current) {
+      setter(next)
+    }
   }
 
-  return { input, update }
+  const blur = () => {
+    commit(input.value)
+  }
+
+  return { input, update, blur }
 }
 
 function ensureChannelEntry(): ChannelSettingsEntry {
@@ -298,15 +477,47 @@ const probeIntervalField = createNumberField(
     props.settings.refresh_account_interval_minute = value
     ensureChannelEntry().probe_interval_minutes = value
   },
-  { integer: true, min: 1, fallback: 5 },
+  { integer: true, min: 1, fallback: 5, label: '探活间隔' },
+)
+
+const imageAccountDailyLimitField = createNumberField(
+  () => Number(props.settings.image_account_daily_limit ?? 0),
+  (value) => {
+    props.settings.image_account_daily_limit = value
+  },
+  { integer: true, min: 0, fallback: 0, label: '单号每日生图软上限' },
+)
+
+const imagePollInitialWaitField = createNumberField(
+  () => Number(props.settings.image_poll_initial_wait_secs ?? 10),
+  (value) => {
+    props.settings.image_poll_initial_wait_secs = value
+  },
+  { integer: true, min: 0, fallback: 10, label: '轮询首轮等待（秒）' },
+)
+
+const imagePollIntervalField = createNumberField(
+  () => Number(props.settings.image_poll_interval_secs ?? 5),
+  (value) => {
+    props.settings.image_poll_interval_secs = value
+  },
+  { integer: true, min: 1, fallback: 5, label: '轮询间隔（秒）' },
 )
 
 const imagePollTimeoutField = createNumberField(
-  () => Number(props.settings.image_poll_timeout_secs ?? 120),
+  () => Number(props.settings.image_poll_timeout_secs ?? 300),
   (value) => {
     props.settings.image_poll_timeout_secs = value
   },
-  { integer: true, min: 1, fallback: 120 },
+  { integer: true, min: 1, fallback: 300, label: '图片轮询超时（秒）' },
+)
+
+const imageCodexTimeoutField = createNumberField(
+  () => Number(props.settings.image_codex_timeout_secs ?? 1200),
+  (value) => {
+    props.settings.image_codex_timeout_secs = value
+  },
+  { integer: true, min: 30, max: 3600, fallback: 1200, label: 'Codex 生图超时（秒）' },
 )
 
 const imageStreamTimeoutField = createNumberField(
@@ -314,7 +525,7 @@ const imageStreamTimeoutField = createNumberField(
   (value) => {
     props.settings.image_stream_timeout_secs = value
   },
-  { integer: true, min: 1, fallback: 300 },
+  { integer: true, min: 1, fallback: 300, label: '上游流超时（秒）' },
 )
 
 const imageTimeoutRetryField = createNumberField(
@@ -322,7 +533,7 @@ const imageTimeoutRetryField = createNumberField(
   (value) => {
     props.settings.image_timeout_retry_secs = value
   },
-  { integer: true, min: 1, fallback: 30 },
+  { integer: true, min: 1, fallback: 30, label: '超时继续等待（秒）' },
 )
 
 const imageSettleSecondsField = createNumberField(
@@ -330,7 +541,7 @@ const imageSettleSecondsField = createNumberField(
   (value) => {
     props.settings.image_settle_secs = value
   },
-  { min: 0.5, fallback: 5 },
+  { min: 0.5, fallback: 5, label: '二次确认等待（秒）' },
 )
 </script>
 

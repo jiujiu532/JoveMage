@@ -22,6 +22,13 @@ export type UsePagedListOptions = {
   minPageSize?: number
   /** 无 pageSizeOptions 时的上限（传给 getNumberPreference） */
   maxPageSize?: number
+  /**
+   * 路由受控模式（P5 四核心列表专用）：
+   * - 不因 pageSize 变动自动写 localStorage 偏好（避免历史回放覆盖用户偏好）
+   * - 不因 pageSize 变动自动把 page 归 1（避免恢复 URL 分页被覆盖）
+   * - 不因初始 totalCount=0 提前截断 page（由列表响应后按真实总数回正）
+   */
+  routeControlled?: boolean
 }
 
 export type UsePagedListReturn = {
@@ -51,6 +58,7 @@ export function usePagedList(options: UsePagedListOptions): UsePagedListReturn {
     mode = 'page',
     minPageSize,
     maxPageSize,
+    routeControlled = false,
   } = options
 
   const resolvedOptions = pageSizeOptions?.length
@@ -60,7 +68,7 @@ export function usePagedList(options: UsePagedListOptions): UsePagedListReturn {
   const page = ref(1)
   const totalCount = ref(0)
   const pageSize = ref(
-    preferenceKey
+    !routeControlled && preferenceKey
       ? getNumberPreference(preferenceKey, defaultPageSize, {
           allowed: pageSizeOptions,
           min: minPageSize,
@@ -81,15 +89,17 @@ export function usePagedList(options: UsePagedListOptions): UsePagedListReturn {
     page.value = 1
   }
 
-  watch(pageSize, (value) => {
-    if (preferenceKey) setNumberPreference(preferenceKey, value)
-    if (page.value !== 1) page.value = 1
-  })
+  if (!routeControlled) {
+    watch(pageSize, (value) => {
+      if (preferenceKey) setNumberPreference(preferenceKey, value)
+      if (page.value !== 1) page.value = 1
+    })
 
-  watch(pageCount, (count) => {
-    if (page.value > count) page.value = count
-    if (page.value < 1) page.value = 1
-  })
+    watch(pageCount, (count) => {
+      if (page.value > count) page.value = count
+      if (page.value < 1) page.value = 1
+    })
+  }
 
   return {
     page,

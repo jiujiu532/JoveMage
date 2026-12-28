@@ -38,12 +38,10 @@ const (
 	accountsIdemMaxRecords = 256
 	// accountRestoreTimeout 保证请求取消后仍有一个有界窗口恢复/应用提交后的 side effect。
 	accountRestoreTimeout = 5 * time.Second
-	// accountGroupsTxnSuffix 是 C3b 双文件事务的 durable intent marker；marker 只含
-	// 操作元数据/校验和，不含 accounts/config 原始内容或任何凭据。
-	accountGroupsTxnSuffix   = ".account-groups.txn"
-	accountGroupsTxnSchema   = 1
-	accountsGenerationSuffix = ".generation.json"
-	accountsGenerationSchema = 1
+	// accountGroupsTxnSuffix 是双文件事务的 durable intent marker；marker 只含
+	// 操作元数据，不含 accounts/config 原始内容或任何凭据。
+	accountGroupsTxnSuffix = ".account-groups.txn"
+	accountGroupsTxnSchema = 1
 )
 
 // CommitMeta 是 accounts 域写结果中的 generation/idempotency/degraded 元信息，
@@ -107,12 +105,6 @@ type accountGroupsTxnMarker struct {
 	CreatedAt     string `json:"created_at"`
 }
 
-type accountsGenerationMarker struct {
-	SchemaVersion int    `json:"schema_version"`
-	Generation    uint64 `json:"generation"`
-	Checksum      string `json:"checksum"`
-}
-
 // NewAccountsDomain 构造共享 Accounts 事务域。accountsPath 来自 storage.Writer.Paths()
 // 的 accounts 路径（与 reader 同源）；configStore 复用唯一 Config Store 的 writeMu/原子
 // 边界；registry/pool 为共享 pointer，写后原地刷新。渠道 registry 缺省使用内建表，
@@ -130,12 +122,97 @@ func NewAccountsDomain(configStore *config.Store, writer storage.Writer, account
 	if err := inspectAccountGroupsTxnMarker(accountsPath); err != nil {
 		d.unavailableErr = err
 	}
-	if generation, err := loadAccountsGeneration(accountsPath); err != nil {
-		d.unavailableErr = err
-	} else {
-		d.gen = generation
+	if pool != nil && writer != nil && strings.TrimSpace(accountsPath) != "" {
+		pool.SetVerificationPersister(d.persistVerificationState)
 	}
 	return d
+}
+
+// persistVerificationState 将号池中指定账号的最新人工验证暂停状态同步持久化到 accounts.json，
+// 确保进程重启后不会丢失 challenge pause 导致被暂停账号被重新派发。
+// 锁序严格遵守 AccountsDomain.mu -> pool.mu，绝不在持 pool.mu 时反向调用。
+func (d *AccountsDomain) persistVerificationState(identity string) {
+	if d == nil || d.writer == nil || strings.TrimSpace(d.accountsPath) == "" || d.pool == nil {
+		return
+	}
+	key := strings.TrimSpace(identity)
+	if key == "" {
+		return
+	}
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	if d.unavailableErr != nil {
+		return
+	}
+	snap, ok := d.pool.GetAccount(key)
+	if !ok {
+		return
+	}
+	items, prevExists, err := d.reloadAccountsLocked()
+	if err != nil {
+		return
+	}
+	idx := indexAccountByProbeIdentity(items, snap.Identity())
+	if idx < 0 {
+		idx = indexAccountByToken(items, key)
+	}
+	if idx < 0 {
+		return
+	}
+	current := items[idx]
+	curRequired := asBool(current["verification_required"])
+	curReason := cleanAccountString(current["verification_reason"])
+	curSetAt := cleanAccountString(current["verification_set_at"])
+
+	wantReason := ""
+	wantSetAt := ""
+	if snap.VerificationRequired {
+		wantReason = SanitizeReason(firstNonEmptyTrim(snap.VerificationReason, "human verification required"))
+		if !snap.VerificationSetAt.IsZero() {
+			wantSetAt = snap.VerificationSetAt.UTC().Format(time.RFC3339Nano)
+		}
+	}
+	if curRequired == snap.VerificationRequired && curReason == wantReason && curSetAt == wantSetAt {
+		return
+	}
+
+	prevItems := cloneAccountItems(items)
+	next := cloneAccountItems(items)
+	nextItem := cloneAccountItem(current)
+	if snap.VerificationRequired {
+		nextItem["verification_required"] = true
+		nextItem["verification_reason"] = wantReason
+		if wantSetAt != "" {
+			nextItem["verification_set_at"] = wantSetAt
+		} else {
+			delete(nextItem, "verification_set_at")
+		}
+	} else {
+		delete(nextItem, "verification_required")
+		delete(nextItem, "verification_reason")
+		delete(nextItem, "verification_set_at")
+	}
+	next[idx] = nextItem
+
+	ctx, cancel := context.WithTimeout(context.Background(), accountRestoreTimeout)
+	defer cancel()
+	readback, degraded, err := d.commitAccountsLocked(ctx, next, prevItems, prevExists)
+	if err != nil {
+		return
+	}
+	fp := domainFingerprint("system:pool", "persist_verification", map[string]any{
+		"identity": snap.Identity(),
+		"required": snap.VerificationRequired,
+	})
+	rec := accountIdemRecord{
+		Actor:       "system:pool",
+		Fingerprint: fp,
+		Op:          "persist_verification",
+		AccountID:   snap.Identity(),
+		Updated:     1,
+		Degraded:    degraded,
+	}
+	_, _ = d.commitSideEffectsLocked(ctx, d.gen, "persist_verification", fp, "", "system:pool", rec, true, readback)
 }
 
 func accountGroupsTxnPath(accountsPath string) string {
@@ -144,66 +221,6 @@ func accountGroupsTxnPath(accountsPath string) string {
 		return ""
 	}
 	return path + accountGroupsTxnSuffix
-}
-
-func accountsGenerationPath(accountsPath string) string {
-	path := strings.TrimSpace(accountsPath)
-	if path == "" {
-		return ""
-	}
-	return path + accountsGenerationSuffix
-}
-
-func loadAccountsGeneration(accountsPath string) (uint64, error) {
-	path := accountsGenerationPath(accountsPath)
-	if path == "" {
-		return 0, nil
-	}
-	raw, err := os.ReadFile(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return 0, nil
-	}
-	if err != nil {
-		return 0, errors.New("accounts generation marker unreadable")
-	}
-	var marker accountsGenerationMarker
-	if err := jsonio.Unmarshal(raw, &marker); err != nil || marker.SchemaVersion != accountsGenerationSchema || marker.Checksum == "" {
-		return 0, errors.New("accounts generation marker invalid")
-	}
-	items, _, readErr := readAccountsSnapshot(accountsPath)
-	if readErr != nil {
-		return 0, errors.New("accounts generation checksum mismatch")
-	}
-	checksum, err := jsonio.Checksum(items)
-	if err != nil || checksum != marker.Checksum {
-		return 0, errors.New("accounts generation checksum mismatch")
-	}
-	return marker.Generation, nil
-}
-
-func persistAccountsGeneration(accountsPath string, generation uint64, items []map[string]any) error {
-	path := accountsGenerationPath(accountsPath)
-	if path == "" {
-		return nil
-	}
-	checksum, err := jsonio.Checksum(items)
-	if err != nil {
-		return err
-	}
-	marker := accountsGenerationMarker{SchemaVersion: accountsGenerationSchema, Generation: generation, Checksum: checksum}
-	raw, err := json.Marshal(marker)
-	if err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, raw, 0o600); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return nil
 }
 
 func inspectAccountGroupsTxnMarker(accountsPath string) error {
@@ -303,21 +320,6 @@ func (d *AccountsDomain) commitSideEffectsLocked(ctx context.Context, prevGen ui
 		if d.reconcilePoolAfterCommit(readback, gen) {
 			meta.Degraded = true
 			rec.Degraded = true
-		}
-	}
-	if d.accountsPath != "" {
-		generationItems := readback
-		if generationItems == nil {
-			if items, _, err := readAccountsSnapshot(d.accountsPath); err == nil {
-				generationItems = items
-			} else {
-				d.failClosedLocked(fmt.Errorf("accounts generation checksum snapshot failed: %w", err))
-				return meta, &UnavailableError{Err: err}
-			}
-		}
-		if err := persistAccountsGeneration(d.accountsPath, gen, generationItems); err != nil {
-			d.failClosedLocked(fmt.Errorf("accounts generation marker persist failed: %w", err))
-			return meta, &UnavailableError{Err: err}
 		}
 	}
 	// idempotency 记录只保存脱敏/标量字段（不保存 Items/Group/Groups/ProxyGroups）。
@@ -474,17 +476,24 @@ func domainFingerprint(actor, op string, payload map[string]any) string {
 	return sum
 }
 
-// indexAccountByToken 返回 items 中 access_token/id/user_id 匹配的索引；不存在
-// 返回 -1（对齐 Python account_service.update_account 的匹配语义）。
+// indexAccountByToken 返回 items 中 access_token/id/account_id/user_id 或派生不透明 Identity 匹配的索引；
+// 不存在返回 -1（同时支持 token 类与 Vivify/igly 的 session_token/cookie 类账号）。
 func indexAccountByToken(items []map[string]any, token string) int {
 	key := strings.TrimSpace(token)
+	if key == "" {
+		return -1
+	}
 	for i, item := range items {
 		if item == nil {
 			continue
 		}
 		if cleanAccountString(item["access_token"]) == key ||
 			cleanAccountString(item["id"]) == key ||
+			cleanAccountString(item["account_id"]) == key ||
 			cleanAccountString(item["user_id"]) == key {
+			return i
+		}
+		if snap, ok := SnapshotFromRaw(item); ok && snap.Identity() == key {
 			return i
 		}
 	}

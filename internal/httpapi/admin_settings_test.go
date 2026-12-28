@@ -10,18 +10,12 @@ import (
 	"testing"
 
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
-// controlFlags 是 C1 HTTP 测试的 control flag provider。
-type controlFlags map[string]bool
-
-func (f controlFlags) DomainEnabled(domain string) bool { return f[domain] }
-
-// settingsServer 构造一个带真实 config.json 路径的 Server，可选装配 Control。
-func settingsServer(t *testing.T, body string, mgr *control.Manager) (http.Handler, string) {
+// settingsServer 构造一个带真实 config.json 路径的 Server。
+func settingsServer(t *testing.T, body string) (http.Handler, string) {
 	t.Helper()
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")
@@ -37,15 +31,13 @@ func settingsServer(t *testing.T, body string, mgr *control.Manager) (http.Handl
 		Logger:  observability.NewLogger(nil),
 		Calls:   observability.NewCallRecorder(),
 		Storage: storage.Memory{},
-		Control: mgr,
 	})
 	return h, path
 }
 
 func settingsPost(t *testing.T, handler http.Handler, token, body string) *httptest.ResponseRecorder {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+token)
+	req := newAdminAuthedRequest(t, handler, token, http.MethodPost, "/api/settings", strings.NewReader(body))
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
@@ -74,7 +66,7 @@ func decodeResult(t *testing.T, rec *httptest.ResponseRecorder) map[string]any {
 }
 
 func TestSettingsPostRequiresAdmin(t *testing.T) {
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, nil)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
 	// 无 token → 401
 	rec := httptest.NewRecorder()
@@ -84,20 +76,28 @@ func TestSettingsPostRequiresAdmin(t *testing.T) {
 		t.Fatalf("no-auth status = %d body=%s", rec.Code, rec.Body.String())
 	}
 
-	// user key → 403
+	// 应用 API Key → 401；缺 CSRF 的管理会话 → 403
 	userHandler := NewWithOptions(Options{
 		Config:  mustLoadFromMap(t, map[string]any{"auth-key": "test-auth"}),
 		Storage: storage.Memory{AuthKeys: userKeyStore()},
 	})
 	rec = settingsPost(t, userHandler, "sk-user-live", `{}`)
-	if rec.Code != http.StatusForbidden {
-		t.Fatalf("user status = %d body=%s", rec.Code, rec.Body.String())
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d body=%s", rec.Code, rec.Body.String())
+	}
+
+	cookie, _ := loginAdminTestSession(t, handler, "test-auth")
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(`{}`))
+	noCSRFReq.AddCookie(cookie)
+	noCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d body=%s", noCSRFRec.Code, noCSRFRec.Body.String())
 	}
 }
 
-func TestSettingsPostEmptyPatchNoOwnerGate(t *testing.T) {
-	// Control 为 nil（未装配控制面）时，空 patch 也应返回当前 config。
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, nil)
+func TestSettingsPostEmptyPatchDoesNotWriteDisk(t *testing.T) {
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 	before, _ := os.ReadFile(path)
 
 	rec := settingsPost(t, handler, "test-auth", `{}`)
@@ -118,46 +118,8 @@ func TestSettingsPostEmptyPatchNoOwnerGate(t *testing.T) {
 	}
 }
 
-func TestSettingsPostOwnerGateDisabled(t *testing.T) {
-	// owner inactive + flag on → WithWrite 拒写 → 503。
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
-
-	rec := settingsPost(t, handler, "test-auth", `{"base_url":"http://new"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("inactive owner status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	var payload map[string]any
-	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
-		t.Fatal(err)
-	}
-	detail, _ := payload["detail"].(map[string]any)
-	if detail["code"] != "write_not_enabled" {
-		t.Fatalf("detail = %#v", detail)
-	}
-	raw := readRaw(t, path)
-	if raw["base_url"] != "http://old" {
-		t.Fatalf("file must be unchanged: %#v", raw["base_url"])
-	}
-}
-
-func TestSettingsPostControlNil(t *testing.T) {
-	// Control 为 nil → 503。
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, nil)
-	rec := settingsPost(t, handler, "test-auth", `{"base_url":"http://new"}`)
-	if rec.Code != http.StatusServiceUnavailable {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-}
-
-func TestSettingsPostSuccessfulWriteWithOwnerActive(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+func TestSettingsPostSuccessfulWrite(t *testing.T) {
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
 	rec := settingsPost(t, handler, "test-auth", `{"base_url":"http://new"}`)
 	if rec.Code != http.StatusOK {
@@ -180,21 +142,14 @@ func TestSettingsPostSuccessfulWriteWithOwnerActive(t *testing.T) {
 }
 
 func TestSettingsPostProxyPatchRefreshesRegistry(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth","proxy":"http://old:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://old-runtime:8080"}}`, mgr)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth","proxy":"http://old:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://old-runtime:8080"}}`)
 
 	rec := settingsPost(t, handler, "test-auth", `{"proxy":"http://alice:new-secret@new:8080","proxy_runtime":{"enabled":true,"egress_mode":"single_proxy","proxy_url":"http://bob:runtime-secret@runtime:8080"}}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("settings write status = %d %s", rec.Code, rec.Body.String())
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/api/proxy/runtime", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/proxy/runtime", nil)
 	proxyRec := httptest.NewRecorder()
 	handler.ServeHTTP(proxyRec, req)
 	if proxyRec.Code != http.StatusOK {
@@ -210,13 +165,7 @@ func TestSettingsPostProxyPatchRefreshesRegistry(t *testing.T) {
 }
 
 func TestSettingsPostFlatAndPatchWrapperDTO(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
 	// 新 DTO：patch 包装 + expected_generation + idempotency_key。
 	rec := settingsPost(t, handler, "test-auth", `{"patch":{"base_url":"http://dto"},"expected_generation":0,"idempotency_key":"dto-op"}`)
@@ -243,13 +192,7 @@ func TestSettingsPostFlatAndPatchWrapperDTO(t *testing.T) {
 }
 
 func TestSettingsPostGenerationConflict(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
 	// 第一次写入使 generation=1。
 	if rec := settingsPost(t, handler, "test-auth", `{"base_url":"http://one"}`); rec.Code != http.StatusOK {
@@ -274,13 +217,7 @@ func TestSettingsPostGenerationConflict(t *testing.T) {
 }
 
 func TestSettingsPostValidationError(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","image_storage":{"enabled":false,"mode":"local"}}`, mgr)
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","image_storage":{"enabled":false,"mode":"local"}}`)
 
 	rec := settingsPost(t, handler, "test-auth", `{"image_storage":{"enabled":true,"mode":"webdav"}}`)
 	if rec.Code != http.StatusBadRequest {
@@ -298,10 +235,16 @@ func TestSettingsPostValidationError(t *testing.T) {
 	if enabled, _ := storageMap["enabled"].(bool); enabled {
 		t.Fatal("file must be unchanged on validation error")
 	}
+
+	// 已移除渠道配置键必须返回 400 validation_error。
+	deletedRec := settingsPost(t, handler, "test-auth", `{"firefly_enabled":true}`)
+	if deletedRec.Code != http.StatusBadRequest {
+		t.Fatalf("deleted channel key status = %d body=%s", deletedRec.Code, deletedRec.Body.String())
+	}
 }
 
 func TestSettingsPostMalformedBody(t *testing.T) {
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth"}`, nil)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth"}`)
 	for _, body := range []string{"not-json", `{"patch":123}`, `{"patch":{},"expected_generation":-1}`} {
 		rec := settingsPost(t, handler, "test-auth", body)
 		if rec.Code != http.StatusBadRequest {
@@ -311,8 +254,6 @@ func TestSettingsPostMalformedBody(t *testing.T) {
 }
 
 func TestParseSettingsUpdatePreservesBigInt(t *testing.T) {
-	// jsonio.Unmarshal（UseNumber）契约：patch 中的 >2^53 数值必须保留字面量，
-	// 不能被 encoding/json 的 float64 降精度。
 	req := httptest.NewRequest(http.MethodPost, "/api/settings", strings.NewReader(
 		`{"patch":{"unreachable_threshold":9007199254740993},"expected_generation":0}`))
 	parsed, err := parseSettingsUpdate(req)
@@ -332,14 +273,8 @@ func TestParseSettingsUpdatePreservesBigInt(t *testing.T) {
 }
 
 func TestSettingsPostRestartRequiredApplyMode(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth"}`, mgr)
-	rec := settingsPost(t, handler, "test-auth", `{"firefly_enabled":true}`)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth"}`)
+	rec := settingsPost(t, handler, "test-auth", `{"image_retention_days":15}`)
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
 	}
@@ -350,10 +285,9 @@ func TestSettingsPostRestartRequiredApplyMode(t *testing.T) {
 }
 
 func TestSettingsGetReturnsGeneration(t *testing.T) {
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, nil)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/settings", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -374,10 +308,9 @@ func TestSettingsGetReturnsGeneration(t *testing.T) {
 }
 
 func TestSettingsHeadReturnsEmptyBody(t *testing.T) {
-	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, nil)
+	handler, _ := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
-	req := httptest.NewRequest(http.MethodHead, "/api/settings", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, "/api/settings", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -391,39 +324,8 @@ func TestSettingsHeadReturnsEmptyBody(t *testing.T) {
 	}
 }
 
-func TestSettingsPostEmptyPatchBypassesOwnerGate(t *testing.T) {
-	// owner active 时空 patch 也不写盘、不前进 generation（handler 在 WithWrite 前短路）。
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
-	before, _ := os.ReadFile(path)
-
-	rec := settingsPost(t, handler, "test-auth", `{}`)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
-	}
-	payload := decodeResult(t, rec)
-	if payload["generation"] != float64(0) {
-		t.Fatalf("generation = %#v, want 0", payload["generation"])
-	}
-	after, _ := os.ReadFile(path)
-	if string(before) != string(after) {
-		t.Fatal("empty patch must not write config.json")
-	}
-}
-
 func TestSettingsPost500DoesNotEchoPath(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
 	// 破坏写目标：把 config.json 换成同名目录，使原子替换必然失败（ReplaceError → 500）。
 	if err := os.Remove(path); err != nil {
@@ -451,19 +353,12 @@ func TestSettingsPost500DoesNotEchoPath(t *testing.T) {
 	}
 }
 
-// TestSettingsPostFailsClosedAfterRestoreFailure 是回归测试：写失败且恢复也失败后
-// Store 必须持久 fail-closed —— 触发写失败的请求按普通失败处理（500，不回显路径），
+// TestSettingsPostFailsClosedAfterRestoreFailure 验证写失败且恢复也失败后
+// Store 持久 fail-closed：触发写失败的请求按普通失败处理（500，不回显路径），
 // 后续 Settings 写一律 503 settings_unavailable。
 func TestSettingsPostFailsClosedAfterRestoreFailure(t *testing.T) {
-	mgr := control.NewManager([]string{control.DomainSettings}, controlFlags{control.DomainSettings: true})
-	ctrl := control.NewController(mgr, nil)
-	if err := ctrl.Switch(control.DomainSettings, "snap-c1", "operator"); err != nil {
-		t.Fatal(err)
-	}
-	persistOwnerAfterSwitch(t, mgr, control.DomainSettings)
-	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`, mgr)
+	handler, path := settingsServer(t, `{"auth-key":"test-auth","base_url":"http://old"}`)
 
-	// 把 config.json 换成同名目录：主写与恢复写都失败 → Store 持久 fail-closed。
 	if err := os.Remove(path); err != nil {
 		t.Fatal(err)
 	}
@@ -474,7 +369,6 @@ func TestSettingsPostFailsClosedAfterRestoreFailure(t *testing.T) {
 	if first.Code != http.StatusInternalServerError {
 		t.Fatalf("first status = %d body=%s", first.Code, first.Body.String())
 	}
-	// Store 已 fail-closed：后续写 → 503 settings_unavailable。
 	second := settingsPost(t, handler, "test-auth", `{"base_url":"http://other"}`)
 	if second.Code != http.StatusServiceUnavailable {
 		t.Fatalf("subsequent status = %d body=%s", second.Code, second.Body.String())

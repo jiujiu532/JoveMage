@@ -29,7 +29,7 @@ func TestPoolReconcileInsertsNewAndSyncsDurableConfig(t *testing.T) {
 
 	if err := pool.Reconcile(context.Background(), []map[string]any{
 		reconcileRaw("tok-a", "web", "正常", "g1", 3),
-		reconcileRaw("tok-b", "firefly", "正常", "", 0),
+		reconcileRaw("tok-b", "vivify", "正常", "", 0),
 	}, 7); err != nil {
 		t.Fatal(err)
 	}
@@ -317,5 +317,81 @@ func TestPoolReconcileHonorsDurableQuotaChangeWithJSONNumbers(t *testing.T) {
 	after, _ := repo.Get("tok-q")
 	if after.Quota != 8 {
 		t.Fatalf("durable quota change not honored: %d", after.Quota)
+	}
+}
+
+// TestPoolReconcileDoesNotReviveClearedVolatileFields 验证 Minor：
+// mergeReconciledSnapshot 绝不复活已被 durable 清除的易失冷却/重置/错误/验证字段。
+func TestPoolReconcileDoesNotReviveClearedVolatileFields(t *testing.T) {
+	now := time.Date(2026, 12, 23, 10, 0, 0, 0, time.UTC)
+	repo := NewMemoryRepository()
+	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, NewID: sequentialID()})
+
+	volatileKeys := []string{
+		"restore_at",
+		"quota_reset_at",
+		"rate_limited_until",
+		"cooldown_until",
+		"reset_at",
+		"reset_after",
+		"last_refresh_error",
+		"verification_required",
+		"verification_reason",
+		"verification_set_at",
+		"client_id",
+	}
+
+	initial := map[string]any{
+		"access_token":          "tok-volatile",
+		"source_type":           "web",
+		"status":                StatusLimited,
+		"quota":                 0,
+		"client_id":             CodexOAuthClientID,
+		"restore_at":            now.Add(10 * time.Minute).Format(time.RFC3339),
+		"quota_reset_at":        now.Add(10 * time.Minute).Format(time.RFC3339),
+		"rate_limited_until":    now.Add(10 * time.Minute).Format(time.RFC3339),
+		"cooldown_until":        now.Add(10 * time.Minute).Format(time.RFC3339),
+		"reset_at":              now.Add(10 * time.Minute).Format(time.RFC3339),
+		"reset_after":           now.Add(10 * time.Minute).Format(time.RFC3339),
+		"last_refresh_error":    "old refresh failure",
+		"verification_required": true,
+		"verification_reason":   "old challenge",
+		"verification_set_at":   now.Format(time.RFC3339),
+		"custom_note":           "keep-me",
+	}
+	if err := pool.Reconcile(context.Background(), []map[string]any{initial}, 1); err != nil {
+		t.Fatal(err)
+	}
+	// 运行期累加当日生图用量，验证 Reconcile 保留最新 DailyImageDate/DailyImageCount 并同步写回 Fields
+	pool.RecordDailyImageUsage(opaqueAccountID("tok-volatile"), 4, now)
+
+	// durable 侧清除全部易失冷却/重置/错误/验证/client_id 字段并恢复正常。
+	cleaned := map[string]any{
+		"access_token": "tok-volatile",
+		"source_type":  "web",
+		"status":       StatusNormal,
+		"quota":        5,
+	}
+	if err := pool.Reconcile(context.Background(), []map[string]any{cleaned}, 2); err != nil {
+		t.Fatal(err)
+	}
+
+	after, ok := repo.Get("tok-volatile")
+	if !ok {
+		t.Fatal("account missing after reconcile")
+	}
+	for _, key := range volatileKeys {
+		if _, exists := after.Fields[key]; exists {
+			t.Fatalf("cleared volatile field %q was revived in Fields: %+v", key, after.Fields)
+		}
+	}
+	if after.Fields["custom_note"] != "keep-me" {
+		t.Fatalf("non-volatile runtime field should be preserved, got %#v", after.Fields["custom_note"])
+	}
+	wantDate := DailyImageDateInShanghai(now)
+	if after.DailyImageDate != wantDate || after.DailyImageCount != 4 ||
+		asString(after.Fields["daily_image_date"]) != wantDate || asInt(after.Fields["daily_image_count"]) != 4 {
+		t.Fatalf("daily usage not synced back to Fields after reconcile: date=%q count=%d fields=%#v",
+			after.DailyImageDate, after.DailyImageCount, after.Fields)
 	}
 }

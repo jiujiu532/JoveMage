@@ -132,6 +132,9 @@ func (m *LeaseManager) Acquire(ctx context.Context, opts AcquireOptions) (*Lease
 		if profile.UnresolvedTerminal() {
 			return nil, ErrNoProxyNode
 		}
+		if err := profile.ValidateEgress(); err != nil {
+			return nil, ErrNoProxyNode
+		}
 		if limit <= 0 || profile.ProxyURL == "" {
 			waitMS := elapsedMS(started, m.now())
 			out := profile.Clone()

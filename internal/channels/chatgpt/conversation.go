@@ -114,11 +114,12 @@ func IsImageToolEvent(event map[string]any) bool {
 		return false
 	}
 	author, _ := message["author"].(map[string]any)
-	if asString(author["role"]) != "tool" {
+	role := strings.ToLower(asString(author["role"]))
+	if role == "user" {
 		return false
 	}
 	metadata, _ := message["metadata"].(map[string]any)
-	if asString(metadata["async_task_type"]) == "image_gen" {
+	if role == "tool" && (asString(metadata["async_task_type"]) == "image_gen" || asBool(metadata["image_gen_async"])) {
 		return true
 	}
 	content, _ := message["content"].(map[string]any)
@@ -362,7 +363,7 @@ func UpdateConversationState(state *ConversationState, payload string, event map
 	isUser := event != nil && isUserMessageEvent(event)
 	imageContext := (event != nil && IsImageToolEvent(event)) ||
 		(state.ToolInvoked != nil && *state.ToolInvoked && !isUser) ||
-		(isPatch && !isUser && (strings.Contains(payload, "asset_pointer") || strings.Contains(payload, "file-service://")))
+		(isPatch && !isUser && (strings.Contains(payload, "asset_pointer") || strings.Contains(payload, "file-service://") || strings.Contains(payload, "sediment://")))
 	if imageContext {
 		for _, id := range fileIDs {
 			if !contains(state.FileIDs, id) {

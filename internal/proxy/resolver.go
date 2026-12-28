@@ -47,15 +47,33 @@ func (r *Resolver) Resolve(opts ResolveOptions) RuntimeProfile {
 	runtime := r.registry.Runtime()
 	resource := opts.Resource
 
+	runtimeRequired := opts.Upstream && runtime.Enabled && runtime.normalizedEgressMode() == EgressModeSingleProxy
 	runtimeProxy := ""
 	runtimeSource := "runtime"
-	if opts.Upstream && runtime.Enabled && runtime.normalizedEgressMode() == EgressModeSingleProxy {
+	if runtimeRequired {
 		if resource && strings.TrimSpace(runtime.ResourceProxyURL) != "" {
-			runtimeProxy = runtime.ResourceProxyURL
+			runtimeProxy = strings.TrimSpace(runtime.ResourceProxyURL)
 			runtimeSource = "runtime_resource"
 		} else {
-			runtimeProxy = runtime.ProxyURL
+			runtimeProxy = strings.TrimSpace(runtime.ProxyURL)
 		}
+	}
+
+	// unresolvedFallback 记录高层级（account_group / default）首个非空非 global/direct 但当前
+	// 无可用节点（例如全节点冷却或禁用）的代理引用。若下层找到了有效代理则正常 fallback；
+	// 若穿透所有层级仍无有效代理承接，必须以 Terminal:true 返回该未解析引用，严禁洗白为直连！
+	var unresolvedFallback *resolvedRef
+	rememberUnresolved := func(rawRef string, got resolvedRef) {
+		if unresolvedFallback != nil {
+			return
+		}
+		trimmed := strings.ToLower(strings.TrimSpace(rawRef))
+		if trimmed == "" || trimmed == "global" || trimmed == SourceDirect {
+			return
+		}
+		copied := got
+		copied.Terminal = true
+		unresolvedFallback = &copied
 	}
 
 	if acc := strings.TrimSpace(opts.Account.Proxy); acc != "" {
@@ -70,27 +88,48 @@ func (r *Resolver) Resolve(opts ResolveOptions) RuntimeProfile {
 		if got.ProxyURL != "" || got.Terminal || got.Busy {
 			return r.profileFrom(got, runtime, resource)
 		}
+		rememberUnresolved(groupRef, got)
 	}
 
 	if explicit := strings.TrimSpace(opts.Explicit); explicit != "" {
 		got := r.resolveReference(explicit, "explicit", true, opts.Isolation, opts.Inflight)
-		if got.ProxyURL != "" || got.Terminal || got.Busy {
+		if unresolvedFallback != nil && isDirectResolved(got) {
+			// 高层级已绑定强制代理约束，绝不允许下层级 direct 覆盖并静默回退直连。
+		} else if got.ProxyURL != "" || got.Terminal || got.Busy {
 			return r.profileFrom(got, runtime, resource)
 		}
 	}
 
 	if def := strings.TrimSpace(r.registry.DefaultReference()); def != "" {
 		got := r.resolveReference(def, "default", false, opts.Isolation, opts.Inflight)
-		if got.ProxyURL != "" || got.Terminal || got.Busy {
+		if unresolvedFallback != nil && isDirectResolved(got) {
+			// 高层级已绑定强制代理约束，绝不允许默认 direct 覆盖并静默回退直连。
+		} else if got.ProxyURL != "" || got.Terminal || got.Busy {
 			return r.profileFrom(got, runtime, resource)
+		} else {
+			rememberUnresolved(def, got)
 		}
 	}
 
-	if runtimeProxy != "" {
+	if runtimeProxy != "" && !strings.EqualFold(runtimeProxy, SourceDirect) {
 		return r.profileFrom(resolvedRef{
 			ProxyURL:    runtimeProxy,
 			Source:      runtimeSource,
+			Terminal:    true,
 			EgressKey:   EgressKeyForProxy(runtimeProxy),
+			EgressLabel: runtimeSource,
+		}, runtime, resource)
+	}
+
+	if unresolvedFallback != nil {
+		return r.profileFrom(*unresolvedFallback, runtime, resource)
+	}
+
+	if runtimeRequired {
+		return r.profileFrom(resolvedRef{
+			Source:      runtimeSource,
+			Terminal:    true,
+			EgressKey:   SourceDirect,
 			EgressLabel: runtimeSource,
 		}, runtime, resource)
 	}
@@ -153,6 +192,14 @@ func (r *Resolver) resolveReference(value, source string, terminalWhenUnresolved
 		EgressKey:   EgressKeyForProxy(raw),
 		EgressLabel: source,
 	}
+}
+
+func isDirectResolved(got resolvedRef) bool {
+	if strings.TrimSpace(got.ProxyURL) != "" || got.Busy {
+		return false
+	}
+	source := strings.ToLower(strings.TrimSpace(got.Source))
+	return source == SourceDirect || strings.HasSuffix(source, "_direct")
 }
 
 func (r *Resolver) resolveNamedProfile(id string) string {

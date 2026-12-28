@@ -35,13 +35,77 @@ func NormalizeCredential(raw any) (channels.Credential, error) {
 	cred := channels.Credential{
 		AccessToken:  access,
 		RefreshToken: refresh,
-		AccountID:    firstNonEmpty(fieldString(object, "account_id"), DecodeJWTAccountID(access)),
+		AccountID:    firstNonEmpty(fieldString(object, "chatgpt_account_id"), fieldString(object, "account_id"), DecodeJWTAccountID(access)),
 		DeviceID:     fp.DeviceID,
 		SessionID:    fp.SessionID,
 		UserAgent:    fp.UserAgent,
 		Fingerprint:  fp.Map(),
 	}
 	return cred, nil
+}
+
+// ExtractWorkspaceAccountID 提取真实 ChatGPT Team / Enterprise 工作区 ID（专供 ChatGPT-Account-ID 请求头使用）：
+//   - 优先读取显式导入的 chatgpt_account_id；
+//   - 其次读取显式 account_id（排除含 @ 的邮箱、user- 个人 ID、auth0|/google-oauth2| 等个人身份 sub 以及似凭据串）；
+//   - 最后仅在 JWT 明确声明工作区（team/enterprise/edu/business 或 is_workspace=true）时读取 auth.chatgpt_account_id；
+//   - 绝不将个人 user_id 或 sub 误注入 ChatGPT-Account-ID 请求头导致 403 workspace mismatch。
+func ExtractWorkspaceAccountID(account map[string]any, accessToken string) string {
+	if account != nil {
+		if ws := sanitizeWorkspaceCandidate(asString(account["chatgpt_account_id"])); ws != "" {
+			return ws
+		}
+		if rawAccID := sanitizeWorkspaceCandidate(asString(account["account_id"])); rawAccID != "" {
+			return rawAccID
+		}
+	}
+	tok := strings.TrimSpace(accessToken)
+	if tok == "" && account != nil {
+		tok = firstNonEmpty(asString(account["access_token"]), asString(account["token"]))
+	}
+	if tok == "" {
+		return ""
+	}
+	claims := DecodeJWTPayload(tok)
+	auth, ok := claims["https://api.openai.com/auth"].(map[string]any)
+	if !ok || auth == nil {
+		return ""
+	}
+	wsID := sanitizeWorkspaceCandidate(asString(auth["chatgpt_account_id"]))
+	if wsID == "" {
+		return ""
+	}
+	// 若 JWT 中 chatgpt_account_id 与个人 user_id 相同则属于个人空间，不发工作区头。
+	if uid := strings.TrimSpace(asString(auth["user_id"])); uid != "" && strings.EqualFold(wsID, uid) {
+		return ""
+	}
+	plan := strings.ToLower(strings.TrimSpace(asString(auth["chatgpt_plan_type"])))
+	switch plan {
+	case "team", "enterprise", "edu", "business", "workspace":
+		return wsID
+	case "free", "plus", "pro":
+		return ""
+	}
+	if asBool(auth["is_workspace"]) {
+		return wsID
+	}
+	return ""
+}
+
+func sanitizeWorkspaceCandidate(raw string) string {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return ""
+	}
+	if strings.Contains(trimmed, "@") || strings.Contains(trimmed, "|") || strings.Contains(trimmed, " ") {
+		return ""
+	}
+	lower := strings.ToLower(trimmed)
+	if strings.HasPrefix(lower, "user-") || strings.HasPrefix(lower, "user_") ||
+		strings.HasPrefix(lower, "eyj") || strings.HasPrefix(lower, "bearer ") ||
+		strings.HasPrefix(lower, "token:") {
+		return ""
+	}
+	return trimmed
 }
 
 func NormalizeFingerprint(raw any) Fingerprint {

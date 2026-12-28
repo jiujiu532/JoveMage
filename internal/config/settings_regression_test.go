@@ -17,12 +17,10 @@ func TestConcurrentReadersDuringUpdate(t *testing.T) {
 	store, _ := newFileStore(t, `{
 		"auth-key":"k",
 		"base_url":"http://old",
-		"channels":{"firefly":{"enabled":true}},
-		"firefly_legacy_flat":"flat-value",
+		"channels":{"vivify":{"enabled":true}},
+		"vivify_legacy_flat":"flat-value",
 		"some_int":7,
-		"some_bool":true,
-		"turnstile":{"solver_urls":["http://s:5072"]},
-		"go_migrate":{"settings":{"enabled":true}}
+		"some_bool":true
 	}`)
 	var wg sync.WaitGroup
 	for i := 0; i < 4; i++ {
@@ -32,11 +30,11 @@ func TestConcurrentReadersDuringUpdate(t *testing.T) {
 			for j := 0; j < 100; j++ {
 				_ = store.Raw()
 				// 命中 channels 分节路径。
-				_, _ = store.ChannelValue("firefly", "enabled")
-				_ = store.ChannelBool("firefly", "enabled", false)
-				// 命中 legacy flat 回退路径 s.raw[id+"_"+field]。
-				if v, ok := store.ChannelValue("firefly", "legacy_flat"); !ok || v != "flat-value" {
-					t.Errorf("legacy flat ChannelValue = %#v ok=%v", v, ok)
+				_, _ = store.ChannelValue("vivify", "enabled")
+				_ = store.ChannelBool("vivify", "enabled", false)
+				// 命中 flat 回退路径 s.raw[id+"_"+field]。
+				if v, ok := store.ChannelValue("vivify", "legacy_flat"); !ok || v != "flat-value" {
+					t.Errorf("flat ChannelValue = %#v ok=%v", v, ok)
 				}
 				if v := store.Int("some_int", 0); v != 7 {
 					t.Errorf("Int = %d", v)
@@ -44,9 +42,7 @@ func TestConcurrentReadersDuringUpdate(t *testing.T) {
 				if v := store.Bool("some_bool", false); !v {
 					t.Errorf("Bool = %v", v)
 				}
-				_ = store.ConfiguredSolverURLs()
 				_ = store.LogLevels()
-				_ = store.GoWriteEnabled("settings")
 				_ = store.AuthKey()
 			}
 		}()
@@ -205,18 +201,6 @@ func TestUpdateWritesNewProxyWhenNotMasked(t *testing.T) {
 	raw, _ := readSettingsPrimary(path)
 	if asString(raw["proxy"]) != "http://new.example:8080" {
 		t.Fatalf("non-masked new proxy must be written: %#v", raw["proxy"])
-	}
-}
-
-// ---- 小修：solver_urls 不去重（Python 语义） ----
-
-func TestNormalizeSolverURLsKeepsDuplicates(t *testing.T) {
-	urls := normalizeSolverURLs("http://a:5072, http://a:5072/, ,http://b:5073")
-	if len(urls) != 3 {
-		t.Fatalf("solver_urls = %#v, want 3 entries (duplicates preserved)", urls)
-	}
-	if urls[0] != "http://a:5072" || urls[1] != "http://a:5072" || urls[2] != "http://b:5073" {
-		t.Fatalf("solver_urls = %#v", urls)
 	}
 }
 

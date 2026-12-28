@@ -2,7 +2,7 @@
  * ECharts 统一主题配置
  * 基于项目的设计系统，提供一致的图表样式
  */
-import { FALLBACK_CHAT_MODELS, FALLBACK_IMAGE_MODELS } from '@/config/modelCatalog'
+import { FALLBACK_IMAGE_MODELS } from '@/config/modelCatalog'
 
 // 主题色板：奶油纸面 + pen 蓝 / 修正红 / 墨
 export const chartColors = {
@@ -11,55 +11,48 @@ export const chartColors = {
   warning: '#8A6A12',
   danger: '#FF4D4D',
   info: '#2D5DA1',
-  purple: '#2D2D2D',
+  purple: '#7c5cbf',
   pink: '#FF4D4D',
   slate: '#6B6560',
   gray: '#6B6560',
   lightGreen: '#2F6B3A',
-  cyan: '#2D5DA1',
+  cyan: '#0e8a9e',
   emerald: '#2D2D2D',
 }
 
-// 图表系列：pen 蓝 / 修正红 / 墨 / 暖灰 循环
+// 图表系列：pen 蓝 / 修正红 / 墨 / 紫 / 青 / 暖灰 循环
 export const modelColorPalette = [
   '#2D5DA1',
   '#FF4D4D',
   '#2D2D2D',
-  '#6B6560',
+  '#7c5cbf',
+  '#0e8a9e',
   '#7EB0E8',
-  '#FF6B6B',
   '#8A6A12',
   '#3F3F3F',
   '#1A3F70',
   '#D93636',
 ]
 
-// 当前实际模型显式绑定，避免主力模型在不同图表中颜色漂移。
+// 保留图片模型显式绑定颜色，避免主力模型在不同图表中颜色漂移。
 export const modelColors: Record<string, string> = {
   auto: '#6B6560',
-  'gpt-5.5': modelColorPalette[0],
-  'gpt-5-5': modelColorPalette[0],
-  'gpt-5-5-thinking': modelColorPalette[9],
-  'gpt-5.5-mini': modelColorPalette[6],
-  'gpt-5': modelColorPalette[3],
-  'gpt-5-1': modelColorPalette[4],
-  'gpt-5-2': modelColorPalette[5],
-  'gpt-5-3': modelColorPalette[6],
-  'gpt-5-3-mini': modelColorPalette[8],
-  'gpt-5-mini': modelColorPalette[7],
-  'gpt-image-2': modelColorPalette[1],
-  'codex-gpt-image-2': modelColorPalette[2],
-  'plus-codex-gpt-image-2': modelColorPalette[4],
+  'gpt-image-2.6': modelColorPalette[0],
+  'gpt-image-2': '#4A7EC4',
+  'gpt-image-1': modelColorPalette[5],
+  'codex-gpt-image-2': modelColorPalette[1],
+  'plus-codex-gpt-image-2': modelColorPalette[8],
   'team-codex-gpt-image-2': modelColorPalette[6],
-  'pro-codex-gpt-image-2': modelColorPalette[5],
-  'gpt-4o': modelColorPalette[7],
-  'o3': modelColorPalette[9],
-  'gpt-image-1': modelColorPalette[8],
+  'pro-codex-gpt-image-2': modelColorPalette[9],
+  'vivify-gpt-image-2': modelColorPalette[3],
+  'vivify-nano-banana-2': '#9b7fd9',
+  'vivify-nano-banana-pro': '#5b3fa0',
+  'igly-nano-banana-2': modelColorPalette[4],
+  'igly-nano-banana-pro': '#0b6878',
 }
 
 // 有效模型列表
-export const validModels = [
-  ...FALLBACK_CHAT_MODELS,
+export const validModels: string[] = [
   ...FALLBACK_IMAGE_MODELS,
 ]
 
@@ -302,7 +295,7 @@ export function getPieChartTheme(isMobile = false, isDark = isDarkTheme()) {
   const tokens = getChartSurfaceTokens(isDark)
   const textStyle = getTextStyle(isDark)
   // 桌面：左侧图例 + 右侧环图；移动：环图上、横向滚动图例
-  // 扇区不画长模型名标签——firefly 全名极易重叠，名称交给 legend/tooltip
+  // 扇区不画长模型名标签，名称统一交给 legend/tooltip
   const legendPosition = isMobile
     ? {
       left: 'center',
@@ -332,7 +325,6 @@ export function getPieChartTheme(isMobile = false, isDark = isDarkTheme()) {
     legend: {
       ...getLegendConfig(isDark),
       ...legendPosition,
-      // 模型一多 plain 会溢出裁切；统一 scroll，少模型时也无副作用
       type: 'scroll',
       pageIconSize: 10,
       pageButtonItemGap: 4,
@@ -340,7 +332,6 @@ export function getPieChartTheme(isMobile = false, isDark = isDarkTheme()) {
         color: textStyle.color,
         fontSize: 10,
       },
-      // 长模型名截断，完整名靠 tooltip
       formatter: (name: string) =>
         name.length > 22 ? `${name.slice(0, 20)}…` : name,
       tooltip: {
@@ -375,7 +366,6 @@ export function getPieChartTheme(isMobile = false, isDark = isDarkTheme()) {
           fontSize: 12,
           fontWeight: 600,
           color: textStyle.color,
-          // hover 时只显示占比，避免再把长模型名挤进环上
           formatter: '{d}%',
         },
         labelLine: {
@@ -427,7 +417,6 @@ export function createLineSeries(
     },
     areaStyle: {
       opacity: areaOpacity,
-      // 顶部实色到底部透明的纵向渐变，比平铺透明度更通透
       color: {
         type: 'linear',
         x: 0, y: 0, x2: 0, y2: 1,

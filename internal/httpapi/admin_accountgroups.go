@@ -22,9 +22,9 @@ package httpapi
 //     degraded
 //
 // 安全约束：
-//   - items 使用 storage.AdminProjectAccounts：暴露顶层 access_token（admin 可见，
-//     供列表/编辑定位账号），refresh/id token、cookie 等其余 credential 递归
-//     [REDACTED]。
+//   - items 使用 storage.AdminProjectAccounts：仅面向已登录管理员暴露稳定不透明 id
+//     与顶层四类上游凭据原文（access_token / refresh_token / cookie / session_token），
+//     代理 URL 密码、id_token 与其余嵌套/非白名单密钥仍递归脱敏；未登录与 API Key 请求一律 401/403 拒绝。
 //   - bind 错误只回显 token 前 6 字符（Python token[:6] 兼容），不回显完整 token。
 
 import (
@@ -36,20 +36,17 @@ import (
 	"strings"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
-	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 // handleAPIAccountGroupUpsert 处理 POST /api/account-groups（创建或更新 account group）。
 func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Request) {
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -66,19 +63,25 @@ func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountGroups.Upsert(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountGroupsGateError(w, r, gateErr)
+	result, updateErr := s.AccountGroups.Upsert(r.Context(), input, meta, actor)
+	if updateErr != nil {
+		s.writeAccountGroupsUpdateError(w, r, updateErr)
 		return
 	}
-	payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
+	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
+	if payloadErr != nil {
+		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
+		return
+	}
 	if result.Group != nil {
-		payload["group"] = result.Group
+		maskedGroup := make(map[string]any, len(result.Group))
+		for k, v := range result.Group {
+			maskedGroup[k] = v
+		}
+		if p, ok := maskedGroup["proxy"].(string); ok && p != "" {
+			maskedGroup["proxy"] = proxy.MaskProxyCredentials(p)
+		}
+		payload["group"] = maskedGroup
 	}
 	addAccountGroupsMeta(payload, result)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
@@ -90,9 +93,8 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -110,17 +112,16 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountGroups.Delete(ctx, groupID, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountGroupsGateError(w, r, gateErr)
+	result, deleteErr := s.AccountGroups.Delete(r.Context(), groupID, meta, actor)
+	if deleteErr != nil {
+		s.writeAccountGroupsUpdateError(w, r, deleteErr)
 		return
 	}
-	payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
+	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
+	if payloadErr != nil {
+		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
+		return
+	}
 	payload["deleted"] = result.Deleted
 	payload["items"] = result.Items
 	addAccountGroupsMeta(payload, result)
@@ -133,9 +134,8 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -152,17 +152,16 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var result accounts.AccountGroupResult
-	gateErr := s.Control.WithWriteResource(control.DomainAccounts, configResource(s.Config, control.DomainAccounts), r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountGroups.Bind(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountGroupsGateError(w, r, gateErr)
+	result, bindErr := s.AccountGroups.Bind(r.Context(), input, meta, actor)
+	if bindErr != nil {
+		s.writeAccountGroupsUpdateError(w, r, bindErr)
 		return
 	}
-	payload := accountGroupsPayload(s.Config, s.storage().LoadAccounts())
+	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
+	if payloadErr != nil {
+		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
+		return
+	}
 	payload["updated"] = result.Updated
 	payload["errors"] = result.Errors
 	payload["group_id"] = result.GroupID
@@ -171,41 +170,23 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
-// accountGroupsWriteReady 校验写入口可用的 owner/backend 前提；不满足时写出错误并返回 false。
+// accountGroupsWriteReady 校验写入口可用的仓库与后端前提；不满足时写出错误并返回 false。
 func (s *Server) accountGroupsWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.Control == nil || s.Control.Owner(control.DomainAccounts) == nil {
-		// Control 未装配，或已装配但不含 accounts 域（部分域 manager）：
-		// 统一按「未启用」处理，避免 WithWrite 的 unknown-domain 错误落成 500。
-		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Account Groups 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+	if s != nil && s.AccountGroups != nil {
+		return true
+	}
+	if s != nil && s.domainNotReady(storage.DomainAccountGroups) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainAccountGroups)
 		return false
 	}
-	if s.AccountGroups == nil {
-		if s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
-			s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
-				"Account Groups 写入仅支持 JSON 存储后端", nil)
-			return false
-		}
-		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Account Groups 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+	if s != nil && s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
+		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
+			"Account Groups 写入仅支持 JSON 存储后端", nil)
 		return false
 	}
-	return true
-}
-
-// handleAccountGroupsGateError 处理 control.WithWrite 返回的错误。
-func (s *Server) handleAccountGroupsGateError(w http.ResponseWriter, r *http.Request, gateErr error) {
-	var denied *state.WriteDeniedError
-	if errors.As(gateErr, &denied) {
-		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Account Groups 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
-		return
-	}
-	if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
-		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "cancelled", "Account Groups 写入已取消", nil)
-		return
-	}
-	s.writeAccountGroupsUpdateError(w, r, gateErr)
+	s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+		"Account Groups 写入未启用：仓库未装配", nil)
+	return false
 }
 
 // writeAccountGroupsUpdateError 把 AccountGroupRepository 写返回的错误映射为 HTTP 语义。
@@ -217,12 +198,6 @@ func (s *Server) writeAccountGroupsUpdateError(w http.ResponseWriter, r *http.Re
 			s.Logger.Error(map[string]any{"event": "account_groups_unavailable", "error": unavailable.Error()})
 		}
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "accounts_unavailable", "Account Groups 写入暂不可用：存储恢复失败", nil)
-		return
-	}
-	var stale *config.StaleConfigError
-	if errors.As(err, &stale) {
-		s.writeAccountGroupsError(w, r, http.StatusConflict, "stale_config",
-			"Account Groups 写入被拒绝：配置已被外部修改，需运维恢复配置基线后重试", nil)
 		return
 	}
 	var generation *accounts.GenerationConflictError

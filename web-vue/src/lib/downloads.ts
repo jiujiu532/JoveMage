@@ -1,45 +1,44 @@
-import { getAuthToken } from '@/api/client'
+import {
+  composePrivateMediaUrl,
+  extractPrivateMediaLogicalPath,
+  readBrowserPathRuntime,
+} from './runtimePaths.ts'
 
-const apiBaseUrl = String(import.meta.env.VITE_API_URL || '').replace(/\/+$/, '')
+const INLINE_IMAGE_URL_RE = /^(?:data:image\/|blob:)/i
 
 function cleanString(value: unknown) {
   return String(value || '').trim()
 }
 
-function absoluteUrl(url: string) {
-  if (/^(data|blob):/i.test(url)) return url
-  return /^https?:\/\//i.test(url)
-    ? url
-    : new URL(url, window.location.origin).toString()
-}
-
-function encodePathSegments(path: string) {
-  return cleanString(path)
-    .replace(/\\/g, '/')
-    .replace(/^\/+/, '')
-    .split('/')
-    .filter(Boolean)
-    .map((segment) => encodeURIComponent(segment))
-    .join('/')
-}
-
-function localImagePathFromUrl(url: string) {
+export function resolveDownloadUrl(
+  url: string,
+  runtime = readBrowserPathRuntime(),
+): { resolved: string; isPrivateMedia: boolean } {
   const value = cleanString(url)
-  if (!value || /^(data|blob):/i.test(value)) return ''
-
-  if (value.startsWith('/images/')) return value.slice('/images/'.length)
-  if (value.startsWith('images/')) return value.slice('images/'.length)
-
-  try {
-    const parsed = new URL(value, window.location.origin)
-    if (parsed.pathname.startsWith('/images/')) {
-      return decodeURIComponent(parsed.pathname.slice('/images/'.length))
-    }
-  } catch {
-    return ''
+  if (!value) return { resolved: '', isPrivateMedia: false }
+  if (INLINE_IMAGE_URL_RE.test(value)) {
+    return { resolved: value, isPrivateMedia: false }
   }
 
-  return ''
+  const logical = extractPrivateMediaLogicalPath(value, runtime)
+  if (logical) {
+    const composed = composePrivateMediaUrl(logical, runtime)
+    if (!composed) return { resolved: '', isPrivateMedia: true }
+    if (/^https?:\/\//i.test(composed)) {
+      return { resolved: composed, isPrivateMedia: true }
+    }
+    const base = runtime.trustedOrigin || (typeof window !== 'undefined' ? window.location.origin : '')
+    return {
+      resolved: base ? new URL(composed, base).toString() : composed,
+      isPrivateMedia: true,
+    }
+  }
+
+  if (/^https?:\/\//i.test(value)) {
+    return { resolved: value, isPrivateMedia: false }
+  }
+
+  return { resolved: '', isPrivateMedia: false }
 }
 
 function filenameWithExtension(filename: string, blob: Blob, sourceUrl: string) {
@@ -61,7 +60,7 @@ function filenameWithExtension(filename: string, blob: Blob, sourceUrl: string) 
     const ext = new URL(sourceUrl, window.location.origin).pathname.match(/\.([a-z0-9]{2,5})$/i)?.[1]
     if (ext) return `${cleanName}.${ext}`
   } catch {
-    // Keep the original name when the URL cannot be parsed.
+    // 保留原始文件名
   }
 
   return cleanName
@@ -78,13 +77,31 @@ export function saveBlob(blob: Blob, filename: string, sourceUrl = '') {
   window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000)
 }
 
-async function fetchBlob(url: string, authorization = false) {
-  const headers: Record<string, string> = {}
-  const token = authorization ? getAuthToken() : ''
-  if (token) headers.Authorization = `Bearer ${token}`
+function isSameOriginUrl(url: string): boolean {
+  if (typeof window === 'undefined') return false
+  try {
+    const parsed = new URL(url, window.location.origin)
+    return parsed.origin === window.location.origin
+  } catch {
+    return false
+  }
+}
 
-  const response = await fetch(absoluteUrl(url), {
-    headers,
+async function fetchBlob(url: string) {
+  const { resolved, isPrivateMedia } = resolveDownloadUrl(url)
+  if (!resolved) {
+    throw new Error('unsupported or untrusted image URL')
+  }
+  if (INLINE_IMAGE_URL_RE.test(resolved)) {
+    const response = await fetch(resolved)
+    if (!response.ok) throw new Error(`HTTP ${response.status}`)
+    const blob = await response.blob()
+    if (!blob.size) throw new Error('empty image payload')
+    return blob
+  }
+  const sameOrigin = isPrivateMedia && isSameOriginUrl(resolved)
+  const response = await fetch(resolved, {
+    credentials: sameOrigin ? 'include' : 'omit',
     mode: 'cors',
   })
   if (!response.ok) throw new Error(`HTTP ${response.status}`)
@@ -94,34 +111,13 @@ async function fetchBlob(url: string, authorization = false) {
   return blob
 }
 
-function localDownloadUrl(path: string) {
-  const encodedPath = encodePathSegments(path)
-  if (!encodedPath) return ''
-  return `${apiBaseUrl}/api/images/download/${encodedPath}`
-}
-
 export async function downloadUrlAsFile(
   url: string,
   filename: string,
-  options: { localPath?: string } = {},
+  _options: { localPath?: string } = {},
 ) {
   const value = cleanString(url)
   if (!value) throw new Error('missing image URL')
-
-  const localPath = cleanString(options.localPath) || localImagePathFromUrl(value)
-  if (localPath) {
-    const endpoint = localDownloadUrl(localPath)
-    if (endpoint) {
-      try {
-        const blob = await fetchBlob(endpoint, true)
-        saveBlob(blob, filename, endpoint)
-        return
-      } catch {
-        // Some user-key sessions cannot access the admin download endpoint.
-        // Fall through to public image fetch without opening a new tab.
-      }
-    }
-  }
 
   try {
     const blob = await fetchBlob(value)

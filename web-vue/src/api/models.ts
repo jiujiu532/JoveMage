@@ -14,25 +14,31 @@ export interface ModelListResponse {
   data: OpenAIModel[]
 }
 
+export interface ModelCatalogLine {
+  channel_id: string
+  line_id: string
+  enabled: boolean
+  wired: boolean
+  configured_accounts: number
+  available_accounts: number
+  status: 'ready' | 'disabled' | 'unconfigured' | 'unavailable' | string
+  supports_image: boolean
+  supports_edit: boolean
+  models: string[]
+}
+
 export interface ModelCatalogResponse {
   object?: 'model_catalog' | string
-  chat_models: string[]
   image_models: string[]
-  /** 可选：后端若拆分视频目录则直接用；否则前端从 all/image 筛 */
-  video_models?: string[]
   all_models?: string[]
-  capabilities?: {
-    image_upscale?: boolean
-  }
+  lines?: ModelCatalogLine[]
   source?: {
-    chat?: string
     image?: string
-    video?: string
   }
   openai_models_endpoint?: string
 }
 
 export const modelsApi = {
+  /** 管理端模型目录与三渠道四线路状态（受管理员会话 Cookie 鉴权） */
   catalog: () => apiClient.get<never, ModelCatalogResponse>('/api/model-catalog'),
-  list: () => apiClient.get<never, ModelListResponse>('/v1/models'),
 }

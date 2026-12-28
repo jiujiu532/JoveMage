@@ -128,16 +128,35 @@ type Query struct {
 }
 
 type AggregateRow struct {
-	Channel   string
-	AccountID string
-	Action    string
-	Result    string
-	Count     int
-	Credits   float64
-	Quota     float64
+	Channel    string
+	AccountID  string
+	Action     string
+	Result     string
+	CallerKind string
+	APIKeyID   string
+	CallerID   string
+	Count      int
+	Credits    float64
+	Quota      float64
+}
+
+func (r AggregateRow) HasAttribution() bool {
+	return strings.TrimSpace(r.CallerKind) != "" ||
+		strings.TrimSpace(r.APIKeyID) != "" ||
+		strings.TrimSpace(r.CallerID) != ""
 }
 
 func (r AggregateRow) AsEntry(dayStart float64) Entry {
+	extra := map[string]any{"count": r.Count}
+	if kind := strings.TrimSpace(r.CallerKind); kind != "" {
+		extra["caller_kind"] = kind
+	}
+	if keyID := strings.TrimSpace(r.APIKeyID); keyID != "" {
+		extra["api_key_id"] = keyID
+	}
+	if callerID := strings.TrimSpace(r.CallerID); callerID != "" {
+		extra["caller_id"] = callerID
+	}
 	return Entry{
 		ID:        newID(),
 		TS:        dayStart,
@@ -155,9 +174,10 @@ func (r AggregateRow) AsEntry(dayStart float64) Entry {
 				"credits":    compactNumber(r.Credits),
 				"quota":      compactNumber(r.Quota),
 				"aggregated": true,
+				"count":      r.Count,
 			},
 		},
-		Extra: map[string]any{"count": r.Count},
+		Extra: extra,
 	}
 }
 
@@ -314,10 +334,13 @@ func Filter(items []Entry, query Query) []Entry {
 
 func Aggregate(items []Entry, dayStart, dayEnd float64) []AggregateRow {
 	type key struct {
-		channel   string
-		accountID string
-		action    string
-		result    string
+		channel    string
+		accountID  string
+		action     string
+		result     string
+		callerKind string
+		apiKeyID   string
+		callerID   string
 	}
 	buckets := map[key]*AggregateRow{}
 	for _, item := range items {
@@ -327,14 +350,18 @@ func Aggregate(items []Entry, dayStart, dayEnd float64) []AggregateRow {
 		if item.TS < dayStart || item.TS >= dayEnd {
 			continue
 		}
-		k := key{item.Channel, item.AccountID, item.Action, item.Result}
+		callerKind, apiKeyID, callerID := extractEntryAttribution(item)
+		k := key{item.Channel, item.AccountID, item.Action, item.Result, callerKind, apiKeyID, callerID}
 		bucket := buckets[k]
 		if bucket == nil {
 			bucket = &AggregateRow{
-				Channel:   item.Channel,
-				AccountID: item.AccountID,
-				Action:    item.Action,
-				Result:    item.Result,
+				Channel:    item.Channel,
+				AccountID:  item.AccountID,
+				Action:     item.Action,
+				Result:     item.Result,
+				CallerKind: callerKind,
+				APIKeyID:   apiKeyID,
+				CallerID:   callerID,
 			}
 			buckets[k] = bucket
 		}
@@ -357,9 +384,25 @@ func Aggregate(items []Entry, dayStart, dayEnd float64) []AggregateRow {
 		if a.Action != b.Action {
 			return a.Action < b.Action
 		}
-		return a.Result < b.Result
+		if a.Result != b.Result {
+			return a.Result < b.Result
+		}
+		if a.CallerKind != b.CallerKind {
+			return a.CallerKind < b.CallerKind
+		}
+		if a.APIKeyID != b.APIKeyID {
+			return a.APIKeyID < b.APIKeyID
+		}
+		return a.CallerID < b.CallerID
 	})
 	return rows
+}
+
+func extractEntryAttribution(item Entry) (callerKind, apiKeyID, callerID string) {
+	if item.Extra == nil {
+		return "", "", ""
+	}
+	return extractUsageAttribution(map[string]any{"extra": item.Extra})
 }
 
 func Cap(items []Entry, limit int) []Entry {

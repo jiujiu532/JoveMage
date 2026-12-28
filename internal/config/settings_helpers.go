@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strings"
+	"unicode"
 )
 
 // 本文件实现 C1 Settings 写路径的纯函数辅助：分节归一化、masked secret 保留、
@@ -14,9 +15,6 @@ import (
 
 var defaultBackupInclude = map[string]any{
 	"config":             true,
-	"register":           true,
-	"cpa":                true,
-	"sub2api":            true,
 	"logs":               true,
 	"dashboard_metrics":  true,
 	"image_tasks":        true,
@@ -25,7 +23,7 @@ var defaultBackupInclude = map[string]any{
 	"images":             false,
 }
 
-var defaultImageStorageRootPath = "chatgpt2api/images"
+var defaultImageStorageRootPath = DefaultWebDAVRootPath
 
 var defaultChatCompletionCache = map[string]any{
 	"enabled":                  true,
@@ -54,25 +52,47 @@ var defaultImageErrorMessages = map[string]any{
 
 const defaultProxyRuntimeUserAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
 
+const (
+	DefaultChatGPTImageModelName    = "gpt-image-2.6"
+	DefaultChatGPTWebUpstreamModel  = "auto"
+	DefaultChatGPTCodexModel        = "gpt-6-luna"
+	DefaultChatGPTCodexImageModel   = "gpt-image-2.6"
+	DefaultChatGPTCodexTimeoutSecs  = 1200
+	MinChatGPTCodexTimeoutSecs      = 30
+	MaxChatGPTCodexTimeoutSecs      = 3600
+	DefaultChatGPTAccountDailyLimit = 0
+
+	DefaultImagePollInitialWaitSecs = 10
+	DefaultImagePollIntervalSecs    = 5
+	DefaultImagePollTimeoutSecs     = 300
+)
+
 var defaultThirdPartyAppsCanvasURL = "https://canvas.best"
 
-const domainBanMatchMinLen = 8
-
-// ---- flat→namespace 键表（Python FIREFLY/VIVIFY/GPTIMAGE2_FLAT_CONFIG_KEYS）----
-
-// fireflyFlatKeys 映射 firefly_* 平铺键 → channels.firefly.* 内字段名。
-var fireflyFlatKeys = map[string]string{
-	"firefly_enabled":                 "enabled",
-	"firefly_poll_interval_sec":       "poll_interval_sec",
-	"firefly_gen_timeout_sec":         "gen_timeout_sec",
-	"firefly_retry_max_attempts":      "retry_max_attempts",
-	"firefly_refresh_interval_hours":  "refresh_interval_hours",
-	"firefly_default_model":           "default_model",
-	"firefly_video_enabled":           "video_enabled",
-	"firefly_video_poll_interval_sec": "video_poll_interval_sec",
-	"firefly_video_timeout_sec":       "video_timeout_sec",
-	"firefly_video_default_model":     "video_default_model",
+// forbiddenChatGPTImageModelPrefixes 是禁止作为 ChatGPT 生图模型名前缀的已删除或他渠道前缀，防止跨渠道冲突。
+var forbiddenChatGPTImageModelPrefixes = []string{
+	"firefly-",
+	"gptimage2-",
+	"elss-",
+	"tokshub-",
+	"vivify-",
+	"igly-",
 }
+
+// chatgptFlatKeys 定义 ChatGPT 生图与 Codex 热配置的顶层键与 channels.chatgpt.* 命名空间键映射。
+var chatgptFlatKeys = []struct {
+	flatKey string
+	nsKey   string
+}{
+	{flatKey: "image_model_name", nsKey: "image_model_name"},
+	{flatKey: "default_upstream_model_name", nsKey: "default_upstream_model_name"},
+	{flatKey: "image_codex_model", nsKey: "codex_model"},
+	{flatKey: "image_codex_image_model", nsKey: "codex_image_model"},
+	{flatKey: "image_codex_timeout_secs", nsKey: "codex_timeout_secs"},
+	{flatKey: "image_account_daily_limit", nsKey: "account_daily_limit"},
+}
+
+// ---- flat→namespace 键表（保留渠道 vivify）----
 
 var vivifyFlatKeys = map[string]string{
 	"vivify_enabled":             "enabled",
@@ -84,15 +104,6 @@ var vivifyFlatKeys = map[string]string{
 	"vivify_credits_ttl_minutes": "credits_ttl_minutes",
 }
 
-var gptimage2FlatKeys = map[string]string{
-	"gptimage2_enabled":             "enabled",
-	"gptimage2_poll_interval_sec":   "poll_interval_sec",
-	"gptimage2_gen_timeout_sec":     "gen_timeout_sec",
-	"gptimage2_retry_max_attempts":  "retry_max_attempts",
-	"gptimage2_base_url":            "base_url",
-	"gptimage2_credits_ttl_minutes": "credits_ttl_minutes",
-}
-
 // ---- 数值/字符串小工具 ----
 
 func maxInt(a, b int) int {
@@ -102,38 +113,262 @@ func maxInt(a, b int) int {
 	return b
 }
 
-func maxFloat(a, b float64) float64 {
-	if a > b {
-		return a
+func clampInt(val, minVal, maxVal int) int {
+	if val < minVal {
+		return minVal
 	}
-	return b
+	if val > maxVal {
+		return maxVal
+	}
+	return val
 }
 
-func asFloat(value any, fallback float64) float64 {
-	switch typed := value.(type) {
-	case nil:
-		return fallback
-	case float64:
-		return typed
-	case int:
-		return float64(typed)
-	case int64:
-		return float64(typed)
-	case json.Number:
-		n, err := typed.Float64()
-		if err != nil {
-			return fallback
+func containsSpaceOrControl(s string) bool {
+	for _, r := range s {
+		if unicode.IsSpace(r) || unicode.IsControl(r) {
+			return true
 		}
-		return n
-	case string:
-		var n float64
-		if _, err := fmt.Sscanf(strings.TrimSpace(typed), "%g", &n); err != nil {
-			return fallback
-		}
-		return n
-	default:
-		return fallback
 	}
+	return false
+}
+
+// validateChatGPTImageModelName 校验并归一化 ChatGPT 对外生图模型名：
+// 去空白为空时回落默认 gpt-image-2.6；拒绝含空白、控制字符或跨渠道/已删渠道前缀。
+func validateChatGPTImageModelName(raw any) (string, error) {
+	if raw == nil {
+		return DefaultChatGPTImageModelName, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", &SettingsValidationError{Message: "image_model_name 必须是字符串"}
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return DefaultChatGPTImageModelName, nil
+	}
+	if containsSpaceOrControl(trimmed) {
+		return "", &SettingsValidationError{Message: "image_model_name 不能包含空白或非法控制字符"}
+	}
+	lower := strings.ToLower(trimmed)
+	for _, prefix := range forbiddenChatGPTImageModelPrefixes {
+		if strings.HasPrefix(lower, prefix) {
+			return "", &SettingsValidationError{
+				Message: fmt.Sprintf("image_model_name 不能使用其他渠道或已删除渠道前缀 %q", prefix),
+			}
+		}
+	}
+	return trimmed, nil
+}
+
+// validateModelTokenString 校验并归一化上游/Codex 模型名称：去空白为空回落 fallback，拒绝空白与控制字符。
+func validateModelTokenString(fieldName string, raw any, fallback string) (string, error) {
+	if raw == nil {
+		return fallback, nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", &SettingsValidationError{Message: fieldName + " 必须是字符串"}
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return fallback, nil
+	}
+	if containsSpaceOrControl(trimmed) {
+		return "", &SettingsValidationError{Message: fieldName + " 不能包含空白或非法控制字符"}
+	}
+	return trimmed, nil
+}
+
+func parseFlexibleInt(value any) (int, bool) {
+	switch typed := value.(type) {
+	case nil, bool:
+		return 0, false
+	case int:
+		return typed, true
+	case int64:
+		return int(typed), true
+	case float64:
+		return int(typed), true
+	case json.Number:
+		if n, err := typed.Int64(); err == nil {
+			return int(n), true
+		}
+		if f, err := typed.Float64(); err == nil {
+			return int(f), true
+		}
+		return 0, false
+	case string:
+		trimmed := strings.TrimSpace(typed)
+		if trimmed == "" {
+			return 0, false
+		}
+		if n, err := json.Number(trimmed).Int64(); err == nil {
+			return int(n), true
+		}
+		if f, err := json.Number(trimmed).Float64(); err == nil {
+			return int(f), true
+		}
+		return 0, false
+	default:
+		return 0, false
+	}
+}
+
+func normalizeChatGPTCodexTimeout(value any) int {
+	n, ok := parseFlexibleInt(value)
+	if !ok {
+		return DefaultChatGPTCodexTimeoutSecs
+	}
+	return clampInt(n, MinChatGPTCodexTimeoutSecs, MaxChatGPTCodexTimeoutSecs)
+}
+
+func normalizeChatGPTDailyLimit(value any) int {
+	n, ok := parseFlexibleInt(value)
+	if !ok {
+		return DefaultChatGPTAccountDailyLimit
+	}
+	return maxInt(0, n)
+}
+
+// normalizeImagePollTimeoutSecs 将生图轮询超时归一化为正整数秒（最小 1，默认 300）。
+func normalizeImagePollTimeoutSecs(value any) int {
+	n, ok := parseFlexibleInt(value)
+	if !ok {
+		return DefaultImagePollTimeoutSecs
+	}
+	return maxInt(1, n)
+}
+
+// normalizeImagePollIntervalSecs 将生图轮询间隔归一化为正整数秒（最小 1，默认 5），
+// 与 ImagePollSettings() 的整数秒口径完全一致，避免小数截断导致配置展示与运行行为漂移。
+func normalizeImagePollIntervalSecs(value any) int {
+	n, ok := parseFlexibleInt(value)
+	if !ok {
+		return DefaultImagePollIntervalSecs
+	}
+	return maxInt(1, n)
+}
+
+// normalizeImagePollInitialWaitSecs 将生图首次轮询等待归一化为非负整数秒（最小 0，默认 10）。
+func normalizeImagePollInitialWaitSecs(value any) int {
+	n, ok := parseFlexibleInt(value)
+	if !ok {
+		return DefaultImagePollInitialWaitSecs
+	}
+	return maxInt(0, n)
+}
+
+func normalizeChatGPTFieldValue(flatKey string, raw any) (any, error) {
+	switch flatKey {
+	case "image_model_name":
+		return validateChatGPTImageModelName(raw)
+	case "default_upstream_model_name":
+		return validateModelTokenString(flatKey, raw, DefaultChatGPTWebUpstreamModel)
+	case "image_codex_model":
+		return validateModelTokenString(flatKey, raw, DefaultChatGPTCodexModel)
+	case "image_codex_image_model":
+		return validateModelTokenString(flatKey, raw, DefaultChatGPTCodexImageModel)
+	case "image_codex_timeout_secs":
+		return normalizeChatGPTCodexTimeout(raw), nil
+	case "image_account_daily_limit":
+		return normalizeChatGPTDailyLimit(raw), nil
+	default:
+		return raw, nil
+	}
+}
+
+// normalizeAndSyncChatGPTSettings 校验并双向同步 ChatGPT 生图模型、Codex 与日上限热配置：
+//   - 本次 patch 仅修改顶层键 → 校验归一化后同步到 channels.chatgpt.*；
+//   - 本次 patch 仅修改 channels.chatgpt.* → 校验归一化后同步到顶层键；
+//   - 两者同时存在 → 顶层与命名空间值均校验，以顶层为准同步覆盖两端保持一致；
+//   - 既有配置已包含任一侧字段 → 补齐另一侧保持一致；未配置时不额外创建空 channels.chatgpt 块。
+func normalizeAndSyncChatGPTSettings(nextData, patch map[string]any) error {
+	if nextData == nil {
+		return nil
+	}
+	patchChannels := mapOf(patch["channels"])
+	var patchChatGPTSections []map[string]any
+	if patchChannels != nil {
+		for rawKey, rawVal := range patchChannels {
+			if strings.EqualFold(strings.TrimSpace(rawKey), "chatgpt") {
+				if sec := mapOf(rawVal); sec != nil {
+					patchChatGPTSections = append(patchChatGPTSections, sec)
+				}
+			}
+		}
+	}
+
+	channelsMap := mapOf(nextData["channels"])
+	var chatgptNode map[string]any
+	if channelsMap != nil {
+		chatgptNode = mapOf(channelsMap["chatgpt"])
+	}
+
+	ensureChatGPTNode := func() map[string]any {
+		if channelsMap == nil {
+			channelsMap = map[string]any{}
+			nextData["channels"] = channelsMap
+		}
+		if chatgptNode == nil {
+			chatgptNode = map[string]any{}
+			channelsMap["chatgpt"] = chatgptNode
+		}
+		return chatgptNode
+	}
+
+	for _, pair := range chatgptFlatKeys {
+		_, patchHasFlat := patch[pair.flatKey]
+		patchHasNS := false
+		for _, sec := range patchChatGPTSections {
+			if rawNSVal, exists := sec[pair.nsKey]; exists {
+				patchHasNS = true
+				if _, err := normalizeChatGPTFieldValue(pair.flatKey, rawNSVal); err != nil {
+					return err
+				}
+			}
+		}
+
+		if patchHasFlat || patchHasNS {
+			var sourceVal any
+			if patchHasFlat {
+				sourceVal = nextData[pair.flatKey]
+			} else {
+				sourceVal = chatgptNode[pair.nsKey]
+			}
+			normalized, err := normalizeChatGPTFieldValue(pair.flatKey, sourceVal)
+			if err != nil {
+				return err
+			}
+			nextData[pair.flatKey] = normalized
+			node := ensureChatGPTNode()
+			node[pair.nsKey] = normalized
+			continue
+		}
+
+		// 本次 patch 未修改该字段：若已有配置中某一侧存在，则同步归一化至两侧保持一致。
+		flatVal, hasFlat := nextData[pair.flatKey]
+		var nsVal any
+		hasNS := false
+		if chatgptNode != nil {
+			nsVal, hasNS = chatgptNode[pair.nsKey]
+		}
+		if !hasFlat && !hasNS {
+			continue
+		}
+		sourceVal := flatVal
+		if hasNS {
+			sourceVal = nsVal
+		}
+		normalized, err := normalizeChatGPTFieldValue(pair.flatKey, sourceVal)
+		if err != nil {
+			// 历史脏值在无关字段更新时不阻断写盘，按安全默认值兜底归一化。
+			normalized, _ = normalizeChatGPTFieldValue(pair.flatKey, nil)
+		}
+		nextData[pair.flatKey] = normalized
+		node := ensureChatGPTNode()
+		node[pair.nsKey] = normalized
+	}
+	return nil
 }
 
 // orString 返回非空字符串，否则 fallback（Python `x or default`）。
@@ -190,46 +425,7 @@ func normalizeBackupSettings(value any) map[string]any {
 	}
 }
 
-func normalizeImageStorageSettings(value any) map[string]any {
-	source := mapOf(value)
-	if source == nil {
-		source = map[string]any{}
-	}
-	mode := strings.ToLower(strings.TrimSpace(asString(source["mode"])))
-	if mode != "local" && mode != "webdav" && mode != "both" {
-		mode = "local"
-	}
-	enabled := asBool(source["enabled"], false)
-	if !enabled {
-		mode = "local"
-	}
-	rootPath := strings.Trim(strings.TrimSpace(asString(source["webdav_root_path"])), "/")
-	if rootPath == "" {
-		rootPath = defaultImageStorageRootPath
-	}
-	return map[string]any{
-		"enabled":          enabled,
-		"mode":             mode,
-		"webdav_url":       trimRightSlash(asString(source["webdav_url"])),
-		"webdav_username":  strings.TrimSpace(asString(source["webdav_username"])),
-		"webdav_password":  strings.TrimSpace(asString(source["webdav_password"])),
-		"webdav_root_path": rootPath,
-		"public_base_url":  trimRightSlash(asString(source["public_base_url"])),
-	}
-}
-
-func validateImageStorageSettings(settings map[string]any) error {
-	if !asBool(settings["enabled"], false) {
-		return nil
-	}
-	if strings.TrimSpace(asString(settings["webdav_url"])) == "" {
-		return fmt.Errorf("启用 WebDAV 图片存储后必须填写 WebDAV URL")
-	}
-	if strings.TrimSpace(asString(settings["webdav_password"])) == "" {
-		return fmt.Errorf("启用 WebDAV 图片存储后必须填写 WebDAV 密码")
-	}
-	return nil
-}
+// normalizeImageStorageSettings 与 validateImageStorageSettings 已迁移至 image_storage.go（支持 P4 多节点 WebDAV 与独立保留策略）。
 
 func normalizeChatCompletionCacheSettings(value any) map[string]any {
 	source := mapOf(value)
@@ -398,72 +594,6 @@ func normalizeSensitiveWords(value any) []any {
 	return out
 }
 
-func normalizeBanRuleList(value any) []any {
-	var raw []any
-	switch typed := value.(type) {
-	case []any:
-		raw = typed
-	case []map[string]any:
-		for _, item := range typed {
-			raw = append(raw, item)
-		}
-	default:
-		return []any{}
-	}
-	out := make([]any, 0, len(raw))
-	for _, item := range raw {
-		rule := mapOf(item)
-		if rule == nil {
-			continue
-		}
-		match := strings.TrimSpace(asString(rule["match"]))
-		if len(match) < domainBanMatchMinLen {
-			continue
-		}
-		entry := map[string]any{
-			"match":   match,
-			"enabled": asBool(rule["enabled"], true),
-		}
-		if rid := strings.TrimSpace(asString(rule["id"])); rid != "" {
-			entry["id"] = rid
-		}
-		out = append(out, entry)
-	}
-	return out
-}
-
-// normalizeDomainBanRules 按渠道分桶；旧全局 list 归 chatgpt 桶（Python 语义）。
-func normalizeDomainBanRules(value any) map[string]any {
-	if source := mapOf(value); source != nil {
-		out := map[string]any{}
-		for bucket, items := range source {
-			key := strings.ToLower(strings.TrimSpace(asString(bucket)))
-			if key == "" {
-				continue
-			}
-			out[key] = normalizeBanRuleList(items)
-		}
-		if _, ok := out["global"]; !ok {
-			out["global"] = []any{}
-		}
-		if _, ok := out["chatgpt"]; !ok {
-			out["chatgpt"] = []any{}
-		}
-		return out
-	}
-	if list, ok := value.([]any); ok {
-		return map[string]any{"global": []any{}, "chatgpt": normalizeBanRuleList(list)}
-	}
-	if list, ok := value.([]map[string]any); ok {
-		arr := make([]any, 0, len(list))
-		for _, item := range list {
-			arr = append(arr, item)
-		}
-		return map[string]any{"global": []any{}, "chatgpt": normalizeBanRuleList(arr)}
-	}
-	return map[string]any{"global": []any{}, "chatgpt": []any{}}
-}
-
 func normalizeImageErrorMessages(value any) map[string]any {
 	source := mapOf(value)
 	messages := make(map[string]any, len(defaultImageErrorMessages))
@@ -487,14 +617,26 @@ func normalizeUpscaleEngine(value any) string {
 	return engine
 }
 
-// normalizeSettingsSections 按 Python update() 对候选 raw 的分节归一化顺序执行：
+// normalizeSettingsSections 对候选 raw 的分节按序归一化：
 // backup / image_storage（含校验）/ chat_completion_cache / third_party_apps /
-// domain_ban_rules / proxy_runtime（用 current 的既有 clearance 兜底 has_*）。
+// proxy_runtime（用 current 的既有 clearance 兜底 has_*）。
 func normalizeSettingsSections(current, nextData map[string]any) error {
+	if _, ok := nextData["image_poll_timeout_secs"]; ok {
+		nextData["image_poll_timeout_secs"] = normalizeImagePollTimeoutSecs(nextData["image_poll_timeout_secs"])
+	}
+	if _, ok := nextData["image_poll_interval_secs"]; ok {
+		nextData["image_poll_interval_secs"] = normalizeImagePollIntervalSecs(nextData["image_poll_interval_secs"])
+	}
+	if _, ok := nextData["image_poll_initial_wait_secs"]; ok {
+		nextData["image_poll_initial_wait_secs"] = normalizeImagePollInitialWaitSecs(nextData["image_poll_initial_wait_secs"])
+	}
 	if _, ok := nextData["backup"]; ok {
 		nextData["backup"] = normalizeBackupSettings(nextData["backup"])
 	}
 	if _, ok := nextData["image_storage"]; ok {
+		if err := checkImageStorageOriginPasswordChange(nextData["image_storage"]); err != nil {
+			return &SettingsValidationError{Message: err.Error()}
+		}
 		normalized := normalizeImageStorageSettings(nextData["image_storage"])
 		if err := validateImageStorageSettings(normalized); err != nil {
 			return &SettingsValidationError{Message: err.Error()}
@@ -506,9 +648,6 @@ func normalizeSettingsSections(current, nextData map[string]any) error {
 	}
 	if _, ok := nextData["third_party_apps"]; ok {
 		nextData["third_party_apps"] = normalizeThirdPartyAppsSettings(nextData["third_party_apps"])
-	}
-	if _, ok := nextData["domain_ban_rules"]; ok {
-		nextData["domain_ban_rules"] = normalizeDomainBanRules(nextData["domain_ban_rules"])
 	}
 	if runtimeSection, ok := nextData["proxy_runtime"]; ok {
 		var prevClearance map[string]any
@@ -592,10 +731,9 @@ func preserveMaskedSecrets(previousData, nextData map[string]any) {
 	if nextStorage, ok := nextData["image_storage"]; ok {
 		next := mapOf(nextStorage)
 		prev := mapOf(previousData["image_storage"])
-		if next != nil && prev != nil {
+		if next != nil {
 			next = cloneMap(next)
-			next["webdav_password"] = maskedSecretKeepPrevious(next["webdav_password"], next["has_webdav_password"], strings.TrimSpace(asString(prev["webdav_password"])))
-			delete(next, "has_webdav_password")
+			preserveImageStorageNodeSecrets(prev, next)
 			nextData["image_storage"] = next
 		}
 	}
@@ -614,13 +752,21 @@ func preserveMaskedSecrets(previousData, nextData map[string]any) {
 // ---- flat→namespace 同步与迁移 ----
 
 func syncFlatIntoNamespace(nextData map[string]any, payload map[string]any) {
-	syncChannelFlat(nextData, payload, "firefly", fireflyFlatKeys)
 	syncChannelFlat(nextData, payload, "vivify", vivifyFlatKeys)
-	syncChannelFlat(nextData, payload, "gptimage2", gptimage2FlatKeys)
 }
 
-// syncChannelFlat 把本次提交的 flat 键无条件回写进 nested（review D3：UI 写 flat 要生效）。
+// syncChannelFlat 把本次提交的 flat 键回写进 nested；payload 未包含对应 flat 键时不创建空渠道块。
 func syncChannelFlat(nextData map[string]any, payload map[string]any, channel string, flatKeys map[string]string) {
+	hasAny := false
+	for flatKey := range flatKeys {
+		if _, ok := payload[flatKey]; ok {
+			hasAny = true
+			break
+		}
+	}
+	if !hasAny {
+		return
+	}
 	channels := mapOf(nextData["channels"])
 	if channels == nil {
 		channels = map[string]any{}
@@ -640,9 +786,7 @@ func syncChannelFlat(nextData map[string]any, payload map[string]any, channel st
 
 func migrateFlatToNamespace(nextData map[string]any) (map[string]any, bool) {
 	changed := false
-	migrateChannelFlat(nextData, "firefly", fireflyFlatKeys, &changed)
 	migrateChannelFlat(nextData, "vivify", vivifyFlatKeys, &changed)
-	migrateChannelFlat(nextData, "gptimage2", gptimage2FlatKeys, &changed)
 	return nextData, changed
 }
 
@@ -709,10 +853,9 @@ func legacyBasicFromSettings(settings map[string]any) map[string]any {
 	return basic
 }
 
-// ---- 渠道读路径（env > nested > flat，gptimage2 例外 flat 优先）----
+// ---- 渠道读路径（env > nested > flat）----
 
-// channelConfigValue 对齐 Python _firefly_config_value/_vivify_config_value/
-// _gptimage2_config_value：env 非空覆盖；gptimage2 平铺键优先，其余 nested 优先。
+// channelConfigValue 读取保留渠道的配置值：非空 env 覆盖 > channels.<id>.<key> > <id>_<key>。
 func (s *Store) channelConfigValue(channelID, key string, fallback any) any {
 	if s == nil {
 		return fallback
@@ -724,15 +867,6 @@ func (s *Store) channelConfigValue(channelID, key string, fallback any) any {
 	}
 	section := s.ChannelSection(channelID)
 	flatKey := channelID + "_" + key
-	if channelID == "gptimage2" {
-		if value, ok := s.loadRaw()[flatKey]; ok {
-			return value
-		}
-		if value, ok := section[key]; ok {
-			return value
-		}
-		return fallback
-	}
 	if value, ok := section[key]; ok {
 		return value
 	}
@@ -742,37 +876,53 @@ func (s *Store) channelConfigValue(channelID, key string, fallback any) any {
 	return fallback
 }
 
-// ---- Public() 计算/默认字段注入（Python ConfigStore.get() 对齐）----
+// ---- Public() 计算/默认字段注入 ----
 
-// publicSettingsDefaults 就地注入 Python get() 注入的计算/default 字段，覆盖 raw
-// 中缺失或非法的值。不处理 secret 脱敏（Public() 后续步骤负责）、turnstile
-// （Public() 单独投影）、ai_review/go_migrate/proxy/fallback_proxy（Public() 负责）。
+// publicSettingsDefaults 就地注入计算/默认字段，覆盖 raw 中缺失或非法的值。
+// 不处理 secret 脱敏（Public() 后续步骤负责），也不自动补出已移除渠道的默认块。
 func (s *Store) publicSettingsDefaults(public map[string]any) {
 	if public == nil || s == nil {
 		return
 	}
+	// 在顶层 image_retention_days 被默认填充为 30 之前，保留原始配置值，
+	// 以便 image_storage.local_retention_days 与 Store.ImageStorageConfig() 保持完全一致的回落语义。
+	rawImageStorage := mapOf(public["image_storage"])
+	rawTopRetention, hasRawTopRetention := public["image_retention_days"]
 
 	public["refresh_account_interval_minute"] = asInt(public["refresh_account_interval_minute"], 5)
 	public["image_retention_days"] = maxInt(1, asInt(public["image_retention_days"], 30))
 	public["log_retention_days"] = maxInt(1, asInt(public["log_retention_days"], 30))
-	public["image_poll_timeout_secs"] = maxInt(1, asInt(public["image_poll_timeout_secs"], 120))
+	public["image_poll_timeout_secs"] = normalizeImagePollTimeoutSecs(public["image_poll_timeout_secs"])
 	public["image_stream_timeout_secs"] = maxInt(1, asInt(public["image_stream_timeout_secs"], 300))
-	public["image_poll_interval_secs"] = maxFloat(0.5, asFloat(public["image_poll_interval_secs"], 10.0))
-	public["image_poll_initial_wait_secs"] = maxFloat(0.0, asFloat(public["image_poll_initial_wait_secs"], 10.0))
+	public["image_poll_interval_secs"] = normalizeImagePollIntervalSecs(public["image_poll_interval_secs"])
+	public["image_poll_initial_wait_secs"] = normalizeImagePollInitialWaitSecs(public["image_poll_initial_wait_secs"])
 	public["image_account_concurrency"] = maxInt(1, asInt(public["image_account_concurrency"], 3))
 	public["image_parallel_generation"] = asBool(public["image_parallel_generation"], true)
 
-	// Firefly（env > nested > flat）
-	public["firefly_enabled"] = asBool(s.channelConfigValue("firefly", "enabled", false), false)
-	public["firefly_poll_interval_sec"] = maxInt(1, asInt(s.channelConfigValue("firefly", "poll_interval_sec", 3), 3))
-	public["firefly_gen_timeout_sec"] = maxInt(1, asInt(s.channelConfigValue("firefly", "gen_timeout_sec", 180), 180))
-	public["firefly_retry_max_attempts"] = maxInt(1, asInt(s.channelConfigValue("firefly", "retry_max_attempts", 3), 3))
-	public["firefly_refresh_interval_hours"] = maxInt(1, asInt(s.channelConfigValue("firefly", "refresh_interval_hours", 15), 15))
-	public["firefly_default_model"] = orString(asString(s.channelConfigValue("firefly", "default_model", "")), "firefly-nano-banana-pro")
-	public["firefly_video_enabled"] = asBool(s.channelConfigValue("firefly", "video_enabled", false), false)
-	public["firefly_video_poll_interval_sec"] = maxInt(1, asInt(s.channelConfigValue("firefly", "video_poll_interval_sec", 3), 3))
-	public["firefly_video_timeout_sec"] = maxInt(1, asInt(s.channelConfigValue("firefly", "video_timeout_sec", 600), 600))
-	public["firefly_video_default_model"] = orString(asString(s.channelConfigValue("firefly", "video_default_model", "")), "firefly-sora2-4s-16x9")
+	// ChatGPT 生图模型、Codex 线路与单号每日软上限热配置（顶层与 channels.chatgpt.* 同步投影）
+	imageModelName := s.ChatGPTImageModelName()
+	webUpstreamModel := s.ChatGPTWebUpstreamModel()
+	codexModel := s.ChatGPTCodexModel()
+	codexImageModel := s.ChatGPTCodexImageModel()
+	codexTimeoutSecs := s.ChatGPTCodexTimeoutSeconds()
+	accountDailyLimit := s.ChatGPTAccountDailyLimit()
+
+	public["image_model_name"] = imageModelName
+	public["default_upstream_model_name"] = webUpstreamModel
+	public["image_codex_model"] = codexModel
+	public["image_codex_image_model"] = codexImageModel
+	public["image_codex_timeout_secs"] = codexTimeoutSecs
+	public["image_account_daily_limit"] = accountDailyLimit
+	if channelsMap := mapOf(public["channels"]); channelsMap != nil {
+		if chatgpt := mapOf(channelsMap["chatgpt"]); chatgpt != nil {
+			chatgpt["image_model_name"] = imageModelName
+			chatgpt["default_upstream_model_name"] = webUpstreamModel
+			chatgpt["codex_model"] = codexModel
+			chatgpt["codex_image_model"] = codexImageModel
+			chatgpt["codex_timeout_secs"] = codexTimeoutSecs
+			chatgpt["account_daily_limit"] = accountDailyLimit
+		}
+	}
 
 	// Vivify（env > nested > flat）
 	public["vivify_enabled"] = asBool(s.channelConfigValue("vivify", "enabled", false), false)
@@ -782,14 +932,6 @@ func (s *Store) publicSettingsDefaults(public map[string]any) {
 	public["vivify_default_model"] = orString(asString(s.channelConfigValue("vivify", "default_model", "")), "vivify-gpt-image-2")
 	public["vivify_base_url"] = trimRightSlash(orString(asString(s.channelConfigValue("vivify", "base_url", "")), "https://vivify.video"))
 	public["vivify_credits_ttl_minutes"] = maxInt(1, asInt(s.channelConfigValue("vivify", "credits_ttl_minutes", 30), 30))
-
-	// GPTImage2（env > flat > nested，Python _gptimage2_config_value）
-	public["gptimage2_enabled"] = asBool(s.channelConfigValue("gptimage2", "enabled", false), false)
-	public["gptimage2_base_url"] = trimRightSlash(orString(asString(s.channelConfigValue("gptimage2", "base_url", "")), "https://gptimage2.ai"))
-	public["gptimage2_poll_interval_sec"] = maxInt(1, asInt(s.channelConfigValue("gptimage2", "poll_interval_sec", 2), 2))
-	public["gptimage2_gen_timeout_sec"] = maxInt(1, asInt(s.channelConfigValue("gptimage2", "gen_timeout_sec", 180), 180))
-	public["gptimage2_retry_max_attempts"] = maxInt(1, asInt(s.channelConfigValue("gptimage2", "retry_max_attempts", 3), 3))
-	public["gptimage2_credits_ttl_minutes"] = maxInt(1, asInt(s.channelConfigValue("gptimage2", "credits_ttl_minutes", 30), 30))
 
 	public["image_remove_conversation_after_result"] = asBool(public["image_remove_conversation_after_result"], false)
 	public["image_error_friendly_enabled"] = asBool(public["image_error_friendly_enabled"], false)
@@ -808,10 +950,17 @@ func (s *Store) publicSettingsDefaults(public map[string]any) {
 
 	// 分节：归一化后再由 Public() 脱敏
 	public["backup"] = normalizeBackupSettings(public["backup"])
-	public["image_storage"] = normalizeImageStorageSettings(public["image_storage"])
+	imgStorage := normalizeImageStorageSettings(public["image_storage"])
+	if rawImageStorage == nil || rawImageStorage["local_retention_days"] == nil {
+		if hasRawTopRetention && rawTopRetention != nil {
+			if parsed, ok := parseNonNegativeInt(rawTopRetention); ok {
+				imgStorage["local_retention_days"] = parsed
+			}
+		}
+	}
+	public["image_storage"] = imgStorage
 	public["chat_completion_cache"] = normalizeChatCompletionCacheSettings(public["chat_completion_cache"])
 	public["third_party_apps"] = normalizeThirdPartyAppsSettings(public["third_party_apps"])
-	public["domain_ban_rules"] = normalizeDomainBanRules(public["domain_ban_rules"])
 	public["proxy_runtime"] = normalizeProxyRuntimeSettings(mapOf(public["proxy_runtime"]), nil)
 	public["basic"] = legacyBasicFromSettings(public)
 }

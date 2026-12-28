@@ -9,15 +9,16 @@ import (
 const redacted = "[REDACTED]"
 
 var (
-	authorizationPattern    = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*)(?:(?:basic|bearer|digest|token|negotiate)\s+)?[^\s,;"'}\]]+`)
-	bearerPattern           = regexp.MustCompile(`(?i)\bBearer\s+[^\s,;"'}\]]+`)
+	cookieHeaderPattern     = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)(?:\[REDACTED\]|[^\r\n"'}]+)`)
+	authorizationPattern    = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*)(?:\[REDACTED\]|(?:(?:basic|bearer|digest|token|negotiate)\s+)?[^\s,;"'}\]]+)`)
+	bearerPattern           = regexp.MustCompile(`(?i)\bBearer\s+(?:\[REDACTED\]|[^\s,;"'}\]]+)`)
 	jwtPattern              = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
 	openaiKeyPattern        = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`)
-	sensitiveQueryPattern   = regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|id_token|authorization|cookie|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password|proxy)=)[^&#\s]*`)
-	proxyCredentialsPattern = regexp.MustCompile(`(?i)([a-z][a-z0-9+.-]*://[^/\s:@]+:)[^@\s/]+@`)
+	sensitiveQueryPattern   = regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|session_token|id_token|authorization|cookie|cf_clearance|clearance|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password|proxy)=)(?:\[REDACTED\]|[^&#\s]*)`)
+	proxyCredentialsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
 	dataURLPattern          = regexp.MustCompile(`data:image/[^;]+;base64,[A-Za-z0-9+/=]+`)
 	jsonB64Pattern          = regexp.MustCompile(`("b64_json"\s*:\s*")([A-Za-z0-9+/=]+)(")`)
-	authSecretPattern       = regexp.MustCompile(`(?i)(["']?(?:access_token|refresh_token|id_token|cookie|otp|code|token|oai-sc|password|api_key|apikey|client_secret|secret|proxy)["']?\s*[:=]\s*)(["']?)([^\s,;&}\]"']+)`)
+	authSecretPattern       = regexp.MustCompile(`(?i)(["']?(?:[a-z0-9_]*(?:access_token|refresh_token|session_token|id_token|token|cookie|session|clearance|auth|password|passwd|api_key|apikey|client_secret|secret)|otp|code|oai-sc|proxy)["']?\s*[:=]\s*)(["']?)(\[REDACTED\]|[^\s,;&}\]"']+)`)
 )
 
 var sensitiveKeyTokens = []string{
@@ -42,12 +43,13 @@ func DiagnosticExcerpt(value string, limit int) string {
 // RedactAuth 屏蔽 token / cookie / Bearer / API key / 密码 / 代理凭据，供日志和错误诊断使用。
 func RedactAuth(value string, limit int) string {
 	text := strings.TrimSpace(value)
+	text = cookieHeaderPattern.ReplaceAllString(text, "${1}"+redacted)
 	text = authorizationPattern.ReplaceAllString(text, "${1}"+redacted)
 	text = bearerPattern.ReplaceAllString(text, "Bearer "+redacted)
 	text = jwtPattern.ReplaceAllString(text, redacted)
 	text = openaiKeyPattern.ReplaceAllString(text, redacted)
 	text = sensitiveQueryPattern.ReplaceAllString(text, "${1}"+redacted)
-	text = proxyCredentialsPattern.ReplaceAllString(text, "${1}***@")
+	text = proxyCredentialsPattern.ReplaceAllString(text, "${1}"+redacted+"@")
 	text = authSecretPattern.ReplaceAllStringFunc(text, func(match string) string {
 		sub := authSecretPattern.FindStringSubmatch(match)
 		if len(sub) < 4 {

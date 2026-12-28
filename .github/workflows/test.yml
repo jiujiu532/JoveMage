@@ -1,0 +1,106 @@
+name: Test
+
+on:
+  push:
+    branches: [dev, 'refactor/**']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22.x'
+          cache: npm
+          cache-dependency-path: web-vue/package-lock.json
+      - name: Check candidate, version and test gates
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '## Checks · `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          node --test .github/scripts/p7.test.mjs
+          node <<'NODE'
+          const version = require('node:fs').readFileSync('VERSION', 'utf8').trim()
+          const lock = require('./web-vue/package-lock.json')
+          const versions = [require('./web-vue/package.json').version, lock.version, lock.packages[''].version]
+          if (!version || versions.some(v => v !== version)) throw Error('Version mismatch')
+          NODE
+      - name: Go tests, strict API contracts and vet
+        run: |
+          node .github/scripts/p7.mjs unit
+          node .github/scripts/p7.mjs strict
+          go vet ./cmd/... ./internal/...
+          go vet -tags=dbintegration,p7capacity ./internal/...
+          go test -count=1 -tags=dbintegration,p7capacity -run '^TestP7(TargetFormat|LogDegradation)$' ./internal/testkit/p7db ./internal/app
+      - name: Race detector
+        run: CGO_ENABLED=1 node .github/scripts/p7.mjs race
+      - name: Vue tests, typecheck and both base paths
+        working-directory: web-vue
+        run: |
+          npm ci
+          node --test tests/p5/*.test.mjs tests/p6/*.test.mjs
+          ./node_modules/.bin/tsc --noEmit -p tsconfig.json
+          ./node_modules/.bin/vite build --outDir "$RUNNER_TEMP/web-root"
+          ./node_modules/.bin/vite build --base /jovemage/ --outDir "$RUNNER_TEMP/web-prefix"
+      - name: Build without CGO
+        run: |
+          for target in windows/amd64 linux/amd64 linux/arm64; do
+            CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/jm-${target%/*}-${target#*/}" ./cmd/jovemage
+          done
+
+  integration:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16 # v6.5.0
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '22.x'
+      - name: Start runner-local databases
+        timeout-minutes: 2
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$RUNNER_ENVIRONMENT" = github-hosted
+          sudo systemctl start mysql
+          # 新集群只使用本轮临时目录；不改镜像自带集群的访问策略。
+          pg_bin=$(pg_config --bindir)
+          "$pg_bin/initdb" -D "$RUNNER_TEMP/pg" --auth-local=peer --auth-host=scram-sha-256 --pwfile=<(openssl rand -hex 32) --encoding=UTF8 --locale=C.UTF-8
+          "$pg_bin/pg_ctl" -D "$RUNNER_TEMP/pg" -l "$RUNNER_TEMP/pg.log" -o "-h 127.0.0.1 -k $RUNNER_TEMP -p 5432" -w start
+          psql -X -h "$RUNNER_TEMP" -d postgres -v ON_ERROR_STOP=1 -c 'REVOKE CONNECT ON DATABASE postgres, template1 FROM PUBLIC'
+          for attempt in {1..30}; do
+            if MYSQL_PWD=root mysql -uroot -Nse 'SELECT VERSION()' && psql -XAt -h "$RUNNER_TEMP" -d postgres -c 'SHOW server_version'; then
+              printf '## Integration · `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Installation, schema and cross-database restore
+        run: node .github/scripts/p7.mjs live
+      - name: Storage modes and query plans
+        run: node .github/scripts/p7.mjs matrix
+      - name: Loopback image capacity (not a production SLA)
+        run: |
+          nproc
+          free -h
+          df -h "$RUNNER_TEMP"
+          node .github/scripts/p7.mjs capacity

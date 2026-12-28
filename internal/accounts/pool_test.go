@@ -35,11 +35,11 @@ func TestSnapshotFromRawUsesOpaqueIdentityWhenIDMissing(t *testing.T) {
 	}
 }
 
-func TestSnapshotFromRawAcceptsCookieOnlyFireflyAccount(t *testing.T) {
+func TestSnapshotFromRawAcceptsCookieAndSessionRetainedAccount(t *testing.T) {
 	cookie := "sid=secret-cookie; ccs=other-secret"
-	first, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "firefly"})
+	first, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "vivify"})
 	if !ok {
-		t.Fatal("expected cookie-only snapshot")
+		t.Fatal("expected cookie-only vivify snapshot")
 	}
 	if first.AccessToken != "" {
 		t.Fatalf("cookie-only must not carry access token: %q", first.AccessToken)
@@ -47,32 +47,32 @@ func TestSnapshotFromRawAcceptsCookieOnlyFireflyAccount(t *testing.T) {
 	if strings.Contains(first.ID, cookie) || strings.Contains(first.ID, "secret-cookie") {
 		t.Fatalf("identity must not contain plaintext cookie: %q", first.ID)
 	}
-	if !strings.HasPrefix(first.ID, "cookie:") {
+	if !strings.HasPrefix(first.ID, "token:") {
 		t.Fatalf("identity prefix = %q", first.ID)
 	}
-	second, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "firefly"})
+	second, ok := SnapshotFromRaw(map[string]any{"cookie": cookie, "source_type": "vivify"})
 	if !ok || second.ID != first.ID {
 		t.Fatalf("cookie identity must be stable: %q vs %q", first.ID, second.ID)
 	}
-	other, ok := SnapshotFromRaw(map[string]any{"cookie": "sid=another-secret", "source_type": "firefly"})
+	other, ok := SnapshotFromRaw(map[string]any{"cookie": "sid=another-secret", "source_type": "vivify"})
 	if !ok || other.ID == first.ID {
 		t.Fatalf("different cookies must differ: %q vs %q", first.ID, other.ID)
 	}
-	// 结构化 cookie 也要生成稳定 identity。
+	// 结构化 cookie 也要生成稳定 token:<10hex> identity。
 	structured := map[string]any{
 		"cookie":      []any{map[string]any{"name": "sid", "value": "structured-secret"}},
-		"source_type": "firefly",
+		"source_type": "igly",
 	}
 	structFirst, ok := SnapshotFromRaw(structured)
 	if !ok {
 		t.Fatal("expected structured cookie snapshot")
 	}
-	if strings.Contains(structFirst.ID, "structured-secret") || !strings.HasPrefix(structFirst.ID, "cookie:") {
+	if strings.Contains(structFirst.ID, "structured-secret") || !strings.HasPrefix(structFirst.ID, "token:") {
 		t.Fatalf("structured cookie identity = %q", structFirst.ID)
 	}
 	structSecond, ok := SnapshotFromRaw(map[string]any{
 		"cookie":      []any{map[string]any{"name": "sid", "value": "structured-secret"}},
-		"source_type": "firefly",
+		"source_type": "igly",
 	})
 	if !ok || structSecond.ID != structFirst.ID {
 		t.Fatalf("structured cookie identity must be stable: %q vs %q", structFirst.ID, structSecond.ID)
@@ -80,23 +80,34 @@ func TestSnapshotFromRawAcceptsCookieOnlyFireflyAccount(t *testing.T) {
 	if !ok || structSecond.ID == first.ID {
 		t.Fatalf("structured and string cookie must differ: %q vs %q", structFirst.ID, first.ID)
 	}
+	// session_token 同样生成稳定 token:<10hex> identity。
+	sessFirst, ok := SnapshotFromRaw(map[string]any{"session_token": "sess-secret-1", "source_type": "vivify"})
+	if !ok || !strings.HasPrefix(sessFirst.ID, "token:") || strings.Contains(sessFirst.ID, "sess-secret-1") {
+		t.Fatalf("session_token snapshot = %+v ok=%v", sessFirst, ok)
+	}
+	// 已删除四渠道一律拒绝入快照。
+	for _, deleted := range []string{"firefly", "gptimage2", "elss", "tokshub"} {
+		if _, ok := SnapshotFromRaw(map[string]any{"access_token": "tok", "source_type": deleted}); ok {
+			t.Fatalf("deleted channel %q must be rejected by SnapshotFromRaw", deleted)
+		}
+	}
 }
 
 func TestSnapshotFromRawRejectsNoCredential(t *testing.T) {
-	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "firefly"}); ok {
+	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "vivify"}); ok {
 		t.Fatal("snapshot without token or cookie must be rejected")
 	}
-	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "firefly", "cookie": ""}); ok {
+	if _, ok := SnapshotFromRaw(map[string]any{"source_type": "vivify", "cookie": ""}); ok {
 		t.Fatal("snapshot with empty cookie must be rejected")
 	}
 }
 
 func TestAccountsFromRawKeepsCookieOnlyAndTokenAccounts(t *testing.T) {
 	items := []map[string]any{
-		{"cookie": "sid=aaa", "source_type": "firefly", "status": "正常"},
+		{"cookie": "sid=aaa", "source_type": "vivify", "status": "正常"},
 		{"access_token": "tok-1", "source_type": "web", "status": "正常"},
-		{"source_type": "firefly"},
-		{"cookie": "", "source_type": "firefly"},
+		{"source_type": "vivify"},
+		{"cookie": "", "source_type": "vivify"},
 	}
 	got := AccountsFromRaw(items)
 	if len(got) != 2 {
@@ -116,7 +127,7 @@ func TestAccountsFromRawKeepsCookieOnlyAndTokenAccounts(t *testing.T) {
 
 func TestMemoryRepositoryKeepsCookieOnlyAccount(t *testing.T) {
 	repo := NewMemoryRepository()
-	repo.Put(AccountSnapshot{SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Fields: map[string]any{"cookie": "sid=repo-cookie"}})
+	repo.Put(AccountSnapshot{SourceType: "vivify", ChannelID: "vivify", Status: StatusNormal, Fields: map[string]any{"cookie": "sid=repo-cookie"}})
 	accounts := repo.List()
 	if len(accounts) != 1 {
 		t.Fatalf("repo accounts = %d, want 1", len(accounts))
@@ -159,7 +170,7 @@ func TestPoolRoundRobinAndFilters(t *testing.T) {
 	repo := NewMemoryRepository(
 		AccountSnapshot{ID: "a", AccessToken: "a", SourceType: "web", Status: StatusNormal, Quota: 1, LastRemoteChecked: now},
 		AccountSnapshot{ID: "b", AccessToken: "b", SourceType: "web", Status: StatusNormal, Quota: 1, LastRemoteChecked: now},
-		AccountSnapshot{ID: "c", AccessToken: "c", SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Quota: 1, LastRemoteChecked: now},
+		AccountSnapshot{ID: "c", AccessToken: "c", SourceType: "igly", ChannelID: "igly", Status: StatusNormal, Quota: 1, LastRemoteChecked: now},
 		AccountSnapshot{ID: "d", AccessToken: "d", SourceType: "web", Status: StatusDisabled, Quota: 9, LastRemoteChecked: now},
 	)
 	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, Concurrency: 2, NewID: sequentialID()})
@@ -177,12 +188,12 @@ func TestPoolRoundRobinAndFilters(t *testing.T) {
 		t.Fatalf("round-robin = %v, want %v", got, want)
 	}
 
-	res, err := pool.Select(context.Background(), SelectOptions{Filter: Filter{SourceType: "firefly", ChannelID: "firefly"}})
+	res, err := pool.Select(context.Background(), SelectOptions{Filter: Filter{SourceType: "igly", ChannelID: "igly"}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	if res.AccountID != "c" {
-		t.Fatalf("firefly select = %s", res.AccountID)
+		t.Fatalf("igly select = %s", res.AccountID)
 	}
 	pool.Release(res)
 
@@ -195,7 +206,7 @@ func TestPoolRoundRobinAndFilters(t *testing.T) {
 func TestPoolEmptyFilterExcludesBypassAndAllowsTextLimited(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	repo := NewMemoryRepository(
-		AccountSnapshot{ID: "ff", AccessToken: "ff", SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Quota: 9, LastRemoteChecked: now},
+		AccountSnapshot{ID: "viv", AccessToken: "viv", SourceType: "vivify", ChannelID: "vivify", Status: StatusNormal, Quota: 9, LastRemoteChecked: now},
 		AccountSnapshot{ID: "limited", AccessToken: "limited", SourceType: "web", Status: StatusLimited, Quota: 0, LastRemoteChecked: now},
 	)
 	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, NewID: sequentialID()})

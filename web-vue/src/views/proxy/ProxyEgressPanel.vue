@@ -61,15 +61,7 @@
           <Button
             size="xs"
             variant="outline"
-            :disabled="testing || !canTestDefaultProxy"
-            @click="$emit('test-default')"
-          >
-            {{ testing ? '测试中...' : '测试默认出口' }}
-          </Button>
-          <Button
-            size="xs"
-            variant="outline"
-            :disabled="saving || testing"
+            :disabled="saving || defaultProxyMode === 'direct'"
             @click="$emit('set-direct')"
           >
             设为直连
@@ -129,38 +121,12 @@
           <span class="proxy-egress__current-value">{{ fallbackProxyPreview }}</span>
         </p>
       </FormSection>
-
-      <FormSection density="roomy" surface="background" class="proxy-egress__test">
-        <p class="proxy-egress__test-title">默认出口测试结果</p>
-        <div v-if="defaultTestResult" class="proxy-egress__test-body">
-          <div class="proxy-egress__test-status" :class="defaultTestResult.ok ? 'is-ok' : 'is-fail'">
-            <span class="proxy-egress__test-dot" aria-hidden="true"></span>
-            <span class="proxy-egress__test-word">{{ defaultTestResult.ok ? '可用' : '不可用' }}</span>
-          </div>
-          <dl class="proxy-egress__test-meta">
-            <div class="proxy-egress__test-kv">
-              <dt>HTTP</dt>
-              <dd>{{ defaultTestResult.status || '-' }}</dd>
-            </div>
-            <div class="proxy-egress__test-kv">
-              <dt>延迟</dt>
-              <dd>{{ defaultTestResult.latency_ms || 0 }}ms</dd>
-            </div>
-          </dl>
-          <p v-if="defaultTestResult.error" class="proxy-egress__test-error">{{ defaultTestResult.error }}</p>
-        </div>
-        <div v-else class="proxy-egress__test-empty">
-          <span class="proxy-egress__test-empty-bar" aria-hidden="true"></span>
-          <span>尚未测试</span>
-        </div>
-      </FormSection>
     </div>
   </PagePanel>
 </template>
 
 <script setup lang="ts">
 import { Button, Input } from 'nanocat-ui'
-import type { ProxyTestResult } from '@/api/proxy'
 import ActionRow from '@/components/ai/ActionRow.vue'
 import FormSection from '@/components/ai/FormSection.vue'
 import PagePanel from '@/components/ai/PagePanel.vue'
@@ -171,8 +137,6 @@ import type { DefaultProxyMode, FallbackProxyMode } from './useProxyGroups'
 defineProps<{
   loading: boolean
   saving: boolean
-  testing: boolean
-  canTestDefaultProxy: boolean
   defaultProxyMode: DefaultProxyMode
   selectedDefaultProxyGroupId: string
   defaultCustomProxyInput: string
@@ -181,7 +145,6 @@ defineProps<{
   fallbackCustomProxyInput: string
   defaultProxyPreview: string
   fallbackProxyPreview: string
-  defaultTestResult: ProxyTestResult | null
   defaultProxyModeOptions: ReadonlyArray<{ label: string; value: string }>
   fallbackProxyModeOptions: ReadonlyArray<{ label: string; value: string }>
   proxyGroupOptions: Array<{ label: string; value: string }>
@@ -196,7 +159,6 @@ defineEmits<{
   'set-fallback-mode': [value: string | string[]]
   'select-fallback-group': [value: string | string[]]
   'set-fallback-custom': [value: string]
-  'test-default': []
   'set-direct': []
 }>()
 </script>
@@ -206,12 +168,7 @@ defineEmits<{
 .proxy-egress {
   display: grid;
   gap: 16px;
-  grid-template-columns: minmax(0, 1fr) 300px;
-}
-@media (max-width: 960px) {
-  .proxy-egress {
-    grid-template-columns: 1fr;
-  }
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .proxy-egress__row {

@@ -8,7 +8,7 @@ import (
 	"unicode"
 )
 
-var proxyCredentialPattern = regexp.MustCompile(`(?i)((?:https?|socks5h?|socks)://)([^/\s/@:]+):([^/\s/@]+)@`)
+var proxyCredentialPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
 
 // NormalizeProxyURL 对齐 Python normalize_proxy_url：
 // socks/socks5 升级为 socks5h（远端 DNS）；host:port 与 host:port:user:pass 补成 http URL。

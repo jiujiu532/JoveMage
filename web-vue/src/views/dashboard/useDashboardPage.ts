@@ -19,8 +19,7 @@ import { BP } from '@/lib/breakpoints'
 export function useDashboardPage() {
   const { channels, loadChannels } = useChannels()
   /**
-   * 概览渠道卡：注册表内全部渠道始终占位（含 0 账号空态、未启用）。
-   * 不再按 enabled 过滤，避免「只有 ChatGPT」时半边空白或 Firefly 整卡消失。
+   * 概览渠道卡：注册表内全部保留渠道始终占位（含 0 账号空态、未启用）。
    */
   const channelCards = computed(() => channels.value.map((item) => ({ ...item })))
   type ChartInstance = {

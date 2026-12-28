@@ -10,23 +10,9 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/config"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
-
-// persistOwnerAfterSwitch 在 Switch 后显式持久化 owner（owner/data 原子切换：
-// Switch 只推进内存 active+go，必须先 Save，CanWrite/HTTP 写入口才允许数据写入）。
-// 测试模拟运维在 activate 后的 Save 步骤；已有 dir 的管理器复用其目录。
-func persistOwnerAfterSwitch(t *testing.T, mgr *control.Manager, domain string) {
-	t.Helper()
-	if mgr.Dir() == "" {
-		mgr.SetDir(t.TempDir())
-	}
-	if err := mgr.Save(domain); err != nil {
-		t.Fatal(err)
-	}
-}
 
 func adminHandler(t *testing.T, raw map[string]any, accounts []map[string]any) http.Handler {
 	t.Helper()
@@ -44,12 +30,12 @@ func adminHandler(t *testing.T, raw map[string]any, accounts []map[string]any) h
 }
 
 func adminRoutes() []string {
-	return []string{"/api/settings", "/api/model-catalog", "/api/storage/info", "/api/accounts", "/api/accounts/ids", "/api/account-groups", "/api/auth/users"}
+	return []string{"/api/settings", "/api/model-catalog", "/api/storage/info", "/api/accounts", "/api/accounts/ids", "/api/account-groups", "/api/keys"}
 }
 
 func userKeyStore() []map[string]any {
 	return []map[string]any{
-		{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
+		{"id": "user-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "allowed_channels": []any{"chatgpt"}},
 	}
 }
 
@@ -87,7 +73,19 @@ func TestAdminRoutesRequireAdminBearer(t *testing.T) {
 	}
 
 	for _, path := range adminRoutes() {
-		t.Run(path+"_user_forbidden", func(t *testing.T) {
+		t.Run(path+"_admin_bearer_rejected", func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodGet, path, nil)
+			req.Header.Set("Authorization", "Bearer test-auth")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("plain admin bearer must not authenticate admin route, status=%d body=%s", rec.Code, rec.Body.String())
+			}
+		})
+	}
+
+	for _, path := range adminRoutes() {
+		t.Run(path+"_api_key_unauthorized", func(t *testing.T) {
 			store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
 			if err != nil {
 				t.Fatal(err)
@@ -97,8 +95,8 @@ func TestAdminRoutesRequireAdminBearer(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer sk-user-live")
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("user key should be forbidden, status=%d body=%s", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("api key should be 401 unauthorized on admin routes, status=%d body=%s", rec.Code, rec.Body.String())
 			}
 			var payload map[string]any
 			if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
@@ -111,9 +109,8 @@ func TestAdminRoutesRequireAdminBearer(t *testing.T) {
 	}
 
 	for _, path := range adminRoutes() {
-		t.Run(path+"_admin_ok", func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodGet, path, nil)
-			req.Header.Set("Authorization", "Bearer test-auth")
+		t.Run(path+"_admin_session_ok", func(t *testing.T) {
+			req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, path, nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -127,8 +124,7 @@ func TestAdminRoutesHEADAndMethodNotAllowed(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, nil)
 	for _, path := range adminRoutes() {
 		t.Run(path+"_head", func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodHead, path, nil)
-			req.Header.Set("Authorization", "Bearer test-auth")
+			req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, path, nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -142,15 +138,10 @@ func TestAdminRoutesHEADAndMethodNotAllowed(t *testing.T) {
 			}
 		})
 		t.Run(path+"_post_405", func(t *testing.T) {
-			// /api/settings 已支持 POST（C1 Settings 写），/api/auth/users 已支持
-			// POST（C3a Auth Users create），/api/account-groups 已支持 POST（C3b
-			// Account Groups upsert），/api/accounts 已支持 POST（C3c create）；
-			// 其余只读路由应 405。
-			if path == "/api/settings" || path == "/api/auth/users" || path == "/api/account-groups" || path == "/api/accounts" {
+			if path == "/api/settings" || path == "/api/keys" || path == "/api/account-groups" || path == "/api/accounts" {
 				t.Skip("POST is supported")
 			}
-			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
-			req.Header.Set("Authorization", "Bearer test-auth")
+			req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodPost, path, strings.NewReader("{}"))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusMethodNotAllowed {
@@ -169,13 +160,14 @@ func TestAdminRoutesHEADAndMethodNotAllowed(t *testing.T) {
 
 func TestAdminSettingsReturnsPublicConfig(t *testing.T) {
 	handler := adminHandler(t, map[string]any{
-		"auth-key":     "test-auth",
-		"secret_field": "do-not-leak",
-		"turnstile":    map[string]any{"solver_urls": []string{"http://127.0.0.1:5072"}},
+		"auth-key":             "test-auth",
+		"secret_field":         "do-not-leak",
+		"base_url":             "https://img.example.com",
+		"image_retention_days": 15,
+		"turnstile":            map[string]any{"solver_urls": []string{"http://127.0.0.1:5072"}},
 	}, nil)
 
-	req := httptest.NewRequest(http.MethodGet, "/api/settings", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/settings", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -192,34 +184,29 @@ func TestAdminSettingsReturnsPublicConfig(t *testing.T) {
 	if _, ok := configPayload["auth-key"]; ok {
 		t.Fatalf("auth-key must not be exposed: %#v", configPayload)
 	}
-	turnstile, _ := configPayload["turnstile"].(map[string]any)
-	if turnstile == nil {
-		t.Fatalf("turnstile missing: %#v", configPayload)
+	if _, ok := configPayload["turnstile"]; ok {
+		t.Fatalf("legacy turnstile block must not be exposed: %#v", configPayload)
 	}
-	if _, ok := turnstile["solver_urls"]; !ok {
-		t.Fatalf("turnstile solver_urls missing: %#v", turnstile)
+	if strings.Contains(rec.Body.String(), "do-not-leak") {
+		t.Fatalf("secret_field leaked: %s", rec.Body.String())
+	}
+	if configPayload["base_url"] != "https://img.example.com" {
+		t.Fatalf("base_url = %#v", configPayload["base_url"])
 	}
 }
 
 func TestAdminModelCatalog(t *testing.T) {
 	handler := adminHandler(t, map[string]any{
 		"auth-key": "test-auth",
-		"model_catalog": map[string]any{
-			"chat_models": []any{"gpt-5-custom", "auto"},
-		},
-		"image_generation": map[string]any{
-			"model_options": []any{"gpt-image-2"},
-		},
 		"channels": map[string]any{
-			"firefly": map[string]any{"enabled": true, "video_enabled": false},
+			"vivify": map[string]any{"enabled": true},
 		},
 	}, []map[string]any{
 		{"source_type": "web", "status": "正常"},
-		{"source_type": "firefly", "status": "正常"},
+		{"source_type": "vivify", "status": "正常"},
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/model-catalog", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/model-catalog", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -232,21 +219,23 @@ func TestAdminModelCatalog(t *testing.T) {
 	if payload["object"] != "model_catalog" {
 		t.Fatalf("object = %#v", payload["object"])
 	}
-	chat := stringSlice(payload["chat_models"])
-	image := stringSlice(payload["image_models"])
-	if len(chat) != 2 || chat[0] != "gpt-5-custom" || chat[1] != "auto" {
-		t.Fatalf("chat_models = %#v", chat)
+	if _, hasChat := payload["chat_models"]; hasChat {
+		t.Fatalf("chat_models must be removed from ModelCatalog: %#v", payload)
 	}
-	if len(image) == 0 || image[0] != "gpt-image-2" {
+	if _, hasVideo := payload["video_models"]; hasVideo {
+		t.Fatalf("video_models must be removed from ModelCatalog: %#v", payload)
+	}
+	image := stringSlice(payload["image_models"])
+	if len(image) == 0 || image[0] != "gpt-image-2.6" {
 		t.Fatalf("image_models = %#v", image)
 	}
 	source, _ := payload["source"].(map[string]any)
-	if source["chat"] != "config" || source["image"] != "config" || source["video"] != "empty" {
+	if source["image"] != "runtime" {
 		t.Fatalf("source = %#v", source)
 	}
-	caps, _ := payload["capabilities"].(map[string]any)
-	if _, ok := caps["image_upscale"]; !ok {
-		t.Fatalf("capabilities.image_upscale missing: %#v", caps)
+	lines, _ := payload["lines"].([]any)
+	if len(lines) != 4 {
+		t.Fatalf("expected 4 channel lines, got %#v", payload["lines"])
 	}
 	if payload["openai_models_endpoint"] != "/v1/models" {
 		t.Fatalf("openai_models_endpoint = %#v", payload["openai_models_endpoint"])
@@ -263,8 +252,7 @@ func TestAdminModelCatalog(t *testing.T) {
 
 func TestAdminStorageInfo(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, nil)
-	req := httptest.NewRequest(http.MethodGet, "/api/storage/info", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/storage/info", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -290,15 +278,14 @@ func TestAdminStorageInfo(t *testing.T) {
 func TestAdminAccountsProjectionAndFiltering(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, []map[string]any{
 		{"access_token": "sk-secret-a", "source_type": "web", "status": "正常", "email": "a@example.com", "group_id": "g1", "quota": 10, "proxy": "http://user:pass@127.0.0.1:8080"},
-		{"access_token": "sk-secret-b", "source_type": "firefly", "status": "正常", "email": "b@example.com", "cookie": "cf_clearance=xyz", "group_id": "g1"},
+		{"access_token": "sk-secret-b", "source_type": "vivify", "status": "正常", "email": "b@example.com", "cookie": "cf_clearance=xyz", "group_id": "g1"},
 		{"access_token": "sk-secret-c", "source_type": "web", "status": "限流", "email": "c@example.com", "group_id": "g2", "credits": map[string]any{"available": 5}},
 		{"access_token": "sk-secret-d", "source_type": "web", "status": "异常", "email": "d@example.com"},
 	})
 
 	getAccounts := func(query string) map[string]any {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/accounts"+query, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/accounts"+query, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -311,7 +298,8 @@ func TestAdminAccountsProjectionAndFiltering(t *testing.T) {
 		return payload
 	}
 
-	// 默认全部 + admin projection：只恢复顶层 access_token，其余 credential 递归脱敏
+	// 默认全部 + admin projection：按单管理员自托管规范，允许已登录管理员查看顶层四类凭据
+	// （access_token/refresh_token/cookie/session_token），同时继续屏蔽代理密码与其他敏感字段。
 	all := getAccounts("")
 	if all["total"] != float64(4) || all["all_total"] != float64(4) {
 		t.Fatalf("total = %#v", all)
@@ -325,8 +313,8 @@ func TestAdminAccountsProjectionAndFiltering(t *testing.T) {
 		t.Fatalf("proxy with credentials leaked: %#v", first)
 	}
 	firefly := items[1].(map[string]any)
-	if firefly["cookie"] != "[REDACTED]" {
-		t.Fatalf("cookie leaked: %#v", firefly)
+	if firefly["cookie"] != "cf_clearance=xyz" {
+		t.Fatalf("admin projection must expose top-level cookie for admin management: %#v", firefly)
 	}
 	if firefly["email"] != "b@example.com" {
 		t.Fatalf("non-secret field lost: %#v", firefly)
@@ -347,12 +335,12 @@ func TestAdminAccountsProjectionAndFiltering(t *testing.T) {
 		t.Fatalf("status=all total = %#v", got)
 	}
 
-	// 渠道筛选：chatgpt 主体桶排除旁路 firefly
+	// 渠道筛选：chatgpt 主体桶排除旁路 vivify
 	if got := getAccounts("?source_type=chatgpt"); got["total"] != float64(3) {
 		t.Fatalf("source_type=chatgpt total = %#v", got)
 	}
-	if got := getAccounts("?source_type=firefly"); got["total"] != float64(1) {
-		t.Fatalf("source_type=firefly total = %#v", got)
+	if got := getAccounts("?source_type=vivify"); got["total"] != float64(1) {
+		t.Fatalf("source_type=vivify total = %#v", got)
 	}
 
 	// 分组筛选
@@ -396,8 +384,7 @@ func TestAdminAccountGroups(t *testing.T) {
 		{"group_id": "g2"},
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/account-groups", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/account-groups", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -435,7 +422,7 @@ func TestAdminAccountGroups(t *testing.T) {
 func TestAdminAccountIDs(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, []map[string]any{
 		{"access_token": "sk-secret-a", "source_type": "web", "status": "正常", "group_id": "g1", "email": "a@example.com"},
-		{"access_token": "sk-secret-b", "source_type": "firefly", "status": "正常", "group_id": "g1"},
+		{"access_token": "sk-secret-b", "source_type": "vivify", "status": "正常", "group_id": "g1"},
 		{"access_token": "sk-secret-c", "source_type": "web", "status": "限流", "group_id": "g2"},
 		{"access_token": "sk-demo", "source_type": "web", "status": "正常", "is_demo": true},
 		{"source_type": "web", "status": "正常", "email": "no-token@example.com"},
@@ -444,8 +431,7 @@ func TestAdminAccountIDs(t *testing.T) {
 
 	getTokens := func(query string) map[string]any {
 		t.Helper()
-		req := httptest.NewRequest(http.MethodGet, "/api/accounts/ids"+query, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/accounts/ids"+query, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -479,12 +465,12 @@ func TestAdminAccountIDs(t *testing.T) {
 		t.Fatalf("status=limited total = %#v", got)
 	}
 
-	// 渠道筛选：chatgpt 主体桶排除旁路 firefly
+	// 渠道筛选：chatgpt 主体桶排除旁路 vivify
 	if got := getTokens("?source_type=chatgpt"); got["total"] != float64(2) {
 		t.Fatalf("source_type=chatgpt total = %#v", got)
 	}
-	if got := getTokens("?source_type=firefly"); got["total"] != float64(1) {
-		t.Fatalf("source_type=firefly total = %#v", got)
+	if got := getTokens("?source_type=vivify"); got["total"] != float64(1) {
+		t.Fatalf("source_type=vivify total = %#v", got)
 	}
 
 	// 分组 / 关键字筛选
@@ -509,8 +495,7 @@ func TestAdminAccountIDsEmptyTokensIsArray(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, []map[string]any{
 		{"access_token": "sk-demo", "is_demo": true},
 	})
-	req := httptest.NewRequest(http.MethodGet, "/api/accounts/ids", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/accounts/ids", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -528,28 +513,38 @@ func TestAdminAccountIDsEmptyTokensIsArray(t *testing.T) {
 	}
 }
 
-func TestAdminAuthUsers(t *testing.T) {
-	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, nil)
-	// 通过 storage 直接注入 auth_keys
+func TestAdminKeysListProjectionAndRemovedAuthUsers404(t *testing.T) {
 	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler = NewWithOptions(Options{
+	handler := NewWithOptions(Options{
 		Config: store,
-		Storage: storage.Memory{AuthKeys: []map[string]any{
-			{"id": "user-1", "name": "Studio", "role": "user", "key_hash": auth.HashKey("sk-user-live"), "enabled": true, "created_at": "2026-01-01T00:00:00+00:00", "last_used_at": "2026-02-01T00:00:00+00:00", "allowed_channels": []any{"chatgpt"}},
-			{"id": "user-2", "role": "user", "key_hash": auth.HashKey("sk-user-2"), "enabled": false, "allowed_channels": []any{"ChatGPT", "chatgpt", "unknown-channel"}},
-			{"id": "user-3", "role": "user", "key_hash": auth.HashKey("sk-user-3")}, // 缺省 enabled → true，缺省 id/name → 派生
-			{"id": "admin-1", "name": "Admin", "role": "admin", "key_hash": auth.HashKey("sk-admin")},
-			{"id": "no-hash", "name": "Broken", "role": "user", "enabled": true}, // 无 key_hash → 跳过
-			{"id": "other-role", "name": "Other", "role": "editor", "key_hash": "abc"},
-			{"id": "user-raw", "name": "Raw", "role": "user", "key_hash": "leaked-hash-value", "key": "sk-raw-plaintext"},
-		}},
+		Storage: storage.Memory{
+			AuthKeys: []map[string]any{
+				{"id": "key-1", "name": "Studio", "key_hash": auth.HashKey("sk-user-live"), "key_prefix": "sk-...live", "enabled": true, "created_at": "2026-01-01T00:00:00+00:00", "last_used_at": "2026-02-01T00:00:00+00:00", "allowed_channels": []any{"chatgpt"}},
+				{"id": "key-2", "key_hash": auth.HashKey("sk-user-2"), "enabled": false, "allowed_channels": []any{"ChatGPT", "chatgpt", "unknown-channel", "firefly"}},
+				{"id": "key-3", "key_hash": auth.HashKey("sk-user-3")},
+				{"id": "admin-1", "name": "Admin", "role": "admin", "key_hash": auth.HashKey("sk-admin")},
+				{"id": "no-hash", "name": "Broken", "enabled": true},
+				{"id": "key-raw", "name": "Raw", "key_hash": "leaked-hash-value", "key": "sk-raw-plaintext"},
+			},
+			Usage: []map[string]any{
+				{"id": "u1", "api_key_id": "key-1", "result": "success"},
+				{"id": "u2", "extra": map[string]any{"api_key_id": "key-1"}, "result": "failed"},
+			},
+		},
 	})
 
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/users", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	// 旧 /api/auth/users 必须返回 JSON 404。
+	removedReq := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/auth/users", nil)
+	removedRec := httptest.NewRecorder()
+	handler.ServeHTTP(removedRec, removedReq)
+	if removedRec.Code != http.StatusNotFound {
+		t.Fatalf("/api/auth/users expected 404, got %d body=%s", removedRec.Code, removedRec.Body.String())
+	}
+
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/keys", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -569,53 +564,42 @@ func TestAdminAuthUsers(t *testing.T) {
 		byID[row["id"].(string)] = row
 	}
 
-	user1 := byID["user-1"]
-	if user1 == nil {
-		t.Fatalf("user-1 missing: %#v", byID)
+	key1 := byID["key-1"]
+	if key1 == nil || key1["name"] != "Studio" || key1["enabled"] != true || key1["key_prefix"] != "sk-...live" {
+		t.Fatalf("key-1 = %#v", key1)
 	}
-	if user1["name"] != "Studio" || user1["role"] != "user" || user1["enabled"] != true {
-		t.Fatalf("user-1 = %#v", user1)
+	summary1, _ := key1["usage_summary"].(map[string]any)
+	if summary1["total_calls"] != float64(2) || summary1["success_calls"] != float64(1) || summary1["failed_calls"] != float64(1) {
+		t.Fatalf("key-1 usage_summary = %#v", summary1)
 	}
-	if user1["created_at"] != "2026-01-01T00:00:00+00:00" || user1["last_used_at"] != "2026-02-01T00:00:00+00:00" {
-		t.Fatalf("user-1 timestamps = %#v", user1)
-	}
-	channels := stringSlice(user1["allowed_channels"])
-	if len(channels) != 1 || channels[0] != "chatgpt" {
-		t.Fatalf("user-1 allowed_channels = %#v", user1["allowed_channels"])
+	if channels := stringSlice(key1["allowed_channels"]); len(channels) != 1 || channels[0] != "chatgpt" {
+		t.Fatalf("key-1 allowed_channels = %#v", key1["allowed_channels"])
 	}
 
-	// user-2：大小写去重 + 非法渠道过滤 + enabled=false
-	user2 := byID["user-2"]
-	if user2["enabled"] != false {
-		t.Fatalf("user-2 enabled = %#v", user2)
+	key2 := byID["key-2"]
+	if key2["enabled"] != false {
+		t.Fatalf("key-2 enabled = %#v", key2)
 	}
-	if channels := stringSlice(user2["allowed_channels"]); len(channels) != 1 || channels[0] != "chatgpt" {
-		t.Fatalf("user-2 allowed_channels = %#v", user2["allowed_channels"])
-	}
-
-	// user-3：缺省 name/enabled/id 派生；缺省 last_used_at → null
-	user3 := byID["user-3"]
-	if user3["name"] != "普通用户" || user3["enabled"] != true || user3["id"] == "" {
-		t.Fatalf("user-3 = %#v", user3)
-	}
-	if user3["last_used_at"] != nil {
-		t.Fatalf("user-3 last_used_at must be null, got %#v", user3["last_used_at"])
+	if channels := stringSlice(key2["allowed_channels"]); len(channels) != 1 || channels[0] != "chatgpt" {
+		t.Fatalf("key-2 allowed_channels = %#v", key2["allowed_channels"])
 	}
 
-	// admin / 无 key_hash / 非法 role 必须被排除
-	for _, excluded := range []string{"admin-1", "no-hash", "other-role"} {
+	key3 := byID["key-3"]
+	if key3["name"] != "应用密钥" || key3["enabled"] != true || key3["last_used_at"] != nil {
+		t.Fatalf("key-3 = %#v", key3)
+	}
+
+	for _, excluded := range []string{"admin-1", "no-hash"} {
 		if _, ok := byID[excluded]; ok {
 			t.Fatalf("%s must be excluded: %#v", excluded, byID)
 		}
 	}
 
-	// 绝不返回 key_hash 或明文 key
 	for id, row := range byID {
-		if _, has := row["key_hash"]; has {
-			t.Fatalf("key_hash leaked in %s: %#v", id, row)
-		}
-		if _, has := row["key"]; has {
-			t.Fatalf("plaintext key leaked in %s: %#v", id, row)
+		for _, forbidden := range []string{"key_hash", "key", "role"} {
+			if _, has := row[forbidden]; has {
+				t.Fatalf("%s leaked in %s: %#v", forbidden, id, row)
+			}
 		}
 		if strings.Contains(rec.Body.String(), "leaked-hash-value") || strings.Contains(rec.Body.String(), "sk-raw-plaintext") {
 			t.Fatalf("credential material leaked in body: %s", rec.Body.String())
@@ -623,11 +607,9 @@ func TestAdminAuthUsers(t *testing.T) {
 	}
 }
 
-func TestAdminAuthUsersEmptyItemsIsArray(t *testing.T) {
+func TestAdminKeysEmptyItemsIsArray(t *testing.T) {
 	handler := adminHandler(t, map[string]any{"auth-key": "test-auth"}, nil)
-	// adminHandler 不注入 auth_keys，应返回空数组而非 null
-	req := httptest.NewRequest(http.MethodGet, "/api/auth/users", nil)
-	req.Header.Set("Authorization", "Bearer test-auth")
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/keys", nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -675,8 +657,7 @@ func TestAdminRoutesReadOnlyWithJSONReader(t *testing.T) {
 	})
 
 	for _, path := range adminRoutes() {
-		req := httptest.NewRequest(http.MethodGet, path, nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, path, nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -691,6 +672,73 @@ func TestAdminRoutesReadOnlyWithJSONReader(t *testing.T) {
 	}
 	if string(afterAuthKeys) != string(beforeAuthKeys) {
 		t.Fatalf("auth_keys.json was modified; before=%s after=%s", beforeAuthKeys, afterAuthKeys)
+	}
+}
+
+// TestAdminKeysUsageSummaryCountsAggregateCostCount 验证 Major-4：
+// GET /api/keys 复用 usage.SummarizeByAPIKey，能够准确累计仅带 cost.count 的归档聚合行，不漏计 N-1 次。
+func TestAdminKeysUsageSummaryCountsAggregateCostCount(t *testing.T) {
+	store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler := NewWithOptions(Options{
+		Config: store,
+		Storage: storage.Memory{
+			AuthKeys: []map[string]any{
+				{
+					"id":         "key-cost-agg",
+					"name":       "AggKey",
+					"key_hash":   auth.HashKey("sk-agg-test"),
+					"key_prefix": "sk-...test",
+					"enabled":    true,
+				},
+			},
+			Usage: []map[string]any{
+				// 仅在 cost.count 携带聚合次数（无 extra.count）的归档行
+				{
+					"id":     "agg-cost-only",
+					"note":   "daily_aggregate",
+					"result": "success",
+					"cost":   map[string]any{"aggregated": true, "count": 5, "quota": 5},
+					"extra":  map[string]any{"api_key_id": "key-cost-agg"},
+				},
+				// 同时在 extra.count 携带聚合次数的归档行
+				{
+					"id":     "agg-extra-count",
+					"note":   "daily_aggregate",
+					"result": "failed",
+					"cost":   map[string]any{"aggregated": true},
+					"extra":  map[string]any{"api_key_id": "key-cost-agg", "count": 3},
+				},
+				// 单条普通明细行
+				{
+					"id":     "detail-1",
+					"result": "success",
+					"extra":  map[string]any{"api_key_id": "key-cost-agg"},
+				},
+			},
+		},
+	})
+
+	req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodGet, "/api/keys", nil)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d body=%s", rec.Code, rec.Body.String())
+	}
+	var payload map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &payload); err != nil {
+		t.Fatal(err)
+	}
+	items, _ := payload["items"].([]any)
+	if len(items) != 1 {
+		t.Fatalf("expected 1 key item, got %d", len(items))
+	}
+	row := items[0].(map[string]any)
+	summary, _ := row["usage_summary"].(map[string]any)
+	if summary["total_calls"] != float64(9) || summary["success_calls"] != float64(6) || summary["failed_calls"] != float64(3) {
+		t.Fatalf("usage_summary mismatch (must honor cost.count=5 + extra.count=3 + detail=1): %#v", summary)
 	}
 }
 

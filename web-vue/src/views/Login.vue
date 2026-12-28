@@ -12,7 +12,7 @@
         <p class="login-manifesto__word">FUNCTION</p>
       </aside>
 
-      <!-- 右：登录卡 -->
+      <!-- 右：单管理员登录卡 -->
       <div class="login-card w-full max-w-md overflow-hidden border-2 border-[var(--bauhaus-ink)] bg-card">
         <div class="grid h-2 grid-cols-3" aria-hidden="true">
           <span class="bg-[var(--bauhaus-blue)]" />
@@ -32,14 +32,14 @@
               </div>
             </div>
             <p class="text-sm text-[var(--bauhaus-grey)]">
-              使用管理密钥进入控制台
+              使用管理员密码进入图片网关管理台
             </p>
           </div>
 
           <form class="mt-8 space-y-6" @submit.prevent="handleLogin">
             <div class="space-y-2">
               <label for="password" class="ui-field-label">
-                管理密钥
+                管理员密码
               </label>
               <Input
                 id="password"
@@ -47,7 +47,8 @@
                 type="password"
                 size="md"
                 block
-                placeholder="输入 Bearer key"
+                autocomplete="current-password"
+                placeholder="输入管理员密码"
                 :disabled="isLoading"
               />
             </div>
@@ -59,7 +60,7 @@
               block
               :disabled="isLoading || !password"
             >
-              {{ isLoading ? '登录中...' : '登录' }}
+              {{ isLoading ? '验证会话中...' : '登录管理台' }}
             </Button>
           </form>
 
@@ -73,7 +74,7 @@
               源码仓库
             </a>
             <span class="inline-block h-1 w-1 bg-[var(--bauhaus-grey)]" aria-hidden="true" />
-            <span>自托管控制台</span>
+            <span>单管理员自托管图片网关</span>
           </div>
         </div>
 
@@ -90,12 +91,14 @@
 
 <script setup lang="ts">
 import { ref } from 'vue'
-import { useRouter } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Button, Input } from 'nanocat-ui'
 import BauhausBrandMark from '@/components/ui/BauhausBrandMark.vue'
 import { useToast } from '@/composables/useToast'
+import { resolveSafeLoginRedirect } from '@/router/target'
 import { useAuthStore } from '@/stores/auth'
 
+const route = useRoute()
 const router = useRouter()
 const authStore = useAuthStore()
 const toast = useToast()
@@ -103,20 +106,29 @@ const toast = useToast()
 const password = ref('')
 const isLoading = ref(false)
 
+function resolvePostLoginTarget() {
+  const target = resolveSafeLoginRedirect(route.query.redirect)
+  return {
+    name: target.name,
+    query: target.query,
+  }
+}
+
 async function handleLogin() {
-  if (!password.value) return
+  if (isLoading.value || !password.value) return
 
   isLoading.value = true
 
   try {
     const loggedIn = await authStore.login(password.value)
     if (!loggedIn) {
-      toast.error('密钥无效或已失效。')
+      toast.error('管理员密码错误或会话不可用。')
       return
     }
-    await router.push(authStore.isUser ? { name: 'studio' } : { name: 'dashboard' })
+    password.value = ''
+    await router.replace(resolvePostLoginTarget())
   } catch (error: any) {
-    toast.error(error.message || '登录失败，请检查密码。')
+    toast.error(error?.message || '登录失败，请检查管理员密码。')
   } finally {
     isLoading.value = false
   }

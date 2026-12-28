@@ -109,6 +109,8 @@ func absCleanRoot(root string) (string, error) {
 	absRoot = filepath.Clean(absRoot)
 	if resolved, err := filepath.EvalSymlinks(absRoot); err == nil && resolved != "" {
 		absRoot = filepath.Clean(resolved)
+	} else if parentResolved, perr := filepath.EvalSymlinks(filepath.Dir(absRoot)); perr == nil && parentResolved != "" {
+		absRoot = filepath.Clean(filepath.Join(parentResolved, filepath.Base(absRoot)))
 	}
 	return absRoot, nil
 }

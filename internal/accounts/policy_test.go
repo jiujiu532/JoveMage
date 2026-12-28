@@ -15,11 +15,11 @@ import (
 func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	repo := NewMemoryRepository(
-		AccountSnapshot{ID: "ff", AccessToken: "ff", SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Quota: 4, LastRemoteChecked: now, Fields: map[string]any{"remaining_credits": 4}},
+		AccountSnapshot{ID: "ff", AccessToken: "ff", SourceType: "vivify", ChannelID: "vivify", Status: StatusNormal, Quota: 4, LastRemoteChecked: now, Fields: map[string]any{"remaining_credits": 4}},
 	)
 	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, Concurrency: 1, NewID: sequentialID()})
 	hooks := PolicyHooks{
-		Channel:  "firefly",
+		Channel:  "vivify",
 		Resource: "image",
 		Action:   usage.ActionImage,
 		Meter:    channels.NewCreditsMeter(),
@@ -48,7 +48,7 @@ func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 		MaxAttempts: 1,
 		TraceID:     "trace-ff-1",
 		Hook:        hooks.OnEvent,
-		Select:      SelectOptions{Filter: Filter{ChannelID: "firefly", SourceType: "firefly"}},
+		Select:      SelectOptions{Filter: Filter{ChannelID: "vivify", SourceType: "vivify"}},
 	}, func(context.Context, Reservation, AccountSnapshot) (any, Outcome, error) {
 		return nil, ClassifyMeterError(hooks.Meter, errors.New("taste_exhausted")), nil
 	})
@@ -59,8 +59,9 @@ func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 	if account.Status != StatusLimited {
 		t.Fatalf("runner still owns exhausted transition, status=%s", account.Status)
 	}
-	if hooks.Circuit.Status("firefly", "image").FailCount != 1 {
-		t.Fatalf("circuit fail = %+v", hooks.Circuit.Status("firefly", "image"))
+	// 单账号额度耗尽属于业务余额状态，不应误触发渠道级传输熔断器。
+	if hooks.Circuit.Status("vivify", "image").FailCount != 0 {
+		t.Fatalf("quota exhausted must not increment channel circuit fail count: %+v", hooks.Circuit.Status("vivify", "image"))
 	}
 	got := hooks.Ledger.Query(usage.Query{Limit: 10})
 	if len(got) != 1 || got[0].Action != usage.ActionImage || got[0].Result != usage.ResultFailed {
@@ -74,8 +75,12 @@ func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 	}
 
 	hooks.OnEvent(AttemptEvent{Stage: "complete", Kind: OutcomeUnavailable, AccountID: "ff", TraceID: "trace-ff-1", Attempt: 2, Failure: FailureUpstream})
+	if hooks.Circuit.Status("vivify", "image").FailCount != 1 || hooks.CircuitOpen() {
+		t.Fatalf("first transport failure should increment failCount to 1 without opening: %+v", hooks.Circuit.Status("vivify", "image"))
+	}
+	hooks.OnEvent(AttemptEvent{Stage: "complete", Kind: OutcomeUnavailable, AccountID: "ff", TraceID: "trace-ff-1", Attempt: 3, Failure: FailureUpstream})
 	if !hooks.CircuitOpen() {
-		t.Fatal("second failure should open circuit")
+		t.Fatal("second transport failure should open circuit")
 	}
 	entries := hooks.Ledger.Query(usage.Query{Limit: 10})
 	sawCircuit := false
@@ -93,10 +98,10 @@ func TestPolicyHooksObserveWithoutMutatingPool(t *testing.T) {
 func TestPolicyHooksTraceIDsDoNotCollideOnSameAccount(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	repo := NewMemoryRepository(
-		AccountSnapshot{ID: "shared", AccessToken: "shared", SourceType: "firefly", ChannelID: "firefly", Status: StatusNormal, Quota: 9, LastRemoteChecked: now, Fields: map[string]any{"remaining_credits": 9}},
+		AccountSnapshot{ID: "shared", AccessToken: "shared", SourceType: "vivify", ChannelID: "vivify", Status: StatusNormal, Quota: 9, LastRemoteChecked: now, Fields: map[string]any{"remaining_credits": 9}},
 	)
 	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, Concurrency: 1, NewID: sequentialID()})
-	hooks := PolicyHooks{Channel: "firefly", Resource: "image", Action: usage.ActionImage, Ledger: usage.NewLedger()}
+	hooks := PolicyHooks{Channel: "vivify", Resource: "image", Action: usage.ActionImage, Ledger: usage.NewLedger()}
 	runner := NewRunner(pool)
 
 	for _, trace := range []string{"trace-a", "trace-b"} {
@@ -104,7 +109,7 @@ func TestPolicyHooksTraceIDsDoNotCollideOnSameAccount(t *testing.T) {
 			MaxAttempts: 1,
 			TraceID:     trace,
 			Hook:        hooks.OnEvent,
-			Select:      SelectOptions{Filter: Filter{ChannelID: "firefly", SourceType: "firefly"}},
+			Select:      SelectOptions{Filter: Filter{ChannelID: "vivify", SourceType: "vivify"}},
 		}, func(context.Context, Reservation, AccountSnapshot) (any, Outcome, error) {
 			return "ok", SuccessOutcome(), nil
 		})
@@ -150,12 +155,12 @@ func TestClientCancelOverridesUpstreamAndReleasesProbe(t *testing.T) {
 	repo := NewMemoryRepository(AccountSnapshot{ID: "one", AccessToken: "one", Status: StatusNormal, Quota: 3, LastRemoteChecked: now})
 	pool := NewPool(repo, PoolConfig{Now: func() time.Time { return now }, Concurrency: 1, NewID: sequentialID()})
 	breaker := policy.NewCircuitBreaker(policy.CircuitConfig{FailureThreshold: 1, Cooldown: time.Minute, Now: func() time.Time { return now }})
-	breaker.RecordFailure("firefly", "image")
+	breaker.RecordFailure("vivify", "image")
 	now = now.Add(time.Minute)
-	if !breaker.Allow("firefly", "image") {
+	if !breaker.Allow("vivify", "image") {
 		t.Fatal("hold half-open probe")
 	}
-	hooks := PolicyHooks{Channel: "firefly", Resource: "image", Circuit: breaker, Ledger: usage.NewLedger()}
+	hooks := PolicyHooks{Channel: "vivify", Resource: "image", Circuit: breaker, Ledger: usage.NewLedger()}
 	ctx, cancel := context.WithCancel(context.Background())
 	entered := make(chan struct{})
 	errCh := make(chan error, 1)
@@ -177,10 +182,10 @@ func TestClientCancelOverridesUpstreamAndReleasesProbe(t *testing.T) {
 	if account.Fields["last_remote_check_result"] != nil {
 		t.Fatalf("client cancel must not write last_remote_check_result: %+v", account.Fields)
 	}
-	if breaker.Status("firefly", "image").FailCount != 1 {
-		t.Fatalf("cancel must not increment failCount: %+v", breaker.Status("firefly", "image"))
+	if breaker.Status("vivify", "image").FailCount != 1 {
+		t.Fatalf("cancel must not increment failCount: %+v", breaker.Status("vivify", "image"))
 	}
-	if breaker.Status("firefly", "image").ProbeHeld {
+	if breaker.Status("vivify", "image").ProbeHeld {
 		t.Fatal("cancel must ReleaseProbe")
 	}
 }
@@ -210,14 +215,14 @@ func TestClientTimeoutDoesNotWriteAccountTransition(t *testing.T) {
 func TestClientTimeoutDoesNotTripCircuitButUpstreamTimeoutDoes(t *testing.T) {
 	now := time.Date(2026, 8, 23, 12, 0, 0, 0, time.UTC)
 	breaker := policy.NewCircuitBreaker(policy.CircuitConfig{FailureThreshold: 1, Cooldown: time.Minute, Now: func() time.Time { return now }})
-	hooks := PolicyHooks{Channel: "firefly", Resource: "image", Circuit: breaker, Ledger: usage.NewLedger()}
+	hooks := PolicyHooks{Channel: "vivify", Resource: "image", Circuit: breaker, Ledger: usage.NewLedger()}
 
 	hooks.OnEvent(AttemptEvent{Stage: "complete", Kind: OutcomeTimeout, TraceID: "client-1", AccountID: "ff", Failure: FailureClient})
-	if hooks.CircuitOpen() || breaker.Status("firefly", "image").FailCount != 0 {
-		t.Fatalf("client timeout must not count: %+v", breaker.Status("firefly", "image"))
+	if hooks.CircuitOpen() || breaker.Status("vivify", "image").FailCount != 0 {
+		t.Fatalf("client timeout must not count: %+v", breaker.Status("vivify", "image"))
 	}
 	hooks.OnEvent(AttemptEvent{Stage: "cancel", Kind: OutcomeCanceled, TraceID: "client-2", AccountID: "ff", Failure: FailureClient})
-	if breaker.Status("firefly", "image").FailCount != 0 {
+	if breaker.Status("vivify", "image").FailCount != 0 {
 		t.Fatal("client cancel must not count")
 	}
 	hooks.OnEvent(AttemptEvent{Stage: "complete", Kind: OutcomeTimeout, TraceID: "up-1", AccountID: "ff", Failure: FailureUpstream, Elapsed: 12 * time.Millisecond})
@@ -351,7 +356,7 @@ func (quotaMeterForTest) UsesQuotaView() bool    { return true }
 
 func TestProbeViewKeepsPrivateCookieShapes(t *testing.T) {
 	account := AccountSnapshot{
-		SourceType: "firefly",
+		SourceType: "vivify",
 		Fields: map[string]any{
 			"cookie":            []any{map[string]any{"name": "sid", "value": "cookie-secret"}},
 			"remaining_credits": 2,
@@ -373,7 +378,7 @@ func TestProbeViewKeepsPrivateCookieShapes(t *testing.T) {
 
 func TestProviderViewKeepsStructuredCookie(t *testing.T) {
 	account := AccountSnapshot{
-		SourceType: "firefly",
+		SourceType: "vivify",
 		Fields: map[string]any{
 			"cookie": []any{map[string]any{"name": "sid", "value": "cookie-secret"}},
 		},

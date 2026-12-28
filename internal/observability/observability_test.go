@@ -14,14 +14,22 @@ func TestRedactAuthMasksSecrets(t *testing.T) {
 		`access_token=eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.aaa.bbb`,
 		`Authorization: Bearer abcdef`,
 		`sk-abcdefghijklmnopqrstuvwxyz`,
-		`https://user:hunter2@proxy.example/path`,
+		`https://proxyuser:hunter2@proxy.example/path`,
+		`http://singletokensecret@proxy.example:8080`,
+		`http://emptysecret:@proxy.example:8080`,
+		`http://:onlypasssecret@proxy.example:8080`,
+		`socks4://s4user:s4pass@10.0.0.1:1080`,
 		`?api_key=secret-value`,
 		`password: hunter2`,
 	}, " ")
 	got := RedactAuth(input, 1000)
-	for _, leak := range []string{"abcdef", "hunter2", "secret-value", "abcdefghijklmnopqrstuvwxyz"} {
+	for _, leak := range []string{
+		"abcdef", "proxyuser", "hunter2", "singletokensecret",
+		"emptysecret", "onlypasssecret", "s4user", "s4pass",
+		"secret-value", "abcdefghijklmnopqrstuvwxyz",
+	} {
 		if strings.Contains(got, leak) {
-			t.Fatalf("secret leaked in %q", got)
+			t.Fatalf("secret %q leaked in %q", leak, got)
 		}
 	}
 	if !strings.Contains(got, "[REDACTED]") {

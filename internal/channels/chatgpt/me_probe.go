@@ -10,19 +10,27 @@ import (
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
 
-// MeQuotaProbe 是 ChatGPT quota 探活的 transport-backed 实现，镜像 Python
-// OpenAIAccountSession.get_user_info：GET /backend-api/me + POST
-// /backend-api/conversation/init，从 limits_progress 提取 image_gen 剩余额度。
-//
-// 本 slice 只用 fake transport 验证（不访问真实上游）；生产接入时替换为真实
-// transport（Go TLS / curl_cffi bridge）即可。实现不持久化任何凭据。
+// MeQuotaProbe 是 ChatGPT 远端配额探活的纯 Go 传输实现：
+// 请求 GET /backend-api/me + POST /backend-api/conversation/init，从 limits_progress 提取 image_gen 剩余额度，
+// 严格区分已知正数余额、已知零值（ProbeExhausted）、额度未知（ImageQuotaUnknown=true, ProbeOK）与鉴权失效/不可达，
+// 并全程遵守账号代理与强制代理出口约束（R6, R12）。实现只读账号 map，不持久化任何凭据。
 type MeQuotaProbe struct {
 	Transport transport.Transport
+	BaseURL   string
 	Timeout   time.Duration
 }
 
 func NewMeQuotaProbe(t transport.Transport) *MeQuotaProbe {
 	return &MeQuotaProbe{Transport: t}
+}
+
+func (p *MeQuotaProbe) baseURL() string {
+	if p != nil {
+		if trimmed := strings.TrimRight(strings.TrimSpace(p.BaseURL), "/"); trimmed != "" {
+			return trimmed
+		}
+	}
+	return BaseURL
 }
 
 func (p *MeQuotaProbe) Probe(ctx context.Context, account map[string]any) (channels.QuotaProbeResult, error) {
@@ -32,7 +40,7 @@ func (p *MeQuotaProbe) Probe(ctx context.Context, account map[string]any) (chann
 	if err := ctx.Err(); err != nil {
 		return channels.QuotaProbeResult{}, err
 	}
-	token := strings.TrimSpace(asString(account["access_token"]))
+	token := strings.TrimSpace(accessTokenOf(account))
 	if token == "" {
 		return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid},
 			ValidationError("access_token is required")
@@ -45,21 +53,26 @@ func (p *MeQuotaProbe) Probe(ctx context.Context, account map[string]any) (chann
 	if timeout <= 0 {
 		timeout = time.Duration(OAuthTimeoutSeconds) * time.Second
 	}
-	userAgent := firstNonEmpty(asString(account["user-agent"]), DefaultUserAgent)
+	fp := NormalizeFingerprint(account)
+	userAgent := firstNonEmpty(asString(account["user-agent"]), fp.UserAgent, DefaultUserAgent)
+	workspaceID := ExtractWorkspaceAccountID(account, token)
+	proxyURL, requireProxy := resolveAccountEgress(account)
+	skipSSLVerify := asBool(account["skip_ssl_verify"])
+	secrets := collectSecrets(token, proxyURL, account)
 
-	meStatus, _, err := p.fetchMe(ctx, token, userAgent, timeout)
+	meStatus, meBody, err := p.fetchMe(ctx, token, workspaceID, userAgent, proxyURL, requireProxy, skipSSLVerify, timeout)
 	if err != nil {
-		return probeResultFromError(err)
+		return probeResultFromError(err, secrets...)
 	}
 	if meStatus != 200 {
-		return probeResultFromStatus(meStatus)
+		return probeResultFromStatus(meStatus, string(meBody), secrets...)
 	}
-	initStatus, initBody, err := p.fetchInit(ctx, token, userAgent, timeout)
+	initStatus, initBody, err := p.fetchInit(ctx, token, workspaceID, userAgent, proxyURL, requireProxy, skipSSLVerify, timeout)
 	if err != nil {
-		return probeResultFromError(err)
+		return probeResultFromError(err, secrets...)
 	}
 	if initStatus != 200 {
-		return probeResultFromStatus(initStatus)
+		return probeResultFromStatus(initStatus, string(initBody), secrets...)
 	}
 	var initPayload map[string]any
 	if err := json.Unmarshal(initBody, &initPayload); err != nil {
@@ -79,16 +92,28 @@ func (p *MeQuotaProbe) Probe(ctx context.Context, account map[string]any) (chann
 	}, nil
 }
 
-func (p *MeQuotaProbe) fetchMe(ctx context.Context, token, userAgent string, timeout time.Duration) (int, []byte, error) {
+func (p *MeQuotaProbe) fetchMe(
+	ctx context.Context,
+	token, workspaceID, userAgent, proxyURL string,
+	requireProxy, skipSSLVerify bool,
+	timeout time.Duration,
+) (int, []byte, error) {
+	headers := map[string]string{
+		"Authorization": "Bearer " + token,
+		"Accept":        "application/json",
+		"User-Agent":    userAgent,
+	}
+	if workspaceID != "" {
+		headers["ChatGPT-Account-ID"] = workspaceID
+	}
 	resp, err := p.Transport.Do(ctx, transport.Request{
-		Method: "GET",
-		URL:    BaseURL + UserInfoPath,
-		Headers: map[string]string{
-			"Authorization": "Bearer " + token,
-			"Accept":        "application/json",
-			"User-Agent":    userAgent,
-		},
-		Timeout: timeout,
+		Method:        "GET",
+		URL:           p.baseURL() + UserInfoPath,
+		Headers:       headers,
+		Proxy:         proxyURL,
+		RequireProxy:  requireProxy,
+		SkipSSLVerify: skipSSLVerify,
+		Timeout:       timeout,
 	})
 	if err != nil {
 		return 0, nil, err
@@ -96,23 +121,35 @@ func (p *MeQuotaProbe) fetchMe(ctx context.Context, token, userAgent string, tim
 	return resp.Status, resp.Body, nil
 }
 
-func (p *MeQuotaProbe) fetchInit(ctx context.Context, token, userAgent string, timeout time.Duration) (int, []byte, error) {
+func (p *MeQuotaProbe) fetchInit(
+	ctx context.Context,
+	token, workspaceID, userAgent, proxyURL string,
+	requireProxy, skipSSLVerify bool,
+	timeout time.Duration,
+) (int, []byte, error) {
+	headers := map[string]string{
+		"Authorization": "Bearer " + token,
+		"Accept":        "application/json",
+		"Content-Type":  "application/json",
+		"User-Agent":    userAgent,
+	}
+	if workspaceID != "" {
+		headers["ChatGPT-Account-ID"] = workspaceID
+	}
 	resp, err := p.Transport.Do(ctx, transport.Request{
-		Method: "POST",
-		URL:    BaseURL + "/backend-api/conversation/init",
-		Headers: map[string]string{
-			"Authorization": "Bearer " + token,
-			"Accept":        "application/json",
-			"Content-Type":  "application/json",
-			"User-Agent":    userAgent,
-		},
+		Method:  "POST",
+		URL:     p.baseURL() + ConversationInitPath,
+		Headers: headers,
 		Body: transport.JSONBody(map[string]any{
 			"gizmo_id":                nil,
 			"requested_default_model": nil,
 			"conversation_id":         nil,
 			"timezone_offset_min":     -480,
 		}),
-		Timeout: timeout,
+		Proxy:         proxyURL,
+		RequireProxy:  requireProxy,
+		SkipSSLVerify: skipSSLVerify,
+		Timeout:       timeout,
 	})
 	if err != nil {
 		return 0, nil, err
@@ -120,9 +157,9 @@ func (p *MeQuotaProbe) fetchInit(ctx context.Context, token, userAgent string, t
 	return resp.Status, resp.Body, nil
 }
 
-// extractQuotaAndRestoreAt 镜像 Python _extract_quota_and_restore_at：
-// 从 limits_progress 找 feature_name == "image_gen" 的条目，读 remaining /
-// reset_after；找不到则 image_quota_unknown=true、quota=0。
+// extractQuotaAndRestoreAt 从 limits_progress 提取 feature_name == "image_gen" 的额度信息：
+//   - 找到且 remaining 为合法非负整数（>0 或 ==0）：返回 (remaining, reset_after, unknown=false)；
+//   - 未找到或 remaining 缺失/null/无法解析：返回 (0, "", unknown=true)，避免将未知状态混淆为已确认零值。
 func extractQuotaAndRestoreAt(value any) (int, string, bool) {
 	items, ok := value.([]any)
 	if !ok {
@@ -136,37 +173,105 @@ func extractQuotaAndRestoreAt(value any) (int, string, bool) {
 		if asString(item["feature_name"]) != "image_gen" {
 			continue
 		}
-		remaining := 0
-		if n, ok := asNonNegInt(item["remaining"]); ok {
-			remaining = n
+		remaining, hasRemaining := asNonNegInt(item["remaining"])
+		if !hasRemaining {
+			return 0, strings.TrimSpace(asString(item["reset_after"])), true
 		}
 		return remaining, strings.TrimSpace(asString(item["reset_after"])), false
 	}
 	return 0, "", true
 }
 
-// probeResultFromError 把 probe 网络/解析错误映射为四态结论（复用 ProbeFromError）。
-func probeResultFromError(err error) (channels.QuotaProbeResult, error) {
-	return channels.QuotaProbeResult{Outcome: ProbeFromError(err)}, err
+// probeResultFromError 把传输或解析错误脱敏并映射为四态结论。
+func probeResultFromError(err error, secrets ...string) (channels.QuotaProbeResult, error) {
+	if statusErr := asStatusError(err); statusErr != nil {
+		return probeResultFromStatus(statusErr.StatusCode(), statusErr.Message, secrets...)
+	}
+	outcome := ProbeFromError(err)
+	// 若底层并非已脱敏的 *Error 或 *transport.ProxyError，包装为脱敏错误防止敏感凭据外泄。
+	var cerr *Error
+	var proxyErr *transport.ProxyError
+	if !isKnownSafeProbeError(err, &cerr, &proxyErr) {
+		return channels.QuotaProbeResult{Outcome: outcome},
+			TemporaryError("quota probe transport error: "+sanitizeWithSecrets(err.Error(), secrets...), 0)
+	}
+	return channels.QuotaProbeResult{Outcome: outcome}, err
 }
 
-// probeResultFromStatus 把非 200 的 upstream status 映射为四态结论 + 错误。
-func probeResultFromStatus(status int) (channels.QuotaProbeResult, error) {
+func isKnownSafeProbeError(err error, cerr **Error, proxyErr **transport.ProxyError) bool {
+	if err == nil {
+		return true
+	}
+	if err == transport.ErrProxyRequired || err == transport.ErrProxyUnavailable ||
+		err == context.Canceled || err == context.DeadlineExceeded {
+		return true
+	}
+	if asChatGPTError(err, cerr) || asTransportProxyError(err, proxyErr) {
+		return true
+	}
+	return false
+}
+
+func asChatGPTError(err error, target **Error) bool {
+	for cur := err; cur != nil; {
+		if typed, ok := cur.(*Error); ok {
+			*target = typed
+			return true
+		}
+		u, ok := cur.(interface{ Unwrap() error })
+		if !ok {
+			break
+		}
+		cur = u.Unwrap()
+	}
+	return false
+}
+
+func asTransportProxyError(err error, target **transport.ProxyError) bool {
+	for cur := err; cur != nil; {
+		if typed, ok := cur.(*transport.ProxyError); ok {
+			*target = typed
+			return true
+		}
+		u, ok := cur.(interface{ Unwrap() error })
+		if !ok {
+			break
+		}
+		cur = u.Unwrap()
+	}
+	return false
+}
+
+// probeResultFromStatus 把非 200 的上游 HTTP 状态码映射为四态结论与脱敏错误。
+func probeResultFromStatus(status int, body string, secrets ...string) (channels.QuotaProbeResult, error) {
+	safeDetail := sanitizeWithSecrets(body, secrets...)
 	switch {
-	case status == 401 || status == 403:
+	case status == 401:
 		return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid},
 			AuthError("token invalid or expired", status)
+	case status == 403:
+		// 若 403 是 Cloudflare / Arkose 验证挑战，不应误判为令牌永久失效（返回 ProbeUnreachable）。
+		if reVerificationText.MatchString(body) {
+			return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable},
+				TemporaryError(firstNonEmpty(safeDetail, "upstream verification challenge during probe"), status)
+		}
+		return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid},
+			AuthError("token invalid or forbidden", status)
 	case status == 429:
-		zero := 0
-		unknown := false
-		return channels.QuotaProbeResult{Outcome: channels.ProbeExhausted, Quota: &zero, ImageQuotaUnknown: &unknown},
-			QuotaError("quota exhausted", status)
+		if reQuotaExhaustedText.MatchString(body) || strings.TrimSpace(body) == "" {
+			zero := 0
+			unknown := false
+			return channels.QuotaProbeResult{Outcome: channels.ProbeExhausted, Quota: &zero, ImageQuotaUnknown: &unknown},
+				QuotaError(firstNonEmpty(safeDetail, "quota exhausted"), status)
+		}
+		return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable},
+			TemporaryError(firstNonEmpty(safeDetail, "quota probe rate limited"), status)
 	case status >= 500:
 		return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable},
-			TemporaryError("upstream temporary error", status)
+			TemporaryError(firstNonEmpty(safeDetail, "upstream temporary error"), status)
 	default:
 		return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable},
-			TemporaryError("unexpected upstream status", status)
+			TemporaryError(firstNonEmpty(safeDetail, "unexpected upstream status"), status)
 	}
 }
 

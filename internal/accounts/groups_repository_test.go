@@ -191,11 +191,11 @@ func TestAccountGroupIdemRecordNeverStoresCredentialsAndReplayRebuildsItems(t *t
 		t.Fatalf("replay items = %#v", second.Items)
 	}
 	item := second.Items[0]
-	if asString(item["access_token"]) != "tok-a" {
-		t.Fatalf("replay items must expose access_token: %#v", item)
+	if asString(item["access_token"]) != "tok-a" || asString(item["refresh_token"]) != "refresh-secret" {
+		t.Fatalf("replay admin items must expose access_token and refresh_token: %#v", item)
 	}
-	if strings.Contains(asString(item["refresh_token"]), "refresh-secret") {
-		t.Fatalf("replay items must redact refresh_token: %#v", item)
+	if generic := storage.ProjectRecord(item); asString(generic["refresh_token"]) != "[REDACTED]" {
+		t.Fatalf("generic ProjectRecord must still redact refresh_token: %#v", generic)
 	}
 }
 

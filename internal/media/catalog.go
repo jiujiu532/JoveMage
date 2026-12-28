@@ -8,6 +8,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 )
@@ -243,8 +244,25 @@ func prepareMetadata(item MediaMetadata) (string, MediaMetadata, error) {
 	if item.Storage == "" {
 		item.Storage = "local"
 	}
-	if !item.Local && !item.WebDAV {
+	if !item.Local && !item.WebDAV && !item.StagingAvailable &&
+		!item.LocalExpired && !item.RemoteExpired &&
+		item.Storage != "webdav" &&
+		item.ReplicaStatus != ReplicaStatusMissingLocal &&
+		item.ReplicaStatus != ReplicaStatusPendingSync &&
+		item.ReplicaStatus != ReplicaStatusSyncFailed &&
+		item.ReplicaStatus != ReplicaStatusExpired {
 		item.Local = true
+	}
+	if item.FirstVerifiedAtS != nil && *item.FirstVerifiedAtS > 0 {
+		if strings.TrimSpace(item.FirstVerifiedAt) == "" {
+			item.FirstVerifiedAt = time.Unix(*item.FirstVerifiedAtS, 0).UTC().Format(time.RFC3339)
+		}
+	} else if trimmed := strings.TrimSpace(item.FirstVerifiedAt); trimmed != "" {
+		if parsed, parseErr := time.Parse(time.RFC3339, trimmed); parseErr == nil {
+			sec := parsed.UTC().Unix()
+			item.FirstVerifiedAtS = &sec
+			item.FirstVerifiedAt = parsed.UTC().Format(time.RFC3339)
+		}
 	}
 	item.Type = DetectMediaType(string(item.Type), normalized)
 	if item.Date == "" {
@@ -282,7 +300,7 @@ func metadataFromRaw(rel string, raw map[string]any) (MediaMetadata, error) {
 		Local:        local,
 		WebDAV:       asBool(raw["webdav"]),
 		RemoteURL:    asString(raw["remote_url"]),
-		ChannelID:    asString(raw["channel_id"]),
+		ChannelID:    firstNonEmpty(asString(raw["channel_id"]), asString(raw["channel"])),
 		Model:        asString(raw["model"]),
 		Operation:    asString(raw["operation"]),
 		CallID:       asString(raw["call_id"]),
@@ -398,6 +416,14 @@ func cloneMetadata(item MediaMetadata) MediaMetadata {
 	if item.ExpiresInSeconds != nil {
 		value := *item.ExpiresInSeconds
 		item.ExpiresInSeconds = &value
+	}
+	if item.FirstVerifiedAtS != nil {
+		value := *item.FirstVerifiedAtS
+		item.FirstVerifiedAtS = &value
+	}
+	if item.RemoteExpiresInSeconds != nil {
+		value := *item.RemoteExpiresInSeconds
+		item.RemoteExpiresInSeconds = &value
 	}
 	if item.Width != nil {
 		value := *item.Width

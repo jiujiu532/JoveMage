@@ -196,19 +196,13 @@ func (s *Store) DeleteAccountGroup(ctx context.Context, id string) (AccountGroup
 // applyAccountGroupsLocked 执行 account_groups 原子写（含 `.bak`）并 read-back/
 // checksum 校验，成功后提交内存 raw。主文件替换成功但 `.bak` 失败时返回 degraded
 // 结果（BackupError 语义）。read-back/checksum 失败时：普通失败用写前快照回写主文件；
-// degraded（BackupError）失败**不得**用旧 snapshot 覆盖已提交 primary（C6.1），保留
-// 提交态并持久 fail-closed。
-// C6-P1：写前过 fencing 校验（外部改写/stale checksum 拒绝），写后原子提交共享
-// sidecar checksum（settings/proxy generation 不变，由 accounts 域推进）。
-// 调用方必须已持有 writeMu。
+// degraded（BackupError）失败**不得**用旧 snapshot 覆盖已提交 primary，保留
+// 提交态并持久 fail-closed。调用方必须已持有 writeMu。
 func (s *Store) applyAccountGroupsLocked(ctx context.Context, nextGroups []any) (AccountGroupsResult, error) {
 	if err := ctx.Err(); err != nil {
 		return AccountGroupsResult{}, err
 	}
 	if err := s.unavailableErrorLocked(); err != nil {
-		return AccountGroupsResult{}, err
-	}
-	if err := s.checkConfigFencingLocked(); err != nil {
 		return AccountGroupsResult{}, err
 	}
 	path := strings.TrimSpace(s.path)
@@ -265,12 +259,6 @@ func (s *Store) applyAccountGroupsLocked(ctx context.Context, nextGroups []any) 
 		return failAfterCommit("read-back checksum mismatch: primary changed unexpectedly", errors.New("checksum mismatch"))
 	}
 	s.storeRaw(readback)
-	s.configChecksum = readChecksum
-	// C6-P1：account groups 写只刷新共享 checksum（generation 由 accounts 域仓库
-	// 在双文件事务后推进）。sidecar 提交失败是持久 fail-closed。
-	if err := s.persistConfigFencingLocked(); err != nil {
-		return AccountGroupsResult{}, s.fencingPersistFailLocked(err)
-	}
 	if info, err := os.Stat(path); err == nil {
 		s.loadedMtimeNs = info.ModTime().UnixNano()
 	}

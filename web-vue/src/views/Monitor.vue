@@ -7,7 +7,7 @@
             容器内存实时窗口，不做历史时间范围；用于观察等待入口、等待账号、等待出口、上游生成、上游断流和本地拒绝/繁忙。
           </p>
           <p class="mt-1 text-xs text-muted-foreground">
-            入口排队高时可适当调大环境变量 CHATGPT2API_THREAD_TOKENS 提高本地并发；最近更新：{{ monitorData?.updated_at || '未获取' }}
+            入口排队高时可在「系统设置 → 单账号图片并发」适当调大并发上限；最近更新：{{ monitorData?.updated_at || '未获取' }}
           </p>
         </template>
         <template #actions>
@@ -373,6 +373,7 @@ import PanelHeader from '@/components/ai/PanelHeader.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import StateBlock from '@/components/ai/StateBlock.vue'
 import TableShell from '@/components/ai/TableShell.vue'
+import { onForcedSessionCleanup } from '@/composables/useUnsavedGuard'
 
 type BadgeTone = 'success' | 'danger' | 'warning' | 'info' | 'muted'
 
@@ -387,6 +388,7 @@ const MAX_REFRESH_INTERVAL_SECONDS = 300
 const refreshIntervalSeconds = ref(readStoredRefreshInterval())
 let refreshTimer: number | undefined
 let refreshRunId = 0
+let removeForcedCleanupListener: (() => void) | null = null
 
 const summary = computed(() => monitorData.value?.summary)
 const activeRows = computed(() => monitorData.value?.active || [])
@@ -632,9 +634,17 @@ function egressText(row: RealtimeMonitorRecord) {
 }
 
 function accountEgressDigest(row: RealtimeMonitorRecord) {
-  const accountWait = formatMs(metricValue(row, 'account_wait_ms'))
-  const egressWait = formatMs(metricValue(row, 'egress_wait_ms'))
-  return `账号 ${accountWait} / 出口 ${egressWait}`
+  const accountWaitVal = metricValue(row, 'account_wait_ms')
+  const egressWaitVal = metricValue(row, 'egress_wait_ms')
+  if (accountWaitVal > 0 || egressWaitVal > 0) {
+    return `账号 ${formatMs(accountWaitVal)} / 出口 ${formatMs(egressWaitVal)}`
+  }
+  const parts = [
+    row.channel_id ? `渠道 ${row.channel_id}` : '',
+    row.operation ? `动作 ${row.operation}` : '',
+    row.key_name || row.account_email || '',
+  ].filter(Boolean)
+  return parts.join(' · ') || '-'
 }
 
 function activeEgressMeta() {
@@ -817,7 +827,7 @@ function slowRowReason(row: RealtimeMonitorRecord) {
     return `主要卡在重试等待，通常是轮询、TLS 或连接失败后的退避时间。`
   }
   if (top.key === 'handler_queue_ms' || top.key === 'stream_first_queue_ms') {
-    return `主要卡在等待入口，通常是后端同步线程容量不足；可通过环境变量 CHATGPT2API_THREAD_TOKENS 调整。`
+    return `主要卡在等待入口，通常是本地并发槽位已满；可在「系统设置 → 单账号图片并发」适当调大并发上限。`
   }
   return `主要耗时：${top.label} ${top.value}。`
 }
@@ -872,11 +882,18 @@ function eventMetricText(row: RealtimeMonitorEvent) {
 }
 
 onMounted(() => {
+  // 强制登出或 401 失效时立即停掉轮询定时器，防止退场期间继续发出轮询请求
+  removeForcedCleanupListener = onForcedSessionCleanup(() => {
+    autoRefresh.value = false
+    stopPolling()
+  })
   void loadMonitor(false)
   startPolling()
 })
 
 onBeforeUnmount(() => {
+  removeForcedCleanupListener?.()
+  removeForcedCleanupListener = null
   stopPolling()
 })
 </script>

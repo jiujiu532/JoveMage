@@ -19,6 +19,8 @@ export type AccountGroupForm = {
 export type AccountForm = {
   id: string
   access_token: string
+  refresh_token: string
+  session_token: string
   cookie: string
   type: string
   source_type: string
@@ -26,6 +28,21 @@ export type AccountForm = {
   proxy: string
   quota: string
   status: AccountBackendStatus
+}
+
+export type StructuredChatGPTAccountImport = {
+  access_token: string
+  refresh_token?: string
+  id_token?: string
+  session_token?: string
+  cookie?: string
+  client_id?: string
+  account_id?: string
+  chatgpt_account_id?: string
+  email?: string
+  user_id?: string
+  type?: string
+  expires_at?: string | number
 }
 
 export const ACCOUNT_PAGE_SIZE_OPTIONS = [20, 50, 100]
@@ -36,21 +53,23 @@ export const IMPORT_BATCH_SIZE = 20
 export const ACCOUNT_SOURCE_FILTER_OPTIONS = [
   { label: '全部渠道', value: 'all' },
   { label: 'ChatGPT', value: 'chatgpt' },
-  { label: 'Firefly', value: 'firefly' },
+  { label: 'Vivify', value: 'vivify' },
+  { label: 'igly', value: 'igly' },
 ] as const
 
 export const ACCOUNT_SOURCE_TYPE_OPTIONS = [
-  { label: 'ChatGPT · web', value: 'web' },
-  { label: 'ChatGPT · oauth_login', value: 'oauth_login' },
-  { label: 'ChatGPT · codex', value: 'codex' },
-  { label: 'ChatGPT · manual', value: 'manual' },
-  { label: 'Adobe Firefly', value: 'firefly' },
+  { label: 'ChatGPT · Web 线路', value: 'web' },
+  { label: 'ChatGPT · Codex 线路', value: 'codex' },
+  { label: 'Vivify', value: 'vivify' },
+  { label: 'igly', value: 'igly' },
 ] as const
 
 export function createDefaultForm(): AccountForm {
   return {
     id: '',
     access_token: '',
+    refresh_token: '',
+    session_token: '',
     cookie: '',
     type: 'free',
     source_type: 'web',
@@ -62,11 +81,11 @@ export function createDefaultForm(): AccountForm {
 }
 
 /**
- * cookie 凭证渠道（原名保留：外部 14 处调用不动）。
- * 语义已从「source_type === firefly」改为档案 credential_type === 'cookie'。
+ * 判断账号来源是否属于 Cookie / Session 凭据渠道（vivify / igly）。
+ * 绝不将未知或旁路渠道改写为已移除渠道。
  */
-export function isFireflySourceType(value: unknown): boolean {
-  return channelCredentialType(resolveAccountChannelId(value)) === 'cookie'
+export function isCookieCredentialSource(sourceType: unknown, channelId?: unknown): boolean {
+  return channelCredentialType(resolveAccountChannelId(sourceType, channelId)) === 'cookie'
 }
 
 export function createDefaultAccountGroupForm(): AccountGroupForm {
@@ -109,7 +128,7 @@ export function normalizeAccountGroupName(name: unknown) {
 export function normalizeErrorMessage(error: unknown): string {
   const raw = error instanceof Error ? error.message : String(error)
   const duplicateMatch = raw.match(
-    /duplicate cookie principal:\s*same\s+(__Secure-[^\s]+)\s+as\s+account\s+([a-z0-9_-]+)/i
+    /duplicate cookie principal:\s*same\s+(__Secure-[^\s]+)\s+as\s+account\s+([a-z0-9_-]+)/i,
   )
   if (!duplicateMatch) return raw
   const [, principal, accountId] = duplicateMatch
@@ -150,48 +169,229 @@ export function parseTokenLines(text: string) {
   )
 }
 
-export function parseSessionJsonTokens(rawText: string) {
-  const text = rawText.trim()
-  if (!text) throw new Error('请先粘贴 Session JSON')
-  const parsed = JSON.parse(text)
-  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    throw new Error('Session JSON 格式不正确')
+/**
+ * 解析单行 Cookie 或 Session Token 凭据：
+ * - 含分号或 key=value 对（且非纯 base64/JWT 尾部的 '='）识别为 cookie；
+ * - 否则作为 session_token 提交。
+ */
+export function classifyCookieOrSessionCredential(
+  rawLine: string,
+  mode: 'auto' | 'session_token' | 'cookie' = 'auto',
+): { session_token?: string; cookie?: string } {
+  const trimmed = rawLine.trim()
+  if (!trimmed) return {}
+  if (mode === 'session_token') return { session_token: trimmed }
+  if (mode === 'cookie') return { cookie: trimmed }
+  if (trimmed.includes(';') || /^[a-zA-Z0-9_.-]+=[^\s]+/.test(trimmed)) {
+    return { cookie: trimmed }
   }
-  const source = parsed as Record<string, unknown>
-  const token = String(source.accessToken || source.access_token || '').trim()
-  if (!token) throw new Error('Session JSON 中没有找到 accessToken')
-  return [token]
+  return { session_token: trimmed }
 }
 
-export function tokenFromCPAAccount(value: unknown): string {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return ''
-  const source = value as Record<string, unknown>
-  return String(source.access_token || source.accessToken || '').trim()
+function asRecord(value: unknown): Record<string, unknown> | null {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null
+  return value as Record<string, unknown>
 }
 
-export function parseCPAJsonTokens(rawText: string, label: string) {
-  const text = rawText.trim()
-  if (!text) throw new Error(`${label} 是空文件`)
-  const parsed = JSON.parse(text)
+function firstNonEmptyString(...values: unknown[]): string {
+  for (const value of values) {
+    if (typeof value !== 'string') continue
+    const trimmed = value.trim()
+    if (trimmed) return trimmed
+  }
+  return ''
+}
+
+function firstExpiresAt(...values: unknown[]): string | number | undefined {
+  for (const value of values) {
+    if (typeof value === 'number' && Number.isFinite(value) && value > 0) return value
+    if (typeof value === 'string') {
+      const trimmed = value.trim()
+      if (trimmed) return trimmed
+    }
+  }
+  return undefined
+}
+
+/**
+ * 从单条结构化 JSON（Session JSON / CPA JSON / 导出的账号记录）提取 ChatGPT 账号字段，
+ * 完整保留 refresh_token、id_token、session_token、cookie、client_id、account_id 等合法字段。
+ */
+export function extractStructuredChatGPTAccount(value: unknown): StructuredChatGPTAccountImport | null {
+  const source = asRecord(value)
+  if (!source) return null
+  const tokensObj = asRecord(source.tokens)
+  const userObj = asRecord(source.user)
+  const accountObj = asRecord(source.account)
+
+  const accessToken = firstNonEmptyString(
+    source.access_token,
+    source.accessToken,
+    tokensObj?.access_token,
+    tokensObj?.accessToken,
+  )
+  if (!accessToken) return null
+
+  const refreshToken = firstNonEmptyString(
+    source.refresh_token,
+    source.refreshToken,
+    tokensObj?.refresh_token,
+    tokensObj?.refreshToken,
+  )
+  const idToken = firstNonEmptyString(
+    source.id_token,
+    source.idToken,
+    tokensObj?.id_token,
+    tokensObj?.idToken,
+  )
+  const sessionToken = firstNonEmptyString(
+    source.session_token,
+    source.sessionToken,
+    tokensObj?.session_token,
+    tokensObj?.sessionToken,
+  )
+  const cookie = firstNonEmptyString(source.cookie, source.cookies)
+  const clientId = firstNonEmptyString(
+    source.client_id,
+    source.clientId,
+    source.oauth_client_id,
+    tokensObj?.client_id,
+    tokensObj?.clientId,
+  )
+  const accountId = firstNonEmptyString(
+    source.account_id,
+    source.accountId,
+    tokensObj?.account_id,
+    tokensObj?.accountId,
+    accountObj?.id,
+  )
+  const chatgptAccountId = firstNonEmptyString(
+    source.chatgpt_account_id,
+    source.chatgptAccountId,
+    tokensObj?.chatgpt_account_id,
+  )
+  const email = firstNonEmptyString(
+    source.email,
+    userObj?.email,
+    accountObj?.email,
+  )
+  const userId = firstNonEmptyString(
+    source.user_id,
+    source.userId,
+    userObj?.id,
+  )
+  const type = firstNonEmptyString(
+    source.type,
+    source.plan_type,
+    source.planType,
+    accountObj?.planType,
+  )
+  const expiresAt = firstExpiresAt(
+    source.expires_at,
+    source.expiresAt,
+    source.expires,
+    tokensObj?.expires_at,
+    tokensObj?.expiresAt,
+  )
+
+  return {
+    access_token: accessToken,
+    ...(refreshToken ? { refresh_token: refreshToken } : {}),
+    ...(idToken ? { id_token: idToken } : {}),
+    ...(sessionToken ? { session_token: sessionToken } : {}),
+    ...(cookie ? { cookie } : {}),
+    ...(clientId ? { client_id: clientId } : {}),
+    ...(accountId ? { account_id: accountId } : {}),
+    ...(chatgptAccountId ? { chatgpt_account_id: chatgptAccountId } : {}),
+    ...(email ? { email } : {}),
+    ...(userId ? { user_id: userId } : {}),
+    ...(type ? { type } : {}),
+    ...(expiresAt !== undefined ? { expires_at: expiresAt } : {}),
+  }
+}
+
+/** 按 access_token 去重并合并补全同一账号的可选字段（如 refresh_token / client_id） */
+export function dedupeStructuredChatGPTAccounts(
+  records: StructuredChatGPTAccountImport[],
+): StructuredChatGPTAccountImport[] {
+  const byToken = new Map<string, StructuredChatGPTAccountImport>()
+  for (const record of records) {
+    const accessToken = String(record?.access_token || '').trim()
+    if (!accessToken) continue
+    const normalized: StructuredChatGPTAccountImport = {
+      ...record,
+      access_token: accessToken,
+    }
+    const existing = byToken.get(accessToken)
+    if (!existing) {
+      byToken.set(accessToken, normalized)
+      continue
+    }
+    byToken.set(accessToken, {
+      ...existing,
+      ...Object.fromEntries(
+        Object.entries(normalized).filter(([, fieldValue]) => fieldValue !== undefined && fieldValue !== ''),
+      ),
+      access_token: accessToken,
+    })
+  }
+  return Array.from(byToken.values())
+}
+
+function collectStructuredAccountsFromParsed(parsed: unknown): StructuredChatGPTAccountImport[] {
   const candidates: unknown[] = []
-
   if (Array.isArray(parsed)) {
     candidates.push(...parsed)
-  } else if (parsed && typeof parsed === 'object') {
-    if (tokenFromCPAAccount(parsed)) {
-      candidates.push(parsed)
-    } else {
-      const source = parsed as Record<string, unknown>
-      for (const key of ['accounts', 'items', 'data', 'results']) {
-        const rows = source[key]
-        if (Array.isArray(rows)) candidates.push(...rows)
+  } else {
+    const source = asRecord(parsed)
+    if (source) {
+      if (extractStructuredChatGPTAccount(source)) {
+        candidates.push(source)
+      } else {
+        for (const key of ['accounts', 'items', 'data', 'results']) {
+          const rows = source[key]
+          if (Array.isArray(rows)) candidates.push(...rows)
+        }
       }
     }
   }
+  const extracted = candidates
+    .map(extractStructuredChatGPTAccount)
+    .filter((item): item is StructuredChatGPTAccountImport => item !== null)
+  return dedupeStructuredChatGPTAccounts(extracted)
+}
 
-  const tokens = uniqueTokens(candidates.map(tokenFromCPAAccount).filter(Boolean))
-  if (!tokens.length) throw new Error(`${label} 中没有找到 access_token`)
-  return tokens
+export function parseSessionJsonAccounts(rawText: string): StructuredChatGPTAccountImport[] {
+  const text = rawText.trim()
+  if (!text) throw new Error('请先粘贴 Session JSON')
+  const parsed = JSON.parse(text)
+  if (!parsed || typeof parsed !== 'object') {
+    throw new Error('Session JSON 格式不正确')
+  }
+  const accounts = collectStructuredAccountsFromParsed(parsed)
+  if (!accounts.length) throw new Error('Session JSON 中没有找到 accessToken')
+  return accounts
+}
+
+export function parseSessionJsonTokens(rawText: string) {
+  return parseSessionJsonAccounts(rawText).map((item) => item.access_token)
+}
+
+export function tokenFromCPAAccount(value: unknown): string {
+  return extractStructuredChatGPTAccount(value)?.access_token || ''
+}
+
+export function parseCPAJsonAccounts(rawText: string, label: string): StructuredChatGPTAccountImport[] {
+  const text = rawText.trim()
+  if (!text) throw new Error(`${label} 是空文件`)
+  const parsed = JSON.parse(text)
+  const accounts = collectStructuredAccountsFromParsed(parsed)
+  if (!accounts.length) throw new Error(`${label} 中没有找到 access_token`)
+  return accounts
+}
+
+export function parseCPAJsonTokens(rawText: string, label: string) {
+  return parseCPAJsonAccounts(rawText, label).map((item) => item.access_token)
 }
 
 export type SetErrorFn = (prefix: string, error: unknown, notify?: boolean) => void

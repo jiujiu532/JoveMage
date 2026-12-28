@@ -38,6 +38,10 @@ type RefreshResult struct {
 	CreditsUsed       *int
 }
 
+// 以下 ChatMessage / ChatRequest / ChatEvent / ChatResult / ChatProvider 仅供
+// internal/channels/chatgpt 内部解析上游 /backend-api/f/conversation 会话事件流以完成图片任务，
+// 绝不据此对外暴露任何文字对话或聊天格式生图 API（R2）。
+
 type ChatMessage struct {
 	Role    string
 	Content any
@@ -56,8 +60,7 @@ type ChatRequest struct {
 	Proxy           string
 	Timeout         time.Duration
 	TraceID         string
-	// Mode 明确文本/图片链路：text|chat 走 /backend-api/conversation；
-	// image|picture|picture_v2 走 /backend-api/f/conversation。空则按 hint/model 推断。
+	// Mode 明确上游会话路径：image|picture|picture_v2 走 /backend-api/f/conversation。
 	Mode string
 }
 
@@ -94,32 +97,52 @@ type ChatProvider interface {
 	Stream(ctx context.Context, req ChatRequest, sink func(ChatEvent) error) error
 }
 
-type ImageRequest struct {
-	AccessToken string
-	Model       string
-	Prompt      string
-	Size        string
-	Quality     string
-	N           int
-	Seeds       []int
+// InputImage 描述统一媒体调度传入的单张参考图或蒙版数据。
+type InputImage struct {
+	Bytes       []byte
+	ContentType string
+	FileName    string
 }
 
+// ImageRequest 描述统一文生图调度请求，覆盖三渠道四线路与出口代理策略。
+type ImageRequest struct {
+	AccessToken    string
+	LineID         string
+	Account        map[string]any
+	Proxy          string
+	RequireProxy   bool
+	SkipSSLVerify  bool
+	Model          string
+	Prompt         string
+	Size           string
+	Quality        string
+	N              int
+	Seeds          []int
+	ResponseFormat string
+	// OnAccepted 可选受理检查点回调：仅在收到可信上游异步受理号后、进入轮询等待前同步触发。
+	OnAccepted AcceptanceSink
+}
+
+// EditRequest 描述参考图生成或图片编辑调度请求。
+// 保留 ReferenceIDs / ImageBytes / ContentType 兼容字段，并通过 Images / Mask 承载多参考图与蒙版。
 type EditRequest struct {
 	ImageRequest
 	ReferenceIDs []string
 	ImageBytes   []byte
 	ContentType  string
+	Images       []InputImage
+	Mask         *InputImage
 }
 
-type VideoRequest struct {
-	AccessToken  string
-	Model        string
-	Prompt       string
-	Size         string
-	ReferenceIDs []string
-	Negative     string
+// GeneratedImage 描述渠道单次生成或编辑产出的单张图片结果。
+type GeneratedImage struct {
+	Bytes         []byte
+	ContentType   string
+	URL           string
+	RevisedPrompt string
 }
 
+// MediaResult 描述渠道图片生成或编辑的统一返回结构。
 type MediaResult struct {
 	Bytes      []byte
 	URL        string
@@ -128,13 +151,12 @@ type MediaResult struct {
 	Model      string
 	Operation  string
 	ChannelID  string
+	LineID     string
+	Images     []GeneratedImage
 }
 
+// ImageProvider 是渠道图片能力接口。仅支持文生图的渠道必须在 Edit 中明确拒绝，不得丢弃参考图降级为文生图。
 type ImageProvider interface {
 	Generate(ctx context.Context, req ImageRequest) (MediaResult, error)
 	Edit(ctx context.Context, req EditRequest) (MediaResult, error)
-}
-
-type VideoProvider interface {
-	Generate(ctx context.Context, req VideoRequest) (MediaResult, error)
 }

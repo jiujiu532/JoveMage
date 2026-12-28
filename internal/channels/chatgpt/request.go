@@ -152,6 +152,10 @@ func ConversationURL(req channels.ChatRequest) string {
 }
 
 func IsImageConversation(req channels.ChatRequest) bool {
+	return isImageConversationWithModel(req, DefaultImageModelName)
+}
+
+func isImageConversationWithModel(req channels.ChatRequest, configuredImageModel string) bool {
 	mode := strings.ToLower(strings.TrimSpace(req.Mode))
 	switch mode {
 	case ModeImage, "picture", ImageHint, "picture_v2":
@@ -163,6 +167,14 @@ func IsImageConversation(req channels.ChatRequest) bool {
 		return true
 	}
 	model := strings.ToLower(strings.TrimSpace(req.Model))
+	if model == "" {
+		return false
+	}
+	if custom := strings.ToLower(strings.TrimSpace(configuredImageModel)); custom != "" {
+		if model == custom || strings.HasSuffix(model, "-"+custom) {
+			return true
+		}
+	}
 	for _, imageModel := range ImageModels {
 		if model == imageModel || strings.HasSuffix(model, "-"+imageModel) {
 			return true

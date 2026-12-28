@@ -1,50 +1,42 @@
 import { computed, ref } from 'vue'
-import { versionApi } from '@/api/version'
+import { useAuthStore } from '@/stores/auth'
 import { useToast } from '@/composables/useToast'
 import {
   FALLBACK_RELEASES,
   isNewerVersion,
   normalizeVersionTag,
+  parseGithubReleases,
   type ReleaseInfo,
 } from '@/lib/release'
-import localVersion from '../../../VERSION?raw'
 
 const releasePageUrl = 'https://github.com/jiujiu532/JoveMage/releases'
-const updateCheckingMessage = '正在检查云端版本...'
+const githubReleasesApiUrl = 'https://api.github.com/repos/jiujiu532/JoveMage/releases?per_page=10'
+const updateCheckingMessage = '正在获取发布信息...'
 
-/** 当前版本、检查更新、release notes 与更新提示 */
+/**
+ * 系统版本与发布说明（R10 / AC10）：
+ * - 未登录时不发起任何版本探测请求；
+ * - 已登录管理员仅从 `GET /auth/status` / `POST /auth/login` 返回的 `version` 字段读取当前系统版本。
+ */
 export function useAppVersion() {
+  const authStore = useAuthStore()
   const toast = useToast()
   const isUpdateDialogOpen = ref(false)
   const isCheckingUpdate = ref(false)
-  const currentVersionTag = ref(normalizeVersionTag(localVersion))
   const latestVersionTag = ref('')
-  const releaseEntries = ref<ReleaseInfo[]>([])
+  const releaseEntries = ref<ReleaseInfo[]>([...FALLBACK_RELEASES])
   const updateCheckMessage = ref('')
 
-  const currentVersionLabel = computed(() => normalizeVersionTag(currentVersionTag.value || ''))
+  const currentVersionLabel = computed(() => normalizeVersionTag(authStore.version || ''))
   const latestVersionLabel = computed(() =>
-    normalizeVersionTag(latestVersionTag.value || releaseEntries.value[0]?.version || currentVersionTag.value || ''),
+    normalizeVersionTag(latestVersionTag.value || currentVersionLabel.value || releaseEntries.value[0]?.version || ''),
   )
   const versionButtonText = computed(() => currentVersionLabel.value || '版本')
 
-  async function loadLocalReleaseEntries() {
-    if (releaseEntries.value.length) return
-    releaseEntries.value = FALLBACK_RELEASES
-  }
-
   async function loadCurrentVersion() {
-    try {
-      const result = await versionApi.current()
-      currentVersionTag.value = String(result.tag || '').trim()
-      if (!latestVersionTag.value) {
-        latestVersionTag.value = normalizeVersionTag(releaseEntries.value[0]?.version || currentVersionTag.value)
-      }
-    } catch {
-      currentVersionTag.value = ''
-      if (!latestVersionTag.value) {
-        latestVersionTag.value = normalizeVersionTag(releaseEntries.value[0]?.version || '')
-      }
+    if (!authStore.isLoggedIn) return
+    if (!authStore.version) {
+      await authStore.checkAuth(true)
     }
   }
 
@@ -53,60 +45,41 @@ export function useAppVersion() {
     isCheckingUpdate.value = true
     updateCheckMessage.value = updateCheckingMessage
     try {
-      // 经后端代理拉 GitHub，避免浏览器直连 raw/api.github.com 被 403
-      const result = await versionApi.check()
-      if (result.tag) {
-        currentVersionTag.value = normalizeVersionTag(result.tag)
-      } else if (result.version) {
-        currentVersionTag.value = normalizeVersionTag(result.version)
+      const response = await fetch(githubReleasesApiUrl, {
+        headers: { Accept: 'application/vnd.github+json' },
+      })
+      if (!response.ok) {
+        throw new Error(`GitHub HTTP ${response.status}`)
       }
-      latestVersionTag.value = normalizeVersionTag(result.latest_tag || result.latest_version || '')
-
-      const remoteReleases = Array.isArray(result.releases)
-        ? result.releases
-            .map((release) => ({
-              version: String(release.version || '').trim(),
-              date: String(release.date || '').trim(),
-              items: Array.isArray(release.items)
-                ? release.items
-                    .map((item) => ({
-                      type: String(item?.type || '更新').trim() || '更新',
-                      content: String(item?.content || '').trim(),
-                    }))
-                    .filter((item) => item.content)
-                : [],
-            }))
-            .filter((release) => release.version && release.items.length)
-        : []
+      const payload = await response.json()
+      const remoteReleases = parseGithubReleases(payload)
       if (remoteReleases.length) {
         releaseEntries.value = remoteReleases
+        latestVersionTag.value = normalizeVersionTag(remoteReleases[0].version)
       } else if (!releaseEntries.value.length) {
-        releaseEntries.value = FALLBACK_RELEASES
+        releaseEntries.value = [...FALLBACK_RELEASES]
       }
 
-      if (result.check_error) {
-        updateCheckMessage.value = `云端版本检查失败：${result.check_error}；当前展示本地更新日志。`
-        if (showMessage) toast.warning(updateCheckMessage.value)
-        return
+      if (currentVersionLabel.value && latestVersionTag.value) {
+        const hasNewer = isNewerVersion(latestVersionLabel.value, currentVersionLabel.value)
+        const message = hasNewer
+          ? `发现新版本：${latestVersionLabel.value}`
+          : `当前已是最新版本：${currentVersionLabel.value}`
+        updateCheckMessage.value = message
+        if (showMessage) {
+          if (hasNewer) toast.info(message)
+          else toast.success(message)
+        }
+      } else {
+        updateCheckMessage.value = '已同步发布记录。'
+        if (showMessage) toast.info(updateCheckMessage.value)
       }
-
-      const message = isNewerVersion(latestVersionLabel.value, currentVersionLabel.value)
-        ? `发现新版本：${latestVersionLabel.value}`
-        : `当前已是最新版本：${currentVersionLabel.value || latestVersionLabel.value}`
-      updateCheckMessage.value = message
-      if (showMessage) {
-        if (isNewerVersion(latestVersionLabel.value, currentVersionLabel.value)) toast.info(message)
-        else toast.success(message)
-      }
-    } catch (error: any) {
+    } catch {
       if (!releaseEntries.value.length) {
-        releaseEntries.value = FALLBACK_RELEASES
+        releaseEntries.value = [...FALLBACK_RELEASES]
       }
-      updateCheckMessage.value = '云端版本检查失败，当前展示本地更新日志。'
-      if (showMessage) {
-        const detail = error?.name === 'AbortError' ? '云端版本检查超时' : error?.message
-        toast.warning(detail || '云端版本检查失败')
-      }
+      updateCheckMessage.value = '无法连接 GitHub Releases，当前展示内置版本说明。'
+      if (showMessage) toast.warning(updateCheckMessage.value)
     } finally {
       isCheckingUpdate.value = false
     }
@@ -114,9 +87,12 @@ export function useAppVersion() {
 
   function openUpdateDialog() {
     isUpdateDialogOpen.value = true
-    updateCheckMessage.value = updateCheckingMessage
-    void loadLocalReleaseEntries()
-    void checkForUpdates(false)
+    if (!releaseEntries.value.length) {
+      releaseEntries.value = [...FALLBACK_RELEASES]
+    }
+    updateCheckMessage.value = currentVersionLabel.value
+      ? `当前运行版本：${currentVersionLabel.value}`
+      : ''
   }
 
   function openReleasePage() {
@@ -126,7 +102,6 @@ export function useAppVersion() {
   return {
     isUpdateDialogOpen,
     isCheckingUpdate,
-    currentVersionTag,
     latestVersionTag,
     releaseEntries,
     updateCheckMessage,

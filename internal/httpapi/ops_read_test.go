@@ -65,10 +65,7 @@ func opsReadDetailRoutes() []string {
 
 func opsGet(t *testing.T, handler http.Handler, path, token string) (*httptest.ResponseRecorder, map[string]any) {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodGet, path, nil)
-	if token != "" {
-		req.Header.Set("Authorization", "Bearer "+token)
-	}
+	req := newAdminAuthedRequest(t, handler, token, http.MethodGet, path, nil)
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	var payload map[string]any
@@ -104,15 +101,15 @@ func TestOpsReadRoutesRequireAdminBearer(t *testing.T) {
 	}
 
 	for _, path := range append(append([]string{}, opsReadRoutes()...), opsReadDetailRoutes()...) {
-		t.Run(path+"_user_forbidden", func(t *testing.T) {
+		t.Run(path+"_api_key_unauthorized", func(t *testing.T) {
 			store, err := config.LoadFromMap(map[string]any{"auth-key": "test-auth"}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
 			h := NewWithOptions(Options{Config: store, Storage: storage.Memory{AuthKeys: opsUserKeyStore()}})
 			rec, payload := opsGet(t, h, path, "sk-user-live")
-			if rec.Code != http.StatusForbidden {
-				t.Fatalf("user key should be forbidden, status=%d body=%s", rec.Code, rec.Body.String())
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("api key should be 401 unauthorized, status=%d body=%s", rec.Code, rec.Body.String())
 			}
 			if _, ok := payload["detail"]; !ok {
 				t.Fatalf("non-v1 envelope missing detail: %#v", payload)
@@ -146,8 +143,7 @@ func TestOpsReadRoutesHEADAndMethodNotAllowed(t *testing.T) {
 	handler := opsReadHandler(t, nil, nil, nil, nil)
 	for _, path := range opsReadRoutes() {
 		t.Run(path+"_head", func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodHead, path, nil)
-			req.Header.Set("Authorization", "Bearer test-auth")
+			req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, path, nil)
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusOK {
@@ -163,8 +159,7 @@ func TestOpsReadRoutesHEADAndMethodNotAllowed(t *testing.T) {
 	}
 	// detail 路由 HEAD：call-1 不存在 -> 404 且无响应体。
 	t.Run("/api/monitor/realtime/call-1_head", func(t *testing.T) {
-		req := httptest.NewRequest(http.MethodHead, "/api/monitor/realtime/call-1", nil)
-		req.Header.Set("Authorization", "Bearer test-auth")
+		req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodHead, "/api/monitor/realtime/call-1", nil)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
@@ -177,8 +172,7 @@ func TestOpsReadRoutesHEADAndMethodNotAllowed(t *testing.T) {
 
 	for _, path := range append(append([]string{}, opsReadRoutes()...), opsReadDetailRoutes()...) {
 		t.Run(path+"_post_405", func(t *testing.T) {
-			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader("{}"))
-			req.Header.Set("Authorization", "Bearer test-auth")
+			req := newAdminAuthedRequest(t, handler, "test-auth", http.MethodPost, path, strings.NewReader("{}"))
 			rec := httptest.NewRecorder()
 			handler.ServeHTTP(rec, req)
 			if rec.Code != http.StatusMethodNotAllowed {

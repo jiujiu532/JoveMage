@@ -1,129 +1,92 @@
-# Python-generated files
-__pycache__/
-*.py[oc]
+# 构建产物与本地可执行文件
 build/
 dist/
-wheels/
-*.egg-info
-web_dist
-# Virtual environments
-.venv
-.idea
-data
+web_dist/
+web-vue/dist/
+*.exe
+/jovemage
+/jovemage.prev
+
+# 运行时数据、配置与备份
+data/
 config.json
 config.local*.json
 *.generation.json
-edit
+*.bak
+*.bak-*
+*.tmp
+*.orig
+~$*
 
-docker-compose-local.yml
-
-.claude/settings.local.json
-
-# Environment variables
+# 环境变量与密钥材料
 .env
-.env.local
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.har
+*.pcap*
+cookies.json
+*.cookies
 
-# Database files
+# 日志与本地数据库/缓存
+/logs/
+*.log
 *.db
 *.sqlite
 *.sqlite3
-
-# Git cache
-git_cache/
-
-# 调试/测试输出目录
-.codex/run-logs/
-.playwright-mcp/
-# 仅忽略仓库根的调试日志目录；勿误伤 web-vue/src 下的 logs 源码目录
-/logs/
-*.log
+*-wal
+*-shm
 runtime/
-loginwithpassword_*/
-logwithemailverifycode_*/
-test_batch_output/
+git_cache/
+.venv/
+venv/
+__pycache__/
+*.py[oc]
+.vite/
+*.tsbuildinfo
+.eslintcache
+playwright-report/
+test-results/
 
-# 本地实验/生成物
-.omo/
-skills/
-standalone/
-test/
-tests/
-!/test/
-/test/*
-!/test/test_register_passwordless.py
-!/test/test_sentinel_turnstile.py
-!/test/test_register_pool_metrics.py
-!/test/test_register_schedule.py
-!/test/test_igly_register.py
-!/test/test_ahem_mail_provider.py
-!/test/test_outlook_email_api_provider.py
-!/test/test_jovemail_provider.py
-!/test/test_domain_blacklist.py
-!/test/test_domain_blacklist_api.py
-!/test/test_domain_blacklist_failclosed.py
-!/test/test_account_service_fixes.py
-!/test/test_account_inspect.py
-!/test/test_account_task_tier.py
-!/test/test_account_refresh_task.py
-!/test/test_account_delete_task.py
-!/test/test_account_status_task.py
-!/test/test_proxy_runtime_promote.py
-!/test/test_config_secrets.py
-!/test/test_mail_provider_fixes.py
-!/test/test_mail_remote_domains.py
-!/test/test_sse_framing_fixes.py
-!/test/test_conversation_fixes.py
-!/test/test_firefly_auth.py
-!/test/test_firefly_catalog.py
-!/test/test_firefly_errors.py
-!/test/test_firefly_payloads.py
-!/test/test_firefly_upload.py
-!/test/test_firefly_payloads_edit.py
-!/test/test_firefly_fetch_image.py
-!/test/test_firefly_video_catalog.py
-!/test/test_firefly_video_payloads.py
-!/test/test_firefly_video_poll_url.py
-!/test/test_firefly_entities.py
-!/test/test_firefly_orchestration_decode.py
-!/test/test_firefly_video_family_resolve.py
-!/test/test_firefly_helper_video_route.py
-!/test/test_firefly_account_id.py
-!/test/test_firefly_http.py
-!/test/test_firefly_orchestration_attempts.py
-!/test/_firefly_helpers.py
-!/test/test_channels_registry.py
-!/test/test_gallery_channel_provenance.py
-!/test/test_channels_api.py
-!/test/test_openai_v1_models.py
-!/test/test_vivify_channel.py
-!/test/test_credits_meter.py
-!/test/test_channel_probe.py
-!/test/test_vivify_probe.py
-!/test/test_probe_dispatch.py
-!/test/test_account_watcher_throttle.py
-!/test/test_firefly_probe.py
-!/test/test_inspect_preview.py
-!/test/test_turnstile_solver.py
-!/test/test_solver_api.py
-!/test/test_newapi_channel.py
-!/test/test_newapi_channel_config.py
-!/test/test_newapi_catalog.py
-!/test/test_newapi_meter.py
-!/test/test_newapi_probe.py
-!/test/test_newapi_channel_entry.py
-!/test/test_newapi_orchestration.py
-!/test/test_newapi_probe_dispatch.py
-docs/*.md
-scripts/test_*.py
-web/
-feedback.md
-/1
-
-# Local Windows launcher scripts (not for release)
-run-backend.bat
-run-web-dev.bat
+# 本地编辑器与临时脚本
+.idea/
+.vscode/
 *.bat
 
-# Local-only workflow / docs (not published to GitHub)
+# AI 协作目录、工作树与本地参考资料（不随产品发布）
+.agent/
+.agent-patches/
+.agents/
+.claude/
+.codegraph/
+.codex/
+.cursor/
+.dsh/
+.gemini/
+.grok/
+.omo/
+.opencode/
+.pi/
+.playwright-cli/
+.playwright-mcp/
 .trellis/
-CHANGELOG.md
+.windsurf/
+.cline/
+.roo/
+.aider*
+.worktrees/
+AGENTS.md
+GEMINI.md
+*.local.md
+docs/*.md
+scripts/test_*.py
+skills/
+standalone/
+web/
+feedback.md
+参考/
+日志
+日志.md

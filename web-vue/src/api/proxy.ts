@@ -92,9 +92,6 @@ export function proxyReferenceLabel(value: unknown): string {
 }
 
 export const proxyApi = {
-  test: (url: string) =>
-    apiClient.post<{ url: string }, { result: ProxyTestResult }>('/api/proxy/test', { url }),
-
   listProfiles: () =>
     apiClient.get<never, { profiles: ProxyProfile[] }>('/api/proxy/profiles'),
 
@@ -107,12 +104,6 @@ export const proxyApi = {
   deleteProfile: (id: string) =>
     apiClient.delete<never, { deleted: string; profiles: ProxyProfile[] }>(
       `/api/proxy/profiles/${encodeURIComponent(id)}`,
-    ),
-
-  testProfile: (payload: { id?: string; url?: string }) =>
-    apiClient.post<{ id?: string; url?: string }, { result: ProxyTestResult }>(
-      '/api/proxy/profiles/test',
-      payload,
     ),
 
   listGroups: () =>
@@ -129,18 +120,6 @@ export const proxyApi = {
       `/api/proxy/groups/${encodeURIComponent(id)}`,
     ),
 
-  testGroup: (payload: { id?: string; node_id?: string; url?: string }) =>
-    apiClient.post<
-      { id?: string; node_id?: string; url?: string },
-      { result?: ProxyTestResult | null; results?: Array<{ node_id: string; result: ProxyTestResult }>; groups?: ProxyGroup[] }
-    >('/api/proxy/groups/test', payload),
-
   getRuntime: () =>
     apiClient.get<never, { runtime: ProxyRuntimeSettings; status: ProxyRuntimeStatus }>('/api/proxy/runtime'),
-
-  testClearance: (targetUrl = 'https://chatgpt.com') =>
-    apiClient.post<{ target_url: string }, { result: ClearanceTestResult }>(
-      '/api/proxy/clearance/test',
-      { target_url: targetUrl },
-    ),
 }

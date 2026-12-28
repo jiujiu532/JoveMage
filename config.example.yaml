@@ -1,48 +1,79 @@
-# JoveMage 配置示例
+# JoveMage 配置示例（纯 Go 单进程多渠道图片生成网关）
 #
 # 说明：
-# - 仓库只保存这个示例文件，运行时仍然使用 config.json。
-# - Docker 安装脚本会自动生成 config.json；手动部署时可以按本文件内容在控制台里配置，
-#   或自行创建 config.json。
-# - 敏感信息（auth-key、代理、R2、WebDAV、Git Token 等）不要提交到仓库。
+# - 仓库仅保存此带注释的示例文件，生产与开发运行时读取 JSON 格式的 config.json。
+# - 全新安装不兼容旧版双后端迁移、注册配置或旧版纯 Go JSON 业务数据目录：若 config.json 中含
+#   go_migrate、turnstile、domain_ban_rules，或 data/ 目录中存在 register.json / go_migrate /
+#   accounts.json / auth_keys.json / channel_usage.json / image_tasks.json / logs.jsonl 等旧文件，
+#   服务将安全拒绝启动且绝不改动原文件。
+# - 敏感凭据（管理员密码、数据库连接串、代理认证信息等）切勿提交到仓库。
 
-# 必须在真实 config.json 中改成强随机值；留空会让服务启动时拒绝加载，避免公开默认密钥。
+# 管理员初始引导密码（可选；未配置时首次访问首页进入单页可视化安装向导，或通过环境变量
+# JOVEMAGE_ADMIN_PASSWORD 无人值守自动初始化）。完成安装后自动落盘 admin_password_hash 并移除明文 auth-key。
 auth-key: ""
-refresh_account_interval_minute: 5
-image_retention_days: 15
-log_retention_days: 30
-image_poll_timeout_secs: 120
-image_stream_timeout_secs: 300
-image_poll_interval_secs: 10
-image_poll_initial_wait_secs: 10
-image_account_concurrency: 3
-image_parallel_generation: true
-image_remove_conversation_after_result: false
-# 是否在图片交付前自动放大到请求尺寸（超过 8192x8192 不处理）
-image_upscale_enabled: false
-# 放大引擎：sharp_lanczos3（优先，失败自动回退 pillow_lanczos）或 pillow_lanczos
-image_upscale_engine: sharp_lanczos3
-image_min_free_mb: 500
-image_settle_enabled: false
-image_check_before_hit_enabled: false
-image_settle_secs: 2
-image_timeout_retry_secs: 30
 
-auto_remove_rate_limited_accounts: false
-auto_remove_invalid_accounts: true
+# 数据库配置（优先级：环境变量 STORAGE_BACKEND/STORAGE_DSN > config.json storage > 默认 SQLite）
+# - 仅支持 sqlite（默认 <data-dir>/jovemage.db）、mysql、postgres；
+# - 外部数据库请提前准备全新的空库或独立空 Schema；环境变量注入的 DSN 不会回写配置文件。
+storage:
+  backend: sqlite
+  dsn: ""
+  # max_open_conns: 64
+  # max_idle_conns: 16
+  # conn_max_lifetime_secs: 1800
+  # conn_max_idle_time_secs: 300
 
+# 对外基础 URL（可选，用于拼接返回给客户端的本地图片访问 URL）
+base_url: ""
+
+# 日志级别（可选值：debug, info, warning, error）
 log_levels:
-  - debug
   - info
   - warning
   - error
 
+# 账号巡检新鲜度窗口、保留周期与图片执行参数
+refresh_account_interval_minute: 15
+image_retention_days: 15
+log_retention_days: 30
+image_poll_timeout_secs: 300
+image_stream_timeout_secs: 300
+image_poll_interval_secs: 5
+image_poll_initial_wait_secs: 10
+image_account_concurrency: 3
+image_parallel_generation: true
+image_remove_conversation_after_result: false
+unreachable_threshold: 3
+
+# ChatGPT 生图模型、线路参数与单号每日软上限（支持后台热更新，也可配置在 channels.chatgpt.* 下）
+# 对外 /v1/models 与 /v1/images/* 统一暴露的 ChatGPT 生图模型名（留空默认 gpt-image-2.6）
+image_model_name: gpt-image-2.6
+# ChatGPT 网页线路发给上游的模型参数（默认 auto）
+default_upstream_model_name: auto
+# ChatGPT Codex 线路顶层编排模型（默认 gpt-6-luna）
+image_codex_model: gpt-6-luna
+# ChatGPT Codex 线路画图工具实际使用的模型（默认 gpt-image-2.6）
+image_codex_image_model: gpt-image-2.6
+# ChatGPT Codex 线路单次生图超时时间（秒，范围 30-3600，默认 1200）
+image_codex_timeout_secs: 1200
+# 单账号北京时间自然日生图软上限（0 表示不限制，仅按上游限流动态冷却）
+image_account_daily_limit: 0
+
+# 默认出口代理引用（可填具体代理 URL、"profile:<id>"、"group:<id>" 或留空直连）
+# 注意：一旦账号、账号组或全局配置指定了代理出口，目标代理不可达时直接失败（503），绝不静默回退直连。
 proxy: ""
 fallback_proxy: ""
-base_url: ""
-sensitive_words: []
-global_system_prompt: ""
 
+# 命名代理节点列表（可在管理台「代理池」维护，HTTP 响应自动脱敏 userinfo 为 [REDACTED]@）
+proxy_profiles: []
+
+# 代理分组列表（支持 round_robin 等轮询策略与节点级图片并发限制）
+proxy_groups: []
+
+# 账号分组列表（可按分组绑定 proxy 或 proxy_group_id）
+account_groups: []
+
+# 运行时全局单代理与 TLS 校验配置
 proxy_runtime:
   enabled: false
   egress_mode: direct
@@ -51,43 +82,56 @@ proxy_runtime:
   skip_ssl_verify: false
   reset_session_status_codes:
     - 403
-  clearance:
-    enabled: false
-    mode: none
-    cf_cookies: ""
-    cf_clearance: ""
-    user_agent: "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/145.0.0.0 Safari/537.36"
-    browser: chrome
-    flaresolverr_url: ""
-    timeout_sec: 60
-    refresh_interval: 3600
-    warm_up_on_start: false
 
-# 公共本地 Cloudflare Turnstile solver。每次注册会使用注册页面代理池选中的同一出口。
-# 默认本机地址；Docker 部署时填写 http://jovemage-solver:5072。
-turnstile:
-  solver_urls:
-    - http://127.0.0.1:5072
+# 三个保留图片渠道配置（仅支持 chatgpt、vivify、igly）
+channels:
+  chatgpt:
+    enabled: true
+    # base_url: "https://chatgpt.com"
+    # requirements_timeout_sec: 20
+  vivify:
+    enabled: true
+    base_url: "https://vivify.video"
+    poll_interval_sec: 2
+    gen_timeout_sec: 180
+    retry_max_attempts: 3
+    default_model: "vivify-gpt-image-2"
+    credits_ttl_minutes: 30
+  igly:
+    enabled: true
+    base_url: "https://igly.ai"
+    poll_interval_sec: 2
+    gen_timeout_sec: 180
+    retry_max_attempts: 3
+    default_model: "igly-nano-banana-2"
+    credits_ttl_minutes: 30
 
+# 私有图片存储与多节点 WebDAV 配置（原图与缩略图严格按管理员会话或所属 API Key 鉴权，绝不暴露远端地址/凭据）
+# - mode: local（默认仅本地）| webdav（仅远端 + 失败私有暂存异步补传）| both（本地正式副本立即交付 + 后台异步同步）
+# - nodes: 支持多个受管 WebDAV 节点，新图写入 default_node_id，历史图始终从原绑定节点按需回读
+# - 独立保留策略：local_retention_days（默认 15）、webdav_retention_days（0 表示永久，自首次核验成功起算）、
+#   thumbnail_retention_days（默认 15）、webdav_auto_cleanup（默认 false，仅清理本系统受管且核验匹配的到期远端对象）
 image_storage:
   enabled: false
   mode: local
-  webdav_url: ""
-  webdav_username: ""
-  webdav_password: ""
-  webdav_root_path: jovemage/images
   public_base_url: ""
+  default_node_id: ""
+  local_retention_days: 15
+  webdav_retention_days: 0
+  thumbnail_retention_days: 15
+  webdav_auto_cleanup: false
+  nodes: []
+  # 多节点配置示例（运行时 config.json 为对应 JSON 数组对象）：
+  # nodes:
+  #   - id: webdav-main
+  #     name: 主存储 WebDAV
+  #     url: "https://dav.example.com/dav"
+  #     root_path: jovemage/images
+  #     username: "jovemage"
+  #     password: "replace-with-app-password"
+  #     enabled: true
 
-chat_completion_cache:
-  enabled: true
-  ttl_seconds: 60
-  max_entries: 256
-  dedupe_inflight: true
-  stream_cache: true
-  normalize_messages: true
-  drop_adjacent_duplicates: true
-  drop_assistant_history: false
-
+# 友好错误文案开关与模板
 image_error_friendly_enabled: false
 image_error_messages:
   fallback: 图片生成请求失败，请稍后重试。
@@ -100,119 +144,4 @@ image_error_messages:
   connection_failed: 连接上游图片服务失败，可能是网络或代理波动，请重试。
   connection_timeout: 连接上游图片服务超时，请稍后重试。
   token_invalid: 图片生成账号状态异常，请稍后重试。
-  text_reply: 上游返回了 {text} 文本说明，未生成图片。请调整提示词或重试。
-
-ai_review:
-  enabled: false
-  base_url: ""
-  api_key: ""
-  model: ""
-  prompt: ""
-
-backup:
-  enabled: false
-  provider: cloudflare_r2
-  account_id: ""
-  access_key_id: ""
-  secret_access_key: ""
-  bucket: ""
-  prefix: backups
-  interval_minutes: 1440
-  rotation_keep: 10
-  encrypt: false
-  passphrase: ""
-  include:
-    config: true
-    register: true
-    cpa: true
-    sub2api: true
-    logs: true
-    dashboard_metrics: true
-    image_tasks: true
-    accounts_snapshot: true
-    auth_keys_snapshot: true
-    images: false
-
-third_party_apps:
-  infinite_canvas:
-    enabled: true
-    url: https://canvas.best
-
-basic:
-  api_key: ""
-  base_url: ""
-  proxy: ""
-  image_expire_hours: 15
-
-public_display:
-  logo_url: ""
-  chat_url: ""
-
-image_generation:
-  enabled: true
-  supported_models: []
-  model_options: []
-  block_rich_output_on_base_chat_models: true
-  output_format: url
-  nanobanana_lane: fast
-  nanobanana_lane_order:
-    - fast
-
-quota_limits:
-  enabled: true
-  fast_daily_limit: -1
-  thinking_daily_limit: -1
-  pro_daily_limit: -1
-  image_daily_limit: -1
-  music_daily_limit: -1
-  video_daily_limit: -1
-
-runtime_capacity:
-  uvicorn_workers: 4
-  text_concurrency_limit: 120
-  image_concurrency_limit: 24
-  request_queue_timeout_seconds: 2
-
-proxy_profiles: []
-
-# Go 迁移期的 shadow/临时传输开关；默认全部关闭，不会接管 Python 流量。
-go_migrate:
-  chatgpt:
-    chat_completions: false
-    messages: false
-  # 管理写域开关：需同时把对应域 owner 切到 active+go（见 Control 迁移流程），
-  # 且 JSON 后端 reader 已暴露同源数据文件路径。默认 false 保持 Python 生产 owner。
-  usage:
-    # C5c channel_usage.json 管理写（POST /api/usage/append、POST /api/usage/retention）。
-    # 仅当 usage 域 owner 为 active+go 时该开关才生效；Python 仍是生产结算写入 owner。
-    enabled: false
-  # C6.1 跨进程停止证明部署 gate：Go 写任一域前必须存在 Python 停机证明 marker。
-  #
-  # marker 是 Python 停机钩子（后续 C6 实现写入端）在 Python 为该域完成优雅停机后
-  # 写入的每域文件 <data>/go_migrate/python_stopped/<domain>.json，形状为：
-  #
-  #   {"schema_version":1,"domain":"settings","stopped_at":"2026-08-28T12:00:00Z","ttl_seconds":3600}
-  #
-  # 校验规则：schema 版本匹配、domain 与文件名一致、stopped_at 为合法 RFC3339、
-  # ttl_seconds>0、now-stopped_at 未超 TTL。缺失/损坏/过期/未来时间一律 fail-closed，
-  # 该域即使 owner=active+go 且 enabled=true 也拒绝 Go 写入，避免与仍运行的 Python 双写。
-  #
-  # 默认 marker 目录为 <data-dir>/go_migrate/python_stopped，可用命令行
-  # --stop-proof-dir 覆盖。停止证明必须来自 Python 停机时写入的 marker 文件，
-  # 不能用环境变量直接表示。
-  stop_proof:
-    # 仅文档说明：停止证明目录与 TTL 由 marker 文件自身携带，本段无独立运行开关。
-    marker_dir: "<data-dir>/go_migrate/python_stopped"
-  # C6.1 owner 写权租约（lease）有效时长（秒）。active+go 后 Go 写入必须在租约窗口内
-  # 持续由运维续期（Control RenewLease）；租约过期即 fail-closed 拒写，重启加载过期
-  # 租约也拒写且不自动续租。默认 300（5 分钟），可用环境变量
-  # CHATGPT2API_GO_LEASE_TTL_SECONDS 覆盖；未配置时保持 control.DefaultLeaseTTL。
-  # flag 关闭或 owner 非 active+go 时租约不改变既有只读行为。
-  lease_ttl_seconds: 300
-  transport:
-    curl_cffi:
-      # 仅在明确配置 endpoint 时创建 ChatGPT bridge provider。
-      # 本机 helper 默认地址：http://127.0.0.1:5073/v1/transport
-      endpoint: ""
-      # 非本机 endpoint 必须设置强随机 token；不要提交真实值。
-      token: ""
+  text_reply: 上游返回了文本说明，未生成图片。请调整提示词或重试。

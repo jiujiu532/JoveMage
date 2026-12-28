@@ -11,13 +11,22 @@
           <Button size="sm" :variant="activeLogView === 'system' ? 'primary' : 'outline'" @click="setActiveLogView('system')">
             调用日志
           </Button>
+          <Button size="sm" :variant="activeLogView === 'tasks' ? 'primary' : 'outline'" @click="setActiveLogView('tasks')">
+            图片任务
+          </Button>
           <Button size="sm" :variant="activeLogView === 'runtime' ? 'primary' : 'outline'" @click="setActiveLogView('runtime')">
             运行日志
           </Button>
           <Button size="sm" variant="outline" :disabled="activeFetching" @click="refreshActiveLogs">
             {{ activeFetching ? '刷新中...' : '刷新' }}
           </Button>
-          <Button size="sm" variant="outline" :disabled="activeExportDisabled" @click="exportActiveLogs">
+          <Button
+            v-if="activeLogView !== 'tasks'"
+            size="sm"
+            variant="outline"
+            :disabled="activeExportDisabled"
+            @click="exportActiveLogs"
+          >
             导出当前页
           </Button>
           <Button
@@ -37,6 +46,7 @@
       </PanelHeader>
 
       <MetricStrip
+        v-if="activeLogView !== 'tasks'"
         :items="activeMetricItems"
         :columns-class="activeLogView === 'runtime' ? 'grid-cols-2 md:grid-cols-4 xl:grid-cols-6' : 'grid-cols-2 md:grid-cols-4 xl:grid-cols-8'"
         density="compact"
@@ -44,17 +54,20 @@
 
       <FilterToolbar v-if="activeLogView === 'system'" class="log-toolbar">
         <Input
-          v-model.trim="filters.search"
+          :model-value="filters.search"
           type="text"
           placeholder="搜索关键词、账号、错误码"
           block
           root-class="log-search-input"
+          @update:model-value="handleSearchInput"
         />
         <DateRangeInputs
-          v-model:start="filters.startDate"
-          v-model:end="filters.endDate"
+          :start="filters.startDate"
+          :end="filters.endDate"
           class="log-date-pair"
           input-root-class="log-date-input"
+          @update:start="handleStartDateChange"
+          @update:end="handleEndDateChange"
         />
         <div class="log-filter-select">
           <GroupedSelectMenu
@@ -70,10 +83,11 @@
         </div>
         <div class="log-filter-select">
           <GroupedSelectMenu
-            v-model="filters.channel"
+            :model-value="filters.channel"
             :options="channelFilterOptions"
             selected-indicator="none"
             aria-label="渠道筛选"
+            @update:model-value="handleChannelChange"
           />
         </div>
         <div class="log-filter-select">
@@ -93,7 +107,7 @@
         </Button>
       </FilterToolbar>
 
-      <FilterToolbar v-else class="log-toolbar">
+      <FilterToolbar v-else-if="activeLogView === 'runtime'" class="log-toolbar">
         <Input
           v-model.trim="runtimeFilters.search"
           type="text"
@@ -118,7 +132,14 @@
       </FilterToolbar>
     </PagePanel>
 
-    <PagePanel v-if="activeLogView === 'system' && isFetching && logs.length === 0">
+    <ImageTasksPanel
+      v-if="activeLogView === 'tasks'"
+      ref="imageTasksPanelRef"
+      @loading-change="imageTasksFetching = $event"
+      @open-task="openTaskDetail"
+    />
+
+    <PagePanel v-else-if="activeLogView === 'system' && isFetching && logs.length === 0">
       <PageLoadingState
         title="正在加载调用日志"
         description="正在读取调用记录和统计信息..."
@@ -245,12 +266,14 @@
 
           <template #footer>
             <ListPagination
-              v-model:page="currentPage"
-              v-model:page-size="filters.limit"
+              :page="currentPage"
+              :page-size="pageSize"
               :total-count="logMeta.total"
               :page-size-options="systemLogPageSizeOptions"
               unit="条日志"
               :disabled="isFetching"
+              @update:page="handlePageChange"
+              @update:page-size="handlePageSizeChange"
             />
           </template>
         </TableShell>
@@ -281,12 +304,14 @@
         </div>
         <div class="logs-mobile-pagination">
           <ListPagination
-            v-model:page="currentPage"
-            v-model:page-size="filters.limit"
+            :page="currentPage"
+            :page-size="pageSize"
             :total-count="logMeta.total"
             :page-size-options="systemLogPageSizeOptions"
             unit="条日志"
             :disabled="isFetching"
+            @update:page="handlePageChange"
+            @update:page-size="handlePageSizeChange"
           />
         </div>
       </div>
@@ -330,6 +355,14 @@
                     <StateBadge :tone="statusTone(selectedLog)" shape="rounded" :bordered="false">
                       {{ statusLabel(selectedLog) }}
                     </StateBadge>
+                    <Button
+                      v-if="selectedLogTaskLink"
+                      size="xs"
+                      variant="primary"
+                      @click="openTaskDetail(selectedLogTaskLink.taskId, selectedLogTaskLink.expectedEvidence)"
+                    >
+                      查看关联图片任务
+                    </Button>
                   </div>
                   <p class="log-detail-summary__title">
                     {{ summaryText(selectedLog) || '调用日志' }}
@@ -380,28 +413,6 @@
             </div>
 
             <LogDetailTimeline v-if="timelineLog" :log="timelineLog" />
-
-            <section
-              v-if="traceLoading || tracePayloadSummary.length"
-              class="detail-field-section"
-            >
-              <div class="detail-field-section__header">
-                <span>载荷快照</span>
-                <span v-if="traceLoading" class="text-xs text-muted-foreground">加载中…</span>
-              </div>
-              <div v-if="tracePayloadSummary.length" class="detail-field-grid">
-                <DetailFieldCard
-                  v-for="field in tracePayloadSummary"
-                  :key="field.label"
-                  :class="{ 'detail-field-grid__item--wide': field.wide }"
-                  :label="field.label"
-                  :value="field.value"
-                  :copyable="field.copyable"
-                  variant="row"
-                  @copy="copyText"
-                />
-              </div>
-            </section>
 
             <DetailTextBlock
               :title="selectedLog.requestTextTruncated ? '请求文本（已截断）' : '请求文本'"
@@ -491,19 +502,29 @@
       @confirm="deleteSelectedLogs"
       @cancel="deleteSelectedOpen = false"
     />
+
+    <ImageTaskDetailModal
+      :open="Boolean(activeTaskDetailId)"
+      :task-id="activeTaskDetailId"
+      :expected-evidence="activeTaskDetailEvidence"
+      @close="closeTaskDetail"
+    />
   </div>
 </template>
 
 <script setup lang="ts">
 import { computed, defineAsyncComponent, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { Button, Checkbox, EmptyState, Input } from 'nanocat-ui'
 import type { ActionMenuItem } from 'nanocat-ui'
 import ConfirmDialog from '@/components/ui/AppConfirmDialog.vue'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import {
   buildChannelFilterOptions,
-  channelOfModel,
+  channelShortName,
+  getChannel,
+  isRetainedChannelId,
+  UNKNOWN_CHANNEL_ID,
   useChannelRegistry,
 } from '@/config/channels'
 import ChannelBadge from '@/components/ai/ChannelBadge.vue'
@@ -515,8 +536,10 @@ import FilterToolbar from '@/components/ai/FilterToolbar.vue'
 import FloatingActionMenu from '@/components/ai/FloatingActionMenu.vue'
 import ListPagination from '@/components/ai/ListPagination.vue'
 import LogImagePreviewCell from '@/components/ai/LogImagePreviewCell.vue'
+import ImageTaskDetailModal from '@/components/logs/ImageTaskDetailModal.vue'
 import LogDetailTimeline from '@/components/logs/LogDetailTimeline.vue'
 import LogsMobileCard from '@/components/logs/LogsMobileCard.vue'
+import ImageTasksPanel from '@/views/logs/ImageTasksPanel.vue'
 import MetaChip from '@/components/ai/MetaChip.vue'
 import MetricStrip from '@/components/ai/MetricStrip.vue'
 import ModalHeader from '@/components/ai/ModalHeader.vue'
@@ -528,7 +551,6 @@ import RuntimeLogPanel from '@/components/ai/RuntimeLogPanel.vue'
 import StateBadge from '@/components/ai/StateBadge.vue'
 import TableShell from '@/components/ai/TableShell.vue'
 import { actionMenuGroups } from '@/components/ai/menuItems'
-import { channelsApi, type ChannelTraceResponse } from '@/api/channels'
 import { logsApi } from '@/api/logs'
 import { resolveGalleryFileUrl, type GalleryFile } from '@/api/gallery'
 import type { RuntimeLog, RuntimeLogsResponse, SystemLogRow, SystemLogsResponse } from '@/api/logs'
@@ -542,12 +564,29 @@ import {
 } from '@/api/logs'
 import { useBrokenMedia } from '@/composables/useBrokenMedia'
 import { useClipboard } from '@/composables/useClipboard'
+import {
+  createLatestRequestGuard,
+  isRequestCanceledError,
+  useListRouteState,
+  type UseListRouteStateReturn,
+} from '@/composables/useListRouteState'
 import { usePagedList } from '@/composables/usePagedList'
 import { useSelectionSet } from '@/composables/useSelectionSet'
 import { useToast } from '@/composables/useToast'
+import { onForcedSessionCleanup } from '@/composables/useUnsavedGuard'
 import { downloadUrlAsFile, saveBlob } from '@/lib/downloads'
 import { maskApiKey } from '@/lib/mask'
+import { isValidOpsTaskId } from '@/lib/opsHandoff'
 import { getNumberPreference, preferenceKeys, setNumberPreference } from '@/lib/preferences'
+import {
+  isValidCalendarDate,
+  listStateKey,
+  parseListQuery,
+  type ChannelFilterValue,
+  type LogsStatusFilter,
+  type LogsTypeFilter,
+} from '@/router/query'
+import { buildImageTasksTarget, buildLogsTarget } from '@/router/target'
 import { formatTimelineMs } from '@/views/logs/useLogTimeline'
 
 const GalleryLightbox = defineAsyncComponent(() => import('@/components/ai/GalleryLightbox.vue'))
@@ -570,7 +609,17 @@ type DetailPreviewImage = {
   broken?: boolean
 }
 
-type LogView = 'system' | 'runtime'
+type ExpectedTaskEvidence = {
+  channelId?: string
+  callerKind?: string
+}
+
+type VerifiedLogTaskLink = {
+  taskId: string
+  expectedEvidence: ExpectedTaskEvidence
+}
+
+type LogView = 'system' | 'tasks' | 'runtime'
 type AdvancedFilterKey = 'type' | 'status' | 'model' | 'account'
 type FilterOption = { label: string; value: string }
 type GroupedSelectOption = FilterOption & { disabled?: boolean }
@@ -587,9 +636,17 @@ type AdvancedConditionGroup = {
 const toast = useToast()
 const { copy } = useClipboard()
 const route = useRoute()
+const router = useRouter()
 const { isBroken: isPreviewBroken, markBroken: markPreviewBroken } = useBrokenMedia()
-const apiBaseUrl = import.meta.env.VITE_API_URL || window.location.origin
-const activeLogView = ref<LogView>('system')
+const activeLogView = ref<LogView>(route.name === 'logs-tasks' ? 'tasks' : 'system')
+const pendingTargetLogView = ref<'system' | 'runtime' | null>(null)
+const pendingRuntimeExpectsOnChange = ref(false)
+const hasSyncedLogsRoute = ref(false)
+const imageTasksPanelRef = ref<{ refresh: () => Promise<void> } | null>(null)
+const imageTasksFetching = ref(false)
+const activeTaskDetailId = ref('')
+const activeTaskDetailEvidence = ref<ExpectedTaskEvidence | null>(null)
+const hasLoadedSystemLogs = ref(false)
 const logs = ref<LogRow[]>([])
 const isFetching = ref(false)
 const logsLoadError = ref('')
@@ -597,10 +654,6 @@ const runtimeLogs = ref<RuntimeLog[]>([])
 const runtimeFetching = ref(false)
 const runtimeLoadError = ref('')
 const selectedLog = ref<LogRow | null>(null)
-/** 当前详情对应的 trace 快照（P2 载荷/时间轴） */
-const selectedTrace = ref<ChannelTraceResponse | null>(null)
-const traceLoading = ref(false)
-let traceLoadSeq = 0
 const selectedDetailPreview = ref<DetailPreviewImage | null>(null)
 const copiedLogPreviewKey = ref('')
 const autoRefreshEnabled = ref(false)
@@ -626,14 +679,12 @@ const {
   pageSize,
   offset: pageOffset,
   totalCount,
-  resetToFirst,
 } = usePagedList({
   defaultPageSize: DEFAULT_SYSTEM_LOG_LIMIT,
-  // 不传 pageSizeOptions：原偏好用 min/max，避免 allowed 白名单改变可读范围
+  pageSizeOptions: systemLogPageSizeOptions,
   preferenceKey: preferenceKeys.systemLogLimit,
   mode: 'offset',
-  minPageSize: 1,
-  maxPageSize: 20000,
+  routeControlled: true,
 })
 
 const logMeta = reactive<SystemLogsResponse>({
@@ -661,30 +712,35 @@ const logMeta = reactive<SystemLogsResponse>({
 })
 
 const filters = reactive({
-  type: 'call',
+  /** URL 同步条件：call | account | all（all 在 URL 中保留，向后端映射为空类型） */
+  type: 'call' as LogsTypeFilter,
+  /** URL 同步条件：'' | success | failed | limited */
   status: '',
+  /** URL 同步条件：all | chatgpt | vivify | igly */
+  channel: 'all' as ChannelFilterValue,
+  /** URL 同步条件：YYYY-MM-DD */
+  startDate: '',
+  endDate: '',
+  /** 页内内存筛选（不写入 URL，历史回放时复位） */
   endpoint: '',
   model: '',
   account: '',
-  /** 渠道筛选：all | chatgpt | firefly | …；前端按模型前缀级联 */
-  channel: 'all',
   conversationId: '',
   search: '',
-  startDate: '',
-  endDate: '',
-  get limit() {
-    return pageSize.value
-  },
-  set limit(value: number) {
-    pageSize.value = value
-  },
 })
 
-/** 依赖渠道注册表，后端刷新后下拉自动更新 */
+/** 依赖渠道注册表，后端刷新后下拉自动更新；深链目标渠道未启用或未加载完时保持可读 */
 const channelRegistry = useChannelRegistry()
 const channelFilterOptions = computed(() => {
   void channelRegistry.value
-  return buildChannelFilterOptions({ allLabel: '全部渠道' })
+  const options = buildChannelFilterOptions({ allLabel: '全部渠道' })
+  if (filters.channel !== 'all' && !options.some((item) => item.value === filters.channel)) {
+    const descriptor = getChannel(filters.channel)
+    if (descriptor) {
+      options.push({ label: channelShortName(descriptor), value: descriptor.id })
+    }
+  }
+  return options
 })
 
 const runtimeFilters = reactive({
@@ -703,12 +759,6 @@ const runtimeMeta = reactive<RuntimeLogsResponse>({
     files: [],
   },
 })
-
-const typeOptions = [
-  { label: '调用日志', value: 'call' },
-  { label: '账号日志', value: 'account' },
-  { label: '全部类型', value: '' },
-]
 
 const runtimeLimitOptions = [
   { label: '100', value: '100' },
@@ -732,11 +782,12 @@ const runtimeSourceOptions = [
   { label: '文件尾部', value: 'file' },
 ]
 
+const systemRequestGuard = createLatestRequestGuard()
+const runtimeRequestGuard = createLatestRequestGuard()
 let autoRefreshTimer: number | null = null
-let filterFetchTimer: number | null = null
+let searchFetchTimer: number | null = null
+let runtimeFilterTimer: number | null = null
 let logPreviewCopyResetTimer: number | null = null
-let isApplyingRouteQuery = false
-const routeTargetLogId = ref('')
 
 function cleanString(value: unknown): string {
   if (value === undefined || value === null) return ''
@@ -756,12 +807,17 @@ function filenameFromUrl(url: string): string {
 }
 
 const logStats = computed(() => logMeta.stats)
-const activeFetching = computed(() => activeLogView.value === 'runtime' ? runtimeFetching.value : isFetching.value)
-const activeExportDisabled = computed(() => (
-  activeLogView.value === 'runtime'
+const activeFetching = computed(() => {
+  if (activeLogView.value === 'tasks') return imageTasksFetching.value
+  if (activeLogView.value === 'runtime') return runtimeFetching.value
+  return isFetching.value
+})
+const activeExportDisabled = computed(() => {
+  if (activeLogView.value === 'tasks') return true
+  return activeLogView.value === 'runtime'
     ? runtimeLogs.value.length === 0
     : logs.value.length === 0
-))
+})
 const runtimeStats = computed(() => {
   const counts = { total: runtimeLogs.value.length, warning: 0, error: 0, memory: 0, file: 0 }
   runtimeLogs.value.forEach((item) => {
@@ -775,9 +831,8 @@ const runtimeStats = computed(() => {
   return counts
 })
 
-/** 本页派生指标：成功率 / 平均耗时 / 文本调用 / 渠道拆分。
- *  统一从当前 logs.value（已含渠道过滤的页内行）派生，与服务端 logStats 解耦，
- *  避免「页条数 − 全量图片数」等跨口径混算。 */
+/** 本页派生指标：成功率 / 平均耗时 / 单图诊断 / 渠道统计。
+ *  统一从当前 logs.value（已含渠道过滤的页内行）派生，与服务端 logStats 解耦。 */
 const pageDerivedStats = computed(() => {
   const pageItems = logs.value
   const pageCount = pageItems.length
@@ -785,23 +840,20 @@ const pageDerivedStats = computed(() => {
   let failed = 0
   let limited = 0
   let image = 0
+  let diagnosticCalls = 0
   let durationSum = 0
   let durationCount = 0
-  let chatgpt = 0
-  let firefly = 0
   for (const item of pageItems) {
     if (isSuccess(item)) success += 1
     if (isFailed(item)) failed += 1
     if (isLimited(item)) limited += 1
     if (isImageEndpointLog(item.endpoint, item.model)) image += 1
+    if (item.endpoint.includes('/api/diagnostics/images')) diagnosticCalls += 1
     const ms = Number(item.durationMs)
     if (Number.isFinite(ms) && ms >= 0) {
       durationSum += ms
       durationCount += 1
     }
-    const channel = cleanString(item.channel).toLowerCase()
-    if (channel === 'firefly') firefly += 1
-    else if (channel) chatgpt += 1
   }
   const decided = success + failed
   const successRate = decided > 0
@@ -810,32 +862,28 @@ const pageDerivedStats = computed(() => {
   const avgDuration = durationCount > 0
     ? (formatDuration(String(Math.round(durationSum / durationCount))) || `${Math.round(durationSum / durationCount)}ms`)
     : '—'
-  const textCalls = Math.max(0, pageCount - image)
 
   return {
     success,
     failed,
     limited,
     image,
+    diagnosticCalls,
     successRate,
     avgDuration,
-    textCalls,
-    chatgpt,
-    firefly,
     pageCount,
   }
 })
 
 const systemMetricItems = computed(() => {
   const derived = pageDerivedStats.value
-  // 总数仍用服务端 logStats.total（全量匹配集）；成功/失败/限流/图片/文本/成功率/均耗时按本页行派生
   return [
     { key: 'total', label: '总数', value: logStats.value.total, class: 'text-foreground' },
     { key: 'success', label: '本页成功', value: derived.success, class: 'text-emerald-600' },
     { key: 'failed', label: '本页失败', value: derived.failed, class: 'text-rose-600' },
     { key: 'limited', label: '本页限流', value: derived.limited, class: 'text-amber-600' },
     { key: 'image', label: '本页图片', value: derived.image, class: 'text-cyan-600' },
-    { key: 'text', label: '本页文本', value: derived.textCalls, class: 'text-foreground' },
+    { key: 'diagnostic', label: '本页诊断', value: derived.diagnosticCalls, class: 'text-foreground' },
     { key: 'success-rate', label: '本页成功率', value: derived.successRate, class: 'text-emerald-600' },
     { key: 'avg-duration', label: '本页均耗时', value: derived.avgDuration, class: 'text-foreground' },
   ]
@@ -869,7 +917,7 @@ const activeSystemFilterCount = computed(() => [
   filters.account,
   filters.channel !== 'all' ? filters.channel : '',
   filters.conversationId,
-  filters.type !== 'call' ? filters.type || 'all' : '',
+  filters.type !== 'call' ? filters.type : '',
 ].filter(Boolean).length)
 
 const activeRuntimeFilterCount = computed(() => [
@@ -938,23 +986,9 @@ const statusOptions = computed(() => [
   { label: '限流', value: 'limited' },
 ])
 
-/** 模型下拉：选中渠道后级联收窄（防渠道×模型不存在组合） */
-const modelOptions = computed(() => {
-  const all = optionFromFacet(logMeta.facets.models, '全部模型')
-  const channelId = String(filters.channel || 'all').trim().toLowerCase()
-  if (!channelId || channelId === 'all') return all
-  return all.filter((option) => {
-    if (!option.value) return true
-    return channelOfModel(option.value) === channelId
-  })
-})
+/** 模型下拉：直接消费服务端已按当前 channel 过滤返回的 facets.models，避免误隐藏自定义模型名 */
+const modelOptions = computed(() => optionFromFacet(logMeta.facets.models, '全部模型'))
 const accountOptions = computed(() => optionFromFacet(logMeta.facets.accounts, '全部账号'))
-const advancedConditionCount = computed(() => [
-  filters.type !== 'call' ? filters.type || 'all' : '',
-  filters.status,
-  filters.model,
-  filters.account,
-].filter(Boolean).length)
 const advancedConditionGroups = computed<AdvancedConditionGroup[]>(() => [
   {
     key: 'type',
@@ -962,7 +996,7 @@ const advancedConditionGroups = computed<AdvancedConditionGroup[]>(() => [
     options: [
       { label: '调用日志', value: 'call' },
       { label: '账号日志', value: 'account' },
-      { label: '全部类型', value: '' },
+      { label: '全部类型', value: 'all' },
     ],
   },
   {
@@ -1021,11 +1055,112 @@ const selectedDeletableLogIds = computed(() => (
 const selectedLogIdSet = computed(() => new Set(selectedDeletableLogIds.value))
 const selectedLogCount = computed(() => selectedDeletableLogIds.value.length)
 
+/**
+ * 严格校验日志 → 图片任务跳转证据，并返回任务号与预期核验证据：
+ * - 仅允许调用日志（type === 'call' 或未显式标记），严禁账号/运行日志误链；
+ * - 严格校验结构化 detail.task_id 格式合法；
+ * - 核查 caller_kind 与 api_key_id/key_id 归属自洽，拒绝缺失归属或未知/冲突 caller_kind；
+ * - 若日志携带渠道字段且非空，必须属于规范三渠道且互不冲突。
+ */
+function extractVerifiedLogTaskLink(item: LogRow | null): VerifiedLogTaskLink | null {
+  if (!item) return null
+
+  const itemType = cleanString(item.type).toLowerCase()
+  const rawType = cleanString(item.raw?.type).toLowerCase()
+  if ((itemType && itemType !== 'call') || (rawType && rawType !== 'call')) {
+    return null
+  }
+
+  const detail = detailRecord(item)
+  const rawTaskId = detail.task_id
+  if (typeof rawTaskId !== 'string') return null
+  const taskId = rawTaskId.trim()
+  if (!isValidOpsTaskId(taskId)) return null
+
+  const rawCallerKind = detail.caller_kind
+  let callerKind = ''
+  if (rawCallerKind !== undefined && rawCallerKind !== null && rawCallerKind !== '') {
+    if (typeof rawCallerKind !== 'string') return null
+    callerKind = rawCallerKind.trim().toLowerCase()
+    if (callerKind && callerKind !== 'api_key' && callerKind !== 'admin_diagnostic') {
+      return null
+    }
+  }
+
+  const apiKeyId = cleanString(detail.api_key_id)
+  const detailKeyId = cleanString(detail.key_id)
+  if (apiKeyId && detailKeyId && apiKeyId !== detailKeyId) {
+    return null
+  }
+  const directKeyId = apiKeyId || detailKeyId
+  const anyKeyId = directKeyId || cleanString(item.keyId)
+
+  if (callerKind === 'api_key' && !directKeyId) {
+    return null
+  }
+  if (callerKind === 'admin_diagnostic' && anyKeyId) {
+    return null
+  }
+
+  const rawRecord = item.raw as (SystemLog & { channel?: unknown; channel_id?: unknown }) | undefined
+  const rawChannelCandidates = [
+    detail.channel,
+    detail.channel_id,
+    rawRecord?.channel,
+    rawRecord?.channel_id,
+  ]
+    .map((value) => cleanString(value).toLowerCase())
+    .filter(Boolean)
+
+  let verifiedChannel = ''
+  for (const candidate of rawChannelCandidates) {
+    if (!isRetainedChannelId(candidate)) {
+      return null
+    }
+    if (verifiedChannel && verifiedChannel !== candidate) {
+      return null
+    }
+    verifiedChannel = candidate
+  }
+
+  const normalizedItemChannel = cleanString(item.channel).toLowerCase()
+  if (normalizedItemChannel && normalizedItemChannel !== UNKNOWN_CHANNEL_ID) {
+    if (!isRetainedChannelId(normalizedItemChannel)) {
+      return null
+    }
+    if (verifiedChannel && verifiedChannel !== normalizedItemChannel) {
+      return null
+    }
+    verifiedChannel = normalizedItemChannel
+  }
+
+  const expectedEvidence: ExpectedTaskEvidence = {}
+  if (verifiedChannel) {
+    expectedEvidence.channelId = verifiedChannel
+  }
+  if (callerKind) {
+    expectedEvidence.callerKind = callerKind
+  }
+  return {
+    taskId,
+    expectedEvidence,
+  }
+}
+
+/** 严格读取结构化 `detail.task_id`（绝不凭 trace_id / call_id / 文本猜任务） */
+function extractVerifiedLogTaskId(item: LogRow | null): string {
+  return extractVerifiedLogTaskLink(item)?.taskId || ''
+}
+
+const selectedLogTaskLink = computed(() => extractVerifiedLogTaskLink(selectedLog.value))
+const selectedLogTaskId = computed(() => selectedLogTaskLink.value?.taskId || '')
+
 const selectedPrimaryDetailFields = computed<DetailField[]>(() => {
   const item = selectedLog.value
   if (!item) return []
-  const traceId = rawDetailValue(item, 'trace_id') || cleanString(selectedTrace.value?.trace_id)
+  const traceId = rawDetailValue(item, 'trace_id')
   return compactDetailFields([
+    { label: '图片任务 ID', value: selectedLogTaskId.value, copyable: true },
     { label: '请求 ID', value: rawDetailValue(item, 'call_id') || item.id, copyable: true },
     { label: 'Trace ID', value: traceId, copyable: true },
     { label: '接口', value: item.endpoint, copyable: true },
@@ -1039,57 +1174,7 @@ const selectedPrimaryDetailFields = computed<DetailField[]>(() => {
   ])
 })
 
-/** 用 trace API 的 stages 补本地 perf，复用 LogDetailTimeline 瀑布 */
-const timelineLog = computed<LogRow | null>(() => {
-  const item = selectedLog.value
-  if (!item) return null
-  const stages = selectedTrace.value?.stages
-  if (!Array.isArray(stages) || !stages.length) return item
-  const detail = detailRecord(item)
-  const existingPerf = detail.perf && typeof detail.perf === 'object' ? detail.perf as Record<string, unknown> : {}
-  const hasLocalPerf = Object.values(existingPerf).some((value) => Number(value || 0) > 0)
-  if (hasLocalPerf) return item
-  const perf: Record<string, number> = {}
-  stages.forEach((stage) => {
-    const key = cleanString(stage?.stage)
-    const ms = Number(stage?.elapsed_ms || 0)
-    if (!key || !Number.isFinite(ms) || ms < 0) return
-    perf[key] = ms
-  })
-  if (!Object.keys(perf).length) return item
-  return {
-    ...item,
-    raw: {
-      ...item.raw,
-      detail: {
-        ...detail,
-        perf: { ...existingPerf, ...perf },
-      },
-    },
-  }
-})
-
-const tracePayloadSummary = computed<DetailField[]>(() => {
-  const payload = selectedTrace.value?.payload
-  if (!payload || typeof payload !== 'object') return []
-  const record = payload as Record<string, unknown>
-  return compactDetailFields([
-    { label: '渠道', value: cleanString(record.channel) },
-    { label: '模型', value: cleanString(record.model) },
-    { label: '尺寸', value: cleanString(record.size || record.resolution || record.size_tier) },
-    { label: '质量', value: cleanString(record.quality) },
-    { label: '数量 n', value: cleanString(record.n) },
-    { label: '输入图数', value: cleanString(record.input_image_count) },
-    {
-      label: '重放参数',
-      value: selectedTrace.value?.replay_params
-        ? JSON.stringify(selectedTrace.value.replay_params)
-        : '',
-      copyable: true,
-      wide: true,
-    },
-  ])
-})
+const timelineLog = computed<LogRow | null>(() => selectedLog.value)
 
 const selectedDiagnosticDetailFields = computed<DetailField[]>(() => {
   const item = selectedLog.value
@@ -1113,16 +1198,13 @@ const selectedDiagnosticDetailFields = computed<DetailField[]>(() => {
 const selectedDetailImages = computed(() => {
   const item = selectedLog.value
   if (!item) return []
-  return item.imageUrls.map((url, index) => {
-    const sourceUrl = item.urls[index] || url
-    return {
-      url,
-      title: sourceUrl,
-      filename: filenameFromUrl(sourceUrl),
-      alt: `日志结果图片 ${index + 1}`,
-      broken: isPreviewBroken(url),
-    }
-  })
+  return item.imageUrls.map((url, index) => ({
+    url,
+    title: url,
+    filename: filenameFromUrl(url),
+    alt: `日志结果图片 ${index + 1}`,
+    broken: isPreviewBroken(url),
+  }))
 })
 
 const selectedDetailPreviewFile = computed<GalleryFile | null>(() => {
@@ -1323,20 +1405,161 @@ function updateRuntimeLimit(value: string) {
   runtimeFilters.limit = Number.isFinite(parsed) ? Math.min(Math.max(Math.trunc(parsed), 1), 2000) : DEFAULT_RUNTIME_LOG_LIMIT
 }
 
+function firstStringValue(value: string | string[] | null | undefined): string {
+  if (Array.isArray(value)) return cleanString(value[0])
+  return cleanString(value)
+}
+
+function normalizeChannelFilter(value: string | string[] | null | undefined): ChannelFilterValue {
+  const lower = firstStringValue(value).toLowerCase()
+  if (lower === 'chatgpt' || lower === 'vivify' || lower === 'igly') return lower
+  return 'all'
+}
+
+function normalizeLogTypeFilter(value: string | null | undefined): LogsTypeFilter {
+  const lower = cleanString(value).toLowerCase()
+  if (lower === 'account' || lower === 'all') return lower
+  return 'call'
+}
+
+function normalizeLogStatusFilter(value: string | null | undefined): LogsStatusFilter {
+  const lower = cleanString(value).toLowerCase()
+  if (lower === 'success' || lower === 'failed' || lower === 'limited') return lower
+  return 'all'
+}
+
+function cancelSearchFetchTimer() {
+  if (searchFetchTimer !== null) {
+    window.clearTimeout(searchFetchTimer)
+    searchFetchTimer = null
+  }
+}
+
+function cancelRuntimeFilterTimer() {
+  if (runtimeFilterTimer !== null) {
+    window.clearTimeout(runtimeFilterTimer)
+    runtimeFilterTimer = null
+  }
+}
+
+function clearAutoRefreshTimer() {
+  if (autoRefreshTimer !== null) {
+    window.clearTimeout(autoRefreshTimer)
+    autoRefreshTimer = null
+  }
+}
+
+function stopAllTimersAndRequests() {
+  clearAutoRefreshTimer()
+  cancelSearchFetchTimer()
+  cancelRuntimeFilterTimer()
+  if (logPreviewCopyResetTimer !== null) {
+    window.clearTimeout(logPreviewCopyResetTimer)
+    logPreviewCopyResetTimer = null
+  }
+  systemRequestGuard.cancel()
+  runtimeRequestGuard.cancel()
+  isFetching.value = false
+  runtimeFetching.value = false
+}
+
 function loadStoredLogLimits() {
-  // system limit 由 usePagedList 偏好键加载；runtime 仍独立
+  // 调用日志每页条数由 useListRouteState 托管；运行日志数量独立持久化
   runtimeFilters.limit = getNumberPreference(preferenceKeys.runtimeLogLimit, DEFAULT_RUNTIME_LOG_LIMIT, { min: 1, max: 2000 })
 }
 
+function openTaskDetail(taskId: string, expectedEvidence?: ExpectedTaskEvidence | null) {
+  const trimmed = cleanString(taskId)
+  if (!isValidOpsTaskId(trimmed)) return
+  activeTaskDetailId.value = trimmed
+  activeTaskDetailEvidence.value = expectedEvidence
+    ? {
+        ...(expectedEvidence.channelId ? { channelId: expectedEvidence.channelId } : {}),
+        ...(expectedEvidence.callerKind ? { callerKind: expectedEvidence.callerKind } : {}),
+      }
+    : null
+}
+
+function closeTaskDetail() {
+  activeTaskDetailId.value = ''
+  activeTaskDetailEvidence.value = null
+}
+
+function willBareLogsTargetTriggerOnChange(): boolean {
+  if (!hasSyncedLogsRoute.value) return true
+  const preferred = getNumberPreference(preferenceKeys.systemLogLimit, -1, {
+    allowed: systemLogPageSizeOptions,
+  })
+  const targetState = parseListQuery('logs', {}, {
+    preferredPageSize: preferred > 0 ? preferred : null,
+  }).state
+  return listStateKey('logs', targetState) !== listStateKey('logs', routeState.state.value)
+}
+
+function willCurrentLogsRouteTriggerOnChange(): boolean {
+  if (!hasSyncedLogsRoute.value) return true
+  const preferred = getNumberPreference(preferenceKeys.systemLogLimit, -1, {
+    allowed: systemLogPageSizeOptions,
+  })
+  const rawQuery: Record<string, string | null | (string | null)[]> = {}
+  for (const [key, value] of Object.entries(route.query)) {
+    rawQuery[key] = value
+  }
+  const targetState = parseListQuery('logs', rawQuery, {
+    preferredPageSize: preferred > 0 ? preferred : null,
+  }).state
+  return listStateKey('logs', targetState) !== listStateKey('logs', routeState.state.value)
+}
+
 function setActiveLogView(view: LogView) {
+  if (view === 'tasks') {
+    pendingTargetLogView.value = null
+    pendingRuntimeExpectsOnChange.value = false
+    closeDetail()
+    closeTaskDetail()
+    if (route.name !== 'logs-tasks') {
+      const target = buildImageTasksTarget()
+      void router.push({ name: target.name, query: target.query })
+    } else {
+      activeLogView.value = 'tasks'
+    }
+    return
+  }
+
+  if (route.name === 'logs-tasks') {
+    pendingTargetLogView.value = view
+    pendingRuntimeExpectsOnChange.value = view === 'runtime' && willBareLogsTargetTriggerOnChange()
+    const target = buildLogsTarget()
+    void router.push({ name: target.name, query: target.query }).then((failure) => {
+      if (failure && pendingTargetLogView.value === view) {
+        pendingTargetLogView.value = null
+        pendingRuntimeExpectsOnChange.value = false
+      }
+    }).catch(() => {
+      if (pendingTargetLogView.value === view) {
+        pendingTargetLogView.value = null
+        pendingRuntimeExpectsOnChange.value = false
+      }
+    })
+    return
+  }
+
+  pendingTargetLogView.value = null
+  pendingRuntimeExpectsOnChange.value = false
   if (activeLogView.value === view) return
   activeLogView.value = view
   if (view === 'runtime' && runtimeLogs.value.length === 0 && !runtimeLoadError.value) {
     void fetchRuntimeLogs()
+  } else if (view === 'system' && !hasLoadedSystemLogs.value && !isFetching.value) {
+    void fetchLogs()
   }
 }
 
 function refreshActiveLogs() {
+  if (activeLogView.value === 'tasks') {
+    void imageTasksPanelRef.value?.refresh()
+    return
+  }
   if (activeLogView.value === 'runtime') {
     void fetchRuntimeLogs()
     return
@@ -1344,55 +1567,80 @@ function refreshActiveLogs() {
   void fetchLogs()
 }
 
-function queryValue(value: unknown): string {
-  if (Array.isArray(value)) return cleanString(value[0])
-  return cleanString(value)
-}
-
-function applyRouteQuery() {
-  isApplyingRouteQuery = true
-  try {
-    const query = route.query
-    const limit = Number(queryValue(query.limit))
-    routeTargetLogId.value = queryValue(query.log_id)
-    filters.type = queryValue(query.type) || 'call'
-    filters.status = queryValue(query.status)
-    filters.endpoint = queryValue(query.endpoint)
-    filters.model = queryValue(query.model)
-    filters.account = queryValue(query.account)
-    filters.conversationId = queryValue(query.conversation_id || query.conversationId)
-    filters.search = queryValue(query.search)
-    filters.startDate = queryValue(query.start_date || query.startDate)
-    filters.endDate = queryValue(query.end_date || query.endDate)
-    if (Number.isFinite(limit) && limit > 0) {
-      filters.limit = Math.min(Math.max(Math.trunc(limit), 1), 20000)
-    }
-    resetToFirst()
-    clearLogSelection()
-    if (routeTargetLogId.value) selectedLog.value = null
-  } finally {
-    isApplyingRouteQuery = false
-  }
-}
-
-function resetFilters() {
-  filters.type = 'call'
-  filters.status = ''
+function resetInPageSystemFilters() {
   filters.endpoint = ''
   filters.model = ''
   filters.account = ''
-  filters.channel = 'all'
   filters.conversationId = ''
   filters.search = ''
-  filters.startDate = ''
-  filters.endDate = ''
-  resetToFirst()
-  clearLogSelection()
 }
 
-function touchSystemFilters() {
-  resetToFirst()
+async function resetFilters() {
+  cancelSearchFetchTimer()
+  const hadInPage = Boolean(
+    filters.endpoint
+    || filters.model
+    || filters.account
+    || filters.conversationId
+    || filters.search,
+  )
+  resetInPageSystemFilters()
   clearLogSelection()
+  const navigated = await routeState.resetFilters()
+  if (!navigated && hadInPage) {
+    void fetchLogs()
+  }
+}
+
+function handleChannelChange(value: string | string[]) {
+  const nextChannel = normalizeChannelFilter(value)
+  if (filters.channel === nextChannel) return
+  filters.model = ''
+  clearLogSelection()
+  void routeState.setFilters({ channel: nextChannel })
+}
+
+function handleStartDateChange(value: string) {
+  const nextStart = cleanString(value)
+  if (nextStart && !isValidCalendarDate(nextStart)) return
+  if (nextStart === filters.startDate) return
+  const nextEnd = nextStart && filters.endDate && nextStart > filters.endDate ? '' : filters.endDate
+  clearLogSelection()
+  void routeState.setFilters({ startDate: nextStart, endDate: nextEnd })
+}
+
+function handleEndDateChange(value: string) {
+  const nextEnd = cleanString(value)
+  if (nextEnd && !isValidCalendarDate(nextEnd)) return
+  if (nextEnd === filters.endDate) return
+  const nextStart = nextEnd && filters.startDate && filters.startDate > nextEnd ? '' : filters.startDate
+  clearLogSelection()
+  void routeState.setFilters({ startDate: nextStart, endDate: nextEnd })
+}
+
+function handleSearchInput(value: string) {
+  const next = cleanString(value)
+  if (filters.search === next) return
+  filters.search = next
+  clearLogSelection()
+  cancelSearchFetchTimer()
+  searchFetchTimer = window.setTimeout(() => {
+    searchFetchTimer = null
+    if (activeLogView.value !== 'system') return
+    if (currentPage.value > 1) {
+      void routeState.setPage(1)
+      return
+    }
+    void fetchLogs()
+  }, 250)
+}
+
+function handlePageChange(nextPage: number) {
+  void routeState.setPage(nextPage)
+}
+
+function handlePageSizeChange(nextSize: number) {
+  void routeState.setPageSize(nextSize)
 }
 
 function advancedConditionOptionValue(key: AdvancedFilterKey, value: string): string {
@@ -1416,13 +1664,25 @@ function latestAdvancedConditionValue(values: string[], key: AdvancedFilterKey):
   return matched[matched.length - 1].value
 }
 
-function updateAdvancedConditions(value: string | string[]) {
+async function updateAdvancedConditions(value: string | string[]) {
   const values = Array.isArray(value) ? value : value ? [value] : []
-  filters.type = latestAdvancedConditionValue(values, 'type') ?? 'call'
-  filters.status = latestAdvancedConditionValue(values, 'status') ?? ''
-  filters.model = latestAdvancedConditionValue(values, 'model') ?? ''
-  filters.account = latestAdvancedConditionValue(values, 'account') ?? ''
-  touchSystemFilters()
+  const nextType = normalizeLogTypeFilter(latestAdvancedConditionValue(values, 'type') ?? 'call')
+  const nextStatus = normalizeLogStatusFilter(latestAdvancedConditionValue(values, 'status') ?? '')
+  const nextModel = latestAdvancedConditionValue(values, 'model') ?? ''
+  const nextAccount = latestAdvancedConditionValue(values, 'account') ?? ''
+  const urlChanged = nextType !== filters.type || nextStatus !== normalizeLogStatusFilter(filters.status)
+  const inPageChanged = nextModel !== filters.model || nextAccount !== filters.account
+  if (!urlChanged && !inPageChanged) return
+
+  filters.model = nextModel
+  filters.account = nextAccount
+  clearLogSelection()
+  cancelSearchFetchTimer()
+
+  const navigated = await routeState.setFilters({ type: nextType, status: nextStatus })
+  if (!navigated && inPageChanged) {
+    void fetchLogs()
+  }
 }
 
 function latestQuickEndpointValue(values: string[]): string | null {
@@ -1432,24 +1692,34 @@ function latestQuickEndpointValue(values: string[]): string | null {
   return matched.length ? matched[matched.length - 1] : null
 }
 
-function updateSystemQuickFilters(value: string | string[]) {
+async function updateSystemQuickFilters(value: string | string[]) {
   const values = Array.isArray(value) ? value : value ? [value] : []
   const hasFailedFilter = values.includes('quick:status:failed')
   const endpoint = latestQuickEndpointValue(values)
 
-  if (hasFailedFilter) {
-    filters.status = 'failed'
-  } else if (filters.status === 'failed') {
-    filters.status = ''
-  }
+  const nextStatus: LogsStatusFilter = hasFailedFilter
+    ? 'failed'
+    : (filters.status === 'failed' ? 'all' : normalizeLogStatusFilter(filters.status))
 
+  let nextEndpoint = filters.endpoint
   if (endpoint) {
-    filters.endpoint = endpoint
+    nextEndpoint = endpoint
   } else if ((quickEndpointValues as readonly string[]).includes(filters.endpoint)) {
-    filters.endpoint = ''
+    nextEndpoint = ''
   }
 
-  touchSystemFilters()
+  const statusChanged = nextStatus !== normalizeLogStatusFilter(filters.status)
+  const endpointChanged = nextEndpoint !== filters.endpoint
+  if (!statusChanged && !endpointChanged) return
+
+  filters.endpoint = nextEndpoint
+  clearLogSelection()
+  cancelSearchFetchTimer()
+
+  const navigated = await routeState.setFilters({ status: nextStatus })
+  if (!navigated && endpointChanged) {
+    void fetchLogs()
+  }
 }
 
 function handleRuntimeFilterMenuSelect(key: string) {
@@ -1467,36 +1737,11 @@ function handleRuntimeFilterMenuSelect(key: string) {
 function openDetail(item: LogRow) {
   selectedLog.value = item
   selectedDetailPreview.value = null
-  void loadTraceForLog(item)
 }
 
 function closeDetail() {
   selectedLog.value = null
   selectedDetailPreview.value = null
-  selectedTrace.value = null
-  traceLoading.value = false
-  traceLoadSeq += 1
-}
-
-async function loadTraceForLog(item: LogRow) {
-  const traceId = rawDetailValue(item, 'trace_id')
-  if (!traceId) {
-    selectedTrace.value = null
-    return
-  }
-  const seq = ++traceLoadSeq
-  traceLoading.value = true
-  try {
-    const data = await channelsApi.getTrace(traceId)
-    if (seq !== traceLoadSeq) return
-    selectedTrace.value = data || null
-  } catch {
-    if (seq !== traceLoadSeq) return
-    // 无快照 / 非 admin 时静默：时间轴仍用本地 perf
-    selectedTrace.value = null
-  } finally {
-    if (seq === traceLoadSeq) traceLoading.value = false
-  }
 }
 
 function openDetailImagePreview(image: DetailPreviewImage) {
@@ -1514,7 +1759,15 @@ async function downloadLogPreviewFile(file: GalleryFile) {
 async function copyLogPreviewFile(file: GalleryFile | null) {
   if (!file) return
   const url = resolveGalleryFileUrl(file.url)
-  const ok = await copy(url, {
+  if (!url) {
+    copiedLogPreviewKey.value = ''
+    toast.error('当前图片地址无效，无法复制。')
+    return
+  }
+  const copyUrl = url.startsWith('/') && !url.startsWith('//') && typeof window !== 'undefined' && window.location?.origin
+    ? new URL(url, window.location.origin).toString()
+    : url
+  const ok = await copy(copyUrl, {
     success: '图片链接已复制。',
     error: '复制图片链接失败。',
   })
@@ -1541,6 +1794,7 @@ function requestDeleteLog(item: LogRow) {
 }
 
 function requestDeleteSelectedLogs() {
+  if (activeLogView.value !== 'system') return
   if (selectedLogCount.value === 0) return
   deleteSelectedOpen.value = true
 }
@@ -1551,41 +1805,56 @@ async function copyText(value: string) {
   await copy(text)
 }
 
-async function fetchLogs() {
-  if (isFetching.value) return
+let routeState!: UseListRouteStateReturn<'logs'>
+
+async function fetchLogs(options?: { clearOnError?: boolean }) {
+  cancelSearchFetchTimer()
+  const handle = systemRequestGuard.begin()
   isFetching.value = true
   logsLoadError.value = ''
   try {
-    const response = await logsApi.listSystem({
-      type: filters.type || undefined,
-      start_date: filters.startDate || undefined,
-      end_date: filters.endDate || undefined,
-      status: filters.status || undefined,
-      endpoint: filters.endpoint || undefined,
-      model: filters.model || undefined,
-      account: filters.account || undefined,
-      conversation_id: filters.conversationId || undefined,
-      search: filters.search || undefined,
-      limit: filters.limit,
-      offset: pageOffset.value,
+    const response = await logsApi.listSystem(
+      {
+        type: filters.type === 'all' ? undefined : filters.type,
+        channel: filters.channel !== 'all' ? filters.channel : undefined,
+        start_date: filters.startDate || undefined,
+        end_date: filters.endDate || undefined,
+        status: filters.status || undefined,
+        endpoint: filters.endpoint || undefined,
+        model: filters.model || undefined,
+        account: filters.account || undefined,
+        conversation_id: filters.conversationId || undefined,
+        search: filters.search || undefined,
+        limit: pageSize.value,
+        offset: pageOffset.value,
+      },
+      { signal: handle.signal },
+    )
+    if (!handle.isCurrent()) return
+
+    const reconcile = await routeState.reconcileTotal(response.total, {
+      serverReturnedPage: response.total === 0 ? 1 : undefined,
     })
-    // 渠道筛选：后端暂无 channel 参数时前端按行内 channel（detail 优先 / model 归属）过滤
-    const channelId = String(filters.channel || 'all').trim().toLowerCase()
-    const mapped = response.items.map((item, index) => normalizeSystemLogRow(item, index, { apiBaseUrl }))
-    const filtered = (!channelId || channelId === 'all')
-      ? mapped
-      : mapped.filter((row) => row.channel === channelId)
-    logs.value = filtered
-    pruneLogSelection(logs.value.map((item) => item.id))
-    const targetId = routeTargetLogId.value
-    if (targetId) {
-      const targetLog = logs.value.find((item) => item.id === targetId)
-      if (targetLog) selectedLog.value = targetLog
+    if (!handle.isCurrent()) return
+    if (reconcile.corrected) {
+      currentPage.value = reconcile.targetPage
+      if (reconcile.needsRefetch) {
+        await fetchLogs(options)
+        return
+      }
+      if (reconcile.exhaustedRetry && response.total > 0) {
+        toast.info('日志数据在加载期间持续变化，已定位至最新有效页，请点击刷新获取内容')
+      }
     }
-    // 有渠道过滤时 total 以本页过滤结果为弱提示；无过滤走后端 total
-    const total = (!channelId || channelId === 'all') ? response.total : filtered.length
-    logMeta.total = total
-    totalCount.value = total
+
+    // 渠道筛选已下推至服务端 /api/logs，直接使用后端分页结果、总数、facets 与 stats
+    const mapped = response.items.map((item, index) => normalizeSystemLogRow(item, index))
+    hasLoadedSystemLogs.value = true
+    logs.value = mapped
+    pruneLogSelection(logs.value.map((item) => item.id))
+    logMeta.items = response.items
+    logMeta.total = response.total
+    totalCount.value = response.total
     logMeta.limit = response.limit
     logMeta.offset = response.offset
     logMeta.has_more = response.has_more
@@ -1595,36 +1864,118 @@ async function fetchLogs() {
     logMeta.facets = response.facets
     logMeta.stats = response.stats
   } catch (error: any) {
-    logsLoadError.value = error.message || '日志加载失败'
+    if (!handle.isCurrent() || handle.signal.aborted || isRequestCanceledError(error)) {
+      return
+    }
+    if (options?.clearOnError) {
+      logs.value = []
+      logMeta.items = []
+      logMeta.total = 0
+      totalCount.value = 0
+      logMeta.has_more = false
+      logMeta.stats = { total: 0, success: 0, failed: 0, limited: 0, image: 0 }
+    }
+    logsLoadError.value = error?.message || '日志加载失败'
     toast.error(logsLoadError.value)
   } finally {
-    isFetching.value = false
+    if (handle.isCurrent()) {
+      isFetching.value = false
+    }
   }
 }
 
 async function fetchRuntimeLogs() {
-  if (runtimeFetching.value) return
+  clearAutoRefreshTimer()
+  cancelRuntimeFilterTimer()
+  const handle = runtimeRequestGuard.begin()
   runtimeFetching.value = true
   runtimeLoadError.value = ''
   try {
-    const response = await logsApi.listRuntime({
-      level: runtimeFilters.level || undefined,
-      source: runtimeFilters.source || undefined,
-      search: runtimeFilters.search || undefined,
-      limit: runtimeFilters.limit,
-    })
+    const response = await logsApi.listRuntime(
+      {
+        level: runtimeFilters.level || undefined,
+        source: runtimeFilters.source || undefined,
+        search: runtimeFilters.search || undefined,
+        limit: runtimeFilters.limit,
+      },
+      { signal: handle.signal },
+    )
+    if (!handle.isCurrent()) return
     runtimeLogs.value = response.items
     runtimeMeta.items = response.items
     runtimeMeta.total = response.total
     runtimeMeta.limit = response.limit
     runtimeMeta.sources = response.sources
   } catch (error: any) {
-    runtimeLoadError.value = error.message || '运行日志加载失败'
+    if (!handle.isCurrent() || handle.signal.aborted || isRequestCanceledError(error)) {
+      return
+    }
+    runtimeLoadError.value = error?.message || '运行日志加载失败'
     toast.error(runtimeLoadError.value)
   } finally {
-    runtimeFetching.value = false
+    if (handle.isCurrent()) {
+      runtimeFetching.value = false
+      scheduleAutoRefresh()
+    }
   }
 }
+
+routeState = useListRouteState({
+  policy: 'logs',
+  route,
+  router,
+  preferenceKey: preferenceKeys.systemLogLimit,
+  onChange: async (nextState, meta) => {
+    hasSyncedLogsRoute.value = true
+    cancelSearchFetchTimer()
+    const isBareLogsTarget = nextState.type === 'call'
+      && nextState.channel === 'all'
+      && nextState.status === 'all'
+      && !nextState.startDate
+      && !nextState.endDate
+      && nextState.page === 1
+    const switchingToRuntime = pendingTargetLogView.value === 'runtime' && isBareLogsTarget
+    if (pendingTargetLogView.value === 'runtime') {
+      pendingTargetLogView.value = null
+      pendingRuntimeExpectsOnChange.value = false
+    }
+    if (meta.source === 'pop') {
+      resetInPageSystemFilters()
+      if (!switchingToRuntime && activeLogView.value !== 'system') {
+        activeLogView.value = 'system'
+      }
+    }
+    if (meta.source !== 'init') {
+      clearLogSelection()
+    }
+    const channelChanged = filters.channel !== nextState.channel
+    filters.type = nextState.type
+    filters.channel = nextState.channel
+    filters.status = nextState.status === 'all' ? '' : nextState.status
+    filters.startDate = nextState.startDate
+    filters.endDate = nextState.endDate
+    currentPage.value = nextState.page
+    pageSize.value = nextState.pageSize
+    if (channelChanged) {
+      filters.model = ''
+    }
+    if (switchingToRuntime) {
+      // 从 /logs/tasks 主动点击「运行日志」回跳 /logs：保留 runtime 标签并跳过冗余 fetchLogs
+      activeLogView.value = 'runtime'
+      hasLoadedSystemLogs.value = false
+      if (meta.filtersChanged || meta.pageChanged || meta.pageSizeChanged) {
+        logs.value = []
+      }
+      if (runtimeLogs.value.length === 0 && !runtimeLoadError.value && !runtimeFetching.value) {
+        void fetchRuntimeLogs()
+      }
+      return
+    }
+    await fetchLogs({
+      clearOnError: meta.filtersChanged || meta.pageChanged || meta.pageSizeChanged,
+    })
+  },
+})
 
 function saveJsonBlob(payload: unknown, filename: string) {
   const blob = new Blob(
@@ -1649,6 +2000,7 @@ function exportRuntimeLogs() {
 }
 
 function exportActiveLogs() {
+  if (activeLogView.value === 'tasks') return
   if (activeLogView.value === 'runtime') {
     exportRuntimeLogs()
     return
@@ -1726,66 +2078,19 @@ async function deleteSelectedLogs() {
 }
 
 function scheduleAutoRefresh() {
-  if (autoRefreshTimer) window.clearTimeout(autoRefreshTimer)
+  clearAutoRefreshTimer()
   if (!autoRefreshEnabled.value || activeLogView.value !== 'runtime') return
-  autoRefreshTimer = window.setTimeout(async () => {
-    await fetchRuntimeLogs()
-    scheduleAutoRefresh()
+  autoRefreshTimer = window.setTimeout(() => {
+    autoRefreshTimer = null
+    if (!autoRefreshEnabled.value || activeLogView.value !== 'runtime') return
+    void fetchRuntimeLogs()
   }, 8000)
-}
-
-function scheduleFilterFetch() {
-  if (activeLogView.value !== 'system') return
-  if (isApplyingRouteQuery) return
-  if (filterFetchTimer) window.clearTimeout(filterFetchTimer)
-  filterFetchTimer = window.setTimeout(() => {
-    if (currentPage.value === 1) {
-      void fetchLogs()
-      return
-    }
-    resetToFirst()
-  }, 250)
 }
 
 function toggleAutoRefresh() {
   autoRefreshEnabled.value = !autoRefreshEnabled.value
   scheduleAutoRefresh()
 }
-
-watch(
-  () => [
-    filters.type,
-    filters.status,
-    filters.endpoint,
-    filters.model,
-    filters.account,
-    filters.channel,
-    filters.conversationId,
-    filters.search,
-    filters.startDate,
-    filters.endDate,
-    filters.limit,
-  ],
-  scheduleFilterFetch,
-)
-
-/** 渠道切换后：模型若不在新渠道命名空间内则清空，防脏组合 */
-watch(
-  () => filters.channel,
-  (channelId) => {
-    const selected = String(filters.model || '').trim()
-    if (!selected) return
-    const cid = String(channelId || 'all').trim().toLowerCase()
-    if (!cid || cid === 'all') return
-    if (channelOfModel(selected) !== cid) {
-      filters.model = ''
-    }
-  },
-)
-
-watch(currentPage, () => {
-  if (activeLogView.value === 'system') void fetchLogs()
-})
 
 watch(
   () => runtimeFilters.limit,
@@ -1796,8 +2101,63 @@ watch(
 
 watch(autoRefreshEnabled, scheduleAutoRefresh)
 
-watch(activeLogView, () => {
-  scheduleAutoRefresh()
+watch(
+  () => route.name,
+  (nextName, prevName) => {
+    if (prevName !== undefined && nextName !== prevName) {
+      closeTaskDetail()
+      closeDetail()
+    }
+    if (nextName === 'logs-tasks') {
+      pendingTargetLogView.value = null
+      pendingRuntimeExpectsOnChange.value = false
+      activeLogView.value = 'tasks'
+      closeDetail()
+      closeTaskDetail()
+      deleteTarget.value = null
+      deleteSelectedOpen.value = false
+      clearAutoRefreshTimer()
+      cancelSearchFetchTimer()
+      cancelRuntimeFilterTimer()
+      systemRequestGuard.cancel()
+      runtimeRequestGuard.cancel()
+      isFetching.value = false
+      runtimeFetching.value = false
+      return
+    }
+    if (nextName === 'logs') {
+      if (pendingTargetLogView.value === 'runtime') {
+        if (!pendingRuntimeExpectsOnChange.value) {
+          pendingTargetLogView.value = null
+        }
+        activeLogView.value = 'runtime'
+        if (runtimeLogs.value.length === 0 && !runtimeLoadError.value && !runtimeFetching.value) {
+          void fetchRuntimeLogs()
+        }
+        return
+      }
+      pendingTargetLogView.value = null
+      pendingRuntimeExpectsOnChange.value = false
+      if (activeLogView.value === 'tasks') {
+        activeLogView.value = 'system'
+        if (!hasLoadedSystemLogs.value && !isFetching.value && !willCurrentLogsRouteTriggerOnChange()) {
+          void fetchLogs()
+        }
+      }
+    }
+  },
+  { immediate: true },
+)
+
+watch(activeLogView, (view) => {
+  if (view !== 'runtime') {
+    clearAutoRefreshTimer()
+    cancelRuntimeFilterTimer()
+    runtimeRequestGuard.cancel()
+    runtimeFetching.value = false
+  } else {
+    scheduleAutoRefresh()
+  }
 })
 
 watch(
@@ -1809,32 +2169,33 @@ watch(
   ],
   () => {
     if (activeLogView.value !== 'runtime') return
-    if (filterFetchTimer) window.clearTimeout(filterFetchTimer)
-    filterFetchTimer = window.setTimeout(() => {
+    clearAutoRefreshTimer()
+    cancelRuntimeFilterTimer()
+    runtimeFilterTimer = window.setTimeout(() => {
+      runtimeFilterTimer = null
+      if (activeLogView.value !== 'runtime') return
       void fetchRuntimeLogs()
     }, 250)
   },
 )
 
-watch(
-  () => route.query,
-  () => {
-    applyRouteQuery()
-    void fetchLogs()
-  },
-  { deep: true },
-)
+const removeForcedCleanup = onForcedSessionCleanup(() => {
+  pendingTargetLogView.value = null
+  pendingRuntimeExpectsOnChange.value = false
+  stopAllTimersAndRequests()
+  closeDetail()
+  closeTaskDetail()
+  deleteTarget.value = null
+  deleteSelectedOpen.value = false
+})
 
 onMounted(() => {
   loadStoredLogLimits()
-  applyRouteQuery()
-  void fetchLogs()
 })
 
 onBeforeUnmount(() => {
-  if (autoRefreshTimer) window.clearTimeout(autoRefreshTimer)
-  if (filterFetchTimer) window.clearTimeout(filterFetchTimer)
-  if (logPreviewCopyResetTimer) window.clearTimeout(logPreviewCopyResetTimer)
+  removeForcedCleanup()
+  stopAllTimersAndRequests()
 })
 </script>
 

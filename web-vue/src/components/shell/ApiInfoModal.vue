@@ -1,15 +1,15 @@
 <template>
   <ModalShell
     :open="open"
-    max-width="32rem"
+    max-width="34rem"
     :z-index="100"
     panel-class="p-6"
     close-on-backdrop
     @close="emit('close')"
   >
     <ModalHeader
-      title="API 接口"
-      subtitle="根据客户端选择对应接口"
+      title="图片网关接口信息"
+      subtitle="仅暴露标准 OpenAI 兼容图片网关接口，使用独立 API 密钥鉴权。"
       title-class="ui-subsection-title"
       :bordered="false"
       flush
@@ -18,7 +18,7 @@
 
     <div class="mt-4 space-y-3 text-sm">
       <div>
-        <p class="text-xs text-muted-foreground">基础端点</p>
+        <p class="text-xs text-muted-foreground">服务根地址</p>
         <div class="mt-1 flex items-start gap-2">
           <ValueSurface
             tag="p"
@@ -38,8 +38,9 @@
           </Button>
         </div>
       </div>
+
       <div>
-        <p class="text-xs text-muted-foreground">SDK 接口</p>
+        <p class="text-xs text-muted-foreground">OpenAI SDK Base URL</p>
         <div class="mt-1 flex items-start gap-2">
           <ValueSurface
             tag="p"
@@ -59,8 +60,42 @@
           </Button>
         </div>
       </div>
+
       <div>
-        <p class="text-xs text-muted-foreground">完整接口</p>
+        <p class="text-xs text-muted-foreground">对外业务端点（仅保留以下三项）</p>
+        <div class="mt-1 space-y-1.5 rounded-sm border border-border bg-background px-3 py-2.5 font-mono text-xs text-foreground">
+          <div class="flex items-center justify-between gap-2">
+            <span>GET /v1/models</span>
+            <span class="font-sans text-[11px] text-muted-foreground">模型列表</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span>POST /v1/images/generations</span>
+            <span class="font-sans text-[11px] text-muted-foreground">文生图</span>
+          </div>
+          <div class="flex items-center justify-between gap-2">
+            <span>POST /v1/images/edits</span>
+            <span class="font-sans text-[11px] text-muted-foreground">参考图编辑</span>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="text-xs text-muted-foreground">可用图片模型</p>
+        <div class="mt-1 rounded-sm border border-border bg-background px-3 py-2.5 text-xs">
+          <div class="flex flex-wrap gap-2 text-foreground">
+            <MetaChip
+              v-for="model in supportedImageModels"
+              :key="`image-${model}`"
+              size="xs"
+            >
+              {{ model }}
+            </MetaChip>
+          </div>
+        </div>
+      </div>
+
+      <div>
+        <p class="text-xs text-muted-foreground">请求头鉴权模板</p>
         <div class="mt-1 flex items-start gap-2">
           <ValueSurface
             tag="p"
@@ -68,70 +103,19 @@
             break-mode="all"
             root-class="min-w-0 flex-1"
           >
-            {{ apiFullUrl }}
+            {{ authHeaderTemplate }}
           </ValueSurface>
           <Button
             size="sm"
             variant="outline"
             root-class="shrink-0 text-[11px] text-muted-foreground"
-            @click="copyText(apiFullUrl)"
-          >
-            复制
-          </Button>
-        </div>
-      </div>
-      <div>
-        <p class="text-xs text-muted-foreground">支持模型</p>
-        <div class="mt-1 space-y-3 rounded-sm border border-border bg-background px-3 py-2 text-xs text-muted-foreground">
-          <div>
-            <p class="mb-1 text-[11px] text-muted-foreground">聊天模型</p>
-            <div class="flex flex-wrap gap-2 text-foreground">
-              <MetaChip
-                v-for="model in supportedChatModels"
-                :key="`chat-${model}`"
-                size="xs"
-              >
-                {{ model }}
-              </MetaChip>
-            </div>
-          </div>
-          <div>
-            <p class="mb-1 text-[11px] text-muted-foreground">图片模型</p>
-            <div class="flex flex-wrap gap-2 text-foreground">
-              <MetaChip
-                v-for="model in supportedImageModels"
-                :key="`image-${model}`"
-                size="xs"
-              >
-                {{ model }}
-              </MetaChip>
-            </div>
-          </div>
-        </div>
-      </div>
-      <div>
-        <p class="text-xs text-muted-foreground">当前调用密钥</p>
-        <div class="mt-1 flex items-start gap-2">
-          <ValueSurface
-            tag="p"
-            mono
-            break-mode="all"
-            root-class="min-w-0 flex-1"
-          >
-            {{ apiKeyDisplay }}
-          </ValueSurface>
-          <Button
-            size="sm"
-            variant="outline"
-            root-class="shrink-0 text-[11px] text-muted-foreground"
-            :disabled="!currentAuthToken"
-            @click="copyText(apiKeyDisplay)"
+            @click="copyText(authHeaderTemplate)"
           >
             复制
           </Button>
         </div>
         <p class="mt-1 text-[11px] text-muted-foreground">
-          请求头使用 Authorization: Bearer &lt;当前调用密钥&gt;。
+          请前往侧栏「API 密钥」页面（/keys）签发或轮换外部调用密钥；完整明文仅在创建或轮换当下展示一次。
         </p>
       </div>
     </div>
@@ -161,10 +145,6 @@ defineProps<{
   open: boolean
   apiBaseUrl: string
   apiSdkUrl: string
-  apiFullUrl: string
-  apiKeyDisplay: string
-  currentAuthToken: string
-  supportedChatModels: string[]
   supportedImageModels: string[]
 }>()
 
@@ -172,6 +152,7 @@ const emit = defineEmits<{
   close: []
 }>()
 
+const authHeaderTemplate = 'Authorization: Bearer <YOUR_API_KEY>'
 const { copy } = useClipboard()
 
 async function copyText(value: string) {

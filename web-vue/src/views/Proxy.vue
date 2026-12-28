@@ -3,8 +3,6 @@
     <ProxyEgressPanel
       :loading="loading"
       :saving="savingDefaultProxy"
-      :testing="testingKey === DEFAULT_TEST_KEY"
-      :can-test-default-proxy="canTestDefaultProxy"
       :default-proxy-mode="defaultProxyMode"
       :selected-default-proxy-group-id="selectedDefaultProxyGroupId"
       :default-custom-proxy-input="defaultCustomProxyInput"
@@ -13,7 +11,6 @@
       :fallback-custom-proxy-input="fallbackCustomProxyInput"
       :default-proxy-preview="defaultProxyPreview"
       :fallback-proxy-preview="fallbackProxyPreview"
-      :default-test-result="defaultTestResult"
       :default-proxy-mode-options="defaultProxyModeOptions"
       :fallback-proxy-mode-options="fallbackProxyModeOptions"
       :proxy-group-options="defaultProxyGroupOptions"
@@ -25,7 +22,6 @@
       @set-fallback-mode="setFallbackProxyMode"
       @select-fallback-group="selectFallbackProxyGroup"
       @set-fallback-custom="setFallbackCustomProxyInput"
-      @test-default="testDefaultProxy"
       @set-direct="setDefaultProxyDirect"
     />
 
@@ -53,7 +49,6 @@
       :open="showGroupModal"
       :saving="savingGroupId === FORM_TEST_KEY"
       :editing-group-id="editingGroupId"
-      :testing-key="testingKey"
       :group-form="groupForm"
       :normalize-group-id="normalizeGroupId"
       :normalize-image-concurrency-limit="normalizeImageConcurrencyLimit"
@@ -61,7 +56,6 @@
       @save="saveProxyGroup"
       @add-node="addGroupNode"
       @remove-node="removeGroupNode"
-      @test-node="(node) => testProxyGroupNode({ id: editingGroupId, name: groupForm.name }, node)"
     />
   </div>
 </template>
@@ -73,12 +67,10 @@ import ProxyGroupList from './proxy/ProxyGroupList.vue'
 import { useProxyGroups } from './proxy/useProxyGroups'
 
 const {
-  DEFAULT_TEST_KEY,
   FORM_TEST_KEY,
   loading,
   savingDefaultProxy,
   savingGroupId,
-  testingKey,
   groupKeyword,
   showGroupModal,
   editingGroupId,
@@ -88,7 +80,6 @@ const {
   fallbackProxyMode,
   selectedFallbackProxyGroupId,
   fallbackCustomProxyInput,
-  defaultTestResult,
   groups,
   groupForm,
   defaultProxyModeOptions,
@@ -97,7 +88,6 @@ const {
   defaultProxyGroupOptions,
   defaultProxyPreview,
   fallbackProxyPreview,
-  canTestDefaultProxy,
   normalizeGroupId,
   normalizeImageConcurrencyLimit,
   proxyGroupReference,
@@ -111,7 +101,6 @@ const {
   loadData,
   saveDefaultProxy,
   setDefaultProxyDirect,
-  testDefaultProxy,
   openCreateGroupModal,
   openEditGroupModal,
   closeGroupModal,
@@ -120,7 +109,6 @@ const {
   saveProxyGroup,
   proxyGroupActionItems,
   handleProxyGroupAction,
-  testProxyGroupNode,
   groupStrategyLabel,
   isGroupExpanded,
   toggleGroupExpanded,

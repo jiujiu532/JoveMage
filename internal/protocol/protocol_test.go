@@ -1,15 +1,17 @@
 package protocol
 
 import (
-	"errors"
-	"strings"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
 func TestErrorEnvelopes(t *testing.T) {
 	t.Parallel()
-	openai := PayloadFor("/v1/chat/completions", "密钥无效或已失效，请重新登录", 401).(map[string]any)
-	errObj := openai["error"].(map[string]any)
+
+	// /v1/images/generations 使用标准 OpenAI 错误信封。
+	images := PayloadFor("/v1/images/generations", "密钥无效或已失效，请重新登录", http.StatusUnauthorized).(map[string]any)
+	errObj := images["error"].(map[string]any)
 	if errObj["message"] != "密钥无效或已失效，请重新登录" {
 		t.Fatalf("openai message = %#v", errObj["message"])
 	}
@@ -20,42 +22,39 @@ func TestErrorEnvelopes(t *testing.T) {
 		t.Fatal("openai envelope must include param")
 	}
 
-	anthropic := PayloadFor("/v1/messages", "bad request", 400).(map[string]any)
-	if anthropic["type"] != "error" {
-		t.Fatalf("anthropic type = %#v", anthropic["type"])
+	// 已移除的 /v1/messages（例如命中 404 时）以及 /v1 根路径同样统一走 OpenAI 错误信封，不再返回 Anthropic 信封。
+	if got := KindForPath("/v1/messages"); got != EnvelopeOpenAI {
+		t.Fatalf("KindForPath(/v1/messages) = %v, want EnvelopeOpenAI", got)
 	}
-	nested := anthropic["error"].(map[string]any)
-	if nested["type"] != "invalid_request_error" || nested["message"] != "bad request" {
-		t.Fatalf("anthropic error = %#v", nested)
+	if got := KindForPath("/v1"); got != EnvelopeOpenAI {
+		t.Fatalf("KindForPath(/v1) = %v, want EnvelopeOpenAI", got)
+	}
+	removedMessages := PayloadFor("/v1/messages", "not found", http.StatusNotFound).(map[string]any)
+	if _, hasTopType := removedMessages["type"]; hasTopType {
+		t.Fatalf("/v1/messages must not return anthropic top-level type field: %#v", removedMessages)
+	}
+	msgErrObj := removedMessages["error"].(map[string]any)
+	if msgErrObj["type"] != "invalid_request_error" || msgErrObj["code"] != "bad_request" || msgErrObj["message"] != "not found" {
+		t.Fatalf("/v1/messages openai error = %#v", msgErrObj)
+	}
+	if _, exists := msgErrObj["param"]; !exists {
+		t.Fatal("/v1/messages openai envelope must include param")
 	}
 
-	fastapi := PayloadFor("/auth/login", map[string]any{"error": "密钥无效或已失效，请重新登录"}, 401).(map[string]any)
+	// 非 /v1 路径使用 FastAPI detail 信封（注意 /v10 等非 /v1 子路径同样走 detail）。
+	if got := KindForPath("/v10/test"); got != EnvelopeFastAPI {
+		t.Fatalf("KindForPath(/v10/test) = %v, want EnvelopeFastAPI", got)
+	}
+	fastapi := PayloadFor("/auth/login", map[string]any{"error": "密钥无效或已失效，请重新登录"}, http.StatusUnauthorized).(map[string]any)
 	if _, ok := fastapi["detail"]; !ok {
 		t.Fatalf("non-v1 must use detail envelope: %#v", fastapi)
 	}
-}
 
-func TestSSESuccessIncludesDoneAndOpen(t *testing.T) {
-	t.Parallel()
-	out := EncodeOpenAI([]any{map[string]any{"id": "c1"}}, nil)
-	if !strings.HasPrefix(out, ": stream-open\n\n") {
-		t.Fatalf("missing stream-open: %q", out)
-	}
-	if !strings.Contains(out, "data: {\"id\":\"c1\"}\n\n") {
-		t.Fatalf("missing data frame: %q", out)
-	}
-	if !strings.HasSuffix(out, "data: [DONE]\n\n") {
-		t.Fatalf("missing [DONE]: %q", out)
-	}
-}
-
-func TestSSEMidstreamErrorOmitsDone(t *testing.T) {
-	t.Parallel()
-	out := EncodeOpenAI([]any{map[string]any{"id": "c1"}}, errors.New("upstream mid-stream failure"))
-	if strings.Contains(out, "[DONE]") {
-		t.Fatalf("mid-stream error must not send [DONE]: %q", out)
-	}
-	if !strings.Contains(out, `"error"`) {
-		t.Fatalf("missing error frame: %q", out)
+	// WriteError 按请求路径自动输出对应 JSON 响应。
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/edits", nil)
+	rec := httptest.NewRecorder()
+	WriteError(rec, req, http.StatusBadRequest, "invalid image")
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("WriteError status = %d", rec.Code)
 	}
 }

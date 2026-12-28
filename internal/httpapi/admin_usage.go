@@ -8,12 +8,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
-	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
 )
@@ -27,9 +24,8 @@ func (s *Server) handleAPIUsageAppend(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, authErr := auth.RequireAdmin(s.Config, r, s.storage())
-	if authErr != nil {
-		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	entry, meta, err := parseUsageAppend(r)
@@ -63,9 +59,8 @@ func (s *Server) handleAPIUsageRetention(w http.ResponseWriter, r *http.Request)
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, authErr := auth.RequireAdmin(s.Config, r, s.storage())
-	if authErr != nil {
-		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	retentionDays, meta, err := parseUsageRetention(r)
@@ -91,20 +86,17 @@ func (s *Server) handleAPIUsageRetention(w http.ResponseWriter, r *http.Request)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, usageRetentionPayload(result))
 }
 
-// usageWriteReady 只判断装配/后端能力；active+go 与 feature flag 判断由 UsageDomain
-// 内部唯一 WithWrite 调用完成，防止 HTTP 与 domain 双重获取 owner permit。仓库未装配时
-// 区分后端：非 JSON backend 返回 503 storage_backend_unsupported（不连库），JSON
-// backend 缺路径返回 503 write_not_enabled。
+// usageWriteReady 判断装配与后端能力：仓库未装配时区分非 JSON backend（503 storage_backend_unsupported）
+// 与 JSON backend 缺路径（503 write_not_enabled）。
 func (s *Server) usageWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s == nil || s.Control == nil || s.Control.Owner(control.DomainUsage) == nil {
-		s.writeUsageError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"usage 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
-		return false
-	}
-	if s.UsageRepo != nil {
+	if s != nil && s.UsageRepo != nil {
 		return true
 	}
-	if s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
+	if s != nil && s.domainNotReady(storage.DomainChannelUsage) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainChannelUsage)
+		return false
+	}
+	if s != nil && s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
 		s.writeUsageError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
 			"usage 写入仅支持 JSON 存储后端", nil)
 		return false
@@ -146,11 +138,6 @@ func (s *Server) writeUsageWriteError(w http.ResponseWriter, r *http.Request, er
 	var disabled *usage.UsageWriteNotEnabledError
 	if errors.As(err, &disabled) {
 		s.writeUsageError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "usage 写入未启用", nil)
-		return
-	}
-	var denied *state.WriteDeniedError
-	if errors.As(err, &denied) {
-		s.writeUsageError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "usage 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
 		return
 	}
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {

@@ -1,32 +1,87 @@
 import { computed, type Ref } from 'vue'
-import { accountsApi, type AccountTaskTier } from '@/api/accounts'
+import { accountsApi, type Account, type AccountTaskTier } from '@/api/accounts'
+import { statsApi, useAccountsSummaryState } from '@/api/stats'
 import { useConfirmDialog } from '@/composables/useConfirmDialog'
 import { useToast } from '@/composables/useToast'
 import {
-  normalizeErrorMessage,
   type BulkAction,
   type BulkProgressKind,
   type SetErrorFn,
 } from './accountPageShared'
-import { resolveSelectedTier } from './accountTaskLabels'
 import type { UseAccountTaskProgressReturn } from './useAccountTaskProgress'
 
 export type UseAccountBulkActionsOptions = {
   setError: SetErrorFn
   loadData: (options?: { silentErrorToast?: boolean }) => Promise<void>
+  accounts?: Ref<Account[]>
   selectedIds: Ref<string[]>
   clearSelection: () => void
-  /** 统一任务进度（双档位 + 轮询） */
   taskProgress: UseAccountTaskProgressReturn
 }
 
+export type BulkProbeScopeDescription = {
+  sourceTargets: string[]
+  targetLabel: string
+  expandedFromSelection: boolean
+  confirmMessage: string
+}
+
 /**
- * 批量操作：刷新/启用禁用/删除 → 提交后端任务 + 统一进度跟踪。
- * 确认框仍在提交前；跑起来后的停止/最小化由 taskProgress 负责。
+ * 计算探活刷新实际作用的后端范围：POST /api/accounts/probe 仅按渠道/全池粒度执行，
+ * 绝不将渠道/全池级探活冒充为「仅所选 N 个账号」。
+ */
+export function describeBulkProbeScope(
+  targetIds: string[],
+  accountsList: Account[] | undefined,
+  sourceHint?: string,
+): BulkProbeScopeDescription {
+  const cleanHint = String(sourceHint || '').trim().toLowerCase()
+  let sourceTargets: string[] = []
+  let expandedFromSelection = false
+
+  if (cleanHint) {
+    sourceTargets = [cleanHint]
+  } else if (accountsList?.length && targetIds.length) {
+    const idSet = new Set(targetIds)
+    const matchedSources = Array.from(
+      new Set(
+        accountsList
+          .filter((item) => idSet.has(item.id))
+          .map((item) => String(item.channel_id || item.source_type || '').trim().toLowerCase())
+          .filter(Boolean),
+      ),
+    )
+    sourceTargets = matchedSources.length ? matchedSources : ['all']
+    expandedFromSelection = true
+  } else {
+    sourceTargets = ['all']
+    expandedFromSelection = targetIds.length > 0
+  }
+
+  const isAllPool = sourceTargets.includes('all')
+  const targetLabel = isAllPool
+    ? '全部保留渠道（全池）'
+    : `${sourceTargets.join(' / ')} 渠道（渠道级）`
+
+  const confirmMessage = expandedFromSelection
+    ? `注意：后端探活接口仅支持按渠道/全池执行，本次将探活刷新「${targetLabel}」下的全部账号，而非仅所选的 ${targetIds.length} 个账号。是否继续？`
+    : `即将通过探活接口刷新「${targetLabel}」下的全部账号状态与剩余额度，是否继续？`
+
+  return {
+    sourceTargets: isAllPool ? ['all'] : sourceTargets,
+    targetLabel,
+    expandedFromSelection,
+    confirmMessage,
+  }
+}
+
+/**
+ * 批量操作：对接 Go 同步接口（POST /api/accounts/probe、POST /api/accounts/batch-update、DELETE /api/accounts）。
  */
 export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
   const {
     setError,
+    accounts,
     selectedIds,
     clearSelection,
     loadData,
@@ -38,10 +93,9 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
   const {
     batchBusy,
     batchActionLabel,
-    submitAndTrack,
+    setLocalBusy,
   } = taskProgress
 
-  // 兼容 Accounts.vue / 旧字段：进度窗由 taskProgress 驱动
   const showRefreshProgress = taskProgress.modalOpen
   const refreshProgressTitle = computed(() => taskProgress.modalTask.value?.title || '')
   const refreshProgress = computed(() => {
@@ -69,7 +123,7 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
     return Math.min(100, Math.round((task.progress / task.total) * 100))
   })
   const refreshProgressMetricLabel = computed(() => (
-    refreshProgressKind.value === 'refresh' ? '图片总额度' : '处理账号'
+    refreshProgressKind.value === 'refresh' ? '探活刷新' : '处理账号'
   ))
   const refreshProgressMetricValue = computed(() => {
     const task = taskProgress.modalTask.value
@@ -80,7 +134,7 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
   const canStopRefreshProgress = computed(() => taskProgress.canCancelModal.value)
 
   function openBulkProgress(_title: string, _total: number, _kind: BulkProgressKind) {
-    // 兼容旧调用点（绑定分组等本地快操作）；统一任务不再走此路径
+    // 同步操作由 setLocalBusy 驱动状态展示
   }
 
   async function requestStopRefreshProgress() {
@@ -94,103 +148,65 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
   async function refreshAccountsWithProgress(
     accountIds: string[],
     title: string,
-    options?: { skipConfirm?: boolean; tier?: AccountTaskTier },
+    opts?: { skipConfirm?: boolean; tier?: AccountTaskTier; sourceHint?: string },
   ) {
     const targetIds = Array.from(new Set(accountIds.filter(Boolean)))
-    if (!targetIds.length) {
-      toast.warning('没有可刷新的账号')
+    if (!targetIds.length && !opts?.sourceHint) {
+      toast.warning('没有可探活刷新的账号')
       return
     }
 
-    if (!options?.skipConfirm) {
+    const probeScope = describeBulkProbeScope(targetIds, accounts?.value, opts?.sourceHint)
+
+    if (!opts?.skipConfirm) {
       const confirmed = await confirmDialog.ask({
-        title,
-        message: `即将刷新 ${targetIds.length} 个账号的信息和额度（后端分批，可停止），是否继续？`,
-        confirmText: '开始刷新',
+        title: probeScope.expandedFromSelection ? `${title}（实际为${probeScope.targetLabel}）` : title,
+        message: probeScope.confirmMessage,
+        confirmText: '确认按实际范围探活',
         cancelText: '取消',
       })
       if (!confirmed) return
     }
 
-    const tier = options?.tier || resolveSelectedTier(targetIds.length)
-    await submitAndTrack({
-      title,
-      tier,
-      type: 'account_refresh',
-      submit: async () => {
-        const started = await accountsApi.submitRefreshTask(targetIds, tier)
-        if (!started.task_id && started.progress_id) {
-          throw new Error('刷新接口尚未任务化（仅 progress_id），请等待后端 P0-3')
+    setLocalBusy(true, title)
+    try {
+      const sourceTargets = probeScope.sourceTargets
+
+      let refreshed = 0
+      let okCount = 0
+      let exhaustedCount = 0
+      let invalidCount = 0
+      const errors: string[] = []
+      for (const src of sourceTargets) {
+        const res = await accountsApi.probeChannel(src)
+        refreshed += Number(res.pool_refreshed || 0)
+        okCount += Number(res.probed?.ok || 0)
+        exhaustedCount += Number(res.probed?.exhausted || 0)
+        invalidCount += Number(res.probed?.invalid || 0)
+        if (Array.isArray(res.pool_refresh_errors)) {
+          errors.push(...res.pool_refresh_errors.filter(Boolean))
         }
-        return {
-          task_id: started.task_id,
-          total: started.total ?? targetIds.length,
-          type: 'account_refresh',
-        }
-      },
-    })
+      }
+
+      await loadData({ silentErrorToast: true })
+      if (errors.length > 0) {
+        toast.warning(`${title}完成：已刷新 ${refreshed} 个（可用 ${okCount} / 耗尽 ${exhaustedCount} / 异常 ${invalidCount}），错误 ${errors.length} 条`)
+      } else {
+        toast.success(`${title}完成：已刷新 ${refreshed} 个（可用 ${okCount} / 耗尽 ${exhaustedCount} / 异常 ${invalidCount}）`)
+      }
+    } catch (error) {
+      setError(`${title}失败`, error)
+    } finally {
+      setLocalBusy(false)
+    }
   }
 
   async function refreshAllAccounts() {
-    const title = '刷新所有账号信息和额度'
-    try {
-      const { tokens } = await accountsApi.fetchAccountIds({
-        keyword: '',
-        status: 'all',
-        group_id: 'all',
-        source_type: 'all',
-      })
-      if (!tokens.length) {
-        toast.warning('没有可刷新的账号')
-        return
-      }
-      await refreshAccountsWithProgress(tokens, title, { tier: 'heavy' })
-    } catch (error) {
-      setError(`${title}失败`, error)
-    }
+    await refreshAccountsWithProgress([], '探活刷新全池账号额度', { sourceHint: 'all' })
   }
 
   async function refreshSelectedAccounts() {
-    await refreshAccountsWithProgress(selectedIds.value, '刷新选中账号信息和额度')
-  }
-
-  async function runStatusOrDeleteFallback(
-    action: 'enable' | 'disable' | 'reset' | 'delete',
-    targetIds: string[],
-    title: string,
-  ) {
-    if (action === 'delete') {
-      const result = await accountsApi.bulkDelete(targetIds)
-      const errors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : []
-      if (errors.length) {
-        toast.warning(`${title}完成，成功 ${result.success_count ?? 0}，失败 ${errors.length}`)
-      } else {
-        toast.success(`${title}完成，共 ${result.success_count ?? targetIds.length} 个`)
-      }
-      clearSelection()
-      await loadData({ silentErrorToast: true })
-      return
-    }
-    if (action === 'enable') {
-      const result = await accountsApi.bulkEnable(targetIds)
-      toast.success(`${title}完成，共 ${result.success_count ?? targetIds.length} 个`)
-    } else if (action === 'disable') {
-      const result = await accountsApi.bulkDisable(targetIds)
-      toast.success(`${title}完成，共 ${result.success_count ?? targetIds.length} 个`)
-    } else {
-      let success = 0
-      for (const id of targetIds) {
-        try {
-          await accountsApi.resetAccountState(id)
-          success += 1
-        } catch {
-          // ignore single
-        }
-      }
-      toast.success(`已重置 ${success} 个账号状态`)
-    }
-    clearSelection()
-    await loadData({ silentErrorToast: true })
+    await refreshAccountsWithProgress(selectedIds.value, '探活刷新所属渠道账号额度（非仅所选）')
   }
 
   async function runBulkAction(
@@ -204,76 +220,51 @@ export function useAccountBulkActions(options: UseAccountBulkActionsOptions) {
     }
 
     if (action === 'refresh') {
-      await refreshAccountsWithProgress(targetIds, '批量刷新账号信息和额度')
+      await refreshAccountsWithProgress(targetIds, '探活刷新所属渠道账号额度（渠道级，非仅所选）')
       return
     }
 
     const actionMeta = {
-      refresh: { title: '批量刷新账号信息', confirmText: '确认刷新', type: 'account_refresh' as const },
-      reset: { title: '批量重置账号状态', confirmText: '确认重置', type: 'account_reset' as const },
-      enable: { title: '批量启用账号', confirmText: '确认启用', type: 'account_enable' as const },
-      disable: { title: '批量禁用账号', confirmText: '确认禁用', type: 'account_disable' as const },
-      delete: { title: '批量删除账号', confirmText: '确认删除', type: 'account_delete' as const },
+      reset: { title: '批量重置账号状态（仅所选）', confirmText: '确认重置所选' },
+      enable: { title: '批量启用账号（仅所选）', confirmText: '确认启用所选' },
+      disable: { title: '批量禁用账号（仅所选）', confirmText: '确认禁用所选' },
+      delete: { title: '批量删除账号（仅所选）', confirmText: '确认删除所选' },
     }[action]
 
     const confirmed = await confirmDialog.ask({
       title: actionMeta.title,
-      message: `确认对选中的 ${targetIds.length} 个账号执行该操作吗？`,
+      message: `仅对已勾选的 ${targetIds.length} 个账号执行该操作（不影响当前页或同渠道的其他账号），是否继续？`,
       confirmText: actionMeta.confirmText,
       cancelText: '取消',
     })
     if (!confirmed) return
 
-    const tier = resolveSelectedTier(targetIds.length)
+    setLocalBusy(true, actionMeta.title)
+    try {
+      const result = action === 'delete'
+        ? await accountsApi.bulkDelete(targetIds)
+        : action === 'enable'
+          ? await accountsApi.bulkEnable(targetIds)
+          : action === 'disable'
+            ? await accountsApi.bulkDisable(targetIds)
+            : await accountsApi.bulkReset(targetIds)
 
-    if (action === 'delete') {
-      await submitAndTrack({
-        title: actionMeta.title,
-        tier,
-        type: 'account_delete',
-        submit: async () => {
-          try {
-            const started = await accountsApi.submitDeleteTask(targetIds, tier)
-            return {
-              task_id: started.task_id,
-              total: started.total ?? targetIds.length,
-              type: 'account_delete',
-            }
-          } catch (error) {
-            if (/404|not found|405/i.test(normalizeErrorMessage(error))) {
-              await runStatusOrDeleteFallback('delete', targetIds, actionMeta.title)
-              return { task_id: '', total: targetIds.length, type: 'account_delete' }
-            }
-            throw error
-          }
-        },
-      })
-      return
+      const errors = Array.isArray(result?.errors) ? result.errors.filter(Boolean) : []
+      if (errors.length) {
+        toast.warning(`${actionMeta.title}完成，成功 ${result.success_count ?? 0}，失败 ${errors.length}`)
+      } else {
+        toast.success(`${actionMeta.title}完成，共 ${result.success_count ?? targetIds.length} 个`)
+      }
+      clearSelection()
+      await loadData({ silentErrorToast: true })
+      if (useAccountsSummaryState().value.summary) {
+        void statsApi.refreshAccountsSummary()
+      }
+    } catch (error) {
+      setError(`${actionMeta.title}失败`, error)
+    } finally {
+      setLocalBusy(false)
     }
-
-    // enable / disable / reset
-    const statusAction = action === 'enable' ? 'enable' : action === 'disable' ? 'disable' : 'reset'
-    await submitAndTrack({
-      title: actionMeta.title,
-      tier,
-      type: actionMeta.type,
-      submit: async () => {
-        try {
-          const started = await accountsApi.submitStatusTask(targetIds, statusAction, tier)
-          return {
-            task_id: started.task_id,
-            total: started.total ?? targetIds.length,
-            type: actionMeta.type,
-          }
-        } catch (error) {
-          if (/404|not found|405/i.test(normalizeErrorMessage(error))) {
-            await runStatusOrDeleteFallback(statusAction, targetIds, actionMeta.title)
-            return { task_id: '', total: targetIds.length, type: actionMeta.type }
-          }
-          throw error
-        }
-      },
-    })
   }
 
   return {

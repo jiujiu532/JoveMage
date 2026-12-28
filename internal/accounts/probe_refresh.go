@@ -23,6 +23,7 @@ package accounts
 import (
 	"context"
 	"errors"
+	"net/http"
 	"sort"
 	"strings"
 	"time"
@@ -34,14 +35,18 @@ import (
 const (
 	// DefaultProbeBatchSize 对齐 Python _POOL_HEALTH_REFRESH_BATCH_SIZE。
 	DefaultProbeBatchSize = 10
-	probeEvent            = "probe"
+	// DefaultLimitedRecheckInterval 是限流/耗尽账号在未记录明确重置时间字段时的默认兜底复查间隔。
+	DefaultLimitedRecheckInterval = 1 * time.Hour
+	probeEvent                    = "probe"
 )
 
 // ProbeApply 是一次探活后对单个账号的应用载荷。Identity 是 opaque account identity
-// （token:/cookie: SHA-256 前缀）；Transition 承载状态/配额/检查痕迹；
-// RestoreAt 是 image_gen reset_after（仅 durable 落盘，供展示）。
+// （token:/cookie: SHA-256 前缀）；ExpectedCredDigest 记录探活开始前的凭据与更新时间戳指纹，
+// 写回前在写锁内核对，防止陈旧探活覆盖新凭据状态；Transition 承载状态/配额/检查痕迹；
+// RestoreAt 是 image_gen reset_after（同步落盘，供展示与重置到期复查）。
 type ProbeApply struct {
-	Identity string
+	Identity           string
+	ExpectedCredDigest string
 	Transition
 	RestoreAt string
 }
@@ -119,9 +124,10 @@ func (r *ProbeRefresher) batchSize() int {
 // ProbePlan 是探活阶段产物：可提交的 updates 与计数。PlanProbe 只读号池并执行
 // 网络探活，不写 pool/durable、不推进 generation、不获取 owner permit。
 type ProbePlan struct {
-	Updates   []ProbeApply
-	Counts    ProbeCounts
-	Refreshed int
+	SourceType string
+	Updates    []ProbeApply
+	Counts     ProbeCounts
+	Refreshed  int
 }
 
 // PlanProbe 在无写锁下选择过期账号并执行网络探活。调用方必须在后续 Commit
@@ -141,7 +147,13 @@ func (r *ProbeRefresher) PlanProbe(ctx context.Context, opts ProbeOptions) (Prob
 	freshness := r.freshness()
 	sourceType := strings.ToLower(strings.TrimSpace(opts.SourceType))
 
-	snapshots := r.Pool.Snapshot(Filter{})
+	var snapshots []AccountSnapshot
+	if sourceType == "" {
+		// 全池巡检：扫描包括 chatgpt、vivify、igly 在内的所有保留渠道账号。
+		snapshots = r.Pool.AllSnapshots()
+	} else {
+		snapshots = r.Pool.Snapshot(Filter{SourceType: sourceType})
+	}
 	stale := make([]AccountSnapshot, 0)
 	for _, account := range snapshots {
 		if sourceType != "" && strings.ToLower(account.SourceType) != sourceType {
@@ -163,7 +175,10 @@ func (r *ProbeRefresher) PlanProbe(ctx context.Context, opts ProbeOptions) (Prob
 		stale = stale[:batchSize]
 	}
 
-	plan := ProbePlan{Updates: make([]ProbeApply, 0, len(stale))}
+	plan := ProbePlan{
+		SourceType: sourceType,
+		Updates:    make([]ProbeApply, 0, len(stale)),
+	}
 	for _, account := range stale {
 		apply, ok := r.probeOne(ctx, account, now)
 		if !ok {
@@ -205,9 +220,8 @@ func (r *ProbeRefresher) Commit(ctx context.Context, plan ProbePlan) (ProbeRefre
 	// Plan 与 Commit 之间可能有另一轮探活或管理端更新。只提交仍然处于
 	// stale 状态的 identity，避免旧观察覆盖较新的状态/配额；该检查不替代
 	// durable repository 的 reload/checksum/generation 保护。
-	current := r.Pool.Snapshot(Filter{})
-	currentByIdentity := make(map[string]AccountSnapshot, len(current))
-	for _, account := range current {
+	currentByIdentity := make(map[string]AccountSnapshot)
+	for _, account := range r.Pool.AllSnapshots() {
 		if identity := account.Identity(); identity != "" {
 			currentByIdentity[identity] = account
 		}
@@ -218,50 +232,74 @@ func (r *ProbeRefresher) Commit(ctx context.Context, plan ProbePlan) (ProbeRefre
 		if !ok || !isStaleForProbe(account, now, r.freshness()) {
 			continue
 		}
+		if update.ExpectedCredDigest != "" && AccountProbeCredentialFingerprint(account) != update.ExpectedCredDigest {
+			continue
+		}
 		updates = append(updates, update)
 	}
-	result := ProbeRefreshResult{Probed: plan.Counts, Refreshed: plan.Refreshed}
-	// 被并发更新的计划项不再实际提交，响应中的计数应反映本次提交结果。
-	if len(updates) != len(plan.Updates) {
-		result.Probed = ProbeCounts{}
-		result.Refreshed = 0
-		for _, update := range updates {
-			switch update.LastResult {
-			case "ok":
-				result.Probed.OK++
-			case "exhausted":
-				result.Probed.Exhausted++
-			case "invalid":
-				result.Probed.Invalid++
-			default:
-				result.Probed.Unreachable++
-			}
-			if update.LastResult != "unreachable" {
-				result.Refreshed++
-			}
-		}
-	}
-	var commit ProbeCommitResult
-	var err error
+	var (
+		appliedUpdates []ProbeApply
+		commit         ProbeCommitResult
+		err            error
+	)
 	if r.Durable != nil {
 		commit, err = r.Durable.ApplyProbeResults(ctx, updates, WriteMeta{}, Actor{}, now)
 		if err != nil {
 			return zero, err
 		}
+		appliedSet := make(map[string]bool, len(commit.AppliedIdentities))
+		for _, id := range commit.AppliedIdentities {
+			appliedSet[id] = true
+		}
+		if len(commit.AppliedIdentities) > 0 || len(commit.SkippedStale) > 0 || len(commit.NotFound) > 0 {
+			for _, update := range updates {
+				if appliedSet[update.Identity] {
+					appliedUpdates = append(appliedUpdates, update)
+				}
+			}
+		} else if commit.Updated == len(updates) {
+			appliedUpdates = updates
+		}
+	} else {
+		appliedUpdates = make([]ProbeApply, 0, len(updates))
+		for _, apply := range updates {
+			if r.Pool.ApplyProbeResultIfMatch(apply.Identity, apply.ExpectedCredDigest, apply.Transition) {
+				appliedUpdates = append(appliedUpdates, apply)
+			}
+		}
+	}
+	result := ProbeRefreshResult{}
+	for _, update := range appliedUpdates {
+		switch update.LastResult {
+		case "ok":
+			result.Probed.OK++
+		case "exhausted":
+			result.Probed.Exhausted++
+		case "invalid":
+			result.Probed.Invalid++
+		default:
+			result.Probed.Unreachable++
+		}
+		if update.LastResult != "unreachable" {
+			result.Refreshed++
+		}
+	}
+	if r.Durable != nil {
 		result.Generation = commit.Generation
 		result.CurrentGeneration = commit.CurrentGeneration
 		result.PreviousGeneration = commit.PreviousGeneration
 		result.Degraded = commit.Degraded
 		result.Errors = commit.Errors
 	} else {
-		for _, apply := range plan.Updates {
-			_ = r.Pool.ApplyProbeResult(apply.Identity, apply.Transition)
-		}
 		result.Generation = r.Pool.AppliedGeneration()
 		result.CurrentGeneration = result.Generation
 		result.PreviousGeneration = result.Generation
 	}
-	result.Metrics = r.Pool.Metrics(Filter{})
+	if strings.TrimSpace(plan.SourceType) != "" {
+		result.Metrics = r.Pool.Metrics(Filter{SourceType: plan.SourceType})
+	} else {
+		result.Metrics = Evaluate(r.Pool.AllSnapshots(), r.now(), r.freshness())
+	}
 	return result, nil
 }
 
@@ -273,6 +311,14 @@ func (r *ProbeRefresher) Refresh(ctx context.Context, opts ProbeOptions) (ProbeR
 		return ProbeRefreshResult{}, err
 	}
 	return r.Commit(ctx, plan)
+}
+
+// RefreshedSnapshotProbe 可选接口：当探活实现（如 ChatGPT 自动 OAuth 续期探活）在本次探活期间
+// 自行完成了合法续期并使用新凭据完成最终探测时，返回本次探测实际使用的最新账号快照，
+// 使 Commit 阶段按该最新快照的凭据指纹做乐观并发校验——既允许本轮自动续期结果正常落盘，
+// 又能在探活期间发生外部人工改凭据时依然拒绝陈旧覆盖。
+type RefreshedSnapshotProbe interface {
+	ProbeWithLatestSnapshot(ctx context.Context, account map[string]any) (channels.QuotaProbeResult, *AccountSnapshot, error)
 }
 
 // probeOne 对单个账号执行探活并构造 ProbeApply。返回 false 表示应中止（ctx 取消）。
@@ -290,19 +336,81 @@ func (r *ProbeRefresher) probeOne(ctx context.Context, account AccountSnapshot, 
 	if !ok || probe == nil {
 		return attemptOnlyApply(account, "unreachable", "no probe for channel"), true
 	}
-	result, err := probe.Probe(ctx, account.ProbeView())
+	effectiveAccount := account
+	var (
+		result channels.QuotaProbeResult
+		err    error
+	)
+	if rp, ok := probe.(RefreshedSnapshotProbe); ok {
+		var latest *AccountSnapshot
+		result, latest, err = rp.ProbeWithLatestSnapshot(ctx, account.ProbeView())
+		if latest != nil && strings.TrimSpace(latest.Identity()) != "" {
+			effectiveAccount = *latest
+		}
+	} else {
+		result, err = probe.Probe(ctx, account.ProbeView())
+	}
 	if err != nil {
 		if err := ctx.Err(); err != nil {
 			return ProbeApply{}, false
 		}
-		return probeApplyFromResult(account, resultForError(err), now, redactProbeError(err)), true
+		effective := resolveProbeErrorResult(result, err)
+		return probeApplyFromResult(effectiveAccount, effective, now, redactProbeError(err)), true
 	}
-	return probeApplyFromResult(account, result, now, ""), true
+	return probeApplyFromResult(effectiveAccount, result, now, ""), true
 }
 
-// resultForError 把 probe 返回的错误映射为带 four-state 的 QuotaProbeResult（unreachable）。
+// resolveProbeErrorResult 在 probe 返回非 nil error 时保留已有明确分类（如 ProbeInvalid / ProbeExhausted），
+// 并在未提供有效分类时结合 errors.As 提取的 HTTP 状态码把 401/403 鉴权失效准确归类为 ProbeInvalid。
+func resolveProbeErrorResult(result channels.QuotaProbeResult, err error) channels.QuotaProbeResult {
+	switch result.Outcome {
+	case channels.ProbeInvalid, channels.ProbeExhausted:
+		return result
+	case channels.ProbeUnreachable:
+		// 上游返回明确 401 时必须归类为鉴权失效，避免误报 unreachable；
+		// 403 验证挑战已由渠道 probe 显式归类为 ProbeUnreachable，保持不覆写。
+		if probeErrorStatusCode(err) == http.StatusUnauthorized {
+			return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid}
+		}
+		return result
+	default:
+		return resultForError(err)
+	}
+}
+
+// resultForError 把 probe 返回的错误映射为四态 QuotaProbeResult：
+// 401 以及非验证挑战类 403 准确归类为 ProbeInvalid，其余归类为 ProbeUnreachable。
 func resultForError(err error) channels.QuotaProbeResult {
+	if err == nil {
+		return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable}
+	}
+	status := probeErrorStatusCode(err)
+	switch status {
+	case http.StatusUnauthorized:
+		return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid}
+	case http.StatusForbidden:
+		lower := strings.ToLower(err.Error())
+		if !strings.Contains(lower, "challenge") &&
+			!strings.Contains(lower, "cloudflare") &&
+			!strings.Contains(lower, "turnstile") &&
+			!strings.Contains(lower, "arkose") &&
+			!strings.Contains(lower, "verification") {
+			return channels.QuotaProbeResult{Outcome: channels.ProbeInvalid}
+		}
+	}
 	return channels.QuotaProbeResult{Outcome: channels.ProbeUnreachable}
+}
+
+type probeStatusCoder interface {
+	StatusCode() int
+}
+
+func probeErrorStatusCode(err error) int {
+	var sc probeStatusCoder
+	if errors.As(err, &sc) && sc != nil {
+		return sc.StatusCode()
+	}
+	return 0
 }
 
 // attemptOnlyApply 构造只写 attempt 痕迹的 apply（不改状态/配额）。
@@ -313,7 +421,8 @@ func attemptOnlyApply(account AccountSnapshot, result, message string) ProbeAppl
 	}
 	errorValue := redactProbeError(errors.New(msg))
 	return ProbeApply{
-		Identity: account.Identity(),
+		Identity:           account.Identity(),
+		ExpectedCredDigest: AccountProbeCredentialFingerprint(account),
 		Transition: Transition{
 			MarkAttempted: true,
 			LastEvent:     probeEvent,
@@ -323,13 +432,14 @@ func attemptOnlyApply(account AccountSnapshot, result, message string) ProbeAppl
 	}
 }
 
-// probeApplyFromResult 把 QuotaProbeResult 映射为 ProbeApply（含四态状态迁移）。
+// probeApplyFromResult 把 QuotaProbeResult 映射为 ProbeApply（含四态状态迁移与凭据指纹快照）。
 func probeApplyFromResult(account AccountSnapshot, result channels.QuotaProbeResult, now time.Time, message string) ProbeApply {
 	transition := probeTransition(result, message)
 	return ProbeApply{
-		Identity:   account.Identity(),
-		Transition: transition,
-		RestoreAt:  result.RestoreAt,
+		Identity:           account.Identity(),
+		ExpectedCredDigest: AccountProbeCredentialFingerprint(account),
+		Transition:         transition,
+		RestoreAt:          result.RestoreAt,
 	}
 }
 
@@ -341,6 +451,21 @@ func probeApplyFromResult(account AccountSnapshot, result channels.QuotaProbeRes
 func probeTransition(result channels.QuotaProbeResult, message string) Transition {
 	switch result.Outcome {
 	case channels.ProbeOK:
+		// 若远端明确确认已知零额度（Quota == 0 && ImageQuotaUnknown == false），按耗尽处理，绝不当成正余额放行。
+		if result.Quota != nil && *result.Quota <= 0 && result.ImageQuotaUnknown != nil && !*result.ImageQuotaUnknown {
+			zero := 0
+			unknown := false
+			return Transition{
+				Status:            StatusLimited,
+				Quota:             &zero,
+				ImageQuotaUnknown: &unknown,
+				MarkChecked:       true,
+				MarkAttempted:     true,
+				LastEvent:         probeEvent,
+				LastResult:        "exhausted",
+				RestoreAt:         strings.TrimSpace(result.RestoreAt),
+			}
+		}
 		clear := ""
 		transition := Transition{
 			Status:        StatusNormal,
@@ -376,6 +501,7 @@ func probeTransition(result channels.QuotaProbeResult, message string) Transitio
 			MarkAttempted:     true,
 			LastEvent:         probeEvent,
 			LastResult:        "exhausted",
+			RestoreAt:         strings.TrimSpace(result.RestoreAt),
 		}
 	case channels.ProbeInvalid:
 		zero := 0
@@ -400,27 +526,90 @@ func probeTransition(result channels.QuotaProbeResult, message string) Transitio
 	}
 }
 
-// isStaleForProbe 对齐 Python _pool_health_stale_tokens：
-// status==正常 && 有 access_token && 未新鲜确认 && 无 recent attempt。
+// isStaleForProbe 选出可探活的过期账号：
+//   - 排除禁用、待人工验证暂停或缺失凭据的账号；
+//   - status==正常：未在新鲜窗口内确认且没有 recent attempt；
+//   - status==限流（额度耗尽/限流）：重置时间（restore_at / quota_reset_at / rate_limited_until /
+//     cooldown_until / reset_at / reset_after / ImageCooldownUntil）已到或已过时放行本轮到期复查
+//     （即使上次探活距今短于新鲜窗口，只要上次尝试早于 resetAt 即放行；仅在 resetAt 之后已尝试过且仍在新鲜窗口内时拦截）；
+//     若未记录重置时间，则避开 recent attempt 且超过 DefaultLimitedRecheckInterval 兜底复查。
 func isStaleForProbe(account AccountSnapshot, now time.Time, freshness time.Duration) bool {
-	if !IsNormalStatus(account.Status) || strings.TrimSpace(account.AccessToken) == "" {
+	if IsDisabledAccount(account) || account.VerificationRequired || !accountHasCredential(account) {
 		return false
 	}
-	if IsFresh(account.LastRemoteChecked, now, freshness) {
-		return false
+	if IsNormalStatus(account.Status) {
+		if remoteAttemptIsRecent(account, now, freshness) {
+			return false
+		}
+		return !IsFresh(account.LastRemoteChecked, now, freshness)
 	}
+	if IsLimitedStatus(account.Status) {
+		return isLimitedReadyForRecheck(account, now, freshness)
+	}
+	return false
+}
+
+// isLimitedReadyForRecheck 判断限流/耗尽账号是否已过重置时间可以纳入复查探活。
+func isLimitedReadyForRecheck(account AccountSnapshot, now time.Time, freshness time.Duration) bool {
+	if resetAt, ok := limitedAccountResetAt(account); ok {
+		if now.Before(resetAt) {
+			return false
+		}
+		// 若上次尝试发生在 resetAt 之前，本轮为到期后的首次复查，不得被旧窗口的 recent attempt 提前短路；
+		// 仅当 resetAt 之后已经尝试或确认过且仍在新鲜窗口内时才拦截。
+		if attemptedAt, hasAttempt := remoteAttemptAt(account); hasAttempt {
+			if !attemptedAt.Before(resetAt) && IsFresh(attemptedAt, now, freshness) {
+				return false
+			}
+		}
+		if !account.LastRemoteChecked.IsZero() && !account.LastRemoteChecked.Before(resetAt) && IsFresh(account.LastRemoteChecked, now, freshness) {
+			return false
+		}
+		return true
+	}
+	// 无明确重置时间字段时，需避开 recent attempt 且按兜底间隔避免刚限流就热重探，同时保证过期后可自动恢复。
 	if remoteAttemptIsRecent(account, now, freshness) {
 		return false
 	}
-	return true
+	if account.LastRemoteChecked.IsZero() {
+		return true
+	}
+	return now.Sub(account.LastRemoteChecked) >= DefaultLimitedRecheckInterval
+}
+
+// limitedAccountResetAt 从账号字段或运行时冷却时间中提取限流/额度重置时间。
+func limitedAccountResetAt(account AccountSnapshot) (time.Time, bool) {
+	if account.Fields != nil {
+		for _, key := range []string{
+			"restore_at",
+			"quota_reset_at",
+			"rate_limited_until",
+			"cooldown_until",
+			"reset_at",
+			"reset_after",
+		} {
+			if ts, ok := ParseTime(account.Fields[key]); ok {
+				return ts, true
+			}
+		}
+	}
+	if !account.ImageCooldownUntil.IsZero() {
+		return account.ImageCooldownUntil.UTC(), true
+	}
+	return time.Time{}, false
+}
+
+// remoteAttemptAt 提取账号最近一次远端探活尝试时间戳。
+func remoteAttemptAt(account AccountSnapshot) (time.Time, bool) {
+	if account.Fields == nil {
+		return time.Time{}, false
+	}
+	return ParseTime(account.Fields["last_remote_check_attempt_at"])
 }
 
 // remoteAttemptIsRecent 对齐 Python _remote_check_attempt_is_recent。
 func remoteAttemptIsRecent(account AccountSnapshot, now time.Time, freshness time.Duration) bool {
-	if account.Fields == nil {
-		return false
-	}
-	attemptedAt, ok := ParseTime(account.Fields["last_remote_check_attempt_at"])
+	attemptedAt, ok := remoteAttemptAt(account)
 	if !ok {
 		return false
 	}

@@ -347,9 +347,9 @@ async function reload() {
   } catch (err: unknown) {
     profile.value = null
     lastLoadedId = ''
-    const status = (err as { response?: { status?: number } })?.response?.status
+    const status = (err as { status?: number })?.status
     if (status === 404) {
-      error.value = '后端行为档案接口尚未就绪（404）。接口就绪后点刷新即可。'
+      error.value = '渠道用量查询接口暂不可用（404）。'
     } else {
       error.value = err instanceof Error ? err.message : '加载行为档案失败'
     }

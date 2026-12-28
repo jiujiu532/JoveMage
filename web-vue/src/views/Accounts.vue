@@ -1,7 +1,7 @@
 <template>
   <div class="relative space-y-8">
     <PagePanel class="space-y-5">
-      <!-- 渠道分段 Tab：全断点显示；窄屏横向滚动（§6.1） -->
+      <!-- 渠道分段 Tab（ChatGPT / Vivify / igly） -->
       <div class="accounts-channel-nav">
         <ConsoleSegmentedTabs
           class="accounts-channel-tabs"
@@ -19,24 +19,26 @@
             <Input
               :model-value="keyword"
               type="text"
-              placeholder="搜索账号 ID / 邮箱 / Token / 类型 / 来源"
+              placeholder="搜索账号 ID / 邮箱 / 凭据前缀 / 类型 / 来源"
               block
               root-class="min-w-[14rem] flex-1 md:max-w-sm"
-              @update:model-value="keyword = $event.trim()"
+              @update:model-value="setKeyword"
             />
             <GroupedSelectMenu
-              v-model="statusFilter"
+              :model-value="statusFilter"
               :options="statusFilterOptions"
               placeholder="状态筛选"
               selected-indicator="none"
               aria-label="账号状态筛选"
+              @update:model-value="setStatusFilter"
             />
             <GroupedSelectMenu
-              v-model="groupFilter"
+              :model-value="groupFilter"
               :options="groupFilterOptions"
               placeholder="账号组"
               selected-indicator="none"
               aria-label="账号组筛选"
+              @update:model-value="setGroupFilter"
             />
           </FilterToolbar>
 
@@ -72,19 +74,11 @@
                 :trigger-class="accountToolbarMenuClass"
                 @select="handleAccountEntryAction"
               />
-              <FloatingActionMenu
-                label="导出"
-                :items="exportMenuItems"
-                :disabled="exportBusy"
-                align="left"
-                :trigger-class="accountToolbarMenuClass"
-                @select="handleExportAction"
-              />
             </FilterToolbar>
 
             <FilterToolbar class="accounts-toolbar-group accounts-toolbar-group-global" :bordered="false" gap="tight">
               <FloatingActionMenu
-                label="一键巡检"
+                label="巡检探活"
                 :items="inspectMenuItems"
                 :disabled="batchBusy"
                 align="left"
@@ -92,7 +86,7 @@
                 @select="handleInspectAction"
               />
               <FloatingActionMenu
-                label="刷新额度"
+                label="探活刷新额度"
                 :items="refreshMenuItems"
                 :disabled="batchBusy"
                 align="left"
@@ -123,7 +117,7 @@
                 variant="outline"
                 :root-class="accountToolbarSecondaryClass"
                 :disabled="loading"
-                @click="loadData"
+                @click="loadData()"
               >
                 刷新列表
               </Button>
@@ -135,7 +129,7 @@
       <PageLoadingState
         v-if="loading && filteredAccounts.length === 0"
         title="正在加载账号"
-        description="读取账号列表、分组和分页状态。"
+        description="读取三渠道账号池、分组与额度状态。"
       />
 
       <!-- 紧凑：表格式 -->
@@ -151,11 +145,11 @@
               </th>
               <th>{{ credentialHeader }}</th>
               <th>类型</th>
-              <th>渠道</th>
+              <th>渠道 / 线路</th>
               <th>状态</th>
               <th>账户信息</th>
               <th class="table-num">创建时间</th>
-              <th class="table-num">{{ meterHeader }}</th>
+              <th class="table-num" :title="IMAGE_QUOTA_COLUMN_HINT">{{ meterHeader }}</th>
               <th class="table-num">恢复时间</th>
               <th class="table-num">成功 / 失败</th>
               <th class="text-right">操作</th>
@@ -171,12 +165,12 @@
                     :description="channelEmptyDescription"
                   />
                   <Button
-                    v-if="currentImportMode === 'firefly_cookie'"
+                    v-if="sourceFilter === 'vivify' || sourceFilter === 'igly'"
                     size="sm"
                     variant="primary"
-                    @click="openFireflyCookieImport"
+                    @click="openCurrentChannelCredentialImport"
                   >
-                    导入 Express Cookie
+                    导入 {{ sourceFilter === 'igly' ? 'igly' : 'Vivify' }} 凭据
                   </Button>
                 </div>
               </td>
@@ -198,14 +192,14 @@
                 <button
                   type="button"
                   class="text-left"
-                  title="点击复制完整 Token"
+                  title="点击复制凭据或标识"
                   @click="copyAccountToken(item)"
                 >
                   <StatusPill
                     :label="accountTokenPreview(item)"
                     tone-class="border-muted bg-muted/20 text-muted-foreground"
-                    title="Access Token"
-                    detail="点击复制完整 Token"
+                    title="账号凭据"
+                    detail="点击复制可用凭据或账号标识"
                     card-class="w-48"
                   />
                 </button>
@@ -217,15 +211,24 @@
               </td>
               <td class="align-middle">
                 <div class="flex min-w-0 flex-col gap-0.5">
-                  <ChannelBadge
-                    :channel="accountChannelId(item)"
-                    size="xs"
-                    force
-                  />
+                  <div class="flex flex-wrap items-center gap-1">
+                    <ChannelBadge
+                      :channel="accountChannelId(item)"
+                      size="xs"
+                      force
+                    />
+                    <span
+                      v-if="isCodexAccount(item)"
+                      class="account-codex-badge"
+                      title="已自动识别支持 Codex 生图线路"
+                    >
+                      Codex
+                    </span>
+                  </div>
                   <span
-                    v-if="accountSourceTypeSecondary(item)"
-                    class="text-[11px] leading-tight text-muted-foreground"
-                    :title="`来源类型：${accountSourceTypeSecondary(item)}`"
+                    v-if="accountSourceTypeSecondary(item) && !(isCodexAccount(item) && accountSourceTypeSecondary(item) === 'codex')"
+                    class="font-mono text-[11px] leading-tight text-muted-foreground"
+                    :title="`线路来源：${accountSourceTypeSecondary(item)}`"
                   >{{ accountSourceTypeSecondary(item) }}</span>
                 </div>
               </td>
@@ -275,12 +278,13 @@
                   :item="item"
                   :refreshing="refreshingAccountId === item.id"
                   :resetting="resettingAccountId === item.id"
-                  :is-firefly="isFireflySourceType(item.source_type)"
+                  :clearing-cooldown="clearingCooldownAccountId === item.id"
                   align="end"
                   @edit="openEditModal(item)"
                   @toggle-enabled="toggleEnabled(item)"
                   @refresh-token="refreshToken(item.id)"
                   @reset-state="resetAccountState(item.id)"
+                  @clear-cooldown="clearAccountCooldown(item.id)"
                   @remove="removeAccount(item.id)"
                 />
               </td>
@@ -299,12 +303,12 @@
               :description="channelEmptyDescription"
             />
             <Button
-              v-if="currentImportMode === 'firefly_cookie'"
+              v-if="sourceFilter === 'vivify' || sourceFilter === 'igly'"
               size="sm"
               variant="primary"
-              @click="openFireflyCookieImport"
+              @click="openCurrentChannelCredentialImport"
             >
-              导入 Express Cookie
+              导入 {{ sourceFilter === 'igly' ? 'igly' : 'Vivify' }} 凭据
             </Button>
           </div>
         </div>
@@ -342,6 +346,13 @@
 
           <div class="mt-2.5 flex flex-wrap items-center gap-1.5">
             <ChannelBadge :channel="accountChannelId(item)" size="xs" force />
+            <span
+              v-if="isCodexAccount(item)"
+              class="account-codex-badge"
+              title="已自动识别支持 Codex 生图线路"
+            >
+              Codex
+            </span>
             <StatusPill
               :label="accountSourceText(item)"
               tone-class="border-cyan-500/40 bg-cyan-500/10 text-cyan-600"
@@ -349,14 +360,14 @@
             <button
               type="button"
               class="text-left"
-              title="点击复制完整 Token"
+              title="点击复制凭据或账号标识"
               @click="copyAccountToken(item)"
             >
               <StatusPill
                 :label="accountTokenPreview(item)"
                 tone-class="border-muted bg-muted/20 text-muted-foreground"
-                title="Access Token"
-                detail="点击复制完整 Token"
+                title="账号凭据"
+                detail="点击复制可用凭据或账号标识"
                 card-class="w-48"
               />
             </button>
@@ -399,12 +410,13 @@
               :item="item"
               :refreshing="refreshingAccountId === item.id"
               :resetting="resettingAccountId === item.id"
-              :is-firefly="isFireflySourceType(item.source_type)"
+              :clearing-cooldown="clearingCooldownAccountId === item.id"
               align="end"
               @edit="openEditModal(item)"
               @toggle-enabled="toggleEnabled(item)"
               @refresh-token="refreshToken(item.id)"
               @reset-state="resetAccountState(item.id)"
+              @clear-cooldown="clearAccountCooldown(item.id)"
               @remove="removeAccount(item.id)"
             />
           </div>
@@ -425,12 +437,12 @@
               :description="channelEmptyDescription"
             />
             <Button
-              v-if="currentImportMode === 'firefly_cookie'"
+              v-if="sourceFilter === 'vivify' || sourceFilter === 'igly'"
               size="sm"
               variant="primary"
-              @click="openFireflyCookieImport"
+              @click="openCurrentChannelCredentialImport"
             >
-              导入 Express Cookie
+              导入 {{ sourceFilter === 'igly' ? 'igly' : 'Vivify' }} 凭据
             </Button>
           </div>
         </div>
@@ -444,6 +456,7 @@
           :status-card-class="accountStatusDetailCardClass"
           :refreshing="refreshingAccountId === item.id"
           :resetting="resettingAccountId === item.id"
+          :clearing-cooldown="clearingCooldownAccountId === item.id"
           :density="effectiveViewMode === 'double' ? 'dense' : 'comfortable'"
           @toggle-select="(checked) => toggleSelect(item.id, checked)"
           @copy-token="copyAccountToken(item)"
@@ -451,17 +464,20 @@
           @toggle-enabled="toggleEnabled(item)"
           @refresh-token="refreshToken(item.id)"
           @reset-state="resetAccountState(item.id)"
+          @clear-cooldown="clearAccountCooldown(item.id)"
           @remove="removeAccount(item.id)"
         />
       </div>
 
       <ListPagination
-        v-model:page="currentPage"
-        v-model:page-size="pageSize"
+        :page="currentPage"
+        :page-size="pageSize"
         :total-count="accountListTotal"
         :page-size-options="pageSizeOptions"
         unit="个账号"
         :disabled="loading"
+        @update:page="setPage"
+        @update:page-size="setPageSize"
       />
     </PagePanel>
 
@@ -474,481 +490,617 @@
       @clear="clearSelection"
     />
 
+    <!-- 添加 / 编辑账号弹层 -->
     <ModalShell :open="showModal" max-width="48rem" :z-index="120">
-            <ModalHeader :title="editingId ? '编辑账号' : '添加账号'" :bordered="false" compact @close="closeModal" />
+      <ModalHeader :title="editingId ? '编辑账号' : '添加账号'" :bordered="false" compact @close="closeModal" />
 
-            <!-- 编辑态：基础信息 | 溯源/使用（P2 行为档案） -->
-            <div v-if="editingId" class="account-modal-tabs px-4 pt-1">
-              <ConsoleSegmentedTabs
-                :model-value="accountModalTab"
-                :options="accountModalTabOptions"
-                aria-label="账号详情分区"
-                fit="content"
-                @update:model-value="setAccountModalTab"
+      <div v-if="editingId" class="account-modal-tabs px-4 pt-1">
+        <ConsoleSegmentedTabs
+          :model-value="accountModalTab"
+          :options="accountModalTabOptions"
+          aria-label="账号详情分区"
+          fit="content"
+          @update:model-value="setAccountModalTab"
+        />
+      </div>
+
+      <ModalBody v-if="!editingId || accountModalTab === 'edit'" density="compact" class="space-y-3">
+        <SurfaceBox
+          v-if="editingAccount && hasAccountCooldown(editingAccount)"
+          tone="muted"
+          density="compact"
+          class="flex flex-wrap items-center justify-between gap-2 border-amber-500/50 bg-amber-500/10"
+        >
+          <div class="min-w-0 space-y-0.5 text-xs">
+            <p class="font-semibold text-amber-700 dark:text-amber-300">当前账号处于冷却 / 暂停状态</p>
+            <p class="text-muted-foreground">{{ accountCooldownSummary(editingAccount) }}</p>
+          </div>
+          <Button
+            size="xs"
+            variant="outline"
+            root-class="shrink-0 border-amber-500/50 text-amber-700 dark:text-amber-300"
+            :disabled="clearingCooldownAccountId === editingAccount.id"
+            @click="clearAccountCooldown(editingAccount.id)"
+          >
+            {{ clearingCooldownAccountId === editingAccount.id ? '解除中...' : '解除冷却' }}
+          </Button>
+        </SurfaceBox>
+
+        <FormSection title="基础信息" surface="plain">
+          <div
+            v-if="editingAccount && (isCodexAccount(editingAccount) || editingAccount.daily_image_count !== undefined)"
+            class="mb-2.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground"
+          >
+            <span
+              v-if="isCodexAccount(editingAccount)"
+              class="account-codex-badge"
+              title="已自动识别支持 Codex 生图线路"
+            >
+              Codex
+            </span>
+            <span v-if="editingAccount.daily_image_count !== undefined" class="font-mono tabular-nums">
+              今日生图：{{ editingAccount.daily_image_count }} 次
+            </span>
+          </div>
+          <div class="grid grid-cols-1 gap-2.5 md:grid-cols-4">
+            <label v-if="editingId" class="text-xs md:col-span-2">
+              <span class="ui-field-label">账号 ID</span>
+              <Input :model-value="form.id" disabled block />
+            </label>
+            <div class="text-xs" :class="editingId ? '' : 'md:col-span-2'">
+              <span class="ui-field-label">渠道与线路来源</span>
+              <GroupedSelectMenu
+                v-model="form.source_type"
+                :options="accountSourceTypeOptions"
+                placeholder="选择来源"
+                selected-indicator="none"
+                aria-label="账号来源"
+                block
               />
             </div>
-
-            <ModalBody v-if="!editingId || accountModalTab === 'edit'" density="compact" class="space-y-3">
-                <FormSection title="基础信息" surface="plain">
-                  <div class="grid grid-cols-1 gap-2.5 md:grid-cols-4">
-                    <label v-if="editingId" class="text-xs md:col-span-2">
-                      <span class="ui-field-label">账号 ID</span>
-                      <Input :model-value="form.id" disabled block />
-                    </label>
-                    <label class="text-xs">
-                      <span class="ui-field-label">类型</span>
-                      <Input
-                        :model-value="form.type"
-                        block
-                        placeholder="free / Plus / Pro"
-                        @update:model-value="form.type = $event.trim()"
-                      />
-                    </label>
-                    <div class="text-xs">
-                      <span class="ui-field-label">状态</span>
-                      <GroupedSelectMenu
-                        v-model="form.status"
-                        :options="accountStatusOptions"
-                        placeholder="状态"
-                        selected-indicator="none"
-                        aria-label="账号状态"
-                        block
-                      />
-                    </div>
-                  </div>
-                </FormSection>
-
-                <FormSection surface="plain">
-                  <div class="space-y-3">
-                    <template v-if="isFireflyForm">
-                      <label class="block text-xs">
-                        <span class="ui-field-label">Adobe Express Cookie（必填）</span>
-                        <textarea
-                          v-model.trim="form.cookie"
-                          rows="4"
-                          class="ui-textarea-sm font-mono"
-                          placeholder="粘贴 new.express.adobe.com 登录后的完整 Cookie"
-                        ></textarea>
-                      </label>
-                      <label class="block text-xs">
-                        <span class="ui-field-label">Access Token（可选）</span>
-                        <textarea
-                          v-model.trim="form.access_token"
-                          rows="2"
-                          class="ui-textarea-sm font-mono"
-                          placeholder="可留空，保存后由 Cookie 自动刷新 IMS token"
-                          :disabled="!!editingId"
-                        ></textarea>
-                      </label>
-                      <SurfaceBox tone="muted" density="compact" class="text-[11px] leading-5 text-muted-foreground">
-                        Firefly 账号以 Cookie 为刷新源，不使用 ChatGPT 的 refresh_token / id_token；无密码字段。
-                      </SurfaceBox>
-                      <SurfaceBox
-                        v-if="editingFireflyCreditsText"
-                        tone="muted"
-                        density="compact"
-                        class="space-y-1"
-                      >
-                        <span class="ui-field-label">Credits（远端）</span>
-                        <p class="font-mono text-xs text-foreground">{{ editingFireflyCreditsText }}</p>
-                      </SurfaceBox>
-                    </template>
-                    <template v-else>
-                      <label class="block text-xs">
-                        <span class="ui-field-label">Access Token（必填）</span>
-                        <textarea
-                          v-model.trim="form.access_token"
-                          rows="3"
-                          class="ui-textarea-sm font-mono"
-                          placeholder="粘贴完整 access token"
-                          :disabled="!!editingId"
-                        ></textarea>
-                      </label>
-                    </template>
-                  </div>
-                </FormSection>
-
-                <FormSection title="调度属性" surface="plain">
-                  <div class="grid grid-cols-1 gap-2 md:grid-cols-3">
-                    <div class="text-xs">
-                      <span class="ui-field-label">来源</span>
-                      <GroupedSelectMenu
-                        v-model="form.source_type"
-                        :options="accountSourceTypeOptions"
-                        placeholder="选择来源"
-                        selected-indicator="none"
-                        aria-label="账号来源"
-                        block
-                      />
-                    </div>
-                    <label class="text-xs">
-                      <span class="ui-field-label">{{ isFireflyForm ? '本地额度（可选）' : '图片额度' }}</span>
-                      <Input
-                        :model-value="form.quota"
-                        type="number"
-                        block
-                        :placeholder="isFireflyForm ? '留空，优先展示 credits' : '留空表示未知'"
-                        @update:model-value="form.quota = $event.trim()"
-                      />
-                    </label>
-                    <label class="text-xs">
-                      <span class="ui-field-label">账号组</span>
-                      <GroupedSelectMenu
-                        v-model="form.group_id"
-                        :options="accountGroupOptions"
-                        :disabled="accountGroupsLoading"
-                        aria-label="账号组"
-                        selected-indicator="none"
-                        block
-                      />
-                    </label>
-                    <div class="space-y-2 text-xs md:col-span-3">
-                      <div class="grid grid-cols-1 gap-2 md:grid-cols-[11rem_minmax(0,1fr)]">
-                        <label>
-                          <span class="ui-field-label">代理模式</span>
-                          <GroupedSelectMenu
-                            :model-value="proxyMode"
-                            :options="accountProxyModeOptions"
-                            aria-label="代理模式"
-                            selected-indicator="none"
-                            block
-                            @update:model-value="setProxyMode"
-                          />
-                        </label>
-
-                        <label v-if="proxyMode === 'group'">
-                          <span class="ui-field-label">代理组（多节点）</span>
-                          <GroupedSelectMenu
-                            :model-value="selectedProxyGroupId"
-                            :options="proxyGroupOptions"
-                            :disabled="accountGroupsLoading"
-                            aria-label="代理组"
-                            selected-indicator="none"
-                            block
-                            @update:model-value="selectProxyGroup"
-                          />
-                        </label>
-
-                        <label v-else-if="proxyMode === 'custom'">
-                          <span class="ui-field-label">自定义代理</span>
-                          <Input
-                            :model-value="customProxyInput"
-                            block
-                            root-class="font-mono"
-                            placeholder="http://127.0.0.1:7890"
-                            @update:model-value="setCustomProxyInput"
-                          />
-                        </label>
-
-                        <SurfaceBox v-else tone="muted" dashed density="compact" class="flex min-h-[3.25rem] items-center">
-                          {{ proxyMode === 'direct' ? '该账号强制直连，不读取账号组或默认出口。' : '该账号不单独指定代理，会按账号组代理、默认出口顺序回退。' }}
-                        </SurfaceBox>
-                      </div>
-
-                      <SurfaceBox tone="muted" density="compact" class="flex flex-wrap items-center justify-between gap-2">
-                        <div class="min-w-0">
-                          <span class="ui-field-label">当前代理</span>
-                          <p class="mt-1 max-w-full truncate text-xs text-foreground" :title="accountProxyPreview">{{ accountProxyPreview }}</p>
-                        </div>
-                        <div class="flex flex-wrap items-center gap-2">
-                          <Button
-                            v-if="proxyMode === 'group'"
-                            size="xs"
-                            variant="outline"
-                            root-class="min-w-24 justify-center"
-                            :disabled="accountGroupsLoading"
-                            @click="loadAccountGroups()"
-                          >
-                            {{ accountGroupsLoading ? '刷新中...' : '刷新代理组' }}
-                          </Button>
-                          <Button
-                            v-if="proxyMode !== 'direct'"
-                            size="xs"
-                            variant="outline"
-                            root-class="min-w-24 justify-center"
-                            :disabled="proxyTesting || accountGroupsLoading"
-                            @click="testAccountProxy"
-                          >
-                            {{ proxyTesting ? '测试中...' : '测试当前代理' }}
-                          </Button>
-                          <span v-else class="text-[11px] text-muted-foreground">直连模式无需测试出口</span>
-                        </div>
-                      </SurfaceBox>
-                    </div>
-                  </div>
-                </FormSection>
-            </ModalBody>
-
-            <ModalBody v-else density="compact" class="space-y-3">
-              <AccountUsageProfilePanel
-                :account-id="editingId || ''"
-                :source-type="form.source_type"
-                :active="showModal && accountModalTab === 'usage'"
+            <label class="text-xs">
+              <span class="ui-field-label">套餐 / 类型标签</span>
+              <Input
+                :model-value="form.type"
+                block
+                :placeholder="isCookieForm ? formChannelId : 'free / plus / pro / team'"
+                @update:model-value="form.type = $event.trim()"
               />
-            </ModalBody>
+            </label>
+            <div class="text-xs">
+              <span class="ui-field-label">状态</span>
+              <GroupedSelectMenu
+                v-model="form.status"
+                :options="accountStatusOptions"
+                placeholder="状态"
+                selected-indicator="none"
+                aria-label="账号状态"
+                block
+              />
+            </div>
+          </div>
+        </FormSection>
 
-            <ModalFooter v-if="!editingId || accountModalTab === 'edit'" :bordered="false">
-              <Button size="xs" variant="primary" root-class="min-w-14 justify-center" :disabled="saving" @click="saveAccount">
-                {{ saving ? '保存中...' : '保存' }}
-              </Button>
-            </ModalFooter>
-            <ModalFooter v-else :bordered="false">
-              <Button size="xs" variant="outline" root-class="min-w-14 justify-center" @click="closeModal">
-                关闭
-              </Button>
-            </ModalFooter>
-    </ModalShell>
+        <FormSection :title="isCookieForm ? `${formChannelId === 'igly' ? 'igly' : 'Vivify'} 凭据` : 'ChatGPT 凭据'" surface="plain">
+          <div class="space-y-3">
+            <template v-if="editingId">
+              <div class="space-y-1.5">
+                <p class="text-[11px] leading-5 text-muted-foreground">
+                  已保存的四类凭据默认打码保护，点击对应项的「查看」切换明文或一键复制。
+                </p>
+                <AccountCredentialsPanel :account="editingAccount" />
+              </div>
 
-    <ModalShell :open="showAccountGroupsModal" max-width="58rem" :z-index="130">
-            <ModalHeader
-              title="账号组管理"
-              subtitle="先创建账号组，再在账号列表勾选账号批量绑定。"
-              :close-disabled="accountGroupSaving"
-              compact
-              @close="closeAccountGroupsModal"
-            />
-
-            <div class="grid grid-cols-1 gap-0 md:grid-cols-[18rem_1fr]">
-              <div class="border-b border-border bg-muted/20 p-4 md:border-b-0 md:border-r">
-                <div class="space-y-3">
-                  <p class="text-sm font-medium text-foreground">
-                    {{ editingAccountGroupId ? '编辑账号组' : '新建账号组' }}
-                  </p>
-
+              <template v-if="isCookieForm">
+                <div class="space-y-2.5 border-t border-border pt-3">
                   <label class="block text-xs">
-                    <span class="ui-field-label">账号组名称</span>
-                    <Input
-                      :model-value="accountGroupForm.name"
-                      block
-                      placeholder="高额度账号 / Codex / 手动 Token"
-                      @update:model-value="accountGroupForm.name = $event.trim()"
-                    />
-                  </label>
-
-                  <div class="space-y-2 text-xs">
-                    <label class="block">
-                      <span class="ui-field-label">默认出口</span>
-                      <GroupedSelectMenu
-                        :model-value="accountGroupProxyMode"
-                        :options="accountProxyModeOptions"
-                        aria-label="账号组默认代理模式"
-                        selected-indicator="none"
-                        block
-                        @update:model-value="setAccountGroupProxyMode"
-                      />
-                    </label>
-
-                    <label v-if="accountGroupProxyMode === 'group'" class="block">
-                      <span class="ui-field-label">代理组（多节点）</span>
-                      <GroupedSelectMenu
-                        :model-value="selectedAccountGroupProxyGroupId"
-                        :options="accountGroupProxyOptions"
-                        :disabled="accountGroupsLoading"
-                        aria-label="账号组默认代理组"
-                        selected-indicator="none"
-                        block
-                        @update:model-value="selectAccountGroupProxyGroup"
-                      />
-                    </label>
-
-                    <label v-else-if="accountGroupProxyMode === 'custom'" class="block">
-                      <span class="ui-field-label">自定义代理</span>
-                      <Input
-                        :model-value="accountGroupCustomProxyInput"
-                        block
-                        root-class="font-mono"
-                        placeholder="http://127.0.0.1:7890"
-                        @update:model-value="setAccountGroupCustomProxyInput"
-                      />
-                    </label>
-
-                    <SurfaceBox v-else tone="muted" dashed density="compact" class="min-h-[2.75rem]">
-                      {{ accountGroupProxyMode === 'direct' ? '该账号组强制直连，组内账号不会回退默认出口。' : '账号组不单独指定代理，组内账号会继续回退默认出口。' }}
-                    </SurfaceBox>
-
-                    <SurfaceBox tone="muted" density="compact">
-                      <span class="ui-field-label">当前代理</span>
-                      <p class="mt-1 truncate text-xs text-foreground" :title="accountGroupProxyPreview">{{ accountGroupProxyPreview }}</p>
-                    </SurfaceBox>
-                  </div>
-
-                  <SurfaceBox tag="label" density="compact" class="flex items-center gap-2">
-                    <Checkbox
-                      :model-value="accountGroupForm.enabled"
-                      @update:model-value="accountGroupForm.enabled = Boolean($event)"
-                    />
-                    启用账号组
-                  </SurfaceBox>
-
-                  <label class="block text-xs">
-                    <span class="ui-field-label">备注</span>
+                    <span class="ui-field-label">替换 Session Token（留空保持原凭据不变）</span>
                     <textarea
-                      v-model.trim="accountGroupForm.notes"
-                      rows="3"
-                      class="ui-textarea-sm"
-                      placeholder="例如：高额度账号默认走香港代理池"
+                      v-model.trim="form.session_token"
+                      rows="2"
+                      class="ui-textarea-sm font-mono"
+                      placeholder="如需替换原 Session Token，请粘贴新值；留空保持不变"
                     ></textarea>
                   </label>
+                  <label class="block text-xs">
+                    <span class="ui-field-label">替换完整 Cookie（留空保持原凭据不变）</span>
+                    <textarea
+                      v-model.trim="form.cookie"
+                      rows="3"
+                      class="ui-textarea-sm font-mono"
+                      placeholder="如需更新原 Cookie，请粘贴新的完整 Cookie；留空保持不变"
+                    ></textarea>
+                  </label>
+                </div>
+                <SurfaceBox
+                  v-if="editingCreditsSummaryText"
+                  tone="muted"
+                  density="compact"
+                  class="space-y-1"
+                >
+                  <span class="ui-field-label">当前积分状态</span>
+                  <p class="font-mono text-xs text-foreground">{{ editingCreditsSummaryText }}</p>
+                </SurfaceBox>
+              </template>
 
-                  <Button size="sm" variant="primary" root-class="w-full justify-center" :disabled="accountGroupSaving" @click="saveAccountGroup">
-                    {{ accountGroupSaving ? '保存中...' : editingAccountGroupId ? '保存账号组' : '创建账号组' }}
+              <template v-else>
+                <div class="space-y-2.5 border-t border-border pt-3">
+                  <label class="block text-xs">
+                    <span class="ui-field-label">替换 Access Token（留空保持不变）</span>
+                    <textarea
+                      v-model.trim="form.access_token"
+                      rows="3"
+                      class="ui-textarea-sm font-mono"
+                      placeholder="如需原地更换 Access Token，请粘贴完整新值；留空保持不变"
+                    ></textarea>
+                  </label>
+                  <label class="block text-xs">
+                    <span class="ui-field-label">替换 Refresh Token（留空保持不变）</span>
+                    <textarea
+                      v-model.trim="form.refresh_token"
+                      rows="2"
+                      class="ui-textarea-sm font-mono"
+                      placeholder="如需补录或替换 Refresh Token（用于后端 OAuth 续期），请粘贴完整新值；留空保持不变"
+                    ></textarea>
+                  </label>
+                </div>
+              </template>
+            </template>
+
+            <template v-else-if="isCookieForm">
+              <label class="block text-xs">
+                <span class="ui-field-label">Session Token（与下方 Cookie 二选一）</span>
+                <textarea
+                  v-model.trim="form.session_token"
+                  rows="2"
+                  class="ui-textarea-sm font-mono"
+                  placeholder="粘贴 session_token"
+                ></textarea>
+              </label>
+              <label class="block text-xs">
+                <span class="ui-field-label">完整 Cookie（与上方 Session Token 二选一）</span>
+                <textarea
+                  v-model.trim="form.cookie"
+                  rows="3"
+                  class="ui-textarea-sm font-mono"
+                  placeholder="粘贴浏览器登录后的完整 Cookie 字符串"
+                ></textarea>
+              </label>
+              <SurfaceBox tone="muted" density="compact" class="text-[11px] leading-5 text-muted-foreground">
+                {{ formChannelId === 'igly' ? 'igly' : 'Vivify' }} 账号严格保持 <code class="font-mono text-foreground">source_type={{ form.source_type }}</code> 独立存储与调度，绝不混入其他渠道。
+              </SurfaceBox>
+            </template>
+
+            <template v-else>
+              <label class="block text-xs">
+                <span class="ui-field-label">Access Token（必填）</span>
+                <textarea
+                  v-model.trim="form.access_token"
+                  rows="3"
+                  class="ui-textarea-sm font-mono"
+                  placeholder="粘贴完整 ChatGPT Access Token"
+                ></textarea>
+              </label>
+              <label class="block text-xs">
+                <span class="ui-field-label">Refresh Token（可选，用于后端 OAuth 续期）</span>
+                <textarea
+                  v-model.trim="form.refresh_token"
+                  rows="2"
+                  class="ui-textarea-sm font-mono"
+                  placeholder="可选，粘贴对应的 refresh_token 以便后续自动/手动续期"
+                ></textarea>
+              </label>
+            </template>
+          </div>
+        </FormSection>
+
+        <FormSection title="调度与代理属性" surface="plain">
+          <div class="grid grid-cols-1 gap-2 md:grid-cols-2">
+            <label class="text-xs">
+              <span class="ui-field-label">{{ isCookieForm ? '本地额度覆盖（可选）' : '图片额度（可选）' }}</span>
+              <Input
+                :model-value="form.quota"
+                type="number"
+                block
+                :placeholder="isCookieForm ? '留空，默认使用探活积分余额' : '留空表示未知'"
+                @update:model-value="form.quota = $event.trim()"
+              />
+            </label>
+            <label class="text-xs">
+              <span class="ui-field-label">账号组</span>
+              <GroupedSelectMenu
+                v-model="form.group_id"
+                :options="accountGroupOptions"
+                :disabled="accountGroupsLoading"
+                aria-label="账号组"
+                selected-indicator="none"
+                block
+              />
+            </label>
+            <div class="space-y-2 text-xs md:col-span-2">
+              <div class="grid grid-cols-1 gap-2 md:grid-cols-[11rem_minmax(0,1fr)]">
+                <label>
+                  <span class="ui-field-label">代理模式</span>
+                  <GroupedSelectMenu
+                    :model-value="proxyMode"
+                    :options="accountProxyModeOptions"
+                    aria-label="代理模式"
+                    selected-indicator="none"
+                    block
+                    @update:model-value="setProxyMode"
+                  />
+                </label>
+
+                <label v-if="proxyMode === 'group'">
+                  <span class="ui-field-label">代理组（多节点）</span>
+                  <GroupedSelectMenu
+                    :model-value="selectedProxyGroupId"
+                    :options="proxyGroupOptions"
+                    :disabled="accountGroupsLoading"
+                    aria-label="代理组"
+                    selected-indicator="none"
+                    block
+                    @update:model-value="selectProxyGroup"
+                  />
+                </label>
+
+                <label v-else-if="proxyMode === 'custom'">
+                  <span class="ui-field-label">自定义代理</span>
+                  <Input
+                    :model-value="customProxyInput"
+                    block
+                    root-class="font-mono"
+                    placeholder="http://127.0.0.1:7890"
+                    @update:model-value="setCustomProxyInput"
+                  />
+                </label>
+
+                <SurfaceBox v-else tone="muted" dashed density="compact" class="flex min-h-[3.25rem] items-center">
+                  {{ proxyMode === 'direct' ? '该账号强制直连，不读取账号组或默认出口。' : '该账号不单独指定代理，会按账号组代理、默认出口顺序回退。' }}
+                </SurfaceBox>
+              </div>
+
+              <SurfaceBox tone="muted" density="compact" class="flex flex-wrap items-center justify-between gap-2">
+                <div class="min-w-0">
+                  <span class="ui-field-label">当前代理</span>
+                  <p class="mt-1 max-w-full truncate text-xs text-foreground" :title="accountProxyPreview">{{ accountProxyPreview }}</p>
+                </div>
+                <div class="flex flex-wrap items-center gap-2">
+                  <Button
+                    v-if="proxyMode === 'group'"
+                    size="xs"
+                    variant="outline"
+                    root-class="min-w-24 justify-center"
+                    :disabled="accountGroupsLoading"
+                    @click="loadAccountGroups()"
+                  >
+                    {{ accountGroupsLoading ? '刷新中...' : '刷新代理组' }}
+                  </Button>
+                </div>
+              </SurfaceBox>
+            </div>
+          </div>
+        </FormSection>
+      </ModalBody>
+
+      <ModalBody v-else density="compact" class="space-y-3">
+        <AccountUsageProfilePanel
+          :account-id="editingBackendId || editingId || ''"
+          :source-type="form.source_type"
+          :active="showModal && accountModalTab === 'usage'"
+        />
+      </ModalBody>
+
+      <ModalFooter v-if="!editingId || accountModalTab === 'edit'" :bordered="false">
+        <Button size="xs" variant="primary" root-class="min-w-14 justify-center" :disabled="saving" @click="saveAccount">
+          {{ saving ? '保存中...' : '保存' }}
+        </Button>
+      </ModalFooter>
+      <ModalFooter v-else :bordered="false">
+        <Button size="xs" variant="outline" root-class="min-w-14 justify-center" @click="closeModal">
+          关闭
+        </Button>
+      </ModalFooter>
+    </ModalShell>
+
+    <!-- 账号组管理弹层 -->
+    <ModalShell :open="showAccountGroupsModal" max-width="58rem" :z-index="130">
+      <ModalHeader
+        title="账号组管理"
+        subtitle="先创建账号组，再在账号列表勾选账号批量绑定。"
+        :close-disabled="accountGroupSaving"
+        compact
+        @close="closeAccountGroupsModal"
+      />
+
+      <div class="grid grid-cols-1 gap-0 md:grid-cols-[18rem_1fr]">
+        <div class="border-b border-border bg-muted/20 p-4 md:border-b-0 md:border-r">
+          <div class="space-y-3">
+            <p class="text-sm font-medium text-foreground">
+              {{ editingAccountGroupId ? '编辑账号组' : '新建账号组' }}
+            </p>
+
+            <label class="block text-xs">
+              <span class="ui-field-label">账号组名称</span>
+              <Input
+                :model-value="accountGroupForm.name"
+                block
+                placeholder="高额度账号 / Codex / Vivify 主力池"
+                @update:model-value="accountGroupForm.name = $event.trim()"
+              />
+            </label>
+
+            <div class="space-y-2 text-xs">
+              <label class="block">
+                <span class="ui-field-label">默认出口</span>
+                <GroupedSelectMenu
+                  :model-value="accountGroupProxyMode"
+                  :options="accountProxyModeOptions"
+                  aria-label="账号组默认代理模式"
+                  selected-indicator="none"
+                  block
+                  @update:model-value="setAccountGroupProxyMode"
+                />
+              </label>
+
+              <label v-if="accountGroupProxyMode === 'group'" class="block">
+                <span class="ui-field-label">代理组（多节点）</span>
+                <GroupedSelectMenu
+                  :model-value="selectedAccountGroupProxyGroupId"
+                  :options="accountGroupProxyOptions"
+                  :disabled="accountGroupsLoading"
+                  aria-label="账号组默认代理组"
+                  selected-indicator="none"
+                  block
+                  @update:model-value="selectAccountGroupProxyGroup"
+                />
+              </label>
+
+              <label v-else-if="accountGroupProxyMode === 'custom'" class="block">
+                <span class="ui-field-label">自定义代理</span>
+                <Input
+                  :model-value="accountGroupCustomProxyInput"
+                  block
+                  root-class="font-mono"
+                  placeholder="http://127.0.0.1:7890"
+                  @update:model-value="setAccountGroupCustomProxyInput"
+                />
+              </label>
+
+              <SurfaceBox v-else tone="muted" dashed density="compact" class="min-h-[2.75rem]">
+                {{ accountGroupProxyMode === 'direct' ? '该账号组强制直连，组内账号不会回退默认出口。' : '账号组不单独指定代理，组内账号会继续回退默认出口。' }}
+              </SurfaceBox>
+
+              <SurfaceBox tone="muted" density="compact">
+                <span class="ui-field-label">当前代理</span>
+                <p class="mt-1 truncate text-xs text-foreground" :title="accountGroupProxyPreview">{{ accountGroupProxyPreview }}</p>
+              </SurfaceBox>
+            </div>
+
+            <SurfaceBox tag="label" density="compact" class="flex items-center gap-2">
+              <Checkbox
+                :model-value="accountGroupForm.enabled"
+                @update:model-value="accountGroupForm.enabled = Boolean($event)"
+              />
+              启用账号组
+            </SurfaceBox>
+
+            <label class="block text-xs">
+              <span class="ui-field-label">备注</span>
+              <textarea
+                v-model.trim="accountGroupForm.notes"
+                rows="3"
+                class="ui-textarea-sm"
+                placeholder="例如：高额度账号默认走独立代理组"
+              ></textarea>
+            </label>
+
+            <Button size="sm" variant="primary" root-class="w-full justify-center" :disabled="accountGroupSaving" @click="saveAccountGroup">
+              {{ accountGroupSaving ? '保存中...' : editingAccountGroupId ? '保存账号组' : '创建账号组' }}
+            </Button>
+          </div>
+        </div>
+
+        <div class="max-h-[32rem] overflow-y-auto p-4">
+          <StateBlock v-if="accountGroupRows.length === 0" dashed>
+            还没有账号组。先在左侧创建，例如高额度账号、Codex、Vivify 主力池。
+          </StateBlock>
+
+          <div v-else class="space-y-2">
+            <InfoCard
+              v-for="group in accountGroupRows"
+              :key="group.id"
+              tag="article"
+              density="compact"
+            >
+              <div class="flex flex-wrap items-start justify-between gap-3">
+                <div class="min-w-0">
+                  <div class="flex flex-wrap items-center gap-2">
+                    <p class="font-medium text-foreground">{{ group.name }}</p>
+                    <StateBadge :tone="group.enabled ? 'success' : 'muted'" size="xs">
+                      {{ group.enabled ? '启用' : '停用' }}
+                    </StateBadge>
+                  </div>
+                  <p class="mt-1 text-xs text-muted-foreground">
+                    {{ group.account_count }} 个账号 · 默认出口：{{ group.proxy_label }}
+                  </p>
+                  <p v-if="group.notes" class="mt-1 line-clamp-2 text-xs text-muted-foreground">{{ group.notes }}</p>
+                </div>
+
+                <div class="flex shrink-0 items-center gap-2">
+                  <Button size="xs" variant="outline" :disabled="accountGroupSaving" @click="editAccountGroup(group.raw)">
+                    编辑
+                  </Button>
+                  <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="accountGroupSaving" @click="deleteAccountGroup(group.raw)">
+                    删除
                   </Button>
                 </div>
               </div>
-
-              <div class="max-h-[32rem] overflow-y-auto p-4">
-                <StateBlock v-if="accountGroupRows.length === 0" dashed>
-                  还没有账号组。先在左侧创建，比如高额度账号、Codex、手动 Token。
-                </StateBlock>
-
-                <div v-else class="space-y-2">
-                  <InfoCard
-                    v-for="group in accountGroupRows"
-                    :key="group.id"
-                    tag="article"
-                    density="compact"
-                  >
-                    <div class="flex flex-wrap items-start justify-between gap-3">
-                      <div class="min-w-0">
-                        <div class="flex flex-wrap items-center gap-2">
-                          <p class="font-medium text-foreground">{{ group.name }}</p>
-                          <StateBadge :tone="group.enabled ? 'success' : 'muted'" size="xs">
-                            {{ group.enabled ? '启用' : '停用' }}
-                          </StateBadge>
-                        </div>
-                        <p class="mt-1 text-xs text-muted-foreground">
-                          {{ group.account_count }} 个账号 · 默认出口：{{ group.proxy_label }}
-                        </p>
-                        <p v-if="group.notes" class="mt-1 line-clamp-2 text-xs text-muted-foreground">{{ group.notes }}</p>
-                      </div>
-
-                      <div class="flex shrink-0 items-center gap-2">
-                        <Button size="xs" variant="outline" :disabled="accountGroupSaving" @click="editAccountGroup(group.raw)">
-                          编辑
-                        </Button>
-                        <Button size="xs" variant="outline" root-class="text-rose-600" :disabled="accountGroupSaving" @click="deleteAccountGroup(group.raw)">
-                          删除
-                        </Button>
-                      </div>
-                    </div>
-                  </InfoCard>
-                </div>
-              </div>
-            </div>
+            </InfoCard>
+          </div>
+        </div>
+      </div>
     </ModalShell>
 
+    <!-- 多渠道账号导入弹层（ChatGPT Web/Codex + Vivify + igly） -->
     <ModalShell :open="showImportModal" max-width="58rem" :z-index="120">
-            <ModalHeader title="导入账号" :close-disabled="importModalBusy" compact @close="closeImportModal" />
+      <ModalHeader title="导入账号" :close-disabled="importModalBusy" compact @close="closeImportModal" />
 
-            <div class="grid grid-cols-1 gap-0 md:grid-cols-[15rem_1fr]">
-              <div class="border-b border-border bg-muted/20 p-3 md:border-b-0 md:border-r">
-                <div class="space-y-4">
-                  <div
-                    v-for="section in importModeSections"
-                    :key="section.key"
-                    class="space-y-1"
-                  >
-                    <p class="import-mode-section-title">{{ section.title }}</p>
-                    <button
-                      v-for="option in section.options"
-                      :key="option.value"
-                      type="button"
-                      class="w-full rounded-sm px-3 py-2 text-left text-sm transition-colors"
-                      :class="importMode === option.value ? 'bg-primary/10 text-primary' : 'text-muted-foreground hover:bg-card hover:text-foreground'"
-                      :disabled="importModalBusy"
-                      @click="setImportMode(option.value)"
-                    >
-                      {{ option.label }}
-                    </button>
-                  </div>
-                </div>
-              </div>
+      <div class="grid grid-cols-1 gap-0 md:grid-cols-[15rem_1fr]">
+        <div class="border-b border-border bg-muted/20 p-3 md:border-b-0 md:border-r">
+          <div class="space-y-4">
+            <div
+              v-for="section in importModeSections"
+              :key="section.key"
+              class="space-y-1"
+            >
+              <p class="import-mode-section-title">{{ section.title }}</p>
+              <button
+                v-for="option in section.options"
+                :key="option.value"
+                type="button"
+                class="w-full rounded-sm px-3 py-2 text-left text-sm transition-colors"
+                :class="importMode === option.value ? 'bg-primary/10 text-primary font-semibold' : 'text-muted-foreground hover:bg-card hover:text-foreground'"
+                :disabled="importModalBusy"
+                @click="setImportMode(option.value)"
+              >
+                {{ option.label }}
+              </button>
+            </div>
+          </div>
+        </div>
 
-              <div class="min-h-[26rem] p-4">
-                <div v-if="importMode === 'access_token'" class="space-y-3">
-                  <ImportModePanel
-                    title="导入 Access Token"
-                    description="支持直接粘贴，一行一个；也支持从 TXT 文件读取，一行一个。"
-                  />
-                  <textarea
-                    v-model.trim="manualTokenText"
-                    rows="10"
-                    class="ui-textarea-sm font-mono"
-                    placeholder="一行一个 access token"
-                  ></textarea>
-                  <div class="flex flex-wrap justify-end gap-2">
-                    <Button size="xs" variant="outline" :disabled="importBusy" @click="openManualTokenFile">
-                      读取 TXT 文件
-                    </Button>
-                    <Button size="xs" variant="primary" :disabled="importBusy || !manualTokenText.trim()" @click="importManualTokenText">
-                      {{ importBusy ? '导入中...' : '开始导入' }}
-                    </Button>
-                  </div>
-                </div>
+        <div class="min-h-[26rem] p-4">
+          <!-- ChatGPT 本地导入：允许显式指定 Web 或 Codex 线路 -->
+          <div
+            v-if="importMode === 'access_token' || importMode === 'session_json' || importMode === 'cpa_json'"
+            class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-muted/20 px-3 py-2 text-xs"
+          >
+            <span class="font-medium text-foreground">导入目标线路（source_type）</span>
+            <div class="w-60">
+              <GroupedSelectMenu
+                v-model="chatgptImportLine"
+                :options="chatgptLineOptions"
+                selected-indicator="none"
+                aria-label="ChatGPT 导入目标线路"
+                block
+              />
+            </div>
+          </div>
 
-                <div v-else-if="importMode === 'session_json'" class="space-y-3">
-                  <ImportModePanel
-                    title="导入 Session JSON"
-                    description="从 chatgpt.com 的 session 接口复制完整 JSON，自动提取 accessToken。"
-                  />
-                  <textarea v-model.trim="sessionJsonText" rows="12" class="ui-textarea-sm font-mono" placeholder="粘贴完整 session JSON"></textarea>
-                  <div class="flex justify-end">
-                    <Button size="xs" variant="primary" :disabled="importBusy || !sessionJsonText.trim()" @click="importSessionJson">
-                      {{ importBusy ? '导入中...' : '开始导入' }}
-                    </Button>
-                  </div>
-                </div>
+          <div v-if="importMode === 'access_token'" class="space-y-3">
+            <ImportModePanel
+              title="导入 ChatGPT Access Token"
+              description="支持直接粘贴（一行一个），或从 TXT 文件读取。"
+            />
+            <textarea
+              v-model.trim="manualTokenText"
+              rows="9"
+              class="ui-textarea-sm font-mono"
+              placeholder="一行一个 ChatGPT Access Token"
+            ></textarea>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button size="xs" variant="outline" :disabled="importBusy" @click="openManualTokenFile">
+                读取 TXT 文件
+              </Button>
+              <Button size="xs" variant="primary" :disabled="importBusy || !manualTokenText.trim()" @click="importManualTokenText">
+                {{ importBusy ? '导入中...' : '开始导入' }}
+              </Button>
+            </div>
+          </div>
 
-                <div v-else-if="importMode === 'cpa_json'" class="space-y-3">
-                  <ImportModePanel
-                    title="导入 CPA JSON 文件"
-                    description="支持一次多选多个本地 JSON 文件，逐个读取对象里的 access_token 后导入。"
-                  />
-                  <StateBlock dashed compact>
-                    <Button size="sm" variant="outline" :disabled="importBusy" @click="openCPAFileDialog">
-                      选择 CPA JSON 文件
-                    </Button>
-                  </StateBlock>
-                </div>
+          <div v-else-if="importMode === 'session_json'" class="space-y-3">
+            <ImportModePanel
+              title="导入 ChatGPT Session JSON"
+              description="粘贴完整 session JSON，自动提取 access_token 并保留 refresh_token、session_token、cookie、client_id、account_id 等续期凭据。"
+            />
+            <textarea v-model.trim="sessionJsonText" rows="10" class="ui-textarea-sm font-mono" placeholder="粘贴完整 session JSON"></textarea>
+            <div class="flex justify-end">
+              <Button size="xs" variant="primary" :disabled="importBusy || !sessionJsonText.trim()" @click="importSessionJson">
+                {{ importBusy ? '导入中...' : '开始导入' }}
+              </Button>
+            </div>
+          </div>
 
-                <div v-else-if="importMode === 'remote_cpa'" class="space-y-3">
-                  <RemoteAccountImportPanel
-                    mode="cpa"
-                    @busy-change="remoteImportBusy = $event"
-                    @imported="handleRemoteImportDone"
-                  />
-                </div>
+          <div v-else-if="importMode === 'cpa_json'" class="space-y-3">
+            <ImportModePanel
+              title="导入 CPA JSON 文件"
+              description="支持多选本地 JSON 文件，批量读取其中的 access_token 并完整保留 refresh_token、client_id、account_id 等字段写入所选线路。"
+            />
+            <StateBlock dashed compact>
+              <Button size="sm" variant="outline" :disabled="importBusy" @click="openCPAFileDialog">
+                选择 CPA JSON 文件
+              </Button>
+            </StateBlock>
+          </div>
 
-                <div v-else-if="importMode === 'sub2api'" class="space-y-3">
-                  <RemoteAccountImportPanel
-                    mode="sub2api"
-                    @busy-change="remoteImportBusy = $event"
-                    @imported="handleRemoteImportDone"
-                  />
-                </div>
-
-                <div v-else-if="importMode === 'firefly_cookie'" class="space-y-3">
-                  <ImportModePanel
-                    title="导入 Express Cookie"
-                    description="一行一个 Adobe Express Cookie。服务端会用 Cookie 换取 Firefly access_token，并标记 source_type=firefly。"
-                  />
-                  <textarea
-                    v-model.trim="fireflyCookieText"
-                    rows="10"
-                    class="ui-textarea-sm font-mono"
-                    placeholder="一行一个 Express Cookie"
-                  ></textarea>
-                  <div class="flex flex-wrap justify-end gap-2">
-                    <Button size="xs" variant="outline" :disabled="importBusy" @click="openFireflyCookieFile">
-                      读取 TXT 文件
-                    </Button>
-                    <Button size="xs" variant="primary" :disabled="importBusy || !fireflyCookieText.trim()" @click="importFireflyCookieText">
-                      {{ importBusy ? '导入中...' : '开始导入' }}
-                    </Button>
-                  </div>
-                </div>
+          <div v-else-if="importMode === 'vivify_credential'" class="space-y-3">
+            <ImportModePanel
+              title="导入 Vivify 凭据（Session Token / Cookie）"
+              description="每行一条 Vivify 凭据（支持直接粘贴 session_token 或完整 Cookie 字符串），固定保存为 source_type=vivify。"
+            />
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-muted/20 px-3 py-2 text-xs">
+              <span class="font-medium text-foreground">凭据解析模式</span>
+              <div class="w-64">
+                <GroupedSelectMenu
+                  v-model="credentialFieldMode"
+                  :options="credentialFieldModeOptions"
+                  selected-indicator="none"
+                  aria-label="Vivify 凭据解析模式"
+                  block
+                />
               </div>
             </div>
+            <textarea
+              v-model.trim="vivifyCredentialText"
+              rows="9"
+              class="ui-textarea-sm font-mono"
+              placeholder="一行一条 Vivify Session Token 或完整 Cookie"
+            ></textarea>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button size="xs" variant="outline" :disabled="importBusy" @click="openVivifyCredentialFile">
+                读取 TXT 文件
+              </Button>
+              <Button size="xs" variant="primary" :disabled="importBusy || !vivifyCredentialText.trim()" @click="importVivifyCredentialText">
+                {{ importBusy ? '导入中...' : '开始导入 Vivify' }}
+              </Button>
+            </div>
+          </div>
+
+          <div v-else-if="importMode === 'igly_credential'" class="space-y-3">
+            <ImportModePanel
+              title="导入 igly 凭据（Session Token / Cookie）"
+              description="每行一条 igly 凭据（支持直接粘贴 session_token 或完整 Cookie 字符串），固定保存为 source_type=igly。"
+            />
+            <div class="flex flex-wrap items-center justify-between gap-2 rounded-sm border border-border bg-muted/20 px-3 py-2 text-xs">
+              <span class="font-medium text-foreground">凭据解析模式</span>
+              <div class="w-64">
+                <GroupedSelectMenu
+                  v-model="credentialFieldMode"
+                  :options="credentialFieldModeOptions"
+                  selected-indicator="none"
+                  aria-label="igly 凭据解析模式"
+                  block
+                />
+              </div>
+            </div>
+            <textarea
+              v-model.trim="iglyCredentialText"
+              rows="9"
+              class="ui-textarea-sm font-mono"
+              placeholder="一行一条 igly Session Token 或完整 Cookie"
+            ></textarea>
+            <div class="flex flex-wrap justify-end gap-2">
+              <Button size="xs" variant="outline" :disabled="importBusy" @click="openIglyCredentialFile">
+                读取 TXT 文件
+              </Button>
+              <Button size="xs" variant="primary" :disabled="importBusy || !iglyCredentialText.trim()" @click="importIglyCredentialText">
+                {{ importBusy ? '导入中...' : '开始导入 igly' }}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
     </ModalShell>
 
     <OperationProgressModal
@@ -975,7 +1127,7 @@
           class="mt-2 flex justify-end"
         >
           <Button size="xs" variant="outline" @click="globalActions.openInspectSummaryFromTask()">
-            查看巡检结果
+            查看探活摘要
           </Button>
         </div>
       </template>
@@ -1004,16 +1156,15 @@
     />
 
     <ModalShell :open="globalActions.showInspectSummary.value" max-width="26rem" :z-index="150">
-      <ModalHeader title="巡检完成" :bordered="false" compact @close="globalActions.closeInspectSummary()" />
+      <ModalHeader title="巡检探活摘要" :bordered="false" compact @close="globalActions.closeInspectSummary()" />
       <ModalBody density="compact" class="space-y-2 text-sm">
         <template v-if="globalActions.inspectSummary.value">
           <div class="flex justify-between"><span class="text-muted-foreground">范围</span><span>{{ globalActions.inspectSummary.value.scopeText }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">处理</span><span class="tabular-nums">{{ globalActions.inspectSummary.value.processed ?? globalActions.inspectSummary.value.total ?? 0 }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">仍正常</span><span class="tabular-nums">{{ globalActions.inspectSummary.value.ok ?? 0 }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">已删除-异常</span><span class="tabular-nums text-rose-600">{{ globalActions.inspectSummary.value.removed_invalid ?? 0 }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">已删除-额度尽</span><span class="tabular-nums text-rose-600">{{ globalActions.inspectSummary.value.removed_quota_exhausted ?? 0 }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">标记未删</span><span class="tabular-nums">{{ (globalActions.inspectSummary.value.marked_invalid ?? 0) + (globalActions.inspectSummary.value.marked_rate_limited ?? 0) }}</span></div>
-          <div class="flex justify-between"><span class="text-muted-foreground">刷新失败</span><span class="tabular-nums">{{ globalActions.inspectSummary.value.refresh_failed ?? 0 }}</span></div>
+          <div class="flex justify-between"><span class="text-muted-foreground">已探活刷新</span><span class="tabular-nums">{{ globalActions.inspectSummary.value.processed ?? globalActions.inspectSummary.value.total ?? 0 }}</span></div>
+          <div class="flex justify-between"><span class="text-muted-foreground">可用正常</span><span class="tabular-nums text-emerald-600">{{ globalActions.inspectSummary.value.ok ?? 0 }}</span></div>
+          <div class="flex justify-between"><span class="text-muted-foreground">额度已耗尽</span><span class="tabular-nums text-amber-600">{{ globalActions.inspectSummary.value.marked_rate_limited ?? 0 }}</span></div>
+          <div class="flex justify-between"><span class="text-muted-foreground">凭据异常</span><span class="tabular-nums text-rose-600">{{ globalActions.inspectSummary.value.marked_invalid ?? 0 }}</span></div>
+          <div class="flex justify-between"><span class="text-muted-foreground">网络不可达 / 错误</span><span class="tabular-nums">{{ globalActions.inspectSummary.value.refresh_failed ?? 0 }}</span></div>
         </template>
       </ModalBody>
       <ModalFooter compact>
@@ -1023,7 +1174,8 @@
 
     <input ref="manualTokenFileInputRef" type="file" accept=".txt,text/plain" class="hidden" @change="handleManualTokenFileChange" />
     <input ref="cpaFileInputRef" type="file" accept=".json,application/json" multiple class="hidden" @change="handleCPAFileChange" />
-    <input ref="fireflyCookieFileInputRef" type="file" accept=".txt,text/plain" class="hidden" @change="handleFireflyCookieFileChange" />
+    <input ref="vivifyCredentialFileInputRef" type="file" accept=".txt,text/plain" class="hidden" @change="handleVivifyCredentialFileChange" />
+    <input ref="iglyCredentialFileInputRef" type="file" accept=".txt,text/plain" class="hidden" @change="handleIglyCredentialFileChange" />
   </div>
 </template>
 
@@ -1033,6 +1185,7 @@ import { Button, Checkbox, EmptyState, Input, StatusDetailPill, StatusPill } fro
 import type { ActionMenuItem } from 'nanocat-ui'
 import AccountActionButtons from '@/components/ai/AccountActionButtons.vue'
 import AccountBulkBar from '@/components/ai/AccountBulkBar.vue'
+import AccountCredentialsPanel from '@/components/ai/AccountCredentialsPanel.vue'
 import AccountGlobalActionConfirm from '@/components/ai/AccountGlobalActionConfirm.vue'
 import AccountSelectionSummary from '@/components/ai/AccountSelectionSummary.vue'
 import AccountStreamCard from '@/components/ai/AccountStreamCard.vue'
@@ -1062,11 +1215,12 @@ import { actionMenuGroups } from '@/components/ai/menuItems'
 import GroupedSelectMenu from '@/components/ui/GroupedSelectMenu.vue'
 import type { Account } from '@/api/accounts'
 import type { AccountGlobalScope } from '@/views/accounts/accountPageShared'
-import { isFireflySourceType } from '@/views/accounts/accountPageShared'
 import { parseProxyReference } from '@/api/proxy'
-import { channelShortName, getChannel, channelCredentialType, channelMeterKind, channelImportMode } from '@/config/channels'
+import { channelShortName, getChannel, channelCredentialType, channelMeterKind } from '@/config/channels'
 import { useAccountsPage, type AccountImportMode } from './accounts/useAccountsPage'
 import {
+  IMAGE_QUOTA_COLUMN_HINT,
+  accountCooldownSummary,
   accountCreatedText,
   accountCreditsText,
   accountPrimaryText,
@@ -1078,6 +1232,8 @@ import {
   accountSourceText,
   accountSourceTypeSecondary,
   accountTokenPreview,
+  hasAccountCooldown,
+  isCodexAccount,
   rowClass,
   statusClass,
   statusRawError,
@@ -1085,10 +1241,8 @@ import {
   statusText,
 } from './accounts/viewUtils'
 
-const RemoteAccountImportPanel = defineAsyncComponent(() => import('@/components/ai/RemoteAccountImportPanel.vue'))
 const OperationProgressModal = defineAsyncComponent(() => import('@/components/ai/OperationProgressModal.vue'))
 
-/** 账号弹层：编辑 | 溯源/使用 */
 const accountModalTab = ref<'edit' | 'usage'>('edit')
 const accountModalTabOptions = [
   { label: '编辑', value: 'edit' },
@@ -1110,11 +1264,16 @@ const {
   statusFilterOptions,
   channelTabOptions,
   setSourceFilter,
+  setStatusFilter,
+  setKeyword,
+  setGroupFilter,
+  setPage,
+  setPageSize,
   groupFilterOptions,
   editingId,
-  accounts,
+  editingBackendId,
+  editingAccount,
   accountListTotal,
-  accountAllTotal,
   selectedCount,
   allVisibleSelected,
   currentPage,
@@ -1126,14 +1285,19 @@ const {
   effectiveViewMode,
   refreshingAccountId,
   resettingAccountId,
+  clearingCooldownAccountId,
   importBusy,
-  exportBusy,
   showImportModal,
   importMode,
   importModeSections,
+  chatgptImportLine,
+  chatgptLineOptions,
+  credentialFieldMode,
+  credentialFieldModeOptions,
   manualTokenText,
   sessionJsonText,
-  fireflyCookieText,
+  vivifyCredentialText,
+  iglyCredentialText,
   accountGroups,
   proxyGroups,
   accountGroupsLoading,
@@ -1145,7 +1309,6 @@ const {
   accountGroupProxyOptions,
   bindAccountGroupOptions,
   selectedBindGroupId,
-  proxyTesting,
   proxyMode,
   accountGroupProxyMode,
   accountProxyModeOptions,
@@ -1158,8 +1321,9 @@ const {
   accountGroupProxyPreview,
   accountStatusOptions,
   accountSourceTypeOptions,
-  isFireflyForm,
-  editingFireflyCreditsText,
+  isCookieForm,
+  formChannelId,
+  editingCreditsSummaryText,
   form,
   filteredAccounts,
   pagedAccounts,
@@ -1173,10 +1337,8 @@ const {
   setImportMode,
   openImportModal,
   closeImportModal,
-  testAccountProxy,
   openAccountGroupsModal,
   closeAccountGroupsModal,
-  resetAccountGroupForm,
   editAccountGroup,
   saveAccountGroup,
   deleteAccountGroup,
@@ -1190,8 +1352,10 @@ const {
   importTokenTextFile,
   importSessionJson,
   importLocalCPAFiles,
-  importFireflyCookieText,
-  importFireflyCookieFile,
+  importVivifyCredentialText,
+  importVivifyCredentialFile,
+  importIglyCredentialText,
+  importIglyCredentialFile,
   copyAccountToken,
   openCreateModal: openCreateModalBase,
   openEditModal: openEditModalBase,
@@ -1200,6 +1364,7 @@ const {
   toggleEnabled,
   refreshToken,
   resetAccountState,
+  clearAccountCooldown,
   removeAccount,
   runBulkAction,
   bindSelectedAccountsToGroup,
@@ -1226,6 +1391,11 @@ watch(showModal, (open) => {
   if (!open) accountModalTab.value = 'edit'
 })
 
+// 任意筛选条件变化（含概览深链进入、路由前进后退或页内切换）立即清空失效勾选，防止跨条件误操作
+watch([sourceFilter, statusFilter, groupFilter, keyword], () => {
+  clearSelection()
+})
+
 type BatchAction = 'refresh' | 'reset' | 'enable' | 'disable' | 'delete'
 type AccountActionMenuItem = ActionMenuItem & {
   children?: AccountActionMenuItem[]
@@ -1233,15 +1403,14 @@ type AccountActionMenuItem = ActionMenuItem & {
 
 const manualTokenFileInputRef = ref<HTMLInputElement | null>(null)
 const cpaFileInputRef = ref<HTMLInputElement | null>(null)
-const fireflyCookieFileInputRef = ref<HTMLInputElement | null>(null)
-const remoteImportBusy = ref(false)
+const vivifyCredentialFileInputRef = ref<HTMLInputElement | null>(null)
+const iglyCredentialFileInputRef = ref<HTMLInputElement | null>(null)
 const accountToolbarMenuClass = 'shrink-0 whitespace-nowrap'
 const accountToolbarButtonClass = 'shrink-0 whitespace-nowrap justify-between gap-2'
 const accountStatusDetailCardClass = 'w-72 account-status-detail-card'
 const accountToolbarSecondaryClass = `${accountToolbarButtonClass} text-muted-foreground`
-const importModalBusy = computed(() => importBusy.value || remoteImportBusy.value)
+const importModalBusy = computed(() => importBusy.value)
 
-/** 渠道空态文案：有专属导入模式的渠道走档案引导；其它渠道通用 */
 const channelEmptyTitle = computed(() => {
   if (sourceFilter.value && sourceFilter.value !== 'all') {
     const name = channelShortName(getChannel(sourceFilter.value) || sourceFilter.value)
@@ -1251,21 +1420,24 @@ const channelEmptyTitle = computed(() => {
 })
 
 const channelEmptyDescription = computed(() => {
-  if (currentImportMode.value === 'firefly_cookie') {
-    return '导入 Express Cookie 开始。到 new.express.adobe.com 登录后复制完整 Cookie，点下方按钮批量导入。'
+  if (sourceFilter.value === 'vivify') {
+    return '点击下方按钮批量导入 Vivify 的 Session Token 或完整 Cookie，开始调度生图。'
+  }
+  if (sourceFilter.value === 'igly') {
+    return '点击下方按钮批量导入 igly 的 Session Token 或完整 Cookie，开始调度生图。'
   }
   if (sourceFilter.value && sourceFilter.value !== 'all') {
-    return '当前渠道还没有账号，先导入或手动添加。'
+    return '当前渠道还没有账号，请先批量导入或手动添加。'
   }
-  return '可以先导入 Access Token、Session JSON、CPA JSON，或渠道专属 Cookie。'
+  return '支持导入 ChatGPT（Web / Codex 线路 Token、Session JSON、CPA JSON）、Vivify 凭据与 igly 凭据。'
 })
 
-function openCreateModalForFirefly() {
-  openCreateModal({ source_type: 'firefly' })
-}
-
-function openFireflyCookieImport() {
-  openImportModal('firefly_cookie')
+function openCurrentChannelCredentialImport() {
+  if (sourceFilter.value === 'igly') {
+    openImportModal('igly_credential')
+  } else {
+    openImportModal('vivify_credential')
+  }
 }
 
 const accountGroupNameMap = computed(() => new Map(
@@ -1301,8 +1473,11 @@ function accountGroupLabel(groupId: string | undefined) {
 }
 
 function accountStatusDetailText(item: Account) {
+  const cooldown = accountCooldownSummary(item)
   return [
     statusReason(item),
+    cooldown ? `冷却/暂停：${cooldown}` : '',
+    item.daily_image_count !== undefined ? `今日生图：${item.daily_image_count} 次` : '',
     `账号组：${accountGroupLabel(item.group_id)}`,
     `代理：${accountProxyText(item)}`,
   ].filter(Boolean).join('\n')
@@ -1317,7 +1492,7 @@ type AccountTypeTone = 'plus' | 'team' | 'free'
 function accountTypeTone(item: Account): AccountTypeTone {
   const value = String(item.type || '').trim().toLowerCase()
   if (value === 'plus' || value === 'pro' || value === 'premium') return 'plus'
-  if (value === 'team' || value === 'enterprise' || value === 'business') return 'team'
+  if (value === 'team' || value === 'enterprise' || value === 'business' || value === 'vivify' || value === 'igly') return 'team'
   return 'free'
 }
 
@@ -1341,15 +1516,7 @@ const refreshProgressItems = computed(() => {
   ]
 })
 
-const canShowInspectResult = computed(() => {
-  const task = taskProgress.modalTask.value
-  return Boolean(
-    task
-    && String(task.type) === 'account_inspect'
-    && (task.uiStatus === 'completed' || task.uiStatus === 'stopped')
-    && task.result,
-  )
-})
+const canShowInspectResult = computed(() => Boolean(globalActions.inspectSummary.value))
 
 const bindAccountGroupBatchItems = computed<AccountActionMenuItem[]>(() => {
   const disabled = selectedCount.value === 0 || accountGroupsLoading.value
@@ -1380,103 +1547,93 @@ const importActionKeys = new Set<AccountImportMode>([
   'access_token',
   'session_json',
   'cpa_json',
-  'remote_cpa',
-  'sub2api',
-  'firefly_cookie',
+  'vivify_credential',
+  'igly_credential',
 ])
 
 const accountEntryItems = computed<AccountActionMenuItem[]>(() => actionMenuGroups<AccountActionMenuItem>(
   [
     {
       key: 'chatgpt',
-      label: 'ChatGPT',
+      label: 'ChatGPT（Web / Codex）',
       children: [
-        { key: 'create', label: '手动添加账号' },
-        { key: 'access_token', label: '导入 Access Token' },
+        { key: 'create_web', label: '手动添加 Web 账号' },
+        { key: 'create_codex', label: '手动添加 Codex 账号' },
+        { key: 'access_token', label: '批量导入 Access Token' },
         { key: 'session_json', label: '导入 Session JSON' },
         { key: 'cpa_json', label: '导入 CPA JSON 文件' },
-        { key: 'remote_cpa', label: '从远程 CPA 服务器导入' },
-        { key: 'sub2api', label: '从 Sub2API 服务器导入' },
       ],
     },
   ],
   [
     {
-      key: 'firefly',
-      label: 'Firefly',
+      key: 'vivify',
+      label: 'Vivify',
       children: [
-        { key: 'create_firefly', label: '手动添加账号' },
-        { key: 'firefly_cookie', label: '导入 Express Cookie' },
+        { key: 'create_vivify', label: '手动添加 Vivify 账号' },
+        { key: 'vivify_credential', label: '批量导入 Session / Cookie' },
+      ],
+    },
+    {
+      key: 'igly',
+      label: 'igly',
+      children: [
+        { key: 'create_igly', label: '手动添加 igly 账号' },
+        { key: 'igly_credential', label: '批量导入 Session / Cookie' },
       ],
     },
   ],
 ))
 
-const exportMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
-  [
-    {
-      key: 'selected',
-      label: `导出已勾选${selectedCount.value ? ` (${selectedCount.value})` : ''}`,
-      disabled: selectedCount.value === 0,
-    },
-  ],
-  [
-    {
-      key: 'filter',
-      label: `导出当前筛选 (${accountListTotal.value})`,
-      disabled: accountListTotal.value === 0,
-    },
-    {
-      key: 'channel',
-      label: `导出当前渠道 (${accountAllTotal.value})`,
-      disabled: accountAllTotal.value === 0,
-    },
-    {
-      key: 'all',
-      label: `导出全部 (${accountAllTotal.value})`,
-      disabled: accountAllTotal.value === 0,
-    },
-  ],
-))
-
-// ── 顶栏全局批量菜单（一键巡检 / 刷新额度 / 清理）───────────────────
-// 预览数字与确认弹窗同源，统一走 globalActions.scopeCount（当前渠道按注册表计数）
+const hasSpecificChannel = computed(() => Boolean(sourceFilter.value && sourceFilter.value !== 'all'))
 const filterCount = computed(() => globalActions.scopeCount('filter'))
 const channelCount = computed(() => globalActions.scopeCount('channel'))
 const allCount = computed(() => globalActions.scopeCount('all'))
-/** 表头按当前渠道档案渲染：cookie→COOKIE / credits→Credits；token→TOKEN / quota→图片额度 */
-const credentialHeader = computed(() => channelCredentialType(sourceFilter.value) === 'cookie' ? 'COOKIE' : 'TOKEN')
-const meterHeader = computed(() => channelMeterKind(sourceFilter.value) === 'credits' ? 'Credits' : '图片额度')
-/** 当前筛选渠道的专属导入模式（档案驱动；无则 null） */
-const currentImportMode = computed(() => channelImportMode(sourceFilter.value))
+const channelActionDisabled = computed(() => (
+  channelCount.value === 0 || (channelCount.value === null && allCount.value === 0)
+))
+const channelProbeScopeSuffix = computed(() => (
+  channelCount.value === null ? '渠道级' : `渠道级，${channelCount.value}`
+))
+const cleanupChannelLabel = computed(() => (
+  channelCount.value === null ? '删除当前渠道（全部）' : `删除当前渠道（${channelCount.value}）`
+))
+const credentialHeader = computed(() => channelCredentialType(sourceFilter.value) === 'cookie' ? 'SESSION / COOKIE' : 'TOKEN / 凭据')
+const meterHeader = computed(() => channelMeterKind(sourceFilter.value) === 'credits' ? '积分余额' : '图片额度')
 
+// 后端 POST /api/accounts/probe 仅支持渠道级与全池级探活，菜单仅暴露诚实的渠道/全池范围，不冒充「仅当前筛选」或「仅所选」
 const inspectMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
-  [
-    { key: 'filter', label: `巡检当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0 },
-    { key: 'channel', label: `巡检当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
-    { key: 'all', label: `巡检全部渠道 (${allCount.value})`, disabled: allCount.value === 0 },
-  ],
+  hasSpecificChannel.value
+    ? [
+        { key: 'channel', label: `探活当前渠道（${channelProbeScopeSuffix.value}）`, disabled: channelActionDisabled.value },
+        { key: 'all', label: `探活全部保留渠道（全池，${allCount.value}）`, disabled: allCount.value === 0 },
+      ]
+    : [
+        { key: 'all', label: `探活全部保留渠道（全池，${allCount.value}）`, disabled: allCount.value === 0 },
+      ],
 ))
 
 const refreshMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
-  [
-    { key: 'filter', label: `刷新当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0 },
-    { key: 'channel', label: `刷新当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0 },
-    { key: 'all', label: `刷新全部渠道 (${allCount.value})`, disabled: allCount.value === 0 },
-  ],
-  [
-    { key: 'selected', label: `刷新已勾选 (${selectedCount.value})`, disabled: selectedCount.value === 0 },
-  ],
+  hasSpecificChannel.value
+    ? [
+        { key: 'channel', label: `刷新当前渠道额度（${channelProbeScopeSuffix.value}）`, disabled: channelActionDisabled.value },
+        { key: 'all', label: `刷新全部保留渠道额度（全池，${allCount.value}）`, disabled: allCount.value === 0 },
+      ]
+    : [
+        { key: 'all', label: `刷新全部保留渠道额度（全池，${allCount.value}）`, disabled: allCount.value === 0 },
+      ],
 ))
 
 const cleanupMenuItems = computed<ActionMenuItem[]>(() => actionMenuGroups(
   [
-    { key: 'filter', label: `删除当前筛选 (${filterCount.value})`, disabled: filterCount.value === 0, danger: true },
-    { key: 'channel', label: `删除当前渠道 (${channelCount.value})`, disabled: channelCount.value === 0, danger: true },
-    { key: 'all', label: `删除全部渠道 (${allCount.value})`, disabled: allCount.value === 0, danger: true },
+    { key: 'filter', label: `删除当前筛选（精确匹配，${filterCount.value}）`, disabled: filterCount.value === 0, danger: true },
+    ...(hasSpecificChannel.value
+      ? [{ key: 'channel', label: cleanupChannelLabel.value, disabled: channelActionDisabled.value, danger: true }]
+      : []),
+    { key: 'all', label: `删除全部保留渠道（全池，${allCount.value}）`, disabled: allCount.value === 0, danger: true },
   ],
   [
-    { key: 'selected', label: `删除已勾选 (${selectedCount.value})`, disabled: selectedCount.value === 0, danger: true },
+    { key: 'selected', label: `删除已勾选（仅所选 ${selectedCount.value}）`, disabled: selectedCount.value === 0, danger: true },
   ],
 ))
 
@@ -1492,20 +1649,16 @@ async function handleCleanupAction(key: string) {
   await globalActions.runGlobalDelete(key as AccountGlobalScope)
 }
 
-async function handleExportGlobalAction(key: string) {
-  await globalActions.runExport(key as AccountGlobalScope)
-}
-
+// 底部勾选栏仅保留真正按所选账号 ID 精确执行的操作，避免将渠道/全池探活冒充为「仅所选」
 const batchMenuItems = computed<AccountActionMenuItem[]>(() => actionMenuGroups<AccountActionMenuItem>(
   [
-    { key: 'refresh', label: '批量刷新账号信息和额度' },
-    { key: 'reset', label: '批量重置' },
+    { key: 'reset', label: '批量重置状态（仅所选）' },
   ],
   bindAccountGroupBatchItems.value,
   [
-    { key: 'enable', label: '批量启用' },
-    { key: 'disable', label: '批量禁用' },
-    { key: 'delete', label: '批量删除', danger: true },
+    { key: 'enable', label: '批量启用（仅所选）' },
+    { key: 'disable', label: '批量禁用（仅所选）' },
+    { key: 'delete', label: '批量删除（仅所选）', danger: true },
   ],
 ))
 
@@ -1519,21 +1672,25 @@ async function handleBatchAction(action: string) {
 }
 
 function handleAccountEntryAction(key: string) {
-  if (key === 'create') {
-    openCreateModal()
+  if (key === 'create_web') {
+    openCreateModal({ source_type: 'web' })
     return
   }
-  if (key === 'create_firefly') {
-    openCreateModalForFirefly()
+  if (key === 'create_codex') {
+    openCreateModal({ source_type: 'codex' })
+    return
+  }
+  if (key === 'create_vivify') {
+    openCreateModal({ source_type: 'vivify' })
+    return
+  }
+  if (key === 'create_igly') {
+    openCreateModal({ source_type: 'igly' })
     return
   }
   if (importActionKeys.has(key as AccountImportMode)) {
     openImportModal(key as AccountImportMode)
   }
-}
-
-async function handleExportAction(key: string) {
-  await handleExportGlobalAction(key)
 }
 
 function openManualTokenFile() {
@@ -1561,21 +1718,30 @@ async function handleCPAFileChange(event: Event) {
   if (target) target.value = ''
 }
 
-function openFireflyCookieFile() {
-  if (!fireflyCookieFileInputRef.value || importBusy.value) return
-  fireflyCookieFileInputRef.value.value = ''
-  fireflyCookieFileInputRef.value.click()
+function openVivifyCredentialFile() {
+  if (!vivifyCredentialFileInputRef.value || importBusy.value) return
+  vivifyCredentialFileInputRef.value.value = ''
+  vivifyCredentialFileInputRef.value.click()
 }
 
-async function handleFireflyCookieFileChange(event: Event) {
+async function handleVivifyCredentialFileChange(event: Event) {
   const target = event.target as HTMLInputElement | null
   const file = target?.files?.[0]
-  await importFireflyCookieFile(file)
+  await importVivifyCredentialFile(file)
   if (target) target.value = ''
 }
 
-function handleRemoteImportDone() {
-  void loadData({ silentErrorToast: true })
+function openIglyCredentialFile() {
+  if (!iglyCredentialFileInputRef.value || importBusy.value) return
+  iglyCredentialFileInputRef.value.value = ''
+  iglyCredentialFileInputRef.value.click()
+}
+
+async function handleIglyCredentialFileChange(event: Event) {
+  const target = event.target as HTMLInputElement | null
+  const file = target?.files?.[0]
+  await importIglyCredentialFile(file)
+  if (target) target.value = ''
 }
 </script>
 
@@ -1584,7 +1750,6 @@ function handleRemoteImportDone() {
   display: flex;
   flex-direction: column;
   gap: 6px;
-  /* 与下方账号列表拉开距离 */
   margin-bottom: 4px;
   padding-bottom: 12px;
   border-bottom: 2px solid hsl(var(--border) / 0.5);
@@ -1650,7 +1815,6 @@ function handleRemoteImportDone() {
   margin-left: auto;
 }
 
-/* 与 md 断点对齐：<768（max-width:767 = mqDown(md)） */
 @media (max-width: 767px) {
   .accounts-toolbar {
     gap: 6px;
@@ -1743,7 +1907,6 @@ function handleRemoteImportDone() {
   white-space: nowrap;
 }
 
-/* 类型徽章：付费=蓝、团队=紫、免费=墨 */
 .account-compact-table__tag--plus {
   border-color: color-mix(in srgb, var(--bauhaus-blue, #2d5da1) 45%, transparent);
   background: color-mix(in srgb, var(--bauhaus-blue, #2d5da1) 13%, transparent);
@@ -1760,6 +1923,30 @@ function handleRemoteImportDone() {
   border-color: color-mix(in srgb, var(--bauhaus-ink, #2d2d2d) 32%, transparent);
   background: color-mix(in srgb, var(--bauhaus-ink, #2d2d2d) 6%, transparent);
   color: hsl(var(--muted-foreground));
+}
+
+.account-codex-badge {
+  display: inline-flex;
+  align-items: center;
+  min-height: 1.25rem;
+  padding: 0.1rem 0.45rem;
+  border: 1.5px solid color-mix(in srgb, #6d4aff 55%, transparent);
+  border-radius: var(--radius, 0.125rem);
+  background: color-mix(in srgb, #6d4aff 14%, transparent);
+  color: #5535d8;
+  font-family: var(--font-display);
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  line-height: 1;
+  white-space: nowrap;
+}
+
+html[data-theme='dark'] .account-codex-badge {
+  border-color: color-mix(in srgb, #9b82ff 60%, transparent);
+  background: color-mix(in srgb, #9b82ff 20%, transparent);
+  color: #c5b6ff;
 }
 
 html[data-theme='dark'] .account-compact-table__tag--team {
@@ -1840,11 +2027,9 @@ html[data-theme='dark'] .account-card-tile__metrics {
   background: color-mix(in srgb, var(--bauhaus-card, #fff) 4%, transparent);
 }
 
-/* 渠道导航：桌面 Tab / 窄屏下拉（§6.1） */
 .accounts-channel-nav {
   min-width: 0;
   width: 100%;
-  /* 与下方筛选行拉开一点呼吸距离 */
   margin-bottom: 6px;
 }
 

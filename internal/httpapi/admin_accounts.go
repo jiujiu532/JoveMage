@@ -24,9 +24,9 @@ package httpapi
 //     degraded
 //
 // 安全约束：
-//   - items/item 使用 storage.AdminProjectAccounts：暴露顶层 access_token（admin 可见，
-//     供列表/编辑定位账号），refresh/id token、cookie 等其余 credential 递归
-//     [REDACTED]。
+//   - items/item 使用 storage.AdminProjectAccounts：仅面向已登录管理员暴露稳定不透明 id
+//     与顶层四类上游凭据原文（access_token / refresh_token / cookie / session_token），
+//     代理 URL 密码与其余嵌套/非白名单密钥仍递归脱敏；未登录与 API Key 请求一律 401/403 拒绝。
 //   - batch 缺失 token 错误只返回 credential-free opaque identity，最多 50 条。
 
 import (
@@ -41,12 +41,9 @@ import (
 	"strings"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
-	"github.com/jiujiu532/jovemage/internal/auth"
-	"github.com/jiujiu532/jovemage/internal/control"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
-	"github.com/jiujiu532/jovemage/internal/state"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
@@ -56,9 +53,8 @@ func (s *Server) handleAPIAccountCreate(w http.ResponseWriter, r *http.Request) 
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -70,23 +66,19 @@ func (s *Server) handleAPIAccountCreate(w http.ResponseWriter, r *http.Request) 
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
-	if err := s.validateAccountCreateItems(input.Accounts); err != nil {
-		s.writeAccountsError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+	if err := s.validateAccountCreateItems(r.Context(), input.Accounts); err != nil {
+		s.writeAccountsUpdateError(w, r, err)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	var result accounts.AccountResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountsRepo.Create(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountsGateError(w, r, gateErr)
+	result, createErr := s.AccountsRepo.Create(r.Context(), input, meta, actor)
+	if createErr != nil {
+		s.writeAccountsUpdateError(w, r, createErr)
 		return
 	}
+	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload := map[string]any{
 		"added":     result.Added,
 		"skipped":   result.Skipped,
@@ -107,9 +99,8 @@ func (s *Server) handleAPIAccountUpdate(w http.ResponseWriter, r *http.Request) 
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -121,23 +112,22 @@ func (s *Server) handleAPIAccountUpdate(w http.ResponseWriter, r *http.Request) 
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
-	if err := s.validateAccountUpdateInput(input); err != nil {
-		s.writeAccountsError(w, r, http.StatusBadRequest, "validation_error", err.Error(), nil)
+	if err := s.validateAccountUpdateInput(r.Context(), input); err != nil {
+		s.writeAccountsUpdateError(w, r, err)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	var result accounts.AccountResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountsRepo.Update(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountsGateError(w, r, gateErr)
+	result, updateErr := s.AccountsRepo.Update(r.Context(), input, meta, actor)
+	if updateErr != nil {
+		s.writeAccountsUpdateError(w, r, updateErr)
 		return
 	}
+	if result.Item != nil {
+		s.enrichAdminAccountRuntime([]map[string]any{result.Item}, nil)
+	}
+	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload := map[string]any{
 		"item":  result.Item,
 		"items": result.Items,
@@ -146,16 +136,181 @@ func (s *Server) handleAPIAccountUpdate(w http.ResponseWriter, r *http.Request) 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
+// handleAPIAccountClearCooldown 处理 POST /api/accounts/{id}/clear-cooldown：
+// 管理员一键解除指定账号的生图冷却、上传冷却、人工验证暂停、历史限流/已知零余额阻断及 CooldownTracker 记录。
+func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
+		return
+	}
+	accountID := strings.TrimSpace(r.PathValue("id"))
+	if accountID == "" {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", "账号 ID 不能为空", nil)
+		return
+	}
+
+	var (
+		canonicalID string
+		channelID   string
+		isCodex     bool
+		clearedDisk bool
+		clearedPool bool
+		updatedItem map[string]any
+	)
+
+	if s.AccountsRepo != nil {
+		actor := accounts.Actor{}
+		if identity != nil {
+			actor.ID = identity.ID
+		}
+		res, clearErr := s.AccountsRepo.ClearCooldown(r.Context(), accountID, actor)
+		if clearErr != nil {
+			s.writeAccountsUpdateError(w, r, clearErr)
+			return
+		}
+		canonicalID = res.AccountID
+		channelID = res.ChannelID
+		isCodex = res.IsCodex
+		clearedDisk = res.ClearedDisk
+		clearedPool = res.ClearedPool
+		updatedItem = res.Item
+	} else {
+		if s.domainNotReady(storage.DomainAccounts) {
+			s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
+			return
+		}
+		if s.Accounts == nil {
+			s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "账号池尚未初始化", nil)
+			return
+		}
+		snap, found := s.Accounts.GetAccount(accountID)
+		if !found {
+			s.writeAccountsError(w, r, http.StatusNotFound, "not_found", "未找到指定账号", nil)
+			return
+		}
+		canonicalID = snap.Identity()
+		channelID = snap.ChannelID
+		isCodex = snap.IsCodex
+		clearedPool = s.Accounts.ClearAccountCooldown(canonicalID)
+	}
+
+	clearedTracker := false
+	if s.Cooldown != nil {
+		clearedTracker = s.Cooldown.ClearAccount(channelID, canonicalID)
+	}
+
+	item := s.projectClearedAdminAccount(canonicalID, updatedItem)
+	if s.Accounts != nil {
+		if latestSnap, latestOK := s.Accounts.GetAccount(canonicalID); latestOK {
+			canonicalID = latestSnap.Identity()
+			channelID = latestSnap.ChannelID
+			isCodex = latestSnap.IsCodex
+		}
+	}
+
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		"cleared":         clearedDisk || clearedPool || clearedTracker,
+		"account_id":      canonicalID,
+		"channel_id":      channelID,
+		"is_codex":        isCodex,
+		"cleared_disk":    clearedDisk,
+		"cleared_pool":    clearedPool,
+		"cleared_tracker": clearedTracker,
+		"item":            item,
+	})
+}
+
+// projectClearedAdminAccount 生成清除冷却后的最新管理员投影（复用 AdminProjectAccounts + enrichAdminAccountRuntime），
+// 确保不包含明文代理密码、ID 与号池完全一致，且运行态冷却与状态字段均为最新值。
+func (s *Server) projectClearedAdminAccount(canonicalID string, updatedItem map[string]any) map[string]any {
+	applyLatestSnap := func(item map[string]any) map[string]any {
+		if item == nil {
+			return nil
+		}
+		if s != nil && s.Accounts != nil {
+			if latest, found := s.Accounts.GetAccount(canonicalID); found {
+				if id := latest.Identity(); id != "" {
+					item["id"] = id
+				}
+				if latest.Status != "" {
+					item["status"] = latest.Status
+				}
+				item["quota"] = latest.Quota
+				item["image_quota_unknown"] = latest.ImageQuotaUnknown
+			}
+		} else if canonicalID != "" {
+			item["id"] = canonicalID
+		}
+		return item
+	}
+	if updatedItem != nil {
+		cloned := make(map[string]any, len(updatedItem))
+		for k, v := range updatedItem {
+			cloned[k] = v
+		}
+		if canonicalID != "" {
+			cloned["id"] = canonicalID
+		}
+		projected := []map[string]any{cloned}
+		s.enrichAdminAccountRuntime(projected, nil)
+		return applyLatestSnap(projected[0])
+	}
+	if s != nil {
+		allAccounts, loadErr := s.loadAccountsForAPI(context.Background())
+		if loadErr == nil {
+			for _, raw := range allAccounts {
+				if raw == nil {
+					continue
+				}
+				rawSnap, ok := accounts.SnapshotFromRaw(raw)
+				if !ok || rawSnap.Identity() != canonicalID {
+					continue
+				}
+				projected := storage.AdminProjectAccounts([]map[string]any{raw})
+				s.enrichAdminAccountRuntime(projected, []map[string]any{raw})
+				if len(projected) > 0 && projected[0] != nil {
+					return applyLatestSnap(projected[0])
+				}
+			}
+		}
+	}
+	if s != nil && s.Accounts != nil {
+		if latest, found := s.Accounts.GetAccount(canonicalID); found {
+			raw := make(map[string]any, len(latest.Fields)+6)
+			for k, v := range latest.Fields {
+				raw[k] = v
+			}
+			raw["id"] = latest.Identity()
+			if latest.AccessToken != "" && cleanString(raw["access_token"]) == "" {
+				raw["access_token"] = latest.AccessToken
+			}
+			raw["source_type"] = latest.SourceType
+			raw["channel_id"] = latest.ChannelID
+			raw["status"] = latest.Status
+			raw["is_codex"] = latest.IsCodex
+			projected := storage.AdminProjectAccounts([]map[string]any{raw})
+			s.enrichAdminAccountRuntime(projected, []map[string]any{raw})
+			if len(projected) > 0 {
+				return applyLatestSnap(projected[0])
+			}
+		}
+	}
+	return nil
+}
+
 // handleAPIAccountBatchUpdate 处理 POST /api/accounts/batch-update。as_task=true 返回
-// 501 task_owner_python（异步任务路径仍由 Python owner 提供），不创建 Go task。
+// 501 task_owner_python（异步任务路径不支持），不创建任务。
 func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -169,22 +324,18 @@ func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Requ
 	}
 	if asTask {
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
-			"异步任务路径仍由 Python owner 提供；Go C3 不创建任务", nil)
+			"异步任务路径未启用", nil)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	var result accounts.AccountResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountsRepo.BatchUpdate(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountsGateError(w, r, gateErr)
+	result, batchErr := s.AccountsRepo.BatchUpdate(r.Context(), input, meta, actor)
+	if batchErr != nil {
+		s.writeAccountsUpdateError(w, r, batchErr)
 		return
 	}
+	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload := map[string]any{
 		"updated": result.Updated,
 		"errors":  stringSliceOrEmpty(result.Errors),
@@ -195,15 +346,14 @@ func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Requ
 }
 
 // handleAPIAccountDelete 处理 DELETE /api/accounts（同步批量删除）。as_task=true 返回
-// 501 task_owner_python，不创建 Go task。items 与 Python 同步路径一致恒为空列表。
+// 501 task_owner_python，不创建任务。items恒为空列表。
 func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodDelete {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	identity, err := auth.RequireAdmin(s.Config, r, s.storage())
-	if err != nil {
-		protocol.WriteError(w, r, err.Status, err.Detail)
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	actor := accounts.Actor{ID: ""}
@@ -217,20 +367,15 @@ func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	if asTask {
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
-			"异步任务路径仍由 Python owner 提供；Go C3 不创建任务", nil)
+			"异步任务路径未启用", nil)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	var result accounts.AccountResult
-	gateErr := s.Control.WithWrite(control.DomainAccounts, r.Context(), func(ctx context.Context) error {
-		var innerErr error
-		result, innerErr = s.AccountsRepo.Delete(ctx, input, meta, actor)
-		return innerErr
-	})
-	if gateErr != nil {
-		s.handleAccountsGateError(w, r, gateErr)
+	result, deleteErr := s.AccountsRepo.Delete(r.Context(), input, meta, actor)
+	if deleteErr != nil {
+		s.writeAccountsUpdateError(w, r, deleteErr)
 		return
 	}
 	payload := map[string]any{
@@ -241,30 +386,37 @@ func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
-// accountsWriteReady 校验写入口可用的 owner/backend 前提；不满足时写出错误并返回 false。
+// accountsWriteReady 校验写入口可用的仓库与后端前提；不满足时写出错误并返回 false。
 func (s *Server) accountsWriteReady(w http.ResponseWriter, r *http.Request) bool {
-	if s.Control == nil || s.Control.Owner(control.DomainAccounts) == nil {
-		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Accounts 写入未启用：控制面未装配（owner 未激活或 Go 写 flag 关闭）", nil)
+	if s != nil && s.AccountsRepo != nil {
+		return true
+	}
+	if s != nil && s.domainNotReady(storage.DomainAccounts) {
+		s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
 		return false
 	}
-	if s.AccountsRepo == nil {
-		if s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
-			s.writeAccountsError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
-				"Accounts 写入仅支持 JSON 存储后端", nil)
-			return false
-		}
-		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Accounts 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
+	if s != nil && s.storage() != nil && !storage.JSONCompatible(s.storage().Backend().Type) {
+		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "storage_backend_unsupported",
+			"Accounts 写入仅支持 JSON 存储后端", nil)
 		return false
 	}
-	return true
+	s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
+		"Accounts 写入未启用：仓库未装配", nil)
+	return false
 }
 
 // validateAccountUpdateInput 校验 update 的 source_type/status/group_id/proxy 引用
 // （PRD §C3c）：source type 必须能归属 channel registry，status 只允许项目已有枚举，
 // group/proxy 命名引用必须存在。quota 在 DTO 层严格解析，并在此拒绝负数。
-func (s *Server) validateAccountUpdateInput(input accounts.AccountUpdateInput) error {
+func (s *Server) validateAccountUpdateInput(ctx context.Context, input accounts.AccountUpdateInput) error {
+	if input.ChannelID != nil {
+		cid := strings.ToLower(strings.TrimSpace(*input.ChannelID))
+		if cid != "" {
+			if _, ok := s.registry().Get(cid); !ok {
+				return &accounts.ValidationError{Message: fmt.Sprintf("未知 channel_id：%s", *input.ChannelID)}
+			}
+		}
+	}
 	if input.SourceType != nil {
 		if !s.knownChannelForSource(*input.SourceType) {
 			return &accounts.ValidationError{Message: fmt.Sprintf("未知 source_type：%s", *input.SourceType)}
@@ -280,8 +432,14 @@ func (s *Server) validateAccountUpdateInput(input accounts.AccountUpdateInput) e
 	}
 	if input.GroupID != nil {
 		gid := strings.TrimSpace(*input.GroupID)
-		if gid != "" && !s.accountGroupExists(gid) {
-			return &accounts.ValidationError{Message: "account group not found"}
+		if gid != "" {
+			exists, err := s.accountGroupExists(ctx, gid)
+			if err != nil {
+				return &accounts.UnavailableError{Err: err}
+			}
+			if !exists {
+				return &accounts.ValidationError{Message: "account group not found"}
+			}
 		}
 	}
 	if input.Proxy != nil {
@@ -295,7 +453,7 @@ func (s *Server) validateAccountUpdateInput(input accounts.AccountUpdateInput) e
 // validateAccountCreateItems 校验 create/import 的 accounts 条目：source_type 必须
 // 能归属 channel registry，status 只允许已知枚举，group/proxy 命名引用必须存在。
 // token 条目（source_type 缺省 web）恒有效。
-func (s *Server) validateAccountCreateItems(items []map[string]any) error {
+func (s *Server) validateAccountCreateItems(ctx context.Context, items []map[string]any) error {
 	for _, item := range items {
 		if item == nil {
 			continue
@@ -306,8 +464,14 @@ func (s *Server) validateAccountCreateItems(items []map[string]any) error {
 		if status := cleanString(item["status"]); status != "" && !accounts.IsKnownStatus(status) {
 			return &accounts.ValidationError{Message: fmt.Sprintf("未知 status：%s", status)}
 		}
-		if gid := cleanString(item["group_id"]); gid != "" && !s.accountGroupExists(gid) {
-			return &accounts.ValidationError{Message: "account group not found"}
+		if gid := cleanString(item["group_id"]); gid != "" {
+			exists, err := s.accountGroupExists(ctx, gid)
+			if err != nil {
+				return &accounts.UnavailableError{Err: err}
+			}
+			if !exists {
+				return &accounts.ValidationError{Message: "account group not found"}
+			}
 		}
 		if value, ok := item["proxy"]; ok && value != nil {
 			if _, ok := value.(string); !ok {
@@ -317,6 +481,16 @@ func (s *Server) validateAccountCreateItems(items []map[string]any) error {
 		if value, ok := item["cookie"]; ok && value != nil {
 			if _, ok := value.(string); !ok {
 				return &accounts.ValidationError{Message: "cookie 必须是字符串"}
+			}
+		}
+		if value, ok := item["refresh_token"]; ok && value != nil {
+			if _, ok := value.(string); !ok {
+				return &accounts.ValidationError{Message: "refresh_token 必须是字符串"}
+			}
+		}
+		if value, ok := item["session_token"]; ok && value != nil {
+			if _, ok := value.(string); !ok {
+				return &accounts.ValidationError{Message: "session_token 必须是字符串"}
 			}
 		}
 		if value, ok := item["quota"]; ok && value != nil {
@@ -373,18 +547,56 @@ func (s *Server) knownChannelForSource(source string) bool {
 	return ok
 }
 
-// accountGroupExists 报告 account group 是否存在（读取 config 最新 account_groups）。
-func (s *Server) accountGroupExists(id string) bool {
-	if s.Config == nil {
-		return true
+// accountGroupExists 报告 account group 是否存在（优先读取 SQL jm_account_groups，回退 config）。
+func (s *Server) accountGroupExists(ctx context.Context, id string) (bool, error) {
+	if ctx == nil {
+		ctx = context.Background()
 	}
-	want := proxy.SlugID(id)
-	for _, group := range s.Config.AccountGroups() {
-		if proxy.SlugID(cleanString(group["id"])) == want {
-			return true
+	want := proxy.SlugID(proxy.StripPrefix(id, "group:"))
+	if want == "" {
+		return false, nil
+	}
+	if s != nil {
+		s.runtimeMu.RLock()
+		grpRepo := s.AccountGroups
+		accRepo := s.AccountsRepo
+		s.runtimeMu.RUnlock()
+		var rawGroups []map[string]any
+		var hasSQL bool
+		if reader, ok := grpRepo.(sqlAccountGroupsReader); ok && reader != nil {
+			groups, err := reader.LoadAccountGroups(ctx)
+			if err != nil {
+				return false, err
+			}
+			rawGroups = groups
+			hasSQL = true
+		} else if reader, ok := accRepo.(sqlAccountGroupsReader); ok && reader != nil {
+			groups, err := reader.LoadAccountGroups(ctx)
+			if err != nil {
+				return false, err
+			}
+			rawGroups = groups
+			hasSQL = true
+		}
+		if hasSQL {
+			for _, group := range rawGroups {
+				if proxy.SlugID(cleanString(group["id"])) == want {
+					return true, nil
+				}
+			}
+			return false, nil
 		}
 	}
-	return false
+	cfg := s.config()
+	if cfg == nil {
+		return true, nil
+	}
+	for _, group := range cfg.AccountGroups() {
+		if proxy.SlugID(cleanString(group["id"])) == want {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // validateAccountProxy 校验 proxy 引用：profile:/group: 命名引用必须存在；masked
@@ -436,10 +648,11 @@ func (s *Server) validateAccountProxy(ref string) error {
 
 // proxyProfileExists 报告命名 proxy profile 是否存在（对齐 C3b proxyProfileExists）。
 func (s *Server) proxyProfileExists(id string) bool {
-	if s.Config == nil {
+	cfg := s.config()
+	if cfg == nil {
 		return true
 	}
-	for _, item := range proxy.ConfigList(s.Config.Raw()["proxy_profiles"]) {
+	for _, item := range proxy.ConfigList(cfg.Raw()["proxy_profiles"]) {
 		if proxy.SlugID(cleanString(item["id"])) == id {
 			return true
 		}
@@ -449,30 +662,16 @@ func (s *Server) proxyProfileExists(id string) bool {
 
 // proxyGroupExists 报告命名 proxy group 是否存在（对齐 C3b proxyGroupExists）。
 func (s *Server) proxyGroupExists(id string) bool {
-	if s.Config == nil {
+	cfg := s.config()
+	if cfg == nil {
 		return true
 	}
-	for _, item := range proxy.ConfigList(s.Config.Raw()["proxy_groups"]) {
+	for _, item := range proxy.ConfigList(cfg.Raw()["proxy_groups"]) {
 		if proxy.SlugID(cleanString(item["id"])) == id {
 			return true
 		}
 	}
 	return false
-}
-
-// handleAccountsGateError 处理 control.WithWrite 返回的错误。
-func (s *Server) handleAccountsGateError(w http.ResponseWriter, r *http.Request, gateErr error) {
-	var denied *state.WriteDeniedError
-	if errors.As(gateErr, &denied) {
-		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
-			"Accounts 写入未启用：owner 未激活或 Go 写 flag 关闭", nil)
-		return
-	}
-	if errors.Is(gateErr, context.Canceled) || errors.Is(gateErr, context.DeadlineExceeded) {
-		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "cancelled", "Accounts 写入已取消", nil)
-		return
-	}
-	s.writeAccountsUpdateError(w, r, gateErr)
 }
 
 // writeAccountsUpdateError 把 AccountRepository 写返回的错误映射为 HTTP 语义。
@@ -594,9 +793,15 @@ func parseAccountCreateBody(r *http.Request) (accounts.AccountCreateInput, accou
 
 // parseAccountUpdateBody 解析 POST /api/accounts/update 请求体。指针字段区分「未传」
 // 与显式 null（null 视为未传，对齐 Python 的 `if value is not None`）。
+// 支持同时传 id（定位键）与 access_token（待更新的新值）实现原地替换，也支持单独传
+// access_token 作为定位键（完全向后兼容）；同时完整解析 refresh_token/session_token/cookie。
 func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accounts.WriteMeta, error) {
 	var raw map[string]any
 	meta, err := readAccountDomainWriteBody(r, &raw)
+	if err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	idVal, err := strictStringField(raw, "id")
 	if err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
@@ -604,11 +809,33 @@ func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accou
 	if err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
-	input := accounts.AccountUpdateInput{AccessToken: token}
+	input := accounts.AccountUpdateInput{
+		ID:          strings.TrimSpace(idVal),
+		AccessToken: strings.TrimSpace(token),
+	}
+	// 当请求显式传入 id 定位账号，且同时传入了 access_token 字段时，将 access_token 视为原地更新值。
+	if input.ID != "" {
+		if newAccess, optErr := optionalStringField(raw, "access_token"); optErr != nil {
+			return accounts.AccountUpdateInput{}, meta, optErr
+		} else if newAccess != nil {
+			input.NewAccessToken = newAccess
+		}
+	}
+	if newAccess, optErr := optionalStringField(raw, "new_access_token"); optErr != nil {
+		return accounts.AccountUpdateInput{}, meta, optErr
+	} else if newAccess != nil {
+		input.NewAccessToken = newAccess
+	}
+	if input.RefreshToken, err = optionalStringField(raw, "refresh_token"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
 	if input.Type, err = optionalStringField(raw, "type"); err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
 	if input.SourceType, err = optionalStringField(raw, "source_type"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.ChannelID, err = optionalStringField(raw, "channel_id"); err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
 	if input.Status, err = optionalStringField(raw, "status"); err != nil {
@@ -621,6 +848,9 @@ func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accou
 		return accounts.AccountUpdateInput{}, meta, err
 	}
 	if input.Cookie, err = optionalStringField(raw, "cookie"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if input.SessionToken, err = optionalStringField(raw, "session_token"); err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
 	if value, ok := raw["quota"]; ok && value != nil {
