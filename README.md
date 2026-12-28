@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="web-vue/public/logo.svg?v=0.9.1" width="96" alt="JoveMage logo">
+  <img src="web-vue/public/logo.svg?v=1.0.0" width="96" alt="JoveMage logo">
 </p>
 
 <h1 align="center">JoveMage</h1>
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/jiujiu532/JoveMage/stargazers"><img src="https://img.shields.io/github/stars/jiujiu532/JoveMage?style=flat-square&logo=github" alt="GitHub stars"></a>
-  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.9.1-2563eb?style=flat-square" alt="Version"></a>
+  <a href="VERSION"><img src="https://img.shields.io/badge/version-v1.0.0-2563eb?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f97316?style=flat-square" alt="License"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24-00add8?style=flat-square&logo=go&logoColor=white" alt="Go"></a>
   <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue"></a>
@@ -41,7 +41,7 @@
   - 幂等、断连有界自动恢复与运维定位：按调用方隔离幂等键，上游提交后断连自动转入 `pending_verification`；重启与后台有界恢复工作器优先核实已保存图库结果，对具备可靠受理凭据的 Vivify 任务与 igly 排队任务支持只读原任务回查（绝不重提生图、不补张、不换号、不降级直连），并将人工裁决作为带条件令牌（`resolution_token`）防并发覆盖的兜底手段。
 
 > **容器镜像**：`ghcr.io/jiujiu532/jovemage`（`linux/amd64`、`linux/arm64`）<br>
-> **当前版本**：`v0.9.1`
+> **当前版本**：`v1.0.0`
 
 ## 渠道与能力矩阵
 

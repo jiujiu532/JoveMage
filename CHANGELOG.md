@@ -1,12 +1,16 @@
 # Changelog
 
-## Unreleased
+## 1.0.0 - 2026-12-28
 
-+ [重构] 全面迁移至纯 Go 单进程多渠道图片生成网关（v2 架构），移除 Python 运行时与自动注册链路，保留 ChatGPT / Vivify / igly 三渠道与单管理员会话 + 独立 API 密钥双轨鉴权
-+ [新增] ChatGPT 渠道支持后台热配置统一对外生图模型名（默认 `gpt-image-2.6`）、上游 Web / Codex 模型参数、Codex 生图超时与单号每日生图软上限
-+ [新增] 自动读取账号 JWT `client_id` 识别 Web / Codex 账号，并在 API 密钥中支持可选 `allowed_routes`（自动分流 / 仅 Web / 仅 Codex）线路授权
-+ [新增] 五类上游异常分级与上传/生图双轨动态冷却、人机风控待验证暂停，以及账号管理一键解除冷却能力
-+ [新增] 同版本 `jovemage-v2` 离线快照备份与隔离空目录校验恢复、强制出口代理 fail-closed 与 `pending_verification` 断连待核验保护
++ [重构] 全面升级至纯 Go（Gin + GORM）单进程多渠道图片生成网关与 Vue 3 History 路由运维控制台，移除 Python 运行时与自动注册链路，保留 ChatGPT（Web/Codex）/ Vivify / igly 三渠道四线路与单管理员会话 + 独立应用 API 密钥三分离鉴权
++ [新增] SQLite / MySQL / PostgreSQL 三数据库全新安装与首次启动可视化安装向导，落地 12 表关系化业务持久化、有界异步调用日志与严格 Schema 增量迁移
++ [新增] 私有图片多副本存储（`local` / `webdav` / `both`）、多 WebDAV 节点治理、受限本地暂存与后台自动补传、私有缩略图缓存及本地/远端/缩略图独立保留期引擎
++ [新增] `jovemage-v3` 跨数据库逻辑备份与恢复（支持 SQLite / MySQL / PostgreSQL 3×3 互通、可选 `age` 加密、空白实例导入、带安全快照与 Q5 防重事实保留的原地覆盖及失败回滚）
++ [新增] 全局及单密钥双层 IP/CIDR 黑白名单与可信代理解析，独立 `/keys` 应用密钥管理页与服务端 `channel` 筛选
++ [新增] 图片任务追踪与运维定位联动、断连有界自动恢复工作器（Vivify/igly 只读原任务回查，绝不重提生图）及带 `resolution_token` 条件 CAS 的人工核验裁决
++ [新增] ChatGPT 后台热配置统一生图模型名（默认 `gpt-image-2.6`）、JWT 自动识别 Web/Codex 账号、`allowed_routes` 线路授权、五类上游风控双轨动态冷却与一键解除冷却
++ [新增] 非发布 GitHub Actions 自动化验收工作流（Go 全量/Linux `-race`/严格契约、Vue 双路径构建、三平台无 CGO 交叉编译、MySQL/PostgreSQL 实库与回环容量验证）
++ [变更] 版本号调整为 1.0.0
 
 ## 0.9.1 - 2026-08-18
 

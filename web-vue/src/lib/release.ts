@@ -16,6 +16,17 @@ type GithubRelease = {
 /** 本地兜底（无网络 / 尚未发版时展示） */
 export const FALLBACK_RELEASES: ReleaseInfo[] = [
   {
+    version: '1.0.0',
+    date: '2026-12-28',
+    items: [
+      { type: '重构', content: '升级为纯 Go（Gin + GORM）单进程多渠道图片生成网关与 Vue 3 History 控制台，支持 SQLite / MySQL / PostgreSQL 全新安装与可视化安装向导' },
+      { type: '新增', content: '支持 local / webdav / both 多副本图片存储、多 WebDAV 节点管理、本地缩略图缓存、自动补传与独立保留期清理' },
+      { type: '新增', content: '支持 jovemage-v3 跨数据库逻辑备份恢复（3×3 引擎互通、可选 age 加密、空白导入与带安全快照的原地覆盖）及全局/单密钥双层 IP/CIDR 访问控制' },
+      { type: '新增', content: '图片任务追踪、异常概览跨页精准定位、断连有界自动恢复工作器与带条件令牌（resolution_token）的人工核验裁决' },
+      { type: '变更', content: '版本号升级为 1.0.0' },
+    ],
+  },
+  {
     version: '0.9.1',
     date: '2026-08-18',
     items: [

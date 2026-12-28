@@ -33,7 +33,7 @@ import (
 	"gorm.io/gorm"
 )
 
-const crossDBAppVersion = "0.9.1"
+const crossDBAppVersion = "1.0.0"
 
 type crossDBBackendSpec struct {
 	name    string
