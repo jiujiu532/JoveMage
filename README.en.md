@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="web-vue/public/logo.svg?v=0.9.1" width="96" alt="JoveMage logo">
+  <img src="web-vue/public/logo.svg?v=1.0.0" width="96" alt="JoveMage logo">
 </p>
 
 <h1 align="center">JoveMage</h1>
@@ -10,7 +10,7 @@
 
 <p align="center">
   <a href="https://github.com/jiujiu532/JoveMage/stargazers"><img src="https://img.shields.io/github/stars/jiujiu532/JoveMage?style=flat-square&logo=github" alt="GitHub stars"></a>
-  <a href="VERSION"><img src="https://img.shields.io/badge/version-v0.9.1-2563eb?style=flat-square" alt="Version"></a>
+  <a href="VERSION"><img src="https://img.shields.io/badge/version-v1.0.0-2563eb?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f97316?style=flat-square" alt="License"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24-00add8?style=flat-square&logo=go&logoColor=white" alt="Go"></a>
   <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue"></a>
@@ -40,7 +40,7 @@
   - Five-category upstream risk classification with dual-track dynamic cooldowns (upload cooldown, image generation cooldown, explicit rejection, and manual verification pause with one-click cooldown clearing) plus `pending_verification` post-submit disconnect protection. Startup and an in-process bounded recovery worker prioritize already-saved gallery results and perform read-only original-task polling for accepted Vivify tasks and igly queued jobs (zero resubmission, zero missing-image backfill, zero account switching, zero proxy downgrade), while keeping `resolution_token`-guarded manual verdicts (`confirm_failed` / `allow_retry`) as a safe fallback.
 
 > **Container image**: `ghcr.io/jiujiu532/jovemage` (`linux/amd64`, `linux/arm64`)<br>
-> **Current version**: `v0.9.1`
+> **Current version**: `v1.0.0`
 
 ## Channel & Capability Matrix
 
