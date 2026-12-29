@@ -3,6 +3,7 @@ import {
   Ban,
   CircleAlert,
   CircleCheck,
+  CircleMinus,
   Clock,
   HelpCircle,
   Infinity as InfinityIcon,
@@ -10,9 +11,12 @@ import {
   Server,
   Wallet,
 } from 'lucide-react'
-import { Badge } from '@/components/ui/badge'
+import { Badge, type BadgeProps } from '@/components/ui/badge'
 import { Card } from '@/components/ui/card'
-import type { ChannelOverviewItem, ModelShareItem } from '@/contracts/console'
+import type {
+  ChannelOverviewItem,
+  OverviewCallsSnapshot,
+} from '@/contracts/console'
 import { formatAccountStatusLabel } from '@/lib/formatters'
 import { ACCOUNT_STATUSES } from '@/lib/routes'
 import { cn } from '@/lib/utils'
@@ -21,21 +25,22 @@ import type { OverviewPageProps } from './OverviewPage'
 
 interface ChannelDetailsProps extends OverviewPageProps {
   channels: ChannelOverviewItem[]
-  modelShares?: ModelShareItem[]
-  totalCallsInRange?: number
+  calls?: OverviewCallsSnapshot
 }
 
 const HEALTH_META: Record<
   ChannelOverviewItem['healthStatus'],
   {
     label: string
-    variant: 'normal' | 'limited' | 'abnormal'
+    variant: NonNullable<BadgeProps['variant']>
     icon: typeof CircleCheck
   }
 > = {
   healthy: { label: '运行健康', variant: 'normal', icon: CircleCheck },
   degraded: { label: '部分限流', variant: 'limited', icon: Clock },
   attention: { label: '需关注', variant: 'abnormal', icon: CircleAlert },
+  empty: { label: '无账号', variant: 'neutral', icon: CircleMinus },
+  disabled: { label: '全部禁用', variant: 'disabled', icon: Ban },
 }
 
 const heading =
@@ -46,8 +51,7 @@ const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[34px]'
 
 export function ChannelDetails({
   channels,
-  modelShares,
-  totalCallsInRange,
+  calls,
   onDrilldownAccounts,
 }: ChannelDetailsProps) {
   const [search, setSearch] = useState('')
@@ -62,14 +66,27 @@ export function ChannelDetails({
     [rows],
   )
 
+  const supportsChannelBreakdown = Boolean(
+    calls &&
+      calls.scope !== 'unavailable' &&
+      calls.supportsChannelBreakdown &&
+      calls.modelShares,
+  )
+
   const callsByChannel = useMemo(() => {
     const map = new Map<string, number>()
-    if (!modelShares) return map
-    for (const item of modelShares) {
+    if (!supportsChannelBreakdown || !calls?.modelShares) return map
+    for (const item of calls.modelShares) {
+      if (!item.channel) continue
       map.set(item.channel, (map.get(item.channel) ?? 0) + item.calls)
     }
     return map
-  }, [modelShares])
+  }, [supportsChannelBreakdown, calls])
+
+  const totalCallsInRange =
+    supportsChannelBreakdown && calls?.totalCalls !== null
+      ? calls?.totalCalls
+      : undefined
 
   const empty = (
     <p className="grid min-h-28 place-items-center text-[var(--muted-foreground)]">
@@ -131,7 +148,10 @@ export function ChannelDetails({
               </thead>
               <tbody>
                 {rows.map(
-                  ({ channel, label, counts, routesLabel, healthStatus }, idx) => {
+                  (
+                    { channel, label, counts, routesLabel, healthStatus },
+                    idx,
+                  ) => {
                     const health = HEALTH_META[healthStatus]
                     const HealthIcon = health.icon
                     const dotColor = getChannelColor(channel, idx)
@@ -264,23 +284,56 @@ export function ChannelDetails({
                 {rows.map((item, idx) => {
                   const { balance, channel, label, counts } = item
                   const images = balance.unit === 'images_per_day'
+                  const unlimitedCount = balance.unlimitedCount ?? 0
+                  const isRealModeBalance = balance.zeroCount === null
+                  const isAllDisabled =
+                    counts.total > 0 && counts.disabled === counts.total
+                  // 真实后端 SummarizeAccounts 剔除禁用账号，计次基数同样排除 disabled，避免禁用+无限或全禁用误显 0
+                  const activeBaseCount = isRealModeBalance
+                    ? Math.max(0, counts.total - counts.disabled)
+                    : counts.total
                   const numericAccountCount = Math.max(
                     0,
-                    counts.total - balance.unknownCount - balance.unlimitedCount,
+                    activeBaseCount - balance.unknownCount - unlimitedCount,
                   )
-                  const hasNumeric = numericAccountCount > 0
+                  const showNumericBalance =
+                    balance.numericTotal !== null &&
+                    counts.total > 0 &&
+                    !isAllDisabled &&
+                    (numericAccountCount > 0 || balance.numericTotal > 0)
+                  const balanceSubtext =
+                    balance.numericTotal === null
+                      ? '暂无数值汇总'
+                      : counts.total === 0
+                        ? '无账号'
+                        : isAllDisabled
+                          ? '全部已禁用'
+                          : !showNumericBalance
+                            ? '无数值账户'
+                            : balance.zeroCount !== null
+                              ? `${numericAccountCount} 个计次号`
+                              : images
+                                ? '图片配额合计'
+                                : '积分余额合计'
+
                   const dotColor = getChannelColor(channel, idx)
-                  const channelCalls = callsByChannel.get(channel)
+                  const channelCalls = supportsChannelBreakdown
+                    ? callsByChannel.get(channel)
+                    : undefined
                   const callShare =
                     channelCalls !== undefined &&
-                    totalCallsInRange &&
+                    totalCallsInRange !== undefined &&
                     totalCallsInRange > 0
                       ? ((channelCalls / totalCallsInRange) * 100).toFixed(1)
                       : null
-                  const hasSpecial =
-                    balance.unlimitedCount > 0 ||
-                    balance.unknownCount > 0 ||
-                    balance.zeroCount > 0
+
+                  const hasUnlimited =
+                    balance.unlimitedCount !== null &&
+                    balance.unlimitedCount > 0
+                  const hasUnknown = balance.unknownCount > 0
+                  const hasZero =
+                    balance.zeroCount !== null && balance.zeroCount > 0
+                  const hasSpecial = hasUnlimited || hasUnknown || hasZero
 
                   return (
                     <tr
@@ -319,12 +372,12 @@ export function ChannelDetails({
 
                       <td className="text-right">
                         <div className="font-semibold text-[var(--foreground)]">
-                          {hasNumeric
-                            ? `${balance.numericTotal.toLocaleString('zh-CN')} ${images ? '张/日' : '积分'}`
+                          {showNumericBalance
+                            ? `${balance.numericTotal!.toLocaleString('zh-CN')} ${images ? '张/日' : '积分'}`
                             : '—'}
                         </div>
                         <div className="text-[11px] text-[var(--subtle-foreground)]">
-                          {hasNumeric ? `${numericAccountCount} 个计次号` : '无数值账户'}
+                          {balanceSubtext}
                         </div>
                       </td>
 
@@ -338,15 +391,26 @@ export function ChannelDetails({
                               {callShare ? `占比 ${callShare}%` : '—'}
                             </div>
                           </>
+                        ) : calls && !calls.supportsChannelBreakdown ? (
+                          <>
+                            <div className="text-[var(--subtle-foreground)]">
+                              —
+                            </div>
+                            <div className="text-[11px] text-[var(--subtle-foreground)]">
+                              F2 聚合
+                            </div>
+                          </>
                         ) : (
-                          <span className="text-[var(--subtle-foreground)]">—</span>
+                          <span className="text-[var(--subtle-foreground)]">
+                            —
+                          </span>
                         )}
                       </td>
 
                       <td className="pl-2 pr-3.5 text-right">
                         {hasSpecial ? (
                           <div className="flex flex-wrap justify-end gap-1">
-                            {balance.unlimitedCount > 0 && (
+                            {hasUnlimited && (
                               <Badge
                                 variant="info"
                                 className="h-[20px] px-1.5 text-[11px]"
@@ -355,7 +419,7 @@ export function ChannelDetails({
                                 <span>无限 {balance.unlimitedCount}</span>
                               </Badge>
                             )}
-                            {balance.unknownCount > 0 && (
+                            {hasUnknown && (
                               <Badge
                                 variant="neutral"
                                 className="h-[20px] px-1.5 text-[11px]"
@@ -364,7 +428,7 @@ export function ChannelDetails({
                                 <span>未知 {balance.unknownCount}</span>
                               </Badge>
                             )}
-                            {balance.zeroCount > 0 && (
+                            {hasZero && (
                               <Badge
                                 variant="limited"
                                 className="h-[20px] px-1.5 text-[11px]"

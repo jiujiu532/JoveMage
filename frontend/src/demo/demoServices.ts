@@ -4,13 +4,15 @@ import type {
   AccountListQuery,
   AccountListResult,
   AuthSession,
+  ChannelCatalogSnapshot,
   ChartRange,
   ConsoleAuthService,
   ConsoleDataSource,
   DemoControlHandle,
   DemoControlState,
   DemoScenarioMode,
-  OverviewSnapshot,
+  OverviewCallsSnapshot,
+  OverviewPoolSnapshot,
 } from '@/contracts/console'
 import {
   DEMO_ACCOUNT_DETAILS,
@@ -61,11 +63,21 @@ export function createDemoServices(
   const slowDelayMs = options?.slowDelayMs ?? 900
   const loginDelayMs = options?.loginDelayMs ?? 180
 
+  const initialAuth = options?.initialAuthenticated ?? false
   let session: AuthSession = {
-    authenticated: options?.initialAuthenticated ?? false,
+    phase: initialAuth ? 'authenticated' : 'unauthenticated',
+    authenticated: initialAuth,
     sessionEpoch: 1,
     displayName: '管理员（模拟预览）',
+    version: __APP_VERSION__,
     isDemoPreview: true,
+    setup: {
+      state: 'installed',
+      database: null,
+    },
+    bootError: null,
+    uncertainReason: null,
+    sessionNotice: null,
   }
   const authListeners = new Set<() => void>()
 
@@ -92,6 +104,9 @@ export function createDemoServices(
         authListeners.delete(listener)
       }
     },
+    initialize: async () => session,
+    recheckSetup: async () => session,
+    recheckSession: async () => session,
     login: async (password: string, signal?: AbortSignal) => {
       const startEpoch = session.sessionEpoch
       await waitAbortable(loginDelayMs, signal)
@@ -102,24 +117,32 @@ export function createDemoServices(
         throw new Error('演示密码不正确，请输入公开示例密码 demo 进入。')
       }
       session = {
+        ...session,
+        phase: 'authenticated',
         authenticated: true,
         sessionEpoch: session.sessionEpoch + 1,
-        displayName: '管理员（模拟预览）',
-        isDemoPreview: true,
+        sessionNotice: null,
       }
       notifyAuth()
       return session
     },
-    logout: () => {
+    logout: async () => {
       session = {
+        ...session,
+        phase: 'unauthenticated',
         authenticated: false,
         sessionEpoch: session.sessionEpoch + 1,
-        displayName: '管理员（模拟预览）',
-        isDemoPreview: true,
+        sessionNotice: null,
       }
       // 退出时立即中止全部在途读请求并清空缓存，防止过期响应或旧快照残留
       void queryClient.cancelQueries()
       queryClient.clear()
+      notifyAuth()
+      return { status: 'logged_out' }
+    },
+    clearNotice: () => {
+      if (!session.sessionNotice) return
+      session = { ...session, sessionNotice: null }
       notifyAuth()
     },
   }
@@ -206,10 +229,90 @@ export function createDemoServices(
   )
 
   const dataSource: ConsoleDataSource = {
-    getOverviewSnapshot: (chartRange: ChartRange, signal?: AbortSignal) =>
-      runSimulatedRead<OverviewSnapshot>(
-        '概览快照',
-        () => computeOverviewSnapshot(allSummaries, chartRange),
+    mode: 'demo',
+
+    getAccountPoolSummary: (signal?: AbortSignal) =>
+      runSimulatedRead<OverviewPoolSnapshot>(
+        '号池快照',
+        () => {
+          const snap = computeOverviewSnapshot(allSummaries, '24h')
+          return {
+            snapshotAt: snap.snapshotAt,
+            pool: snap.pool,
+            channels: snap.channels,
+          }
+        },
+        signal,
+      ),
+
+    getChannelCatalog: (signal?: AbortSignal) =>
+      runSimulatedRead<ChannelCatalogSnapshot>(
+        '渠道目录',
+        () => ({
+          channels: [
+            {
+              id: 'chatgpt',
+              name: 'ChatGPT',
+              shortName: 'ChatGPT',
+              enabled: true,
+              routesLabel: 'Web / Codex',
+              meterKind: 'quota',
+            },
+            {
+              id: 'vivify',
+              name: 'Vivify',
+              shortName: 'Vivify',
+              enabled: true,
+              routesLabel: 'Vivify',
+              meterKind: 'credits',
+            },
+            {
+              id: 'igly',
+              name: 'igly',
+              shortName: 'igly',
+              enabled: true,
+              routesLabel: 'igly',
+              meterKind: 'credits',
+            },
+          ],
+        }),
+        signal,
+      ),
+
+    getOverviewCalls: (chartRange: ChartRange, signal?: AbortSignal) =>
+      runSimulatedRead<OverviewCallsSnapshot>(
+        '调用统计',
+        () => {
+          const snap = computeOverviewSnapshot(allSummaries, chartRange)
+          const successCalls = snap.callTrend.reduce(
+            (sum, point) => sum + point.success,
+            0,
+          )
+          const failedOrLimited = snap.callTrend.reduce(
+            (sum, point) => sum + point.failedOrLimited,
+            0,
+          )
+          const activeModelCount = snap.modelShares.filter(
+            (m) => m.calls > 0,
+          ).length
+          return {
+            fetchedAt: snap.snapshotAt,
+            chartRange: snap.chartRange,
+            chartRangeLabel: snap.chartRangeLabel,
+            chartWindowDescription: snap.chartWindowDescription,
+            scope: 'demo',
+            scopeLabel: '本地合成样本',
+            totalCalls: snap.totalCallsInRange,
+            successCalls,
+            failedCalls: failedOrLimited,
+            limitedCalls: 0,
+            namedModelCallsTotal: snap.totalCallsInRange,
+            activeModelCount,
+            callTrend: snap.callTrend,
+            supportsChannelBreakdown: true,
+            modelShares: snap.modelShares,
+          }
+        },
         signal,
       ),
 
@@ -217,7 +320,9 @@ export function createDemoServices(
       runSimulatedRead<AccountListResult>(
         '账号列表',
         () => {
-          const applyFilter = (source: readonly typeof allSummaries[number][]) => {
+          const applyFilter = (
+            source: readonly (typeof allSummaries)[number][],
+          ) => {
             const inChannel =
               query.channel === 'all'
                 ? source
@@ -264,7 +369,7 @@ export function createDemoServices(
 
           const availableGroups = Array.from(
             new Set(source.map((a) => a.group)),
-          )
+          ).map((name) => ({ id: name, name }))
 
           // 2. 分页切片与越界回落
           const filteredTotal = filtered.length
@@ -286,6 +391,8 @@ export function createDemoServices(
             totalPages,
             availableGroups,
             snapshotAt: DEMO_SNAPSHOT_AT,
+            summarySnapshotAt: DEMO_SNAPSHOT_AT,
+            summaryDegraded: false,
           }
         },
         signal,

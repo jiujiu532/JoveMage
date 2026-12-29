@@ -1,22 +1,22 @@
 import './styles/globals.css'
 import { StrictMode } from 'react'
 import { createRoot } from 'react-dom/client'
-import { bootstrapDemoConsoleServices } from './demo/bootstrap'
+import { bootstrapRealConsoleServices } from './api/bootstrap'
 import { initTheme } from './lib/theme'
 import { App } from './App'
 import { createConsoleQueryClient } from './router'
 
-// F0 显式模式守卫：确保仅在明确 demo 模式下挂载本地模拟数据源
-if (!__DEMO_MODE__) {
+// 正式候选入口严禁在演示模式下挂载，构建期与运行期双重隔离
+if (__DEMO_MODE__) {
   throw new Error(
-    '[JoveMage F0 Guard] 当前入口仅限 F0 模拟预览模式（--mode demo）。',
+    '[JoveMage Build Guard] 真实控制台入口不允许在 demo 模式下执行，请改用 main.demo.tsx。',
   )
 }
 
 initTheme()
 
 const queryClient = createConsoleQueryClient()
-const services = bootstrapDemoConsoleServices(queryClient)
+const services = bootstrapRealConsoleServices(queryClient)
 
 const rootEl = document.getElementById('root')
 if (!rootEl) {

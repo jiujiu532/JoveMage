@@ -2,7 +2,7 @@ name: Test
 
 on:
   push:
-    branches: [dev, 'refactor/**']
+    branches: [dev, 'feat/**', 'fix/**', 'refactor/**']
   workflow_dispatch:
 
 permissions:
@@ -10,7 +10,7 @@ permissions:
 
 concurrency:
   group: test-${{ github.ref }}
-  cancel-in-progress: false
+  cancel-in-progress: ${{ github.ref != 'refs/heads/dev' }}
 
 jobs:
   checks:
@@ -36,7 +36,12 @@ jobs:
           node <<'NODE'
           const version = require('node:fs').readFileSync('VERSION', 'utf8').trim()
           const lock = require('./web-vue/package-lock.json')
-          const versions = [require('./web-vue/package.json').version, lock.version, lock.packages[''].version]
+          const versions = [
+            require('./web-vue/package.json').version,
+            lock.version,
+            lock.packages[''].version,
+            require('./frontend/package.json').version,
+          ]
           if (!version || versions.some(v => v !== version)) throw Error('Version mismatch')
           NODE
       - name: Go tests, strict API contracts and vet
@@ -61,6 +66,40 @@ jobs:
           for target in windows/amd64 linux/amd64 linux/arm64; do
             CGO_ENABLED=0 GOOS=${target%/*} GOARCH=${target#*/} go build -trimpath -o "$RUNNER_TEMP/jm-${target%/*}-${target#*/}" ./cmd/jovemage
           done
+
+  frontend:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+        with:
+          package_json_file: frontend/package.json
+          cache: true
+          cache_dependency_path: frontend/pnpm-lock.yaml
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
+        with:
+          node-version: '24.x'
+      - name: React console contract, tests and dual-base isolation
+        working-directory: frontend
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          printf '## Frontend · `%s`\n' "$GITHUB_SHA" >> "$GITHUB_STEP_SUMMARY"
+          pnpm install --frozen-lockfile
+          pnpm run api:check
+          git diff --exit-code -- openapi src/api/schema.d.ts
+          pnpm run typecheck
+          pnpm run lint
+          pnpm run test
+          pnpm run test:contract
+          pnpm run build --base / --outDir "$RUNNER_TEMP/react-root"
+          pnpm run build --base /jovemage/ --outDir "$RUNNER_TEMP/react-prefix"
+          pnpm run build:demo --base / --outDir "$RUNNER_TEMP/react-demo"
+          pnpm run build:check-isolation "$RUNNER_TEMP/react-root" --expect-mode=real
+          pnpm run build:check-isolation "$RUNNER_TEMP/react-prefix" --expect-mode=real
+          pnpm run build:check-isolation "$RUNNER_TEMP/react-demo" --expect-mode=demo
 
   integration:
     runs-on: ubuntu-24.04

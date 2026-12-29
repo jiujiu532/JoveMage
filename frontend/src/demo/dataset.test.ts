@@ -74,7 +74,7 @@ describe('F0 统一模拟样本与读取契约', () => {
     expect(preset.callTrend.at(-1)?.failedOrLimited).toBe(today.reduce((n, p) => n + p.failedOrLimited, 0))
     for (const { channel } of hourly.channels) {
       const accountCalls = DEMO_ACCOUNT_DETAILS.filter((a) => a.channel === channel)
-        .reduce((n, a) => n + a.recentCalls24h, 0)
+        .reduce((n, a) => n + (a.recentCalls24h ?? 0), 0)
       const modelCalls = hourly.modelShares.filter((m) => m.channel === channel)
         .reduce((n, m) => n + m.calls, 0)
       const trendChannelCalls = hourly.callTrend.reduce(
@@ -95,20 +95,21 @@ describe('F0 统一模拟样本与读取契约', () => {
   it('相交区间的同日记录相同，跨月趋势与模型可加，号池、余额不变', async () => {
     const { dataSource } = createDemoServices(new QueryClient(), { initialAuthenticated: true, normalDelayMs: 0 })
     const range = { start: '2026-11-30', end: '2026-12-29' }
-    const month = await dataSource.getOverviewSnapshot(range)
+    const pool = await dataSource.getAccountPoolSummary()
+    const month = await dataSource.getOverviewCalls(range)
     const first = computeOverviewSnapshot(DEMO_ACCOUNT_DETAILS, { ...range, end: range.start })
     const rest = computeOverviewSnapshot(DEMO_ACCOUNT_DETAILS, { ...range, start: '2026-12-01' })
-    expect(month.pool).toEqual(first.pool)
-    expect(month.channels).toEqual(first.channels)
+    expect(pool.pool).toEqual(first.pool)
+    expect(pool.channels).toEqual(first.channels)
     expect(month.callTrend).toHaveLength(30)
     expect(month.chartWindowDescription).toBe('2026-11-30 – 2026-12-29（按自然日聚合）')
     expect(month.callTrend).toEqual([...first.callTrend, ...rest.callTrend])
-    expect(month.callTrend[0]?.bucket).toBe('11-30')
-    expect(month.callTrend.at(-1)?.bucket).toBe('12-29')
-    expect(month.modelShares.reduce((n, m) => n + m.calls, 0)).toBe(month.totalCallsInRange)
-    month.modelShares.forEach((model, i) => {
+    expect(month.callTrend?.[0]?.bucket).toBe('11-30')
+    expect(month.callTrend?.at(-1)?.bucket).toBe('12-29')
+    expect(month.modelShares?.reduce((n, m) => n + m.calls, 0)).toBe(month.totalCalls)
+    month.modelShares?.forEach((model, i) => {
       expect(model.calls).toBe(first.modelShares[i]!.calls + rest.modelShares[i]!.calls)
-      expect(model.sharePercent).toBe(Math.round(model.calls / month.totalCallsInRange * 1000) / 10)
+      expect(model.sharePercent).toBe(Math.round(model.calls / month.totalCalls! * 1000) / 10)
     })
   })
 
@@ -194,7 +195,7 @@ describe('F0 统一模拟样本与读取契约', () => {
     expect(outOfRange.page).toBe(2)
     expect(outOfRange.items).toHaveLength(4)
 
-    auth.logout()
+    await auth.logout()
   })
 
   it('支持模拟登录校验、取消信号与下一次读取失败演练', async () => {
@@ -214,14 +215,14 @@ describe('F0 统一模拟样本与读取契约', () => {
 
     // 演练单次失败与重试恢复
     demoControls.armFailNext()
-    await expect(dataSource.getOverviewSnapshot('24h')).rejects.toThrow(/模拟读取/)
-    const recovered = await dataSource.getOverviewSnapshot('24h')
+    await expect(dataSource.getAccountPoolSummary()).rejects.toThrow(/模拟读取/)
+    const recovered = await dataSource.getAccountPoolSummary()
     expect(recovered.pool.total).toBe(24)
 
     // 演练慢速读取中止
     demoControls.setMode('slow')
     const controller = new AbortController()
-    const pending = dataSource.getOverviewSnapshot('24h', controller.signal)
+    const pending = dataSource.getOverviewCalls('24h', controller.signal)
     controller.abort()
     await expect(pending).rejects.toThrow()
   })

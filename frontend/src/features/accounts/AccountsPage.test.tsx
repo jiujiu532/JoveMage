@@ -10,6 +10,19 @@ import {
 } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import {
+  looksLikeCredentialString,
+  projectAccountsListResponse,
+} from '@/api/schemas'
+import {
+  ConsoleServiceError,
+  type AccountListQuery,
+  type AccountListResult,
+  type AccountRecord,
+  type AuthSession,
+  type ConsoleAuthService,
+  type ConsoleDataSource,
+} from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
 import { createDemoServices } from '@/demo/demoServices'
 import { LONG_CHINESE_GROUP } from '@/demo/dataset'
@@ -756,5 +769,763 @@ describe('AccountsPage F0 交互样板', () => {
     expect(screen.getByRole('status')).toHaveTextContent(
       '筛选 24 / 渠道 24 / 已选 3',
     )
+  })
+})
+
+function createMockRealAuth(): ConsoleAuthService {
+  const session: AuthSession = {
+    phase: 'authenticated',
+    authenticated: true,
+    sessionEpoch: 7,
+    displayName: '管理员',
+    version: '1.0.0',
+    isDemoPreview: false,
+    setup: { state: 'installed', database: null },
+    bootError: null,
+    uncertainReason: null,
+    sessionNotice: null,
+  }
+  return {
+    getSession: () => session,
+    subscribe: () => () => {},
+    initialize: async () => session,
+    recheckSetup: async () => session,
+    recheckSession: async () => session,
+    login: async () => session,
+    logout: async () => ({ status: 'logged_out' }),
+  }
+}
+
+function renderRealAccountsHarness(options: {
+  initialSearch?: AccountsUrlSearch
+  listAccounts: (
+    query: AccountListQuery,
+    signal?: AbortSignal,
+  ) => Promise<AccountListResult>
+  getAccountDetail?: ConsoleDataSource['getAccountDetail']
+}) {
+  const queryClient = new QueryClient({
+    defaultOptions: {
+      queries: { retry: false },
+    },
+  })
+  const listSpy = vi.fn(options.listAccounts)
+  const detailSpy = options.getAccountDetail
+    ? vi.fn(options.getAccountDetail)
+    : vi.fn(async () => {
+        throw new Error('真实模式绝不应调用 getAccountDetail')
+      })
+
+  const dataSource: ConsoleDataSource = {
+    mode: 'real',
+    getAccountPoolSummary: async () => {
+      throw new Error('unused')
+    },
+    getChannelCatalog: async () => {
+      throw new Error('unused')
+    },
+    getOverviewCalls: async () => {
+      throw new Error('unused')
+    },
+    listAccounts: listSpy,
+    getAccountDetail: detailSpy,
+  }
+  const services = {
+    auth: createMockRealAuth(),
+    dataSource,
+  }
+  const urlCalls: Array<{
+    next: AccountsUrlSearch
+    options?: { replace?: boolean }
+  }> = []
+
+  function Harness() {
+    const [urlSearch, setUrlSearch] = useState<AccountsUrlSearch>(
+      () => options.initialSearch ?? { page_size: 20 },
+    )
+    const handleUpdateUrlSearch = useCallback(
+      (next: AccountsUrlSearch, opts?: { replace?: boolean }) => {
+        urlCalls.push({ next, options: opts })
+        setUrlSearch(next)
+      },
+      [],
+    )
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ConsoleServicesProvider value={services}>
+          <h1 id="console-page-heading" tabIndex={-1}>
+            账号管理
+          </h1>
+          <AccountsPage
+            urlSearch={urlSearch}
+            onUpdateUrlSearch={handleUpdateUrlSearch}
+          />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>
+    )
+  }
+
+  const utils = render(<main><Harness /></main>, { wrapper: TooltipProvider })
+  return {
+    ...utils,
+    queryClient,
+    services,
+    listSpy,
+    detailSpy,
+    urlCalls,
+  }
+}
+
+describe('AccountsPage F1 真实只读接入', () => {
+  let viewport: ViewportController
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    viewport = installViewportMock(1280)
+  })
+
+  afterEach(() => {
+    viewport.restore()
+    vi.useRealTimers()
+  })
+
+  it('固定样本 Vivify 限流 1：展示 筛选 1 / 渠道 2 / 已选 0，打开详情 0 次额外请求，Esc 精准回焦触发按钮', async () => {
+    const user = userEvent.setup()
+    const vivifyLimited: AccountRecord = {
+      id: 'acc-real-vvfy-02',
+      identifier: 'vv***@vivify.example',
+      channel: 'vivify',
+      routeLine: 'vivify',
+      status: 'limited',
+      reasonCode: 'image_cooldown',
+      statusSummary: '生图冷却中',
+      statusReason: '账号正处于生图冷却窗口，冷却结束后自动恢复',
+      groupId: 'grp-prod',
+      group: '生产主力组',
+      quota: {
+        kind: 'numeric',
+        unit: 'credits',
+        remaining: 0,
+        label: '0 积分',
+      },
+      lastCheckedAt: '2026-12-29T13:15:00.000Z',
+      lastUsedAt: '2026-12-29T13:10:00.000Z',
+      imageCooldownUntil: '2026-12-29T14:30:00.000Z',
+      uploadCooldownUntil: null,
+      dailyImageCount: 7,
+    }
+
+    const { listSpy, detailSpy } = renderRealAccountsHarness({
+      initialSearch: { channel: 'vivify', status: 'limited', page_size: 20 },
+      listAccounts: async () => ({
+        items: [vivifyLimited],
+        filteredTotal: 1,
+        channelTotal: 2,
+        totalAll: 24,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [
+          { id: '__ungrouped__', name: '未分组' },
+          { id: 'grp-prod', name: '生产主力组' },
+        ],
+        snapshotAt: '2026-12-29T13:20:00.000Z',
+        summarySnapshotAt: '2026-12-29T13:20:00.000Z',
+        summaryDegraded: false,
+      }),
+    })
+
+    expect(
+      await screen.findByText('筛选 1 / 渠道 2 / 已选 0'),
+    ).toBeInTheDocument()
+    const listCallsBeforeDetail = listSpy.mock.calls.length
+
+    const triggerBtn = screen.getByRole('button', {
+      name: '查看 vv***@vivify.example 详情',
+    })
+    await user.click(triggerBtn)
+
+    const drawer = await screen.findByRole('dialog')
+    expect(within(drawer).getByText('不透明 ID')).toBeInTheDocument()
+    expect(within(drawer).queryByText('合成 ID')).not.toBeInTheDocument()
+    expect(within(drawer).getByText('生图冷却截止')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('2026-12-29T14:30:00.000Z'),
+    ).toBeInTheDocument()
+    expect(within(drawer).getByText('上传冷却截止')).toBeInTheDocument()
+    expect(within(drawer).getByText('无冷却')).toBeInTheDocument()
+    expect(within(drawer).getByText('今日已生图')).toBeInTheDocument()
+    expect(within(drawer).getByText('7 张')).toBeInTheDocument()
+    expect(within(drawer).queryByText('近 24 小时调用')).not.toBeInTheDocument()
+    expect(
+      within(drawer).getByText(
+        'F1 当前提供只读账号台账与诊断状态展示，账号增改、凭据查看/复制、探活与批量操作将在 F2 正式接入。',
+      ),
+    ).toBeInTheDocument()
+    expect(drawer.textContent).not.toContain('F0 样板')
+    expect(drawer.textContent).not.toContain('合成账号')
+
+    // 抽屉内仅允许关闭按钮，无任何写操作/探活按钮
+    const drawerButtons = within(drawer).getAllByRole('button')
+    expect(
+      drawerButtons.every((btn) => {
+        const label = btn.getAttribute('aria-label') ?? btn.textContent?.trim()
+        return label === '关闭' || label === '关闭弹窗'
+      }),
+    ).toBe(true)
+
+    // 严守 0 次额外请求
+    expect(detailSpy).toHaveBeenCalledTimes(0)
+    expect(listSpy).toHaveBeenCalledTimes(listCallsBeforeDetail)
+
+    // Esc 精准回焦原行触发按钮
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(document.activeElement).toBe(triggerBtn)
+  })
+
+  it('真实模式详情与卡片对未知时间/未知今日生图显示「不可用」，批量核对弹窗无 F0 样板/合成账号文案', async () => {
+    const user = userEvent.setup()
+    const unknownRecord: AccountRecord = {
+      id: 'acc-real-cgpt-01',
+      identifier: 'cg***@example.com',
+      channel: 'chatgpt',
+      routeLine: 'codex',
+      status: 'limited',
+      reasonCode: 'upload_cooldown',
+      statusSummary: '上传冷却中',
+      statusReason: '账号正处于参考图上传冷却窗口，冷却结束后自动恢复',
+      groupId: null,
+      group: '未分组',
+      quota: {
+        kind: 'unknown',
+        unit: 'images_per_day',
+        label: '未知',
+      },
+      lastCheckedAt: null,
+      lastUsedAt: null,
+      imageCooldownUntil: null,
+      uploadCooldownUntil: '2026-12-29T15:00:00.000Z',
+      dailyImageCount: null,
+    }
+
+    renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async () => ({
+        items: [unknownRecord],
+        filteredTotal: 1,
+        channelTotal: 1,
+        totalAll: 1,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+        snapshotAt: '2026-12-29T13:20:00.000Z',
+      }),
+    })
+
+    expect(
+      await screen.findByText('筛选 1 / 渠道 1 / 已选 0'),
+    ).toBeInTheDocument()
+
+    // 打开详情验证：uploadCooldownUntil 有值、imageCooldownUntil 无冷却、今日已生图/最近核检/最近使用均为「不可用」
+    await user.click(
+      screen.getByRole('button', { name: '查看 cg***@example.com 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    expect(
+      within(drawer).getByText('2026-12-29T15:00:00.000Z'),
+    ).toBeInTheDocument()
+    expect(within(drawer).getByText('无冷却')).toBeInTheDocument()
+    expect(within(drawer).getAllByText('不可用')).toHaveLength(3)
+    expect(within(drawer).queryByText('暂无记录')).not.toBeInTheDocument()
+    expect(within(drawer).queryByText('近 24 小时调用')).not.toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    // 勾选本行并核对 BulkActionBar 弹窗文案不含「F0 样板」「合成账号」
+    await user.click(
+      screen.getByRole('checkbox', { name: '选择账号 cg***@example.com' }),
+    )
+    const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
+    await user.click(within(bulkBar).getByRole('button', { name: '核对范围' }))
+    const scopeDialog = await screen.findByRole('dialog')
+    expect(scopeDialog).toHaveTextContent(
+      '以下列表仅包含当前页显式勾选的账号记录',
+    )
+    expect(scopeDialog).toHaveTextContent('批量操作将在 F2 阶段接入')
+    expect(scopeDialog.textContent).not.toContain('F0 样板')
+    expect(scopeDialog.textContent).not.toContain('合成账号')
+    await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
+
+    // 切换至卡片视图，核检时间 null 展示「核检 不可用」而非「核检 null」
+    await user.click(screen.getByRole('combobox', { name: '切换桌面展示视图' }))
+    await user.click(screen.getByRole('option', { name: '卡片' }))
+    expect(await screen.findByText('核检 不可用')).toBeInTheDocument()
+    expect(screen.queryByText(/核检\s*null/)).not.toBeInTheDocument()
+  })
+
+  it('真实模式刷新后已打开详情行从当前页消失：自动关闭抽屉并回焦当前可见首个详情按钮（空页回焦页标题）', async () => {
+    const user = userEvent.setup()
+    const row1: AccountRecord = {
+      id: 'acc-keep-01',
+      identifier: 'keep***@example.com',
+      channel: 'vivify',
+      routeLine: 'vivify',
+      status: 'normal',
+      statusSummary: '正常可用',
+      statusReason: '账号当前处于有效可用状态',
+      groupId: null,
+      group: '未分组',
+      quota: { kind: 'numeric', unit: 'credits', remaining: 100, label: '100 积分' },
+      lastCheckedAt: '2026-12-29T13:18:00.000Z',
+      lastUsedAt: null,
+      imageCooldownUntil: null,
+      uploadCooldownUntil: null,
+      dailyImageCount: 2,
+    }
+    const row2: AccountRecord = {
+      ...row1,
+      id: 'acc-drop-02',
+      identifier: 'drop***@example.com',
+      status: 'limited',
+      statusSummary: '生图冷却中',
+    }
+
+    let stage: 'both' | 'only-first' | 'empty' = 'both'
+    const { queryClient } = renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async () => {
+        const currentItems =
+          stage === 'both' ? [row1, row2] : stage === 'only-first' ? [row1] : []
+        return {
+          items: currentItems,
+          filteredTotal: currentItems.length,
+          channelTotal: currentItems.length,
+          totalAll: currentItems.length,
+          page: 1,
+          pageSize: 20,
+          totalPages: 1,
+          availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+          snapshotAt: '2026-12-29T13:20:00.000Z',
+        }
+      },
+    })
+
+    const dropTrigger = await screen.findByRole('button', {
+      name: '查看 drop***@example.com 详情',
+    })
+    await user.click(dropTrigger)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+
+    // 刷新后 row2 离开当前页、row1 仍存在 -> 自动关闭并回焦首个可见触发按钮 row1
+    stage = 'only-first'
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] })
+    })
+
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    const keepTrigger = screen.getByRole('button', {
+      name: '查看 keep***@example.com 详情',
+    })
+    expect(document.activeElement).toBe(keepTrigger)
+
+    // 再次刷新使 row2 回归，抽屉绝不应自动重开
+    stage = 'both'
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] })
+    })
+    await screen.findByRole('button', { name: '查看 drop***@example.com 详情' })
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 打开 row1 详情，刷新后整页为空 -> 自动关闭并安全回焦至 #console-page-heading
+    await user.click(keepTrigger)
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+
+    stage = 'empty'
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: ['accounts'] })
+    })
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(document.activeElement).toBe(
+      document.getElementById('console-page-heading'),
+    )
+  })
+
+  it('越界页码自动回落且同一筛选作用域最多 replace 回落一次（防后端总数持续缩小死循环）', async () => {
+    let callCount = 0
+    const { listSpy, urlCalls } = renderRealAccountsHarness({
+      initialSearch: { page: 99, page_size: 20 },
+      listAccounts: async (query) => {
+        callCount += 1
+        if (callCount === 1) {
+          // 首次请求 page=99，返回 totalPages=3 且当页为空
+          return {
+            items: [],
+            filteredTotal: 45,
+            channelTotal: 45,
+            totalAll: 45,
+            page: query.page,
+            pageSize: query.pageSize,
+            totalPages: 3,
+            availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+            snapshotAt: '2026-12-29T13:20:00.000Z',
+          }
+        }
+        // 回落到 page=3 时后端总数继续缩小为 totalPages=2
+        return {
+          items: [],
+          filteredTotal: 35,
+          channelTotal: 35,
+          totalAll: 35,
+          page: query.page,
+          pageSize: query.pageSize,
+          totalPages: 2,
+          availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+          snapshotAt: '2026-12-29T13:20:05.000Z',
+        }
+      },
+    })
+
+    // 应从 99 自动 replace 回落一次至 3
+    await waitFor(() => {
+      expect(urlCalls).toEqual([
+        { next: { page: 3, page_size: 20 }, options: { replace: true } },
+      ])
+    })
+    // 等待 page=3 响应落定
+    expect(await screen.findByText('当前页无记录，共 35 条')).toBeInTheDocument()
+
+    // 给异步效果一个观察窗口，确认不会再次自动回落到 page=2 造成循环
+    await new Promise((resolve) => setTimeout(resolve, 40))
+    expect(urlCalls).toHaveLength(1)
+    expect(listSpy).toHaveBeenCalledTimes(2)
+  })
+
+  it('支持未分组 __ungrouped__ 选项选择与提交（桌面下拉 + 移动草稿面板），且绝不写入 URL', async () => {
+    const user = userEvent.setup()
+    const { listSpy, urlCalls } = renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async (query) => ({
+        items: [],
+        filteredTotal: 0,
+        channelTotal: 4,
+        totalAll: 4,
+        page: query.page,
+        pageSize: query.pageSize,
+        totalPages: 1,
+        availableGroups: [
+          { id: '__ungrouped__', name: '未分组' },
+          { id: 'grp-vip', name: 'VIP 专享组' },
+        ],
+        snapshotAt: '2026-12-29T13:20:00.000Z',
+      }),
+    })
+
+    expect(
+      await screen.findByText('筛选 0 / 渠道 4 / 已选 0'),
+    ).toBeInTheDocument()
+    const urlCallsBefore = urlCalls.length
+
+    await user.click(screen.getByRole('combobox', { name: '筛选分组' }))
+    await user.click(screen.getByRole('option', { name: '未分组' }))
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ group: '__ungrouped__' }),
+        expect.anything(),
+      )
+    })
+    expect(urlCalls).toHaveLength(urlCallsBefore)
+    expect(
+      screen.getByRole('combobox', { name: '筛选分组' }),
+    ).toHaveAttribute('title', '未分组')
+
+    // 切至移动端，在底部筛选面板改选 VIP 专享组并应用，提交稳定 id 'grp-vip'
+    act(() => {
+      viewport.setWidth(390)
+    })
+    await user.click(screen.getByRole('button', { name: /^筛选/ }))
+    const sheet = await screen.findByRole('dialog')
+    await user.click(
+      within(sheet).getByRole('combobox', { name: '移动端筛选分组' }),
+    )
+    await user.click(screen.getByRole('option', { name: 'VIP 专享组' }))
+    await user.click(within(sheet).getByRole('button', { name: '应用筛选' }))
+
+    await waitFor(() => {
+      expect(listSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({ group: 'grp-vip' }),
+        expect.anything(),
+      )
+    })
+    expect(urlCalls).toHaveLength(urlCallsBefore)
+  })
+
+  it('summaryDegraded 为 true 或 channelTotal 为 null 时保留列表，统计胶囊显示「渠道 —」并附降级提示', async () => {
+    const sampleItem: AccountRecord = {
+      id: 'acc-degraded-01',
+      identifier: 'de***@example.com',
+      channel: 'igly',
+      routeLine: 'igly',
+      status: 'normal',
+      statusSummary: '正常可用',
+      statusReason: '账号当前处于有效可用状态',
+      groupId: null,
+      group: '未分组',
+      quota: { kind: 'numeric', unit: 'credits', remaining: 50, label: '50 积分' },
+      lastCheckedAt: null,
+      lastUsedAt: null,
+      imageCooldownUntil: null,
+      uploadCooldownUntil: null,
+      dailyImageCount: 0,
+    }
+
+    renderRealAccountsHarness({
+      initialSearch: { channel: 'igly', page_size: 20 },
+      listAccounts: async () => ({
+        items: [sampleItem],
+        filteredTotal: 1,
+        channelTotal: null,
+        totalAll: 10,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+        snapshotAt: '2026-12-29T13:20:00.000Z',
+        summarySnapshotAt: null,
+        summaryDegraded: true,
+      }),
+    })
+
+    await screen.findByText('筛选 1 / 渠道 — / 已选 0')
+    const statusPill = screen.getByRole('status')
+    expect(statusPill).toHaveTextContent('筛选 1 / 渠道 — / 已选 0')
+    expect(statusPill).toHaveAttribute(
+      'title',
+      '渠道汇总暂不可用，不影响当前列表',
+    )
+    expect(screen.getByText('de***@example.com')).toBeInTheDocument()
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('疑似凭据搜索词触发校验错误时行内优雅提示，不泄露原关键词且保留渠道与状态筛选', async () => {
+    const user = userEvent.setup()
+    const fakeJwt =
+      'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzZWNyZXQifQ.sig_do_not_leak'
+    const validItem: AccountRecord = {
+      id: 'acc-valid-01',
+      identifier: 'ok***@example.com',
+      channel: 'vivify',
+      routeLine: 'vivify',
+      status: 'limited',
+      statusSummary: '触发限流',
+      statusReason: '上游返回频率限制',
+      groupId: null,
+      group: '未分组',
+      quota: { kind: 'numeric', unit: 'credits', remaining: 10, label: '10 积分' },
+      lastCheckedAt: null,
+      lastUsedAt: null,
+      imageCooldownUntil: null,
+      uploadCooldownUntil: null,
+      dailyImageCount: 1,
+    }
+
+    const { queryClient, urlCalls } = renderRealAccountsHarness({
+      initialSearch: { channel: 'vivify', status: 'limited', page_size: 20 },
+      listAccounts: async (query) => {
+        if (looksLikeCredentialString(query.search)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            message:
+              '不支持使用凭据或敏感令牌作为搜索关键词，请改用账号标识或分组名称。',
+          })
+        }
+        return {
+          items: [validItem],
+          filteredTotal: 1,
+          channelTotal: 2,
+          totalAll: 10,
+          page: 1,
+          pageSize: 20,
+          totalPages: 1,
+          availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+          snapshotAt: '2026-12-29T13:20:00.000Z',
+        }
+      },
+    })
+
+    expect(await screen.findByText('ok***@example.com')).toBeInTheDocument()
+    const urlCallsBefore = urlCalls.length
+
+    const searchInput = screen.getByRole('textbox', { name: '搜索账号' })
+    await user.type(searchInput, `${fakeJwt}{Enter}`)
+
+    const alert = await screen.findByRole('alert')
+    expect(alert).toHaveTextContent('筛选条件未通过校验')
+    expect(alert).toHaveTextContent('不支持使用凭据或敏感令牌作为搜索关键词')
+    expect(alert.textContent).not.toContain(fakeJwt)
+
+    // 原关键词绝不写入 URL、QueryKey 或 localStorage
+    expect(urlCalls).toHaveLength(urlCallsBefore)
+    const serializedKeys = JSON.stringify(
+      queryClient.getQueryCache().getAll().map((q) => q.queryKey),
+    )
+    expect(serializedKeys).not.toContain(fakeJwt)
+    expect(JSON.stringify(window.localStorage)).not.toContain(fakeJwt)
+
+    // 点击「清空搜索」恢复列表且保持 vivify / limited 筛选不变
+    await user.click(within(alert).getByRole('button', { name: '清空搜索' }))
+    expect(await screen.findByText('ok***@example.com')).toBeInTheDocument()
+    expect(screen.getByText('筛选 1 / 渠道 2 / 已选 0')).toBeInTheDocument()
+  })
+
+  it('真实后端含四类上游凭据响应经白名单投影后，DOM、QueryClient 缓存与 localStorage 均零凭据残留', async () => {
+    const user = userEvent.setup()
+    const secretAccess = 'at_secret_access_marker_9911'
+    const secretRefresh = 'rt_secret_refresh_marker_9922'
+    const secretCookie = '__Secure-next-auth.session-token=cookie_secret_9933; cf_clearance=cf_9933'
+    const secretSession = 'sess_secret_token_marker_9944'
+    const secretProxy = 'http://proxyuser:proxy_secret_9955@proxy.internal:8080'
+    const secretRawErr = 'upstream 401 Bearer secret_error_marker_9966'
+    const rawEmail = 'alice.operator@secret-corp.example'
+
+    const rawBackendResponse = {
+      items: [
+        {
+          id: 'acc-opaque-01',
+          email: rawEmail,
+          channel_id: 'chatgpt',
+          source_type: 'codex',
+          is_codex: true,
+          effective_status: 'limited',
+          reason_code: 'image_cooldown',
+          enabled: true,
+          group_id: 'grp-alpha',
+          quota: 12,
+          daily_image_count: 8,
+          image_cooldown_until: '2026-12-29T14:45:00Z',
+          upload_cooldown_until: null,
+          last_remote_checked_at: '2026-12-29T13:15:00Z',
+          last_used_at: '2026-12-29T13:12:00Z',
+          // 四类上游原始凭据 + 代理与错误正文，均应被白名单投影彻底丢弃
+          access_token: secretAccess,
+          refresh_token: secretRefresh,
+          cookie: secretCookie,
+          session_token: secretSession,
+          proxy_url: secretProxy,
+          last_error: secretRawErr,
+        },
+      ],
+      total: 1,
+      all_total: 1,
+      page: 1,
+      page_size: 20,
+      as_of: '2026-12-29T13:20:00Z',
+    }
+
+    const projected = projectAccountsListResponse(rawBackendResponse, {
+      'grp-alpha': '核心生产组',
+    })
+    const mappedItems: AccountRecord[] = projected.items.map((item) => ({
+      id: item.id,
+      identifier: item.identifier,
+      channel: item.channel,
+      routeLine: item.routeLine,
+      status: item.effectiveStatus,
+      reasonCode: item.reasonCode,
+      statusSummary: item.statusSummary,
+      statusReason: item.statusReason,
+      groupId: item.groupId,
+      group: item.groupName,
+      quota: item.quota,
+      lastCheckedAt: item.lastCheckedAt,
+      lastUsedAt: item.lastUsedAt,
+      imageCooldownUntil: item.imageCooldownUntil,
+      uploadCooldownUntil: item.uploadCooldownUntil,
+      dailyImageCount: item.dailyImageCount,
+      verificationRequired: item.verificationRequired,
+    }))
+
+    const { queryClient } = renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async () => ({
+        items: mappedItems,
+        filteredTotal: projected.total,
+        channelTotal: 1,
+        totalAll: projected.allTotal,
+        page: projected.page,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [
+          { id: '__ungrouped__', name: '未分组' },
+          { id: 'grp-alpha', name: '核心生产组' },
+        ],
+        snapshotAt: projected.asOf,
+      }),
+    })
+
+    // 脱敏标识正常展示，原始邮箱不泄露
+    const maskedIdentifier = 'al***@secret-corp.example'
+    expect(await screen.findByText(maskedIdentifier)).toBeInTheDocument()
+
+    // 打开详情抽屉并核对脱敏视图
+    await user.click(
+      screen.getByRole('button', { name: `查看 ${maskedIdentifier} 详情` }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    expect(
+      within(drawer).getAllByText('acc-opaque-01').length,
+    ).toBeGreaterThanOrEqual(1)
+    expect(within(drawer).getByText('8 张')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    // 勾选并打开范围核对弹窗
+    await user.click(
+      screen.getByRole('checkbox', { name: `选择账号 ${maskedIdentifier}` }),
+    )
+    await user.click(
+      within(screen.getByRole('region', { name: '本页批量选择栏' })).getByRole(
+        'button',
+        { name: '核对范围' },
+      ),
+    )
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+
+    // 全量扫描 DOM、QueryClient 缓存与 localStorage，确保零凭据残留
+    const domSnapshot = `${document.body.innerHTML}\n${document.body.textContent ?? ''}`
+    const cacheSnapshot = JSON.stringify(
+      queryClient.getQueryCache().getAll().map((q) => ({
+        queryKey: q.queryKey,
+        data: q.state.data,
+        error: q.state.error,
+      })),
+    )
+    const storageSnapshot = JSON.stringify(window.localStorage)
+
+    for (const secret of [
+      secretAccess,
+      secretRefresh,
+      secretCookie,
+      secretSession,
+      secretProxy,
+      secretRawErr,
+      rawEmail,
+    ]) {
+      expect(domSnapshot).not.toContain(secret)
+      expect(cacheSnapshot).not.toContain(secret)
+      expect(storageSnapshot).not.toContain(secret)
+    }
   })
 })

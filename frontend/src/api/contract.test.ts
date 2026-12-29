@@ -1,0 +1,1050 @@
+// @vitest-environment node
+import { spawnSync } from 'node:child_process'
+import {
+  copyFileSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, describe, expect, it } from 'vitest'
+import {
+  looksLikeCredentialString,
+  maskDisplayIdentifier,
+  parseAccountGroupsResponse,
+  parseAccountPoolSummaryResponse,
+  parseApiErrorEnvelope,
+  parseAuthStatusResponse,
+  parseChannelsResponse,
+  parseLoginResponse,
+  parseLogsOverviewResponse,
+  parseOkResponse,
+  parseSetupStatusResponse,
+  parseSetupSubmitResponse,
+  projectAccountsListResponse,
+} from './schemas'
+
+const __filename = fileURLToPath(import.meta.url)
+const __dirname = path.dirname(__filename)
+const FRONTEND_DIR = path.resolve(__dirname, '..', '..')
+const SPEC_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'admin.json')
+const PENDING_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'pending.json')
+const SCHEMA_PATH = path.resolve(FRONTEND_DIR, 'src', 'api', 'schema.d.ts')
+const CHECK_SCRIPT_PATH = path.resolve(
+  FRONTEND_DIR,
+  'scripts',
+  'check-api-contract.mjs',
+)
+
+const tempDirs: string[] = []
+
+function createTempContractCopy(): {
+  dir: string
+  specPath: string
+  pendingPath: string
+  schemaPath: string
+} {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'jovemage-contract-test-'))
+  tempDirs.push(dir)
+  const specPath = path.join(dir, 'admin.json')
+  const pendingPath = path.join(dir, 'pending.json')
+  const schemaPath = path.join(dir, 'schema.d.ts')
+  copyFileSync(SPEC_PATH, specPath)
+  copyFileSync(PENDING_PATH, pendingPath)
+  copyFileSync(SCHEMA_PATH, schemaPath)
+  return { dir, specPath, pendingPath, schemaPath }
+}
+
+function runCheckCli(args: {
+  specPath: string
+  pendingPath: string
+  schemaPath: string
+}) {
+  return spawnSync(
+    process.execPath,
+    [
+      CHECK_SCRIPT_PATH,
+      '--spec',
+      args.specPath,
+      '--pending',
+      args.pendingPath,
+      '--schema',
+      args.schemaPath,
+    ],
+    {
+      cwd: FRONTEND_DIR,
+      encoding: 'utf8',
+    },
+  )
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()
+    if (dir) {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (10 paths / 18 ops)', () => {
+  it('declares all 10 canonical paths, 18 operations, 7 body-less HEAD operations, and 91 pending operations', () => {
+    const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
+      openapi: string
+      paths: Record<string, Record<string, { responses?: Record<string, unknown> }>>
+      components: { responses: Record<string, Record<string, unknown>> }
+    }
+    const pending = JSON.parse(readFileSync(PENDING_PATH, 'utf8')) as {
+      schema_version: number
+      baseline_admin_paths: number
+      baseline_admin_operations: number
+      covered_operations_count: number
+      pending_operations_count: number
+      covered_phases: { F1: Array<{ method: string; path: string }> }
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+
+    expect(spec.openapi).toBe('3.1.0')
+    expect(Object.keys(spec.paths)).toHaveLength(10)
+    expect(pending.schema_version).toBe(1)
+    expect(pending.baseline_admin_paths).toBe(62)
+    expect(pending.baseline_admin_operations).toBe(109)
+    expect(pending.covered_operations_count).toBe(18)
+    expect(pending.pending_operations_count).toBe(91)
+    expect(pending.covered_phases.F1).toHaveLength(18)
+    expect(pending.pending).toHaveLength(91)
+
+    const headPaths: string[] = []
+    for (const [routePath, item] of Object.entries(spec.paths)) {
+      if (item.head) {
+        headPaths.push(routePath)
+        const responses = item.head.responses ?? {}
+        expect(Object.keys(responses).length).toBeGreaterThan(0)
+        for (const respRaw of Object.values(responses)) {
+          const respObj = respRaw as Record<string, unknown>
+          if (typeof respObj.$ref === 'string') {
+            const refName = respObj.$ref.replace('#/components/responses/', '')
+            const resolved = spec.components.responses[refName]
+            expect(resolved).toBeDefined()
+            expect(resolved).not.toHaveProperty('content')
+          } else {
+            expect(respObj).not.toHaveProperty('content')
+          }
+        }
+      }
+    }
+
+    expect(headPaths.sort()).toEqual([
+      '/api/account-groups',
+      '/api/accounts',
+      '/api/accounts/summary',
+      '/api/channels',
+      '/api/logs',
+      '/auth/setup',
+      '/auth/status',
+    ])
+  })
+})
+
+describe('Setup & Auth consumer Zod schemas (GET/POST /auth/setup, /auth/status, /auth/login, /auth/logout, /api/auth/password)', () => {
+  it('accepts valid installed, interrupted, and needs_setup states from GET /auth/setup', () => {
+    expect(
+      parseSetupStatusResponse({
+        installed: true,
+        needs_setup: false,
+      }),
+    ).toEqual({
+      state: 'installed',
+      installed: true,
+      needsSetup: false,
+      interrupted: false,
+    })
+
+    expect(
+      parseSetupStatusResponse({
+        installed: false,
+        needs_setup: false,
+        interrupted: true,
+      }),
+    ).toEqual({
+      state: 'interrupted',
+      installed: false,
+      needsSetup: false,
+      interrupted: true,
+    })
+
+    expect(
+      parseSetupStatusResponse({
+        installed: false,
+        needs_setup: true,
+        database: {
+          backend: 'postgres',
+          backend_managed_by_env: true,
+          dsn_managed_by_env: false,
+          supported_backends: ['sqlite', 'mysql', 'postgres'],
+        },
+      }),
+    ).toEqual({
+      state: 'needs_setup',
+      installed: false,
+      needsSetup: true,
+      interrupted: false,
+      database: {
+        backend: 'postgres',
+        backendManagedByEnv: true,
+        dsnManagedByEnv: false,
+        supportedBackends: ['sqlite', 'mysql', 'postgres'],
+      },
+    })
+  })
+
+  it('rejects contradictory or incomplete GET /auth/setup responses', () => {
+    const invalidPayloads = [
+      { installed: true, needs_setup: true },
+      { installed: true, needs_setup: false, interrupted: true },
+      {
+        installed: false,
+        needs_setup: true,
+        interrupted: true,
+        database: {
+          backend: 'sqlite',
+          backend_managed_by_env: false,
+          dsn_managed_by_env: false,
+          supported_backends: ['sqlite'],
+        },
+      },
+      { installed: false, needs_setup: false },
+      { installed: false, needs_setup: false, interrupted: false },
+      { installed: false, needs_setup: true },
+      {
+        installed: false,
+        needs_setup: true,
+        database: {
+          backend: 'sqlite',
+          backend_managed_by_env: false,
+          dsn_managed_by_env: false,
+          supported_backends: [],
+        },
+      },
+      {
+        installed: false,
+        needs_setup: true,
+        database: {
+          backend: 'mysql',
+          backend_managed_by_env: false,
+          dsn_managed_by_env: false,
+          supported_backends: ['sqlite', 'postgres'],
+        },
+      },
+    ]
+
+    for (const payload of invalidPayloads) {
+      expect(() => parseSetupStatusResponse(payload)).toThrow()
+    }
+  })
+
+  it('validates POST /auth/setup success response strictly', () => {
+    expect(
+      parseSetupSubmitResponse({
+        ok: true,
+        installed: true,
+        needs_setup: false,
+      }),
+    ).toEqual({
+      ok: true,
+      installed: true,
+      needsSetup: false,
+    })
+
+    expect(() =>
+      parseSetupSubmitResponse({ ok: true, installed: false, needs_setup: true }),
+    ).toThrow()
+  })
+
+  it('validates GET /auth/status distinguishing 200 authenticated=false from valid sessions and rejecting missing csrf_token', () => {
+    expect(
+      parseAuthStatusResponse({
+        ok: false,
+        authenticated: false,
+      }),
+    ).toEqual({
+      ok: false,
+      authenticated: false,
+    })
+
+    expect(
+      parseAuthStatusResponse({
+        ok: true,
+        authenticated: true,
+        csrf_token: 'synthetic-csrf-token-001',
+        version: '1.0.0',
+      }),
+    ).toEqual({
+      ok: true,
+      authenticated: true,
+      csrfToken: 'synthetic-csrf-token-001',
+      version: '1.0.0',
+    })
+
+    // 矛盾组合与缺 csrf_token / version 一律拒绝
+    expect(() =>
+      parseAuthStatusResponse({ ok: true, authenticated: false }),
+    ).toThrow()
+    expect(() =>
+      parseAuthStatusResponse({
+        ok: false,
+        authenticated: true,
+        csrf_token: 'tok',
+        version: '1.0.0',
+      }),
+    ).toThrow()
+    expect(() =>
+      parseAuthStatusResponse({
+        ok: true,
+        authenticated: true,
+        version: '1.0.0',
+      }),
+    ).toThrow()
+    expect(() =>
+      parseAuthStatusResponse({
+        ok: true,
+        authenticated: true,
+        csrf_token: '   ',
+        version: '1.0.0',
+      }),
+    ).toThrow()
+    expect(() =>
+      parseAuthStatusResponse({
+        ok: true,
+        authenticated: true,
+        csrf_token: 'tok',
+        version: '',
+      }),
+    ).toThrow()
+  })
+
+  it('validates POST /auth/login, POST /auth/logout, and POST /api/auth/password responses', () => {
+    expect(
+      parseLoginResponse({
+        ok: true,
+        authenticated: true,
+        csrf_token: 'synthetic-login-csrf',
+        version: '1.0.0',
+      }),
+    ).toEqual({
+      ok: true,
+      authenticated: true,
+      csrfToken: 'synthetic-login-csrf',
+      version: '1.0.0',
+    })
+    expect(() =>
+      parseLoginResponse({ ok: false, authenticated: false }),
+    ).toThrow()
+    expect(() =>
+      parseLoginResponse({
+        ok: true,
+        authenticated: true,
+        csrf_token: '',
+        version: '1.0.0',
+      }),
+    ).toThrow()
+
+    expect(parseOkResponse({ ok: true })).toEqual({ ok: true })
+    expect(() => parseOkResponse({ ok: false })).toThrow()
+    expect(() => parseOkResponse({})).toThrow()
+  })
+})
+
+describe('Overview & Accounts read-only consumer schemas (/api/channels, /api/accounts/summary, /api/account-groups, /api/logs)', () => {
+  it('parses GET /api/channels and strips unconsumed metadata', () => {
+    const parsed = parseChannelsResponse({
+      channels: [
+        {
+          id: 'chatgpt',
+          name: 'ChatGPT',
+          short_name: 'ChatGPT',
+          enabled: true,
+          meter_kind: 'quota',
+          credential_type: 'oauth_token',
+          capabilities: ['image'],
+          image_families: ['gpt-image'],
+          image_models: ['gpt-image-2.6'],
+          account_count: 5,
+          healthy_count: 4,
+          normal_count: 4,
+          circuit: { open: false, until: 0, fail_count: 0 },
+          config_ns: 'chatgpt',
+        },
+        {
+          id: 'vivify',
+          name: 'Vivify',
+          short_name: 'Vivify',
+          enabled: true,
+          meter_kind: 'credits',
+          credential_type: 'cookie',
+          capabilities: ['image'],
+          image_families: ['vivify'],
+          image_models: ['vivify-wan-2.7-image'],
+          account_count: 2,
+          healthy_count: 1,
+          normal_count: 1,
+          credits_total: 120,
+        },
+      ],
+    })
+
+    expect(parsed.channels).toHaveLength(2)
+    expect(parsed.channels[0]?.creditsTotal).toBeUndefined()
+    expect(parsed.channels[1]?.creditsTotal).toBe(120)
+    expect(parsed.channels[0]).not.toHaveProperty('circuit')
+    expect(parsed.channels[0]).not.toHaveProperty('config_ns')
+
+    expect(() =>
+      parseChannelsResponse({
+        channels: [{ id: 'chatgpt', meter_kind: 'tokens' }],
+      }),
+    ).toThrow()
+  })
+
+  it('parses GET /api/accounts/summary while preserving zero vs omitted vs unknown meters', () => {
+    const parsed = parseAccountPoolSummaryResponse({
+      as_of: '2026-12-29T08:00:00Z',
+      total: 4,
+      by_status: { normal: 2, limited: 1, abnormal: 1, disabled: 0 },
+      by_channel: {
+        chatgpt: {
+          channel_id: 'chatgpt',
+          meter: 'quota',
+          total: 2,
+          by_status: { normal: 1, limited: 0, abnormal: 1, disabled: 0 },
+          quota_total: 0,
+          unlimited_quota_count: 1,
+          unknown_quota_count: 0,
+        },
+        vivify: {
+          channel_id: 'vivify',
+          meter: 'credits',
+          total: 2,
+          by_status: { normal: 1, limited: 1, abnormal: 0, disabled: 0 },
+          credits_total: 45,
+          unknown_quota_count: 1,
+        },
+      },
+      total_quota: 0,
+      total_credits: 45,
+      unlimited_quota_count: 1,
+      unknown_quota_count: 1,
+    })
+
+    expect(parsed.total).toBe(4)
+    expect(parsed.byChannel.chatgpt?.quotaTotal).toBe(0)
+    expect(parsed.byChannel.chatgpt?.creditsTotal).toBeUndefined()
+    expect(parsed.byChannel.vivify?.creditsTotal).toBe(45)
+    expect(parsed.byChannel.vivify?.quotaTotal).toBeUndefined()
+    expect(parsed.byChannel.vivify?.unlimitedQuotaCount).toBeUndefined()
+
+    expect(() =>
+      parseAccountPoolSummaryResponse({
+        as_of: 'not-a-date',
+        total: 0,
+        by_status: { normal: 0, limited: 0, abnormal: 0, disabled: 0 },
+        by_channel: {},
+        total_quota: 0,
+        total_credits: 0,
+        unlimited_quota_count: 0,
+        unknown_quota_count: 0,
+      }),
+    ).toThrow()
+  })
+
+  it('parses GET /api/account-groups keeping only id/name and dropping all proxy details', () => {
+    const parsed = parseAccountGroupsResponse({
+      groups: [
+        {
+          id: 'prod-pool',
+          name: '生产主力组',
+          enabled: true,
+          account_count: 12,
+          notes: 'internal note',
+          proxy: 'http://secret-user:secret-pass@proxy.internal:8080',
+          proxy_group_id: 'pg-east',
+        },
+      ],
+      proxy_groups: [
+        {
+          id: 'pg-east',
+          name: 'East Exit',
+          proxies: ['socks5://u:p@10.0.0.2:1080'],
+        },
+      ],
+    })
+
+    expect(parsed).toEqual({
+      groups: [{ id: 'prod-pool', name: '生产主力组' }],
+    })
+    const serialized = JSON.stringify(parsed)
+    expect(serialized).not.toContain('proxy')
+    expect(serialized).not.toContain('secret-user')
+    expect(serialized).not.toContain('pg-east')
+    expect(serialized).not.toContain('10.0.0.2')
+
+    expect(() => parseAccountGroupsResponse({ groups: [{ id: '' }] })).toThrow()
+  })
+
+  it('parses GET /api/logs with sql/window/mixed/unknown scopes while discarding items and facets.accounts', () => {
+    const baseFixture = {
+      items: [
+        {
+          id: 'log-1',
+          account: 'sensitive-account-identifier',
+          prompt: 'private prompt body',
+        },
+      ],
+      total: 100,
+      limit: 1,
+      offset: 0,
+      has_more: true,
+      facets_scope: 'sql',
+      stats_scope: 'sql',
+      total_scope: 'sql',
+      facets: {
+        statuses: { success: 88, failed: 12 },
+        endpoints: { '/v1/images/generations': 100 },
+        models: {
+          'gpt-image-2.6': 60,
+          'vivify-wan-2.7-image': 25,
+          '': 10,
+          'igly-flash': 0,
+        },
+        accounts: {
+          'acc-secret-1': 70,
+          'acc-secret-2': 30,
+        },
+      },
+      stats: {
+        total: 100,
+        success: 88,
+        failed: 9,
+        limited: 3,
+        image: 95,
+      },
+    }
+
+    const sqlParsed = parseLogsOverviewResponse(baseFixture)
+    expect(sqlParsed.scopeState).toBe('sql')
+    expect(sqlParsed.total).toBe(100)
+    expect(sqlParsed.stats).toEqual({
+      total: 100,
+      success: 88,
+      failed: 9,
+      limited: 3,
+      image: 95,
+    })
+    expect(sqlParsed.modelCounts).toEqual([
+      { model: 'gpt-image-2.6', count: 60 },
+      { model: 'vivify-wan-2.7-image', count: 25 },
+    ])
+    expect(sqlParsed.namedModelCallsTotal).toBe(85)
+    expect(sqlParsed).not.toHaveProperty('items')
+    const serialized = JSON.stringify(sqlParsed)
+    expect(serialized).not.toContain('sensitive-account-identifier')
+    expect(serialized).not.toContain('acc-secret-1')
+    expect(serialized).not.toContain('private prompt body')
+
+    const windowParsed = parseLogsOverviewResponse({
+      ...baseFixture,
+      facets_scope: 'window',
+      stats_scope: 'window',
+      total_scope: 'window',
+    })
+    expect(windowParsed.scopeState).toBe('window')
+
+    const mixedParsed = parseLogsOverviewResponse({
+      ...baseFixture,
+      facets_scope: 'sql',
+      stats_scope: 'window',
+      total_scope: 'sql',
+    })
+    expect(mixedParsed.scopeState).toBe('unavailable')
+
+    const unknownParsed = parseLogsOverviewResponse({
+      ...baseFixture,
+      facets_scope: 'partial',
+      stats_scope: 'partial',
+      total_scope: 'partial',
+    })
+    expect(unknownParsed.scopeState).toBe('unavailable')
+
+    expect(() =>
+      parseLogsOverviewResponse({
+        ...baseFixture,
+        stats: { total: -1, success: 0, failed: 0, limited: 0, image: 0 },
+      }),
+    ).toThrow()
+  })
+})
+
+describe('Account list whitelist security projection (GET /api/accounts)', () => {
+  it('strips all 4 upstream credentials, proxies, raw errors, and nested secrets while preserving safe operational metadata', () => {
+    const SYNTHETIC_JWT =
+      'eyJhbGciOiJSUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzeW50aGV0aWMtdXNlciJ9.syntheticSignatureXYZ'
+    const SYNTHETIC_REFRESH = 'rt_synthetic_refresh_secret_987654'
+    const SYNTHETIC_SESSION = 'sess_synthetic_token_abcdef123456'
+    const SYNTHETIC_COOKIE_VAL = '__Secure-next-auth.session-token=syntheticCookieSecret; cf_clearance=cf_secret_777'
+    const SYNTHETIC_PROXY = 'http://proxy_admin:SuperSecretProxyPwd@203.0.113.10:8080'
+    const SYNTHETIC_RAW_ERR = 'upstream 401 Bearer secret-leaked-in-error-body'
+    const SYNTHETIC_NESTED = 'nested-secret-marker-should-never-appear'
+
+    const wirePayload = {
+      items: [
+        {
+          id: 'token:a1b2c3d4e5',
+          email: 'alice.operator@example.test',
+          channel_id: 'chatgpt',
+          source_type: 'codex',
+          is_codex: true,
+          enabled: true,
+          status: '正常',
+          effective_status: 'limited',
+          reason_code: 'image_cooldown',
+          group_id: 'grp-main',
+          quota: -1,
+          daily_image_count: 14,
+          image_cooldown_until: '2026-12-29T09:15:00Z',
+          upload_cooldown_until: '2026-12-29T09:30:00Z',
+          last_remote_checked_at: '2026-12-29T08:50:00Z',
+          last_used_at: '2026-12-29T08:55:00Z',
+          // 以下全部为应被彻底剥离的敏感/原始字段
+          access_token: SYNTHETIC_JWT,
+          refresh_token: SYNTHETIC_REFRESH,
+          session_token: SYNTHETIC_SESSION,
+          cookie: {
+            '__Secure-next-auth.session-token': 'syntheticCookieSecret',
+            cf_clearance: 'cf_secret_777',
+          },
+          proxy: SYNTHETIC_PROXY,
+          last_error: SYNTHETIC_RAW_ERR,
+          verification_reason: 'raw HTML captcha detail with secret',
+          nested_debug: {
+            token: SYNTHETIC_NESTED,
+            raw_cookie: SYNTHETIC_COOKIE_VAL,
+          },
+        },
+        {
+          id: 'acc-vivify-02',
+          // 即使服务端错误地把 JWT/Bearer/Cookie 填进 email/user_id，展示标识也必须拒绝并回退脱敏 id
+          email: SYNTHETIC_JWT,
+          user_id: 'Bearer another-secret-token',
+          account_id: SYNTHETIC_COOKIE_VAL,
+          channel_id: 'vivify',
+          source_type: 'vivify',
+          enabled: true,
+          effective_status: 'limited',
+          reason_code: 'credits_insufficient',
+          group_id: '',
+          remaining_credits: 0,
+          last_remote_checked_at: '2026-12-29T08:40:00Z',
+          cookie: SYNTHETIC_COOKIE_VAL,
+          session_token: SYNTHETIC_SESSION,
+        },
+      ],
+      total: 2,
+      all_total: 10,
+      page: 1,
+      page_size: 20,
+      as_of: '2026-12-29T09:00:00Z',
+    }
+
+    const projected = projectAccountsListResponse(
+      wirePayload,
+      new Map([['grp-main', '主力账号组']]),
+    )
+
+    expect(projected.total).toBe(2)
+    expect(projected.allTotal).toBe(10)
+    expect(projected.page).toBe(1)
+    expect(projected.pageSize).toBe(20)
+    expect(projected.asOf).toBe('2026-12-29T09:00:00Z')
+    expect(projected.items).toHaveLength(2)
+
+    const first = projected.items[0]!
+    expect(first.id).toBe('token:a1b2c3d4e5')
+    expect(first.identifier).toBe('al***@example.test')
+    expect(first.channel).toBe('chatgpt')
+    expect(first.routeLine).toBe('codex')
+    expect(first.effectiveStatus).toBe('limited')
+    expect(first.reasonCode).toBe('image_cooldown')
+    expect(first.groupId).toBe('grp-main')
+    expect(first.groupName).toBe('主力账号组')
+    expect(first.quota).toEqual({
+      meter: 'quota',
+      kind: 'unlimited',
+      unit: 'images_per_day',
+      label: '不限',
+    })
+    expect(first.dailyImageCount).toBe(14)
+    expect(first.imageCooldownUntil).toBe('2026-12-29T09:15:00.000Z')
+    expect(first.uploadCooldownUntil).toBe('2026-12-29T09:30:00.000Z')
+    expect(first.lastCheckedAt).toBe('2026-12-29T08:50:00.000Z')
+    expect(first.lastUsedAt).toBe('2026-12-29T08:55:00.000Z')
+
+    const second = projected.items[1]!
+    expect(second.id).toBe('acc-vivify-02')
+    expect(second.identifier).toBe('acc***-02')
+    expect(looksLikeCredentialString(second.identifier)).toBe(false)
+    expect(second.channel).toBe('vivify')
+    expect(second.routeLine).toBe('vivify')
+    expect(second.groupId).toBeNull()
+    expect(second.groupName).toBe('未分组')
+    expect(second.quota).toEqual({
+      meter: 'credits',
+      kind: 'numeric',
+      unit: 'credits',
+      remaining: 0,
+      label: '0 积分',
+    })
+
+    // 零残留安全断言：序列化整个投影结果不得出现任何凭据/代理/原始错误/嵌套秘密
+    const serialized = JSON.stringify(projected)
+    for (const forbidden of [
+      SYNTHETIC_JWT,
+      SYNTHETIC_REFRESH,
+      SYNTHETIC_SESSION,
+      'syntheticCookieSecret',
+      'cf_secret_777',
+      'SuperSecretProxyPwd',
+      '203.0.113.10',
+      'secret-leaked-in-error-body',
+      'raw HTML captcha detail',
+      SYNTHETIC_NESTED,
+      'alice.operator@example.test',
+      'access_token',
+      'refresh_token',
+      'session_token',
+      'nested_debug',
+    ]) {
+      expect(serialized).not.toContain(forbidden)
+    }
+  })
+
+  it('rejects accounts with credential-shaped id, removed historical channels, or conflicting channel/source', () => {
+    const baseEnvelope = {
+      total: 1,
+      all_total: 1,
+      page: 1,
+      page_size: 20,
+      as_of: '2026-12-29T09:00:00Z',
+    }
+
+    // 原始 JWT 当 id 必须拒绝
+    expect(() =>
+      projectAccountsListResponse({
+        ...baseEnvelope,
+        items: [
+          {
+            id: 'eyJhbGciOiJIUzI1NiJ9.eyJ1IjoxfQ.sigValue123',
+            channel_id: 'chatgpt',
+            effective_status: 'normal',
+          },
+        ],
+      }),
+    ).toThrow()
+
+    // 已删除历史渠道 firefly 绝不静默回落 chatgpt
+    expect(() =>
+      projectAccountsListResponse({
+        ...baseEnvelope,
+        items: [
+          {
+            id: 'acc-legacy-1',
+            channel_id: 'firefly',
+            effective_status: 'normal',
+          },
+        ],
+      }),
+    ).toThrow()
+
+    // channel_id 与 source_type 冲突必须拒绝
+    expect(() =>
+      projectAccountsListResponse({
+        ...baseEnvelope,
+        items: [
+          {
+            id: 'acc-conflict-1',
+            channel_id: 'chatgpt',
+            source_type: 'vivify',
+            effective_status: 'normal',
+          },
+        ],
+      }),
+    ).toThrow()
+
+    // 识别器单元测试
+    expect(looksLikeCredentialString('Bearer abc.def.ghi')).toBe(true)
+    expect(looksLikeCredentialString('session=1; cf_clearance=2')).toBe(true)
+    expect(looksLikeCredentialString('token:a1b2c3d4e5')).toBe(false)
+    expect(maskDisplayIdentifier('Bearer secret-123')).toBe('已脱敏账号')
+  })
+})
+
+describe('Safe API error envelope mapping', () => {
+  it('maps string/object FastAPI detail and Retry-After to curated Chinese messages without echoing raw secrets', () => {
+    const rateLimited = parseApiErrorEnvelope(
+      429,
+      {
+        detail: {
+          error: 'RAW SECRET SHOULD NOT LEAK: internal rate key 192.168.1.9',
+          code: 'rate_limited',
+        },
+      },
+      '45',
+    )
+    expect(rateLimited.status).toBe(429)
+    expect(rateLimited.code).toBe('rate_limited')
+    expect(rateLimited.kind).toBe('rate_limited')
+    expect(rateLimited.retryAfterSeconds).toBe(45)
+    expect(rateLimited.message).toContain('45')
+    expect(rateLimited.message).not.toContain('RAW SECRET')
+    expect(rateLimited.message).not.toContain('192.168.1.9')
+
+    const stringDetail = parseApiErrorEnvelope(
+      500,
+      { detail: 'postgres://admin:supersecret@db:5432/app failed' },
+      null,
+    )
+    expect(stringDetail.code).toBeNull()
+    expect(stringDetail.kind).toBe('server_error')
+    expect(stringDetail.message).not.toContain('supersecret')
+    expect(stringDetail.message).not.toContain('postgres://')
+
+    const wrongPwd = parseApiErrorEnvelope(401, {
+      detail: { code: 'invalid_credentials', error: 'wrong password' },
+    })
+    const expiredSess = parseApiErrorEnvelope(401, {
+      detail: { code: 'unauthorized', error: 'session expired' },
+    })
+    expect(wrongPwd.kind).toBe('invalid_credentials')
+    expect(expiredSess.kind).toBe('unauthorized')
+
+    const setupReq = parseApiErrorEnvelope(503, {
+      detail: { code: 'setup_required', error: 'not installed' },
+    })
+    const maint = parseApiErrorEnvelope(503, {
+      detail: { code: 'maintenance_mode', reason: 'restore lock' },
+    })
+    expect(setupReq.kind).toBe('setup_required')
+    expect(maint.kind).toBe('maintenance')
+    expect(maint.message).not.toContain('restore lock')
+
+    const emptyBody = parseApiErrorEnvelope(503, null, null)
+    expect(emptyBody.kind).toBe('unavailable')
+  })
+})
+
+describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated temp copies)', () => {
+  it('succeeds with exit code 0 on real contract files and leaves worktree untouched', () => {
+    const beforeSpec = readFileSync(SPEC_PATH)
+    const beforePending = readFileSync(PENDING_PATH)
+    const beforeSchema = readFileSync(SCHEMA_PATH)
+
+    const res = runCheckCli({
+      specPath: SPEC_PATH,
+      pendingPath: PENDING_PATH,
+      schemaPath: SCHEMA_PATH,
+    })
+
+    expect(res.status).toBe(0)
+    expect(res.stdout).toContain('[api:check] OK')
+    expect(Buffer.compare(beforeSpec, readFileSync(SPEC_PATH))).toBe(0)
+    expect(Buffer.compare(beforePending, readFileSync(PENDING_PATH))).toBe(0)
+    expect(Buffer.compare(beforeSchema, readFileSync(SCHEMA_PATH))).toBe(0)
+  })
+
+  it('fails non-zero when an operation is deleted from admin.json', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    delete spec.paths['/api/logs']?.head
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('HEAD /api/logs')
+  })
+
+  it('fails non-zero when a fabricated operation is added to admin.json', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    spec.paths['/api/fabricated'] = {
+      get: {
+        operationId: 'getApiFabricated',
+        responses: { '200': { description: 'fake' } },
+      },
+    }
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('/api/fabricated')
+  })
+
+  it('fails non-zero when admin.json and pending.json overlap', () => {
+    const copy = createTempContractCopy()
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F2' })
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('GET /api/logs')
+  })
+
+  it('fails non-zero when a covered F1 operation regresses back to pending.json', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/account-groups']?.get
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'GET',
+      path: '/api/account-groups',
+      phase: 'F2',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('regression forbidden')
+  })
+
+  it('fails non-zero when a HEAD operation declares response content', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, { responses: Record<string, unknown> }>>
+    }
+    spec.paths['/auth/status']!.head!.responses['200'] = {
+      description: 'Illegal body on HEAD',
+      content: {
+        'application/json': {
+          schema: { type: 'object' },
+        },
+      },
+    }
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('must NOT declare "content"')
+  })
+
+  it('fails non-zero when admin.json contains an external $ref', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      components: { schemas: Record<string, unknown> }
+    }
+    spec.components.schemas.OkResponse = {
+      $ref: 'https://example.com/spec.json#/components/schemas/OkResponse',
+    }
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('External or non-local $ref is forbidden')
+  })
+
+  it('fails non-zero when schema.d.ts is stale and refuses to overwrite it', () => {
+    const copy = createTempContractCopy()
+    const staleContent = `${readFileSync(copy.schemaPath, 'utf8')}\n// stale drift\n`
+    writeFileSync(copy.schemaPath, staleContent, 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('out of date')
+    // 确认只读检查未覆写磁盘文件
+    expect(readFileSync(copy.schemaPath, 'utf8')).toBe(staleContent)
+  })
+
+  it('fails non-zero when schema.d.ts contains CRLF line endings or UTF-8 BOM', () => {
+    const copyCrlf = createTempContractCopy()
+    const lfText = readFileSync(copyCrlf.schemaPath, 'utf8')
+    const crlfText = lfText.replace(/\n/g, '\r\n')
+    writeFileSync(copyCrlf.schemaPath, crlfText, 'utf8')
+
+    const resCrlf = runCheckCli(copyCrlf)
+    expect(resCrlf.status).not.toBe(0)
+    expect(resCrlf.stderr).toContain('CRLF')
+    expect(readFileSync(copyCrlf.schemaPath, 'utf8')).toBe(crlfText)
+
+    const copyBom = createTempContractCopy()
+    const bomBuf = Buffer.concat([
+      Buffer.from([0xef, 0xbb, 0xbf]),
+      readFileSync(copyBom.schemaPath),
+    ])
+    writeFileSync(copyBom.schemaPath, bomBuf)
+
+    const resBom = runCheckCli(copyBom)
+    expect(resBom.status).not.toBe(0)
+    expect(resBom.stderr).toContain('BOM')
+  })
+
+  it('blocks Authorization/Cookie headers, __Host- cookies and 2-part truncated JWTs, and preserves null daily_image_count', () => {
+    for (const candidate of [
+      'Authorization: Bearer sk-1234567890',
+      'authorization: Basic dXNlcjpwYXNz',
+      'Cookie: sid=abc123456',
+      '__Host-next-auth.csrf-token=abc123',
+      'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjM0NTYifQ',
+    ]) {
+      expect(looksLikeCredentialString(candidate)).toBe(true)
+    }
+    expect(looksLikeCredentialString('prod-group-01')).toBe(false)
+    expect(looksLikeCredentialString('ops@example.com')).toBe(false)
+
+    const projected = projectAccountsListResponse({
+      items: [
+        {
+          id: 'token:no-daily-01',
+          email: 'ops@example.com',
+          source_type: 'vivify',
+          channel_id: 'vivify',
+          effective_status: 'normal',
+          reason_code: 'normal',
+          remaining_credits: 50,
+          daily_image_count: null,
+        },
+        {
+          id: 'token:omit-daily-02',
+          email: 'ops2@example.com',
+          source_type: 'igly',
+          channel_id: 'igly',
+          effective_status: 'normal',
+          reason_code: 'normal',
+          remaining_credits: 60,
+        },
+      ],
+      total: 2,
+      all_total: 2,
+      page: 1,
+      page_size: 20,
+      as_of: '2026-12-29T10:00:00Z',
+    })
+    expect(projected.items[0]?.dailyImageCount).toBeNull()
+    expect(projected.items[1]?.dailyImageCount).toBeNull()
+  })
+})

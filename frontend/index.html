@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="jovemage-build-kind" content="f0-interactive-demo-non-releasable" />
+    <meta name="jovemage-build-kind" content="__CONSOLE_BUILD_KIND__" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%logo.svg" />
     <meta name="theme-color" content="#0F1013" />
-    <title>JoveMage · 控制台样板（模拟预览）</title>
+    <title>__CONSOLE_TITLE__</title>
     <script>
-      // 首绘前同步解析外观主题，兼容历史 theme-mode 与 mono-dark，新访客默认暗色
+      // 首绘前同步解析外观主题，当前模式键与历史 theme-mode（含 mono-dark）只读兼容，新访客默认暗色
       (function () {
         try {
           var raw =
-            window.localStorage.getItem('jm-f0:theme-mode') ||
+            window.localStorage.getItem('__CONSOLE_THEME_KEY__') ||
             window.localStorage.getItem('theme-mode') ||
             'dark'
           var normalized = raw === 'mono-dark' ? 'dark' : raw
@@ -42,6 +42,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="/src/main.tsx"></script>
+    <script type="module" src="__CONSOLE_ENTRY__"></script>
   </body>
 </html>

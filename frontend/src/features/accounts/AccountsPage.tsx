@@ -12,7 +12,13 @@ import {
   Table2,
   X,
 } from 'lucide-react'
-import type { AccountRecord } from '@/contracts/console'
+import {
+  ConsoleServiceError,
+  type AccountGroupOption,
+  type AccountListResult,
+  type AccountRecord,
+} from '@/contracts/console'
+import { looksLikeCredentialString } from '@/api/schemas'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
@@ -74,19 +80,45 @@ const EMPTY_ITEMS: readonly AccountRecord[] = []
 type PageToken = number | 'ellipsis-left' | 'ellipsis-right'
 
 function buildPageTokens(currentPage: number, totalPages: number): PageToken[] {
-  if (totalPages <= 7) {
-    return Array.from({ length: totalPages }, (_, idx) => idx + 1)
+  const safeTotal = Math.max(1, totalPages)
+  if (safeTotal <= 7) {
+    return Array.from({ length: safeTotal }, (_, idx) => idx + 1)
   }
+  const clampedCurrent = Math.min(Math.max(1, currentPage), safeTotal)
   const tokens: PageToken[] = [1]
-  const start = Math.max(2, currentPage - 1)
-  const end = Math.min(totalPages - 1, currentPage + 1)
+  const start = Math.max(2, clampedCurrent - 1)
+  const end = Math.min(safeTotal - 1, clampedCurrent + 1)
   if (start > 2) tokens.push('ellipsis-left')
   for (let p = start; p <= end; p += 1) {
     tokens.push(p)
   }
-  if (end < totalPages - 1) tokens.push('ellipsis-right')
-  tokens.push(totalPages)
+  if (end < safeTotal - 1) tokens.push('ellipsis-right')
+  tokens.push(safeTotal)
   return tokens
+}
+
+function resolveSafeQueryErrorMessage(
+  error: unknown,
+  isRealMode: boolean,
+  privateKeyword: string,
+): string {
+  const fallback =
+    !__DEMO_MODE__ || isRealMode
+      ? '未能读取账号列表，请重试。'
+      : '未能读取模拟账号列表，请重试。'
+  if (!(error instanceof Error)) return fallback
+  const message = error.message.trim()
+  if (!message) return fallback
+  // 防止任何原始凭据或疑似凭据搜索词被原样回显到错误提示中
+  if (
+    looksLikeCredentialString(message) ||
+    (privateKeyword.length >= 6 &&
+      looksLikeCredentialString(privateKeyword) &&
+      message.includes(privateKeyword))
+  ) {
+    return '不支持使用凭据或敏感令牌作为搜索关键词，请改用账号标识或分组名称。'
+  }
+  return message
 }
 
 export function AccountsPage({
@@ -96,6 +128,7 @@ export function AccountsPage({
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
+  const isRealMode = dataSource.mode === 'real'
   const isMobile = useIsMobileViewport()
   const isMidNarrow = useIsMidNarrowViewport()
   const isShortViewport = useMediaQuery('(max-height: 440px)')
@@ -178,22 +211,87 @@ export function AccountsPage({
   }, [])
   const effectiveMobileFilterOpen = mobileFilterOpen && isMobile
 
+  const selectionScopeKey = `${session.sessionEpoch}|${channel}|${status}|${page}|${pageSize}|${filterRevision}`
+  const fallbackScopeKey = `${session.sessionEpoch}|${channel}|${status}|${pageSize}|${filterRevision}`
+  const accountsQueryKey = useMemo(
+    () =>
+      [
+        'accounts',
+        session.sessionEpoch,
+        channel,
+        status,
+        page,
+        pageSize,
+        filterRevision,
+      ] as const,
+    [
+      session.sessionEpoch,
+      channel,
+      status,
+      page,
+      pageSize,
+      filterRevision,
+    ],
+  )
+  const selectionScopeKeyRef = useRef(selectionScopeKey)
+  const accountsQueryKeyRef = useRef(accountsQueryKey)
+  useEffect(() => {
+    selectionScopeKeyRef.current = selectionScopeKey
+    accountsQueryKeyRef.current = accountsQueryKey
+  }, [selectionScopeKey, accountsQueryKey])
+
   // 5. 只读详情抽屉（不写入或修改浏览器历史，以短期修订号隔离缓存键）
   const [detailTarget, setDetailTarget] = useState<{
     id: string | null
     revision: number
-  }>({ id: null, revision: 0 })
+    scopeKey: string
+  }>({ id: null, revision: 0, scopeKey: selectionScopeKey })
   const [scopeDialogOpen, setScopeDialogOpen] = useState(false)
   const [isSyncingUrl, setIsSyncingUrl] = useState(false)
   const urlSyncTokenRef = useRef(0)
 
-  const handleOpenDetail = useCallback((id: string) => {
-    setDetailTarget((prev) => ({ id, revision: prev.revision + 1 }))
-  }, [])
+  const handleOpenDetail = useCallback(
+    (id: string) => {
+      setDetailTarget((prev) => ({
+        id,
+        revision: prev.revision + 1,
+        scopeKey: selectionScopeKey,
+      }))
+    },
+    [selectionScopeKey],
+  )
 
   const handleCloseDetail = useCallback(() => {
-    setDetailTarget((prev) => ({ id: null, revision: prev.revision }))
+    setDetailTarget((prev) =>
+      prev.id === null
+        ? prev
+        : { id: null, revision: prev.revision, scopeKey: prev.scopeKey },
+    )
   }, [])
+
+  // 真实模式下监听当前列表缓存更新：若已打开详情行在刷新后消失或作用域变化，永久关闭抽屉防后续误重开
+  useEffect(() => {
+    if (!isRealMode) return
+    return queryClient.getQueryCache().subscribe((event) => {
+      if (event.type !== 'updated') return
+      const latest = queryClient.getQueryData<AccountListResult>(
+        accountsQueryKeyRef.current,
+      )
+      if (!latest) return
+      setDetailTarget((prev) => {
+        if (!prev.id) return prev
+        if (prev.scopeKey !== selectionScopeKeyRef.current) {
+          return {
+            id: null,
+            revision: prev.revision,
+            scopeKey: selectionScopeKeyRef.current,
+          }
+        }
+        if (latest.items.some((item) => item.id === prev.id)) return prev
+        return { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
+      })
+    })
+  }, [isRealMode, queryClient])
 
   // 协调私有筛选与异步路由切换：当两者同时变化时等待路由落定再一次性发请求，杜绝中间态双发
   const runCoordinatedUrlUpdate = useCallback(
@@ -225,22 +323,15 @@ export function AccountsPage({
       setCommittedSearch('')
       setGroup('all')
       setFilterRevision((rev) => rev + 1)
+      handleCloseDetail()
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
-  }, [])
+  }, [handleCloseDetail])
 
   // 6. 可取消异步列表查询（严格不含 search/group 原文，仅以 filterRevision 隔离）
   const accountsQuery = useQuery({
-    queryKey: [
-      'accounts',
-      session.sessionEpoch,
-      channel,
-      status,
-      page,
-      pageSize,
-      filterRevision,
-    ],
+    queryKey: accountsQueryKey,
     queryFn: ({ signal }) =>
       dataSource.listAccounts(
         {
@@ -268,32 +359,54 @@ export function AccountsPage({
   const isRefreshError = Boolean(data) && accountsQuery.isError
   const showInitialSkeleton = useDelayedLoading(isInitialLoading, 150)
 
-  // 越界页码自动回落至数据源返回的有效页（同步写入有效页缓存 + replace，无闪烁无重复请求）
+  // 真实模式下按当前页已投影记录定位详情；刷新/翻页/筛选导致行离开当前页时立即关闭
+  const activeDetailId =
+    isRealMode && detailTarget.scopeKey !== selectionScopeKey
+      ? null
+      : detailTarget.id
+  const selectedDetailRecord = useMemo<AccountRecord | null>(() => {
+    if (!activeDetailId) return null
+    return items.find((item) => item.id === activeDetailId) ?? null
+  }, [activeDetailId, items])
+  const effectiveDetailId =
+    isRealMode && activeDetailId !== null && selectedDetailRecord === null
+      ? null
+      : activeDetailId
+
+  // 越界页码自动回落至有效末页：同一筛选作用域内最多自动 replace 回落一次，防后端总数持续变化造成死循环
+  const lastFallbackScopeRef = useRef<string | null>(null)
   useEffect(() => {
-    if (!data) return
-    if (data.page !== page && data.pageSize === pageSize) {
+    if (!data || data.pageSize !== pageSize) return
+    const safeTotalPages = Math.max(1, data.totalPages)
+    const targetPage = Math.min(Math.max(1, data.page), safeTotalPages)
+    const isOutOfBounds = page > safeTotalPages || data.page !== page
+    if (!isOutOfBounds || targetPage === page) return
+    if (lastFallbackScopeRef.current === fallbackScopeKey) return
+
+    lastFallbackScopeRef.current = fallbackScopeKey
+    if (data.page === targetPage) {
       queryClient.setQueryData(
         [
           'accounts',
           session.sessionEpoch,
           channel,
           status,
-          data.page,
+          targetPage,
           pageSize,
           filterRevision,
         ],
         data,
       )
-      onUpdateUrlSearch(
-        buildAccountsSearch({
-          channel,
-          status,
-          page: data.page,
-          pageSize,
-        }),
-        { replace: true },
-      )
     }
+    onUpdateUrlSearch(
+      buildAccountsSearch({
+        channel,
+        status,
+        page: targetPage,
+        pageSize,
+      }),
+      { replace: true },
+    )
   }, [
     data,
     page,
@@ -301,13 +414,13 @@ export function AccountsPage({
     channel,
     status,
     filterRevision,
+    fallbackScopeKey,
     session.sessionEpoch,
     queryClient,
     onUpdateUrlSearch,
   ])
 
   // 7. 本页选择集：按查询作用域自然隔离（不含关键词/分组原文），视图切换保留，刷新后自动与当页取交集
-  const selectionScopeKey = `${session.sessionEpoch}|${channel}|${status}|${page}|${pageSize}|${filterRevision}`
   // 仅已提交的查询范围变化时回顶；刷新、勾选、开关抽屉不改变滚动位置。
   const listRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
@@ -383,7 +496,7 @@ export function AccountsPage({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return
       if (
-        detailTarget.id !== null ||
+        effectiveDetailId !== null ||
         effectiveMobileFilterOpen ||
         effectiveScopeDialogOpen
       ) {
@@ -399,7 +512,7 @@ export function AccountsPage({
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [
     effectiveSelectedIds.size,
-    detailTarget.id,
+    effectiveDetailId,
     effectiveMobileFilterOpen,
     effectiveScopeDialogOpen,
     handleClearSelection,
@@ -472,6 +585,7 @@ export function AccountsPage({
       setCommittedSearch(normalized)
       setFilterRevision((rev) => rev + 1)
       handleClearSelection()
+      handleCloseDetail()
       const currentUrl = urlStateRef.current
       if (currentUrl.page > 1) {
         runCoordinatedUrlUpdate(
@@ -484,7 +598,7 @@ export function AccountsPage({
         )
       }
     },
-    [handleClearSelection, runCoordinatedUrlUpdate],
+    [handleClearSelection, handleCloseDetail, runCoordinatedUrlUpdate],
   )
 
   const scheduleSearchCommit = useCallback(
@@ -503,6 +617,7 @@ export function AccountsPage({
   const handleChannelChange = (nextChannel: AccountChannelFilter) => {
     if (nextChannel === channel) return
     handleClearSelection()
+    handleCloseDetail()
     onUpdateUrlSearch(
       buildAccountsSearch({
         channel: nextChannel,
@@ -516,6 +631,7 @@ export function AccountsPage({
   const handleStatusChange = (nextStatus: AccountStatusFilter) => {
     if (nextStatus === status) return
     handleClearSelection()
+    handleCloseDetail()
     onUpdateUrlSearch(
       buildAccountsSearch({
         channel,
@@ -531,6 +647,7 @@ export function AccountsPage({
     setGroup(nextGroup)
     setFilterRevision((rev) => rev + 1)
     handleClearSelection()
+    handleCloseDetail()
     if (page > 1) {
       runCoordinatedUrlUpdate(
         buildAccountsSearch({
@@ -550,6 +667,7 @@ export function AccountsPage({
     if (!channelChanged && !statusChanged && !groupChanged) return
 
     handleClearSelection()
+    handleCloseDetail()
     if (groupChanged) {
       setGroup(draft.group)
       setFilterRevision((rev) => rev + 1)
@@ -582,6 +700,7 @@ export function AccountsPage({
       setFilterRevision((rev) => rev + 1)
     }
     handleClearSelection()
+    handleCloseDetail()
 
     if (urlChanged) {
       runCoordinatedUrlUpdate(
@@ -600,6 +719,13 @@ export function AccountsPage({
     const result = await accountsQuery.refetch()
     if (!result.data) return
     const presentIds = new Set(result.data.items.map((item) => item.id))
+    if (isRealMode) {
+      setDetailTarget((prev) =>
+        prev.id && !presentIds.has(prev.id)
+          ? { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
+          : prev,
+      )
+    }
     setSelectionState((prev) => {
       if (prev.scopeKey !== selectionScopeKey || prev.ids.size === 0) return prev
       const pruned = new Set([...prev.ids].filter((id) => presentIds.has(id)))
@@ -627,6 +753,7 @@ export function AccountsPage({
     if (nextSize === pageSize && page === 1) return
     writeAccountsPageSizePreference(nextSize)
     handleClearSelection()
+    handleCloseDetail()
     onUpdateUrlSearch(
       buildAccountsSearch({
         channel,
@@ -639,9 +766,10 @@ export function AccountsPage({
 
   const handlePageChange = (nextPage: number) => {
     if (!data) return
-    const safeNext = Math.min(Math.max(1, nextPage), data.totalPages)
+    const safeNext = Math.min(Math.max(1, nextPage), Math.max(1, data.totalPages))
     if (safeNext === page) return
     handleClearSelection()
+    handleCloseDetail()
     onUpdateUrlSearch(
       buildAccountsSearch({
         channel,
@@ -663,13 +791,26 @@ export function AccountsPage({
     (status !== 'all' ? 1 : 0) +
     (group !== 'all' ? 1 : 0)
 
-  const availableGroups = useMemo(() => {
+  const availableGroups = useMemo<AccountGroupOption[]>(() => {
     const base = data?.availableGroups ?? []
-    if (group !== 'all' && !base.includes(group)) {
-      return [group, ...base]
+    if (group !== 'all' && !base.some((option) => option.id === group)) {
+      return [
+        {
+          id: group,
+          name: group === '__ungrouped__' ? '未分组' : group,
+        },
+        ...base,
+      ]
     }
     return base
   }, [data?.availableGroups, group])
+
+  const selectedGroupName = useMemo(() => {
+    if (group === 'all') return '全部分组'
+    const matched = availableGroups.find((option) => option.id === group)
+    if (matched) return matched.name
+    return group === '__ungrouped__' ? '未分组' : group
+  }, [availableGroups, group])
 
   const allOnPageSelected =
     items.length > 0 && effectiveSelectedIds.size === items.length
@@ -681,11 +822,32 @@ export function AccountsPage({
       ? 'indeterminate'
       : false
 
+  const isValidationError =
+    accountsQuery.error instanceof ConsoleServiceError &&
+    accountsQuery.error.kind === 'validation'
+  const safeErrorMessage = resolveSafeQueryErrorMessage(
+    accountsQuery.error,
+    isRealMode,
+    committedSearch,
+  )
+
+  const isSummaryDegraded = Boolean(
+    data && (data.summaryDegraded || data.channelTotal === null),
+  )
+  const channelTotalDisplay =
+    !data || isSummaryDegraded ? '—' : data.channelTotal
+
   const scopePillText = data
-    ? `筛选 ${data.filteredTotal} / 渠道 ${data.channelTotal} / 已选 ${effectiveSelectedIds.size}`
+    ? `筛选 ${data.filteredTotal} / 渠道 ${channelTotalDisplay} / 已选 ${effectiveSelectedIds.size}`
     : isInitialError
-      ? '范围读取失败'
+      ? isValidationError
+        ? '筛选条件未通过校验'
+        : '范围读取失败'
       : '加载范围中…'
+
+  const scopePillTitle = isSummaryDegraded
+    ? '渠道汇总暂不可用，不影响当前列表'
+    : undefined
 
   const paginationSummaryText = (() => {
     if (!data) {
@@ -694,12 +856,15 @@ export function AccountsPage({
     if (data.filteredTotal === 0) {
       return '共 0 条'
     }
+    if (data.items.length === 0) {
+      return `当前页无记录，共 ${data.filteredTotal} 条`
+    }
     const start = (data.page - 1) * data.pageSize + 1
     const end = Math.min(data.filteredTotal, start + data.items.length - 1)
     return `第 ${start}–${end} 条，共 ${data.filteredTotal} 条`
   })()
 
-  const totalPages = data?.totalPages ?? 1
+  const totalPages = Math.max(1, data?.totalPages ?? 1)
   const currentPage = data?.page ?? page
   const pageTokens = buildPageTokens(currentPage, totalPages)
   const showTable = effectiveView === 'compact' && !isInitialError
@@ -839,6 +1004,7 @@ export function AccountsPage({
                 <span
                   role="status"
                   aria-live="polite"
+                  title={scopePillTitle}
                   className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--elevated)] px-2 py-0.5 text-[12px] text-[var(--muted-foreground)] num-tabular"
                 >
                   {scopePillText}
@@ -944,21 +1110,21 @@ export function AccountsPage({
               <Select value={group} onValueChange={handleGroupChange}>
                 <SelectTrigger
                   aria-label="筛选分组"
-                  title={group === 'all' ? '全部分组' : group}
+                  title={selectedGroupName}
                   className="h-8 w-[124px] shrink-0 px-2 text-[12.5px] lg:w-[164px]"
                 >
                   <SelectValue placeholder="全部分组" />
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="all">全部分组</SelectItem>
-                  {availableGroups.map((groupName) => (
+                  {availableGroups.map((option) => (
                     <SelectItem
-                      key={groupName}
-                      value={groupName}
-                      title={groupName}
+                      key={option.id}
+                      value={option.id}
+                      title={option.name}
                     >
                       <span className="block max-w-[260px] truncate">
-                        {groupName}
+                        {option.name}
                       </span>
                     </SelectItem>
                   ))}
@@ -973,6 +1139,7 @@ export function AccountsPage({
               <div
                 role="status"
                 aria-live="polite"
+                title={scopePillTitle}
                 className="inline-flex h-7 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--canvas)]/65 px-3 text-[12px] text-[var(--muted-foreground)] num-tabular"
               >
                 <span
@@ -1028,9 +1195,7 @@ export function AccountsPage({
                 刷新失败，当前展示为上次缓存数据（可能已过期）
               </p>
               <p className="text-[12px] text-[var(--muted-foreground)]">
-                {accountsQuery.error instanceof Error
-                  ? accountsQuery.error.message
-                  : '请稍后重试读取当前筛选范围。'}
+                {safeErrorMessage}
               </p>
             </div>
           </div>
@@ -1070,22 +1235,38 @@ export function AccountsPage({
               </div>
               <div className="space-y-1">
                 <h2 className="text-[15px] font-semibold text-[var(--foreground)]">
-                  账号列表读取失败
+                  {isValidationError ? '筛选条件未通过校验' : '账号列表读取失败'}
                 </h2>
                 <p className="max-w-md text-[12px] text-[var(--muted-foreground)]">
-                  {accountsQuery.error instanceof Error
-                    ? accountsQuery.error.message
-                    : '未能读取模拟账号列表，请重试。'}
+                  {safeErrorMessage}
                 </p>
               </div>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={isFetching}
-                onClick={() => void handleManualRefresh()}
-              >
-                重试
-              </Button>
+              <div className="flex flex-wrap items-center justify-center gap-2">
+                {isValidationError && committedSearch.length > 0 && (
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => {
+                      setSearchInput('')
+                      commitSearchValue('')
+                    }}
+                  >
+                    清空搜索
+                  </Button>
+                )}
+                <Button
+                  variant={
+                    isValidationError && committedSearch.length > 0
+                      ? 'outline'
+                      : 'primary'
+                  }
+                  size="sm"
+                  disabled={isFetching}
+                  onClick={() => void handleManualRefresh()}
+                >
+                  重试
+                </Button>
+              </div>
             </div>
           ) : showTable ? (
             <AccountsTable
@@ -1220,7 +1401,8 @@ export function AccountsPage({
 
       {/* 只读详情抽屉（桌面右侧 / 移动底部，关闭精准回焦触发按钮或列表标题） */}
       <AccountDetailDrawer
-        accountId={detailTarget.id}
+        accountId={effectiveDetailId}
+        selectedRecord={selectedDetailRecord}
         requestRevision={detailTarget.revision}
         isMobile={isMobile}
         onClose={handleCloseDetail}

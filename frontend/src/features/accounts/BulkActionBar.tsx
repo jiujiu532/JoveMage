@@ -1,5 +1,6 @@
 import { Info, Layers, X } from 'lucide-react'
 import type { AccountRecord } from '@/contracts/console'
+import { useConsoleServices } from '@/contracts/context'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/utils'
@@ -33,6 +34,9 @@ export function BulkActionBar({
   onScopeDialogOpenChange,
   onClearSelection,
 }: BulkActionBarProps) {
+  const { dataSource } = useConsoleServices()
+  const isRealMode = !__DEMO_MODE__ || dataSource.mode === 'real'
+
   if (selectedItems.length === 0) {
     return null
   }
@@ -94,7 +98,9 @@ export function BulkActionBar({
               核对本页已选范围（{selectedItems.length} 条）
             </DialogTitle>
             <DialogDescription className="mt-1">
-              以下列表仅包含当前页显式勾选的合成账号记录，绝不会扩大为同渠道其余页或全池范围。
+              {isRealMode
+                ? '以下列表仅包含当前页显式勾选的账号记录，绝不会扩大为同渠道其余页或全池范围。'
+                : '以下列表仅包含当前页显式勾选的合成账号记录，绝不会扩大为同渠道其余页或全池范围。'}
             </DialogDescription>
           </div>
 
@@ -128,7 +134,9 @@ export function BulkActionBar({
               aria-hidden="true"
             />
             <span>
-              F0 样板仅验证本页选择语义与范围边界，批量停用、解除冷却与探活等写操作将在 F2 正式阶段接入。
+              {isRealMode
+                ? '当前仅提供只读范围核对，批量停用、解除冷却与探活等批量操作将在 F2 阶段接入。'
+                : 'F0 样板仅验证本页选择语义与范围边界，批量停用、解除冷却与探活等写操作将在 F2 正式阶段接入。'}
             </span>
           </div>
 
@@ -148,7 +156,7 @@ export function BulkActionBar({
               size="sm"
               onClick={() => onScopeDialogOpenChange(false)}
             >
-              关闭预览
+              {isRealMode ? '关闭' : '关闭预览'}
             </Button>
           </div>
         </DialogContent>

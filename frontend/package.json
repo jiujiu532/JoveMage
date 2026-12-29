@@ -9,13 +9,18 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "demo": "vite --mode demo --host 127.0.0.1 --port 5174 --strictPort",
-    "build": "node scripts/guard-prod-build.mjs",
+    "build": "vite build",
     "build:demo": "vite build --mode demo",
+    "build:check-isolation": "node scripts/verify-build-isolation.mjs",
     "preview:demo": "vite preview --mode demo",
+    "api:generate": "node scripts/generate-api-types.mjs",
+    "api:check": "node scripts/check-api-contract.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "lint": "eslint .",
     "test": "vitest run",
+    "test:contract": "vitest run src/api/contract.test.ts",
     "test:watch": "vitest"
   },
   "dependencies": {
@@ -55,6 +60,7 @@
     "eslint-plugin-react-refresh": "0.5.8",
     "globals": "17.15.1",
     "jsdom": "31.3.0",
+    "openapi-typescript": "7.13.0",
     "tailwindcss": "4.3.5",
     "typescript": "6.0.3",
     "typescript-eslint": "8.79.0",

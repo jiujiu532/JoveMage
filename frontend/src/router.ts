@@ -5,7 +5,13 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router'
 import type { ConsoleServices } from '@/contracts/context'
-import { getRouterBasePath, sanitizeLocationHref } from '@/lib/routes'
+import {
+  computeInitialSanitizedLocation,
+  getRouterBasePath,
+  sanitizeBrowserLocationBeforeRouter,
+  sanitizeLocationHref,
+  sanitizeRedirectTarget,
+} from '@/lib/routes'
 import { routeTree } from './routeTree.gen'
 
 export function createConsoleQueryClient(): QueryClient {
@@ -25,15 +31,33 @@ export function createConsoleRouter(
   basepath = getRouterBasePath(),
   history?: RouterHistory,
 ) {
-  const resolvedHistory = history ?? createBrowserHistory()
+  const normalizeAccountsPageSize = services.auth.getSession().authenticated
 
-  // 挂载路由前执行单次白名单 URL 清洗，杜绝敏感参数残留于地址栏或历史记录
-  const initialHref = resolvedHistory.location.href
-  const sanitizedInitial = sanitizeLocationHref(initialHref, basepath, {
-    normalizeAccountsPageSize: services.auth.getSession().authenticated,
-  })
-  if (sanitizedInitial !== initialHref) {
-    resolvedHistory.replace(sanitizedInitial)
+  let resolvedHistory: RouterHistory
+  if (history) {
+    // 内存历史（单测/集成测试）：挂载路由器前执行旧 Hash 迁移、白名单清洗与 history.state 防污染
+    const loc = history.location
+    const sanitized = computeInitialSanitizedLocation({
+      pathname: loc.pathname,
+      search: loc.search,
+      hash: loc.hash,
+      historyState: loc.state,
+      mountBase: basepath,
+      normalizeAccountsPageSize,
+    })
+    if (sanitized.needsReplace) {
+      history.replace(
+        sanitized.targetUrl,
+        (sanitized.sanitizedState ?? undefined) as Record<string, unknown> | undefined,
+      )
+    }
+    resolvedHistory = history
+  } else {
+    // 浏览器真实历史：在 createBrowserHistory() 读取前完成单次 replaceState，不复制不可信目标到 history.state
+    sanitizeBrowserLocationBeforeRouter(basepath, {
+      normalizeAccountsPageSize,
+    })
+    resolvedHistory = createBrowserHistory()
   }
 
   const router = createRouter({
@@ -47,6 +71,22 @@ export function createConsoleRouter(
     },
   })
 
+  // 注册同代次受保护请求 401 单次合流跳转回调：仅携带经白名单清洗的受控业务目标
+  services.auth.setUnauthorizedRedirectHandler?.(() => {
+    const loc = router.state.location
+    const pathname = loc.pathname.replace(/\/+$/, '') || '/'
+    if (pathname === '/login' || pathname === '/setup') {
+      return
+    }
+    const rawTarget = `${pathname}${loc.searchStr || ''}`
+    const safeTarget = sanitizeRedirectTarget(rawTarget, basepath)
+    void router.navigate({
+      to: '/login',
+      search: safeTarget === '/' ? {} : { redirect: safeTarget },
+      replace: true,
+    })
+  })
+
   // 导航完成后兜底校验地址栏无非白名单敏感参数残留
   router.subscribe('onResolved', () => {
     const currentHref = resolvedHistory.location.href
@@ -54,7 +94,7 @@ export function createConsoleRouter(
       normalizeAccountsPageSize: false,
     })
     if (cleaned !== currentHref) {
-      resolvedHistory.replace(cleaned, resolvedHistory.location.state)
+      resolvedHistory.replace(cleaned)
     }
   })
 

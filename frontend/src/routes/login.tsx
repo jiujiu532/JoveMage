@@ -61,8 +61,18 @@ function LoginRouteComponent() {
 
 export const Route = createFileRoute('/login')({
   validateSearch: (search) => parseLoginSearch(search),
-  beforeLoad: ({ context, search }) => {
-    if (context.auth.getSession().authenticated) {
+  beforeLoad: async ({ context, search }) => {
+    const session = await context.auth.initialize()
+    if (session.phase === 'error' || session.phase === 'session_uncertain') {
+      return
+    }
+    if (
+      session.phase === 'setup_required' ||
+      session.phase === 'setup_interrupted'
+    ) {
+      throw redirect({ to: '/setup', replace: true })
+    }
+    if (session.authenticated) {
       const dest = parseTargetLocation(sanitizeRedirectTarget(search.redirect))
       if (dest.to === '/accounts') {
         throw redirect({

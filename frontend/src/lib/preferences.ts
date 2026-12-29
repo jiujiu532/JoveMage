@@ -1,10 +1,10 @@
 /**
- * F0 独立预览偏好读写层。
- * 写入仅落在 `jm-f0:*` 隔离键下，绝不改写原 Vue 控制台的存储键；
- * 读取时按「预览键 → 历史兼容键（只读）」回退，用于验证历史偏好兼容而不破坏原值。
+ * 控制台偏好读写层：
+ * - 演示模式写入 `jm-f0:*`，真实候选模式写入 `jm-console:*`，互相隔离且绝不改写原 Vue 控制台的存储键；
+ * - 读取时按「当前模式键 → 历史兼容键（只读）」回退，用于验证历史偏好兼容而不破坏原值。
  */
 
-const PREVIEW_PREFIX = 'jm-f0:'
+const PREVIEW_PREFIX = __DEMO_MODE__ ? 'jm-f0:' : 'jm-console:'
 
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type AccountsViewMode = 'compact' | 'cards'

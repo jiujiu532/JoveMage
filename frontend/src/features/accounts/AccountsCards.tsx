@@ -182,7 +182,7 @@ export function AccountsCards({
 
             <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
               <span className="truncate text-[11px] text-[var(--muted-foreground)] num-tabular">
-                核检 {item.lastCheckedAt}
+                核检 {item.lastCheckedAt ?? '不可用'}
               </span>
               <Button
                 variant="outline"

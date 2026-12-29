@@ -4,6 +4,12 @@ import { useDemoControls } from '@/hooks/useDemoControls'
 import { cn } from '@/lib/utils'
 
 export function ScenarioMenu({ className }: { className?: string }) {
+  // 真实候选构建编译期剪枝，彻底排除演示菜单逻辑与文案
+  if (!__DEMO_MODE__) return null
+  return <ScenarioMenuContent className={className} />
+}
+
+function ScenarioMenuContent({ className }: { className?: string }) {
   const { controls, state } = useDemoControls()
   if (!controls || !state) return null
 

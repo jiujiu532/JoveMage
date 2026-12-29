@@ -1,4 +1,5 @@
 import { useState } from 'react'
+import type { AccountGroupOption } from '@/contracts/console'
 import type {
   AccountChannelFilter,
   AccountStatusFilter,
@@ -27,7 +28,7 @@ export interface MobileFilterDraft {
 export interface MobileFilterSheetProps {
   open: boolean
   activeFilters: MobileFilterDraft
-  availableGroups: readonly string[]
+  availableGroups: readonly AccountGroupOption[]
   onOpenChange: (open: boolean) => void
   onApply: (draft: MobileFilterDraft) => void
 }
@@ -39,7 +40,7 @@ function MobileFilterSheetBody({
   onApply,
 }: {
   initialDraft: MobileFilterDraft
-  availableGroups: readonly string[]
+  availableGroups: readonly AccountGroupOption[]
   onCancel: () => void
   onApply: (draft: MobileFilterDraft) => void
 }) {
@@ -47,9 +48,16 @@ function MobileFilterSheetBody({
     ...initialDraft,
   }))
 
-  const groupChoices =
-    draft.group !== 'all' && !availableGroups.includes(draft.group)
-      ? [draft.group, ...availableGroups]
+  const groupChoices: readonly AccountGroupOption[] =
+    draft.group !== 'all' &&
+    !availableGroups.some((option) => option.id === draft.group)
+      ? [
+          {
+            id: draft.group,
+            name: draft.group === '__ungrouped__' ? '未分组' : draft.group,
+          },
+          ...availableGroups,
+        ]
       : availableGroups
 
   return (
@@ -152,10 +160,14 @@ function MobileFilterSheetBody({
             </SelectTrigger>
             <SelectContent>
               <SelectItem value="all">全部分组</SelectItem>
-              {groupChoices.map((groupName) => (
-                <SelectItem key={groupName} value={groupName} title={groupName}>
+              {groupChoices.map((option) => (
+                <SelectItem
+                  key={option.id}
+                  value={option.id}
+                  title={option.name}
+                >
                   <span className="block max-w-[260px] truncate">
-                    {groupName}
+                    {option.name}
                   </span>
                 </SelectItem>
               ))}

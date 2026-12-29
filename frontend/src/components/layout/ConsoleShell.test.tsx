@@ -64,26 +64,45 @@ function createViewportController(initialMaxWidth960: boolean) {
   }
 }
 
-function createMockServices(options?: { withDemoControls?: boolean }): {
+function createMockServices(options?: {
+  withDemoControls?: boolean
+  withPasswordChange?: boolean
+  serverVersion?: string
+}): {
   services: ConsoleServices
   demoControls?: DemoControlHandle
 } {
   const session: AuthSession = {
+    phase: 'authenticated',
     authenticated: true,
     sessionEpoch: 1,
-    displayName: '管理员（模拟预览）',
+    displayName: options?.withDemoControls === false ? '管理员' : '管理员（模拟预览）',
+    version: options?.serverVersion ?? __APP_VERSION__,
     isDemoPreview: options?.withDemoControls ?? true,
+    setup: { state: 'installed', database: null },
+    bootError: null,
+    uncertainReason: null,
+    sessionNotice: null,
   }
 
   const auth: ConsoleAuthService = {
     getSession: () => session,
     subscribe: () => () => {},
+    initialize: vi.fn().mockResolvedValue(session),
+    recheckSetup: vi.fn().mockResolvedValue(session),
+    recheckSession: vi.fn().mockResolvedValue(session),
     login: vi.fn().mockResolvedValue(session),
-    logout: vi.fn(),
+    logout: vi.fn().mockResolvedValue({ status: 'logged_out' as const }),
+    ...(options?.withPasswordChange
+      ? { changePassword: vi.fn().mockResolvedValue(undefined) }
+      : {}),
   }
 
   const dataSource: ConsoleDataSource = {
-    getOverviewSnapshot: vi.fn(),
+    mode: options?.withDemoControls === false ? 'real' : 'demo',
+    getAccountPoolSummary: vi.fn(),
+    getChannelCatalog: vi.fn(),
+    getOverviewCalls: vi.fn(),
     listAccounts: vi.fn(),
     getAccountDetail: vi.fn(),
   }
@@ -530,5 +549,39 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     expect(trigger).toHaveAccessibleName(/当前状态：默认正常/)
     await user.keyboard('{Escape}')
     await waitFor(() => expect(trigger).toHaveFocus())
+  })
+
+  it('真实模式管理员菜单展示修改密码入口与服务端版本号，并打开改密对话框', async () => {
+    const user = userEvent.setup()
+    const onPasswordChanged = vi.fn()
+    const { services } = createMockServices({
+      withDemoControls: false,
+      withPasswordChange: true,
+      serverVersion: '1.2.3',
+    })
+
+    renderShell(
+      <ConsoleShell
+        currentPath="/"
+        pageTitle="概览"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+        onPasswordChanged={onPasswordChanged}
+      >
+        <div>内容</div>
+      </ConsoleShell>,
+      services,
+    )
+
+    expect(screen.getByText('v1.2.3')).toBeInTheDocument()
+    expect(screen.queryByText('模拟预览')).not.toBeInTheDocument()
+
+    await user.click(screen.getByRole('button', { name: '管理员菜单' }))
+    const changePwBtn = await screen.findByRole('button', { name: '修改密码' })
+    await user.click(changePwBtn)
+
+    expect(
+      await screen.findByRole('heading', { name: '修改管理员密码' }),
+    ).toBeInTheDocument()
   })
 })
