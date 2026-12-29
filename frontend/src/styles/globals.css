@@ -1,0 +1,291 @@
+@import 'tailwindcss';
+@import './fonts.css';
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+/* DawmUI v4.3 视觉语义令牌：暖棉纸亮色 + 黑曜石石墨暗色，杜绝纯黑白 */
+:root {
+  --shell: #eee8dc;
+  --canvas: #f5f0e6;
+  --card: #faf7f0;
+  --popover: #faf7f0;
+  --elevated: #eae3d5;
+  --hover: rgba(44, 37, 30, 0.055);
+
+  --border: #ddd4c3;
+  --border-strong: #c9bda8;
+
+  --foreground: #2c251e;
+  --muted-foreground: #62564a;
+  --subtle-foreground: #7a6d5f;
+
+  --primary: #b85d2e;
+  --primary-text: #9a481e;
+  --primary-solid: #382e25;
+  --primary-solid-hover: #29211a;
+  --primary-solid-foreground: #faf7f0;
+  --primary-soft: rgba(184, 93, 46, 0.12);
+  --primary-soft-border: rgba(184, 93, 46, 0.28);
+
+  --seg-track: #ece5d8;
+  --seg-thumb: #faf7f0;
+  --seg-thumb-border: rgba(201, 189, 168, 0.78);
+
+  --focus-ring: #b85d2e;
+
+  --status-normal: #1f6342;
+  --status-normal-bar: #2f7d57;
+  --status-normal-bg: rgba(47, 125, 87, 0.11);
+  --status-normal-border: rgba(47, 125, 87, 0.26);
+
+  --status-limited: #8c5208;
+  --status-limited-bar: #c87a12;
+  --status-limited-bg: rgba(200, 122, 18, 0.13);
+  --status-limited-border: rgba(200, 122, 18, 0.28);
+
+  --status-abnormal: #a12922;
+  --status-abnormal-bar: #c63b33;
+  --status-abnormal-bg: rgba(198, 59, 51, 0.11);
+  --status-abnormal-border: rgba(198, 59, 51, 0.26);
+
+  --status-disabled: #59534b;
+  --status-disabled-bar: #6b645b;
+  --status-disabled-bg: rgba(107, 100, 91, 0.11);
+  --status-disabled-border: rgba(107, 100, 91, 0.22);
+
+  --status-info: #1d5a8f;
+  --status-info-bar: #2f6ea5;
+  --status-info-bg: rgba(47, 110, 165, 0.11);
+  --status-info-border: rgba(47, 110, 165, 0.26);
+
+  --chart-1: #b85d2e;
+  --chart-2: #1a8753;
+  --chart-3: #c63b33;
+  --chart-4: #2f6ea5;
+  --chart-5: #c87a12;
+  --chart-6: #8054a8;
+  --chart-grid: rgba(44, 37, 30, 0.1);
+
+  --shadow-sm: 0 1px 2px rgba(44, 37, 30, 0.06);
+  --shadow-md: 0 8px 24px -6px rgba(44, 37, 30, 0.12), 0 2px 6px rgba(44, 37, 30, 0.06);
+  --shadow-lg: 0 18px 42px -12px rgba(44, 37, 30, 0.22);
+  --overlay: rgba(44, 37, 30, 0.42);
+
+  --skeleton-base: rgba(44, 37, 30, 0.07);
+  --skeleton-shine: rgba(44, 37, 30, 0.13);
+}
+
+.dark {
+  --shell: #0f1013;
+  --canvas: #131519;
+  --card: #191b20;
+  --popover: #1d2026;
+  --elevated: #22252c;
+  --hover: rgba(242, 243, 247, 0.06);
+
+  --border: rgba(242, 243, 247, 0.085);
+  --border-strong: rgba(242, 243, 247, 0.17);
+
+  --foreground: #f2f3f7;
+  --muted-foreground: #9ca2b0;
+  --subtle-foreground: #858c9c;
+
+  --primary: #ea7c47;
+  --primary-text: #f09364;
+  --primary-solid: #ea7c47;
+  --primary-solid-hover: #f08a58;
+  --primary-solid-foreground: #131519;
+  --primary-soft: rgba(234, 124, 71, 0.15);
+  --primary-soft-border: rgba(234, 124, 71, 0.32);
+
+  --seg-track: #15171c;
+  --seg-thumb: #22252c;
+  --seg-thumb-border: rgba(242, 243, 247, 0.14);
+
+  --focus-ring: #ea7c47;
+
+  --status-normal: #4ade80;
+  --status-normal-bar: #34d399;
+  --status-normal-bg: rgba(74, 222, 128, 0.12);
+  --status-normal-border: rgba(74, 222, 128, 0.24);
+
+  --status-limited: #fbbf24;
+  --status-limited-bar: #f59e0b;
+  --status-limited-bg: rgba(251, 191, 36, 0.13);
+  --status-limited-border: rgba(251, 191, 36, 0.26);
+
+  --status-abnormal: #f87171;
+  --status-abnormal-bar: #ef4444;
+  --status-abnormal-bg: rgba(248, 113, 113, 0.13);
+  --status-abnormal-border: rgba(248, 113, 113, 0.26);
+
+  --status-disabled: #a2a8b6;
+  --status-disabled-bar: #7c8393;
+  --status-disabled-bg: rgba(162, 168, 182, 0.12);
+  --status-disabled-border: rgba(162, 168, 182, 0.22);
+
+  --status-info: #60a5fa;
+  --status-info-bar: #388bd8;
+  --status-info-bg: rgba(96, 165, 250, 0.13);
+  --status-info-border: rgba(96, 165, 250, 0.26);
+
+  --chart-1: #ea7c47;
+  --model-primary: #d36b38;
+  --chart-2: #25a36f;
+  --chart-3: #f87171;
+  --chart-4: #388bd8;
+  --chart-5: #c28616;
+  --chart-6: #9466d1;
+  --chart-grid: rgba(242, 243, 247, 0.08);
+
+  --shadow-sm: 0 1px 2px rgba(8, 9, 12, 0.34);
+  --shadow-md: 0 10px 28px -8px rgba(8, 9, 12, 0.56);
+  --shadow-lg: 0 22px 48px -12px rgba(8, 9, 12, 0.7);
+  --overlay: rgba(11, 12, 15, 0.62);
+
+  --skeleton-base: rgba(242, 243, 247, 0.06);
+  --skeleton-shine: rgba(242, 243, 247, 0.12);
+}
+
+@theme inline {
+  --font-sans: var(--jm-font-sans);
+  --font-mono: var(--jm-font-mono);
+}
+
+@layer base {
+  *,
+  *::before,
+  *::after {
+    box-sizing: border-box;
+    border-color: var(--border);
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+  }
+
+  html {
+    background-color: var(--shell);
+    color: var(--foreground);
+    /* 保留浏览器默认 rem 基准，避免 14px 正文字号把 56px 顶栏缩为 49px。 */
+    font-family: var(--jm-font-sans);
+    font-size: 100%;
+    line-height: 1.5;
+    font-optical-sizing: auto;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    text-rendering: optimizeLegibility;
+  }
+
+  body {
+    font-size: 14px;
+    background-color: var(--shell);
+    color: var(--foreground);
+    overflow-x: clip;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+.font-mono-tech {
+  font-family: var(--jm-font-mono);
+}
+
+.num-tabular {
+  font-variant-numeric: tabular-nums;
+}
+
+/* 控制台细滚动条（5px 无箭头） */
+/* Chromium 的标准 thin 会覆盖 5px 自定义滑条，并在 Windows 显示上下箭头。 */
+@supports not selector(::-webkit-scrollbar) {
+  .console-scroll {
+    scrollbar-width: thin;
+    scrollbar-color: var(--border-strong) transparent;
+  }
+}
+
+.console-scroll::-webkit-scrollbar-button {
+  display: none;
+  width: 0;
+  height: 0;
+}
+
+.console-scroll::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+
+.console-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.console-scroll::-webkit-scrollbar-thumb {
+  background-color: var(--border-strong);
+  border-radius: 9999px;
+}
+
+/* 单层 150ms 后才出现的低对比局部骨架 */
+@keyframes console-shimmer {
+  0% {
+    background-position: 200% 0;
+  }
+  100% {
+    background-position: -200% 0;
+  }
+}
+
+.console-skeleton {
+  background: linear-gradient(
+    90deg,
+    var(--skeleton-base) 25%,
+    var(--skeleton-shine) 50%,
+    var(--skeleton-base) 75%
+  );
+  background-size: 200% 100%;
+  animation: console-shimmer 1.6s ease-in-out infinite;
+}
+
+/* 主题 View Transitions 圆形扩散期间冻结内部 CSS 过渡防拖尾 */
+.theme-transitioning *,
+.theme-transitioning *::before,
+.theme-transitioning *::after {
+  transition: none !important;
+}
+
+::view-transition-old(root),
+::view-transition-new(root) {
+  animation: none;
+  mix-blend-mode: normal;
+}
+
+::view-transition-old(root) {
+  z-index: 1;
+}
+
+::view-transition-new(root) {
+  z-index: 9999;
+}
+
+/* 尊重减弱动效系统偏好 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
+
+  .console-skeleton {
+    animation: none;
+    background: var(--skeleton-base);
+  }
+}

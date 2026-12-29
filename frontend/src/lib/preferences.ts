@@ -1,0 +1,116 @@
+/**
+ * F0 独立预览偏好读写层。
+ * 写入仅落在 `jm-f0:*` 隔离键下，绝不改写原 Vue 控制台的存储键；
+ * 读取时按「预览键 → 历史兼容键（只读）」回退，用于验证历史偏好兼容而不破坏原值。
+ */
+
+const PREVIEW_PREFIX = 'jm-f0:'
+
+export type ThemeMode = 'dark' | 'light' | 'system'
+export type AccountsViewMode = 'compact' | 'cards'
+export type CardDensity = 'single' | 'double'
+export type AccountsPageSize = 20 | 50 | 100
+
+export interface ResolvedAccountsViewPref {
+  view: AccountsViewMode
+  cardDensity: CardDensity
+  /** 记录来源是否来自历史 single/double，供验证不自动改写 */
+  rawValue: string | null
+}
+
+function safeGetStorage(key: string): string | null {
+  try {
+    return window.localStorage.getItem(key)
+  } catch {
+    return null
+  }
+}
+
+function safeSetStorage(key: string, value: string): void {
+  try {
+    window.localStorage.setItem(key, value)
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
+}
+
+function readCompatPref(legacyKey: string): string | null {
+  const previewVal = safeGetStorage(`${PREVIEW_PREFIX}${legacyKey}`)
+  if (previewVal !== null) return previewVal
+  return safeGetStorage(legacyKey)
+}
+
+function writePreviewPref(legacyKey: string, value: string): void {
+  safeSetStorage(`${PREVIEW_PREFIX}${legacyKey}`, value)
+}
+
+export function normalizeThemeMode(raw: string | null | undefined): ThemeMode {
+  if (!raw) return 'dark'
+  if (raw === 'mono-dark' || raw === 'dark') return 'dark'
+  if (raw === 'light') return 'light'
+  if (raw === 'system') return 'system'
+  return 'dark'
+}
+
+export function readThemePreference(): ThemeMode {
+  return normalizeThemeMode(readCompatPref('theme-mode'))
+}
+
+export function writeThemePreference(mode: ThemeMode): void {
+  writePreviewPref('theme-mode', mode)
+}
+
+export function readSidebarCollapsedPreference(): boolean {
+  const raw = readCompatPref('sidebar-collapsed')
+  return raw === 'true' || raw === '1'
+}
+
+export function writeSidebarCollapsedPreference(collapsed: boolean): void {
+  writePreviewPref('sidebar-collapsed', collapsed ? 'true' : 'false')
+}
+
+export function parseAccountsViewPreference(
+  raw: string | null | undefined,
+): ResolvedAccountsViewPref {
+  if (raw === 'single') {
+    return { view: 'cards', cardDensity: 'single', rawValue: raw }
+  }
+  if (raw === 'double') {
+    return { view: 'cards', cardDensity: 'double', rawValue: raw }
+  }
+  if (raw === 'cards') {
+    return { view: 'cards', cardDensity: 'double', rawValue: raw }
+  }
+  if (raw === 'list' || raw === 'compact') {
+    return { view: 'compact', cardDensity: 'double', rawValue: raw }
+  }
+  return { view: 'compact', cardDensity: 'double', rawValue: raw ?? null }
+}
+
+export function readAccountsViewPreference(): ResolvedAccountsViewPref {
+  return parseAccountsViewPreference(readCompatPref('accounts-view-mode'))
+}
+
+export function writeAccountsViewPreference(view: AccountsViewMode): void {
+  writePreviewPref('accounts-view-mode', view)
+}
+
+export const ALLOWED_ACCOUNT_PAGE_SIZES: readonly AccountsPageSize[] = [
+  20, 50, 100,
+] as const
+
+export function parseAccountsPageSize(
+  raw: string | number | null | undefined,
+): AccountsPageSize | null {
+  const num = typeof raw === 'number' ? raw : Number(raw)
+  if (num === 20 || num === 50 || num === 100) return num
+  return null
+}
+
+export function readAccountsPageSizePreference(): AccountsPageSize {
+  return parseAccountsPageSize(readCompatPref('accounts-page-size')) ?? 20
+}
+
+export function writeAccountsPageSizePreference(size: AccountsPageSize): void {
+  writePreviewPref('accounts-page-size', String(size))
+}

@@ -1,0 +1,78 @@
+import {
+  createFileRoute,
+  redirect,
+  useNavigate,
+  useRouter,
+} from '@tanstack/react-router'
+import { LoginPage } from '@/features/auth/LoginPage'
+import {
+  parseAccountsSearch,
+  parseLoginSearch,
+  sanitizeRedirectTarget,
+} from '@/lib/routes'
+
+function parseTargetLocation(safeTarget: string) {
+  const parsed = new URL(safeTarget, 'http://localhost.invalid')
+  if (parsed.pathname === '/accounts') {
+    const raw: Record<string, unknown> = {}
+    parsed.searchParams.forEach((value, key) => {
+      if (!(key in raw)) raw[key] = value
+    })
+    return {
+      to: '/accounts' as const,
+      search: parseAccountsSearch(raw),
+    }
+  }
+  return {
+    to: '/' as const,
+    search: undefined,
+  }
+}
+
+function LoginRouteComponent() {
+  const search = Route.useSearch()
+  const navigate = useNavigate()
+  const router = useRouter()
+  const safeTarget = sanitizeRedirectTarget(
+    search.redirect,
+    router.basepath || '/',
+  )
+
+  return (
+    <LoginPage
+      redirectTo={safeTarget}
+      onLoginSuccess={(target) => {
+        const dest = parseTargetLocation(
+          sanitizeRedirectTarget(target, router.basepath || '/'),
+        )
+        if (dest.to === '/accounts') {
+          void navigate({
+            to: '/accounts',
+            search: dest.search,
+            replace: true,
+          })
+        } else {
+          void navigate({ to: '/', replace: true })
+        }
+      }}
+    />
+  )
+}
+
+export const Route = createFileRoute('/login')({
+  validateSearch: (search) => parseLoginSearch(search),
+  beforeLoad: ({ context, search }) => {
+    if (context.auth.getSession().authenticated) {
+      const dest = parseTargetLocation(sanitizeRedirectTarget(search.redirect))
+      if (dest.to === '/accounts') {
+        throw redirect({
+          to: '/accounts',
+          search: dest.search,
+          replace: true,
+        })
+      }
+      throw redirect({ to: '/', replace: true })
+    }
+  },
+  component: LoginRouteComponent,
+})

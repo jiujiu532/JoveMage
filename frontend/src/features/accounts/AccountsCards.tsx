@@ -1,0 +1,204 @@
+import { useRef } from 'react'
+import { Eye } from 'lucide-react'
+import type { AccountQuota, AccountRecord } from '@/contracts/console'
+import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
+import type { CardDensity } from '@/lib/preferences'
+import { cn } from '@/lib/utils'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { AccountStatusBadge } from '@/components/ui/status-badge'
+
+export interface AccountsCardsProps {
+  items: readonly AccountRecord[]
+  selectedIds: ReadonlySet<string>
+  cardDensity: CardDensity
+  isInitialLoading: boolean
+  showSkeleton: boolean
+  onToggleRow: (id: string, checked: boolean, shiftKey: boolean) => void
+  onOpenDetail: (id: string) => void
+}
+
+function formatChannelRoute(item: AccountRecord): string {
+  if (item.channel === 'chatgpt') {
+    return `${formatChannelLabel(item.channel)} · ${formatRouteLineLabel(item.routeLine)}`
+  }
+  return formatChannelLabel(item.channel)
+}
+
+function CardQuotaDisplay({ quota }: { quota: AccountQuota }) {
+  if (quota.kind === 'unlimited') {
+    return (
+      <span className="inline-flex items-center rounded-md border border-[var(--primary-soft-border)] bg-[var(--primary-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--primary-text)]">
+        {quota.label}
+      </span>
+    )
+  }
+  if (quota.kind === 'unknown') {
+    return (
+      <span className="inline-flex items-center rounded-md border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[12px] text-[var(--muted-foreground)]">
+        {quota.label}
+      </span>
+    )
+  }
+  const isZero = (quota.remaining ?? 0) === 0
+  return (
+    <span
+      className={cn(
+        'text-[13px] num-tabular',
+        isZero
+          ? 'font-semibold text-[var(--status-limited)]'
+          : 'font-medium text-[var(--foreground)]',
+      )}
+    >
+      {quota.label}
+    </span>
+  )
+}
+
+export function AccountsCards({
+  items,
+  selectedIds,
+  cardDensity,
+  isInitialLoading,
+  showSkeleton,
+  onToggleRow,
+  onOpenDetail,
+}: AccountsCardsProps) {
+  const shiftKeyRef = useRef(false)
+
+  const gridClass =
+    cardDensity === 'single'
+      ? 'grid shrink-0 grid-cols-1 gap-3'
+      : 'grid shrink-0 grid-cols-1 gap-3 md:grid-cols-2'
+
+  if (isInitialLoading) {
+    if (!showSkeleton) {
+      return <div className="min-h-[260px]" aria-busy="true" />
+    }
+    return (
+      <div className={gridClass} aria-hidden="true">
+        {Array.from({ length: 4 }).map((_, idx) => (
+          <div
+            key={`card-skeleton-${idx}`}
+            className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)] space-y-3"
+          >
+            <div className="flex items-start justify-between gap-3">
+              <div className="flex items-start gap-2.5">
+                <div className="mt-0.5 h-4 w-4 rounded-[5px] console-skeleton" />
+                <div className="h-4 w-32 rounded console-skeleton" />
+              </div>
+              <div className="h-5 w-16 rounded-full console-skeleton" />
+            </div>
+            <div className="grid grid-cols-2 gap-2.5 pt-1">
+              <div className="h-4 w-24 rounded console-skeleton" />
+              <div className="h-4 w-20 rounded console-skeleton" />
+              <div className="col-span-2 h-4 w-48 rounded console-skeleton" />
+            </div>
+            <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
+              <div className="h-3 w-28 rounded console-skeleton" />
+              <div className="h-7 w-20 rounded-md console-skeleton" />
+            </div>
+          </div>
+        ))}
+      </div>
+    )
+  }
+
+  return (
+    <div className={gridClass} data-card-density={cardDensity}>
+      {items.map((item) => {
+        const isSelected = selectedIds.has(item.id)
+        return (
+          <article
+            key={item.id}
+            data-selected={isSelected ? 'true' : undefined}
+            className={cn(
+              'flex flex-col justify-between gap-3 rounded-xl border bg-[var(--card)] p-4 shadow-[var(--shadow-sm)] transition-colors',
+              isSelected
+                ? 'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/30'
+                : 'border-[var(--border)] hover:border-[var(--border-strong)]',
+            )}
+          >
+            <div className="space-y-3">
+              <div className="flex items-start justify-between gap-2.5">
+                <div className="flex min-w-0 flex-1 items-start gap-2.5">
+                  <Checkbox
+                    checked={isSelected}
+                    aria-label={`选择账号 ${item.identifier}`}
+                    className="mt-0.5"
+                    onClick={(event) => {
+                      shiftKeyRef.current = event.shiftKey
+                    }}
+                    onCheckedChange={(checked) => {
+                      const withShift = shiftKeyRef.current
+                      shiftKeyRef.current = false
+                      onToggleRow(item.id, checked === true, withShift)
+                    }}
+                  />
+                  <h3
+                    className="min-w-0 flex-1 wrap-anywhere text-[13px] font-semibold leading-snug text-[var(--foreground)]"
+                    title={item.identifier}
+                  >
+                    {item.identifier}
+                  </h3>
+                </div>
+                <AccountStatusBadge status={item.status} className="shrink-0" />
+              </div>
+
+              <dl className="grid grid-cols-2 gap-x-3 gap-y-2 text-[12px]">
+                <div className="min-w-0">
+                  <dt className="text-[11px] text-[var(--muted-foreground)]">
+                    渠道 / 线路
+                  </dt>
+                  <dd className="mt-0.5">
+                    <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--elevated)] px-2 py-0.5 text-[12px] font-medium text-[var(--foreground)]">
+                      {formatChannelRoute(item)}
+                    </span>
+                  </dd>
+                </div>
+
+                <div className="min-w-0">
+                  <dt className="text-[11px] text-[var(--muted-foreground)]">
+                    额度 / 积分
+                  </dt>
+                  <dd className="mt-0.5">
+                    <CardQuotaDisplay quota={item.quota} />
+                  </dd>
+                </div>
+
+                <div className="col-span-2 min-w-0">
+                  <dt className="text-[11px] text-[var(--muted-foreground)]">
+                    分组
+                  </dt>
+                  <dd
+                    className="mt-0.5 truncate text-[12px] text-[var(--foreground)]"
+                    title={item.group}
+                  >
+                    {item.group}
+                  </dd>
+                </div>
+              </dl>
+            </div>
+
+            <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
+              <span className="truncate text-[11px] text-[var(--muted-foreground)] num-tabular">
+                核检 {item.lastCheckedAt}
+              </span>
+              <Button
+                variant="outline"
+                size="sm"
+                data-account-detail-trigger={item.id}
+                aria-label={`查看 ${item.identifier} 详情`}
+                onClick={() => onOpenDetail(item.id)}
+                className="shrink-0"
+              >
+                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <span>查看详情</span>
+              </Button>
+            </div>
+          </article>
+        )
+      })}
+    </div>
+  )
+}

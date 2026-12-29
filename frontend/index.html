@@ -1,0 +1,47 @@
+<!doctype html>
+<html lang="zh-CN" data-font="friendly" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
+    <meta name="jovemage-build-kind" content="f0-interactive-demo-non-releasable" />
+    <link rel="icon" type="image/svg+xml" href="%BASE_URL%logo.svg" />
+    <meta name="theme-color" content="#0F1013" />
+    <title>JoveMage · 控制台样板（模拟预览）</title>
+    <script>
+      // 首绘前同步解析外观主题，兼容历史 theme-mode 与 mono-dark，新访客默认暗色
+      (function () {
+        try {
+          var raw =
+            window.localStorage.getItem('jm-f0:theme-mode') ||
+            window.localStorage.getItem('theme-mode') ||
+            'dark'
+          var normalized = raw === 'mono-dark' ? 'dark' : raw
+          var resolved =
+            normalized === 'light'
+              ? 'light'
+              : normalized === 'system'
+                ? window.matchMedia &&
+                  window.matchMedia('(prefers-color-scheme: light)').matches
+                  ? 'light'
+                  : 'dark'
+                : 'dark'
+          var root = document.documentElement
+          root.classList.toggle('dark', resolved === 'dark')
+          root.dataset.theme = resolved
+          root.style.colorScheme = resolved
+          var meta = document.querySelector('meta[name="theme-color"]')
+          if (meta) {
+            meta.setAttribute('content', resolved === 'dark' ? '#0F1013' : '#EEE8DC')
+          }
+        } catch (_err) {
+          document.documentElement.classList.add('dark')
+          document.documentElement.dataset.theme = 'dark'
+        }
+      })()
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

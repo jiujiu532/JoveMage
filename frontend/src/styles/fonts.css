@@ -1,0 +1,37 @@
+@import '@fontsource-variable/plus-jakarta-sans';
+@import '@fontsource-variable/geist-mono';
+
+:root,
+:root[data-font='friendly'] {
+  --jm-font-sans:
+    'Plus Jakarta Sans Variable', 'Noto Sans SC', 'Source Han Sans SC',
+    'HarmonyOS Sans SC', 'PingFang SC', 'MiSans', 'Hiragino Sans GB',
+    system-ui, -apple-system, sans-serif;
+  --jm-font-mono:
+    'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco,
+    Consolas, 'Noto Sans SC', 'PingFang SC', monospace;
+}
+
+/* 预留其余排印预设扩展点（F0 不提供字体切换器） */
+:root[data-font='technical'] {
+  --jm-font-sans:
+    'IBM Plex Sans Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
+    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
+  --jm-font-mono:
+    'JetBrains Mono Variable', 'Geist Mono Variable', ui-monospace, monospace;
+}
+
+:root[data-font='warm'] {
+  --jm-font-sans:
+    'Public Sans Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
+    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
+  --jm-font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+}
+
+:root[data-font='swiss'] {
+  --jm-font-sans:
+    'Inter Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
+    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
+  --jm-font-mono:
+    'JetBrains Mono Variable', 'Geist Mono Variable', ui-monospace, monospace;
+}
