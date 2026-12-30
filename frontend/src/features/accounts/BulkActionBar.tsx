@@ -70,7 +70,6 @@ export function BulkActionBar({
   onMutated,
 }: BulkActionBarProps) {
   const { dataSource } = useConsoleServices()
-  const isRealMode = !__DEMO_MODE__ || dataSource.mode === 'real'
 
   const [pendingOp, setPendingOp] = useState<string | null>(null)
   const [groupMenuOpen, setGroupMenuOpen] = useState(false)
@@ -431,9 +430,7 @@ export function BulkActionBar({
               核对本页已选范围（{selectedItems.length} 条）
             </DialogTitle>
             <DialogDescription className="mt-1">
-              {!__DEMO_MODE__ || isRealMode
-                ? '以下列表仅包含当前页显式勾选的账号记录，绝不会扩大为同渠道其余页或全池范围。'
-                : '以下列表仅包含当前页显式勾选的合成账号记录，绝不会扩大为同渠道其余页或全池范围。'}
+              以下列表仅包含当前页显式勾选的账号记录，绝不会扩大为同渠道其余页或全池范围。
             </DialogDescription>
           </div>
 
@@ -468,9 +465,7 @@ export function BulkActionBar({
                 aria-hidden="true"
               />
               <span>
-                {!__DEMO_MODE__ || isRealMode
-                  ? '当前数据源仅提供只读范围核对，未启用批量启停、分组绑定或删除等写操作能力。'
-                  : 'F0 样板仅验证本页选择语义与范围边界，批量停用、解除冷却与探活等写操作将在 F2 正式阶段接入。'}
+                当前数据源仅提供只读范围核对，未启用批量启停、分组绑定或删除等写操作能力。
               </span>
             </div>
           )}
@@ -491,7 +486,7 @@ export function BulkActionBar({
               size="sm"
               onClick={() => onScopeDialogOpenChange(false)}
             >
-              {!__DEMO_MODE__ || isRealMode ? '关闭' : '关闭预览'}
+              关闭
             </Button>
           </div>
         </DialogContent>

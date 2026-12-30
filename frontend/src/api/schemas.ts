@@ -23,6 +23,34 @@ import type {
   ApiKeyUsageSummary,
   ConsoleTaskCancelResult,
   ConsoleTaskSnapshot,
+  DiagnosticImageOutputItem,
+  DiagnosticImageResult,
+  GalleryCounts,
+  GalleryDeleteGlobalTagResult,
+  GalleryGroupItem,
+  GalleryImageItem,
+  GalleryImagesResponse,
+  GalleryMediaType,
+  GalleryTagsResponse,
+  GalleryUpdateTagsResult,
+  ImageStorageNodeItem,
+  ImageStorageNodesSnapshot,
+  ImageStorageSummary,
+  ImageTaskArtifactItem,
+  ImageTaskDetailItem,
+  ImageTaskDetailResponse,
+  ImageTaskRecoveryView,
+  ImageTaskRelatedLogItem,
+  ImageTaskRelatedLogsView,
+  ImageTaskSettlementState,
+  ImageTaskSettlementView,
+  ImageTasksListResponse,
+  ImageTaskStorageSummary,
+  ImageTaskSummaryItem,
+  LocalRetentionReport,
+  ModelCatalogLineItem,
+  ModelCatalogLineStatus,
+  ModelCatalogSnapshot,
   MonitorCallRecord,
   MonitorRealtimeSnapshot,
   MonitorStageEvent,
@@ -36,6 +64,9 @@ import type {
   OverviewStatsRange,
   OverviewStatsSnapshot,
   OverviewStatsTotals,
+  PendingVerificationListItem,
+  PendingVerificationSource,
+  PendingVerificationsResponse,
   ProxyAggregateSnapshot,
   ProxyClearanceMode,
   ProxyEgressMode,
@@ -62,9 +93,29 @@ import type {
   ProxySettingsRuntimeSlice,
   ProxySettingsSnapshot,
   ProxySettingsUpdateResult,
+  RemoteRetentionReport,
+  ResolvedPendingVerificationSummary,
+  ResolvePendingVerificationResult,
+  RuntimeLogItem,
+  RuntimeLogsResponse,
   SettingsApplyMode,
+  StorageReconcileResult,
+  StorageRetentionRunResult,
+  StorageSyncErrorItem,
+  StorageSyncHistoryResult,
+  StorageSyncRetryResult,
+  StorageSyncStatusSnapshot,
+  SystemLogDetail,
+  SystemLogItem,
+  SystemLogsDeleteResult,
+  SystemLogsResponse,
+  SystemLogsScope,
+  ThumbnailCleanupResult,
 } from '@/contracts/console'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { sanitizeSyncError } from '@/lib/mediaReplica'
+import { isValidOpsTaskId } from '@/lib/opsHandoff'
+import type { AccountChannel } from '@/lib/routes'
 import type { components } from './schema'
 
 // 保留与生成类型文件的显式编译期关联，确保传输层枚举与边界保持同步
@@ -142,6 +193,45 @@ export type WireAdminSettingsGetResponse =
   components['schemas']['AdminSettingsGetResponse']
 export type WireAdminSettingsUpdateResponse =
   components['schemas']['AdminSettingsUpdateResponse']
+export type WireAdminSettingsImageStorageSummary =
+  components['schemas']['AdminSettingsImageStorageSummary']
+export type WireSystemLogItem = components['schemas']['SystemLogItem']
+export type WireSystemLogDetail = components['schemas']['SystemLogDetail']
+export type WireLogsDeleteResponse = components['schemas']['LogsDeleteResponse']
+export type WireRuntimeLogsListResponse =
+  components['schemas']['RuntimeLogsListResponse']
+export type WireImageTaskListResponse =
+  components['schemas']['ImageTaskListResponse']
+export type WireImageTaskDetailResponse =
+  components['schemas']['ImageTaskDetailResponse']
+export type WireGalleryListResponse =
+  components['schemas']['GalleryListResponse']
+export type WireGalleryTagsListResponse =
+  components['schemas']['GalleryTagsListResponse']
+export type WireGallerySetTagsResponse =
+  components['schemas']['GallerySetTagsResponse']
+export type WireGalleryDeleteTagResponse =
+  components['schemas']['GalleryDeleteTagResponse']
+export type WireGalleryStorageStatsResponse =
+  components['schemas']['GalleryStorageStatsResponse']
+export type WireMediaSyncStatusResponse =
+  components['schemas']['MediaSyncStatusResponse']
+export type WireMediaSyncHistoryResponse =
+  components['schemas']['MediaSyncHistoryResponse']
+export type WireMediaSyncRetryResponse =
+  components['schemas']['MediaSyncRetryResponse']
+export type WireMediaReconcileResponse =
+  components['schemas']['MediaReconcileResponse']
+export type WireMediaRetentionRunResponse =
+  components['schemas']['MediaRetentionRunResponse']
+export type WireModelCatalogResponse =
+  components['schemas']['ModelCatalogResponse']
+export type WireDiagnosticsImageResponse =
+  components['schemas']['DiagnosticsImageResponse']
+export type WirePendingVerificationListResponse =
+  components['schemas']['PendingVerificationListResponse']
+export type WireResolvePendingVerificationResponse =
+  components['schemas']['ResolvePendingVerificationResponse']
 
 export const DATABASE_BACKENDS = ['sqlite', 'mysql', 'postgres'] as const
 export type SetupDatabaseBackend = (typeof DATABASE_BACKENDS)[number]
@@ -1621,28 +1711,27 @@ export type ApiErrorKind =
 export interface SafeApiError {
   status: number
   code: string | null
+  errorType: string | null
+  elapsedMs: number | null
   kind: ApiErrorKind
   message: string
   retryAfterSeconds: number | null
   conflictGeneration: number | null
 }
 
-const errorDetailObjectWireSchema = z.object({
-  error: z.string().optional(),
-  message: z.string().optional(),
-  code: z.string().optional(),
-  reason: z.string().optional(),
-  domain: z.string().optional(),
-  retry_after_secs: z.number().finite().min(0).optional(),
-  generation: z.unknown().optional(),
-  current_generation: z.unknown().optional(),
-})
+const errorDetailStringFieldSchema = z.string()
+const errorDetailNonNegNumberFieldSchema = z.number().finite().min(0)
+
+// 允许任意对象结构承载 detail，各字段在 parseApiErrorEnvelope 中独立 safeParse 容错提取，
+// 防止 elapsed_ms / retry_after_secs 等可选字段为 null 或单一畸形字段吞掉稳定 code。
+const errorDetailObjectWireSchema = z.record(z.string(), z.unknown())
 
 const errorEnvelopeWireSchema = z.object({
   detail: z.union([z.string(), errorDetailObjectWireSchema]),
 })
 
 const SAFE_ERROR_CODE_RE = /^[a-z][a-z0-9_]{0,63}$/
+const SAFE_ERROR_TYPE_RE = /^[a-z][a-z0-9_.-]{0,63}$/
 
 interface ErrorCatalogEntry {
   kind: ApiErrorKind
@@ -1954,6 +2043,259 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
     kind: 'validation',
     message: '任务不存在或已结束',
   },
+  // --- F4 日志删除、图片任务、图库标签、副本存储与单图诊断/待核验 ---
+  request_too_large: {
+    kind: 'validation',
+    message: '请求体大小超过服务端限制，请精简数据或文件后重试',
+  },
+  payload_too_large: {
+    kind: 'validation',
+    message: '请求载荷大小超过服务端限制，请精简输入后重试',
+  },
+  stale_write: {
+    kind: 'conflict',
+    message: '底层数据已被外部修改，请刷新核对当前状态后再操作',
+  },
+  logs_unavailable: {
+    kind: 'unavailable',
+    message: '日志存储暂不可用，请检查服务与数据库状态后重试',
+  },
+  logs_delete_failed: {
+    kind: 'server_error',
+    message: '日志删除失败，请刷新核对当前列表后重试',
+  },
+  image_tasks_not_ready: {
+    kind: 'unavailable',
+    message: '图片任务查询服务尚未装配，请检查服务状态后重试',
+  },
+  image_tasks_read_failed: {
+    kind: 'unavailable',
+    message: '图片任务查询失败，请检查数据库连接后重试',
+  },
+  invalid_task_id: {
+    kind: 'validation',
+    message: '任务 ID 格式无效，仅允许 1–128 位字母、数字及 _ . : -，且不能为 . 或包含 ..',
+  },
+  invalid_status: {
+    kind: 'validation',
+    message: '状态筛选参数无效，请重新选择有效状态',
+  },
+  invalid_date: {
+    kind: 'validation',
+    message: '日期参数格式无效，请使用合法公历 YYYY-MM-DD',
+  },
+  invalid_page_size: {
+    kind: 'validation',
+    message: '每页条数参数无效，请选择允许的分页档位',
+  },
+  invalid_page: {
+    kind: 'validation',
+    message: '页码参数无效，必须为正整数且未超出分页上限',
+  },
+  gallery_read_failed: {
+    kind: 'unavailable',
+    message: '图库列表读取失败，请检查数据库连接后重试',
+  },
+  images_read_failed: {
+    kind: 'unavailable',
+    message: '图库图片读取失败，请检查数据库连接后重试',
+  },
+  gallery_not_ready: {
+    kind: 'unavailable',
+    message: '图库目录服务尚未装配，请检查服务配置后重试',
+  },
+  gallery_tags_read_failed: {
+    kind: 'unavailable',
+    message: '图库标签读取失败，请检查数据库连接后重试',
+  },
+  stale_gallery_tags: {
+    kind: 'conflict',
+    message: '图库标签数据已被外部修改，请刷新图库后重试',
+  },
+  gallery_unavailable: {
+    kind: 'unavailable',
+    message: '图库标签存储暂不可用，请检查存储状态后重试',
+  },
+  gallery_write_failed: {
+    kind: 'server_error',
+    message: '图库标签写入失败，请刷新核对当前标签后重试',
+  },
+  tags_write_failed: {
+    kind: 'server_error',
+    message: '图片标签保存失败，请刷新核对后重试',
+  },
+  image_not_found: {
+    kind: 'validation',
+    message: '目标图片不存在或已被移除，请刷新图库后重试',
+  },
+  image_unavailable: {
+    kind: 'unavailable',
+    message: '图片原文件当前不可用，请检查本地或远端存储副本状态',
+  },
+  reconcile_failed: {
+    kind: 'unavailable',
+    message: '本地原图完整性核验失败，请稍后重试',
+  },
+  reconcile_staging_failed: {
+    kind: 'unavailable',
+    message: '本地私有暂存原图核验失败，请稍后重试',
+  },
+  reconcile_remote_failed: {
+    kind: 'unavailable',
+    message: 'WebDAV 远端副本核验失败，请检查节点连通性后重试',
+  },
+  webdav_client_unavailable: {
+    kind: 'unavailable',
+    message: 'WebDAV 存储客户端尚未装配，请检查图片存储配置',
+  },
+  media_sync_status_failed: {
+    kind: 'unavailable',
+    message: '同步队列状态读取失败，请稍后重试',
+  },
+  media_sync_not_ready: {
+    kind: 'unavailable',
+    message: 'WebDAV 补传同步引擎尚未装配，请检查图片存储配置',
+  },
+  storage_sync_unavailable: {
+    kind: 'unavailable',
+    message: '存储同步服务暂不可用，请稍后重试',
+  },
+  storage_paused: {
+    kind: 'maintenance',
+    message: '存储同步队列当前处于暂停状态，请稍后查看或解除暂停后再操作',
+  },
+  history_sync_failed: {
+    kind: 'unavailable',
+    message: '发起历史图片补传入队失败，请检查节点状态后重试',
+  },
+  node_disabled: {
+    kind: 'validation',
+    message: '目标 WebDAV 节点当前已停用，请先启用该节点或选择其他已启用节点',
+  },
+  storage_node_disabled: {
+    kind: 'validation',
+    message: '目标存储节点当前已停用，请先启用该节点或选择其他已启用节点',
+  },
+  node_not_configured: {
+    kind: 'validation',
+    message: '请先配置并选择有效的已启用 WebDAV 目标节点',
+  },
+  storage_node_not_found: {
+    kind: 'validation',
+    message: '目标存储节点不存在，请刷新节点列表后重试',
+  },
+  media_sync_retry_failed: {
+    kind: 'unavailable',
+    message: '重新入队失败补传任务失败，请刷新同步状态后重试',
+  },
+  media_retention_not_ready: {
+    kind: 'unavailable',
+    message: '保留期清理引擎尚未装配，无法执行清理',
+  },
+  media_retention_run_failed: {
+    kind: 'unavailable',
+    message: '执行保留期清理失败，请检查存储与数据库状态后核对',
+  },
+  quota_confirmation_required: {
+    kind: 'validation',
+    message: '管理员单图诊断可能消耗真实上游额度，请先勾选显式确认后再提交',
+  },
+  unknown_model: {
+    kind: 'validation',
+    message: '所选图片模型不存在或不受当前实例支持，请刷新模型目录后重选',
+  },
+  channel_disabled: {
+    kind: 'validation',
+    message: '所选渠道当前已禁用，请启用该渠道或切换其他渠道',
+  },
+  channel_unavailable: {
+    kind: 'unavailable',
+    message: '所选渠道图片生成服务尚未装配或暂不可用，请稍后重试',
+  },
+  permission_denied: {
+    kind: 'validation',
+    message: '当前调用方无权访问所选渠道或模型',
+  },
+  unsupported_operation: {
+    kind: 'validation',
+    message: '所选渠道或模型不支持当前操作模式（例如非 ChatGPT 渠道不支持参考图编辑）',
+  },
+  edit_not_supported: {
+    kind: 'validation',
+    message: '当前渠道或模型不支持参考图编辑，仅支持文生图',
+  },
+  invalid_image: {
+    kind: 'validation',
+    message: '上传的参考图或蒙版未通过格式、大小或尺寸校验，请检查图片后重试',
+  },
+  missing_image: {
+    kind: 'validation',
+    message: '参考图编辑模式至少需要上传 1 张有效参考图',
+  },
+  mask_dimension_mismatch: {
+    kind: 'validation',
+    message: '蒙版尺寸必须与首张参考图尺寸完全一致，请调整后重试',
+  },
+  request_in_progress: {
+    kind: 'conflict',
+    message: '相同幂等键的请求正在执行或收尾中，请等待结果核查，切勿重复提交',
+  },
+  verification_pending: {
+    kind: 'conflict',
+    message: '上游受理结果未确认（verification_pending），任务已转入待核验，请前往任务或待核验面板核查，切勿直接重发',
+  },
+  insufficient_quota: {
+    kind: 'unavailable',
+    message: '可用账号图片额度或积分不足，请检查账号池余额后再试',
+  },
+  rate_limit_exceeded: {
+    kind: 'rate_limited',
+    message: '请求触发限流，请冷却结束后再试',
+  },
+  verification_required: {
+    kind: 'unavailable',
+    message: '上游账号触发人机或安全验证限制，请前往账号池检查并处理',
+  },
+  no_available_account: {
+    kind: 'unavailable',
+    message: '当前渠道暂无可用账号（可能全部禁用、冷却、限流或异常），请检查账号池状态',
+  },
+  no_available_accounts: {
+    kind: 'unavailable',
+    message: '当前渠道暂无可用账号（可能全部禁用、冷却、限流或异常），请检查账号池状态',
+  },
+  circuit_open: {
+    kind: 'unavailable',
+    message: '目标渠道熔断保护已开启，请稍后冷却恢复再试',
+  },
+  upstream_error: {
+    kind: 'server_error',
+    message: '上游服务返回异常或处理失败，请检查调用日志与任务状态后再决定后续操作',
+  },
+  pending_verifications_read_failed: {
+    kind: 'unavailable',
+    message: '待核验任务列表读取失败，请检查数据库连接后重试',
+  },
+  stale_resolution_token: {
+    kind: 'conflict',
+    message: '核验条件令牌无效、已过期或系统发生重启/维护，请刷新待核验列表后重新确认',
+  },
+  resolution_token_invalid: {
+    kind: 'conflict',
+    message: '核验条件令牌无效，请刷新待核验列表后重新确认',
+  },
+  resolution_token_expired: {
+    kind: 'conflict',
+    message: '核验条件令牌已过期，请刷新待核验列表后重新确认',
+  },
+  task_state_conflict: {
+    kind: 'conflict',
+    message: '任务状态已并发变化、正在恢复或已有结算/落盘证据，本次裁决已拒绝，请刷新待核验列表核对',
+  },
+  resolution_conflict: {
+    kind: 'conflict',
+    message: '任务核验状态冲突，本次裁决已拒绝，请刷新待核验列表核对最新状态',
+  },
 }
 
 function parseRetryAfterSeconds(
@@ -2011,28 +2353,68 @@ function fallbackByHttpStatus(status: number): ErrorCatalogEntry {
   }
 }
 
+export interface ParseApiErrorEnvelopeOptions {
+  path?: string
+}
+
 export function parseApiErrorEnvelope(
   status: number,
   rawBody: unknown,
   retryAfterHeader?: string | null,
+  options?: ParseApiErrorEnvelopeOptions,
 ): SafeApiError {
   const normalizedStatus = Number.isInteger(status) ? status : 0
   let extractedCode: string | null = null
+  let extractedErrorType: string | null = null
+  let extractedElapsedMs: number | null = null
   let bodyRetryAfter: number | undefined
   let conflictGeneration: number | null = null
 
   const envelope = errorEnvelopeWireSchema.safeParse(rawBody)
-  if (envelope.success && typeof envelope.data.detail === 'object') {
-    const rawCode = envelope.data.detail.code?.trim().toLowerCase()
-    if (rawCode && SAFE_ERROR_CODE_RE.test(rawCode)) {
-      extractedCode = rawCode
+  if (
+    envelope.success &&
+    typeof envelope.data.detail === 'object' &&
+    envelope.data.detail !== null &&
+    !Array.isArray(envelope.data.detail)
+  ) {
+    const detail = envelope.data.detail
+
+    // 各字段独立 safeParse：单个可选字段为 null 或畸形时绝不丢弃稳定 code 或其他合法字段
+    const codeRes = errorDetailStringFieldSchema.safeParse(detail.code)
+    if (codeRes.success) {
+      const rawCode = codeRes.data.trim().toLowerCase()
+      if (rawCode && SAFE_ERROR_CODE_RE.test(rawCode)) {
+        extractedCode = rawCode
+      }
     }
-    bodyRetryAfter = envelope.data.detail.retry_after_secs
+
+    const typeRes = errorDetailStringFieldSchema.safeParse(detail.type)
+    if (typeRes.success) {
+      const rawType = typeRes.data.trim().toLowerCase()
+      if (rawType && SAFE_ERROR_TYPE_RE.test(rawType)) {
+        extractedErrorType = rawType
+      }
+    }
+
+    const elapsedRes = errorDetailNonNegNumberFieldSchema.safeParse(
+      detail.elapsed_ms,
+    )
+    if (elapsedRes.success) {
+      extractedElapsedMs = elapsedRes.data
+    }
+
+    const retryAfterRes = errorDetailNonNegNumberFieldSchema.safeParse(
+      detail.retry_after_secs,
+    )
+    if (retryAfterRes.success) {
+      bodyRetryAfter = retryAfterRes.data
+    }
+
     // 仅提取非负安全整数版本，绝不透传任意服务端原始字符串
-    if (isValidGeneration(envelope.data.detail.current_generation)) {
-      conflictGeneration = envelope.data.detail.current_generation
-    } else if (isValidGeneration(envelope.data.detail.generation)) {
-      conflictGeneration = envelope.data.detail.generation
+    if (isValidGeneration(detail.current_generation)) {
+      conflictGeneration = detail.current_generation
+    } else if (isValidGeneration(detail.generation)) {
+      conflictGeneration = detail.generation
     }
   }
 
@@ -2043,14 +2425,37 @@ export function parseApiErrorEnvelope(
       ? SAFE_ERROR_CATALOG[extractedCode]!
       : fallbackByHttpStatus(normalizedStatus)
 
-  const message =
-    catalogEntry.kind === 'rate_limited' && retryAfterSeconds !== null
-      ? `登录尝试过于频繁，请在 ${retryAfterSeconds} 秒后重试`
-      : catalogEntry.message
+  const normalizedPath = options?.path?.trim() ?? ''
+  const isApiPath = normalizedPath.startsWith('/api/')
+  const isAuthPath = normalizedPath.startsWith('/auth/')
+  const isLoginRateLimit =
+    isAuthPath || (!normalizedPath && extractedCode === 'rate_limited')
+
+  let message = catalogEntry.message
+  if (catalogEntry.kind === 'rate_limited') {
+    if (isApiPath) {
+      message =
+        retryAfterSeconds !== null
+          ? `请求触发限流，请在 ${retryAfterSeconds} 秒后重试`
+          : '请求触发限流，请冷却结束后再试'
+    } else if (isLoginRateLimit) {
+      message =
+        retryAfterSeconds !== null
+          ? `登录尝试过于频繁，请在 ${retryAfterSeconds} 秒后重试`
+          : '登录尝试过于频繁，请冷却结束后再试'
+    } else {
+      message =
+        retryAfterSeconds !== null
+          ? `请求触发限流，请在 ${retryAfterSeconds} 秒后重试`
+          : '请求触发限流，请冷却结束后再试'
+    }
+  }
 
   return {
     status: normalizedStatus,
     code: extractedCode,
+    errorType: extractedErrorType,
+    elapsedMs: extractedElapsedMs,
     kind: catalogEntry.kind,
     message,
     retryAfterSeconds,
@@ -4119,4 +4524,1639 @@ export function parseProxySettingsUpdateResponse(
     idempotent: parsed.idempotent,
     degraded: parsed.degraded,
   }
+}
+
+// ---------------------------------------------------------------------------
+// 14. F4 日志、图片任务、图库、存储运维、实时模型目录与诊断核验解析
+// ---------------------------------------------------------------------------
+
+export const RUNTIME_LOG_MEMORY_CAPACITY = 1000
+
+const SYSTEM_LOG_FORBIDDEN_KEYS = new Set<string>([
+  'access_token',
+  'refresh_token',
+  'session_token',
+  'cookie',
+  'cookies',
+  'authorization',
+  'password',
+  'admin_password',
+  'admin_password_hash',
+  'csrf_token',
+  'resolution_token',
+  'key_hash',
+  'secret',
+  'api_key',
+  'cf_clearance',
+  'cf_cookies',
+])
+
+const SYSTEM_LOG_DETAIL_HANDLED_KEYS = new Set<string>([
+  'endpoint',
+  'model',
+  'status',
+  'status_code',
+  'http_status',
+  'duration_ms',
+  'elapsed_ms',
+  'task_id',
+  'channel',
+  'channel_id',
+  'caller_kind',
+  'api_key_id',
+  'key_id',
+  'key_name',
+  'identity_id',
+  'account_id',
+  'account_email',
+  'conversation_id',
+  'line',
+  'line_id',
+  'operation',
+  'request_id',
+  'trace_id',
+  'upstream_id',
+  'proxy_source',
+  'proxy_hash',
+  'egress_key',
+  'egress_label',
+  'proxy_group_id',
+  'proxy_node_id',
+  'proxy_node_name',
+  'image_egress_limit',
+  'has_proxy',
+  'egress_mode',
+  'stage',
+  'error',
+  'error_code',
+  'failure_code',
+  'reason',
+  'raw_upstream_message',
+  'upstream_message_preview',
+  'upstream_error_type',
+  'upstream_request_id',
+  'request_text',
+  'request_text_full',
+  'request_text_truncated',
+  'request_shape',
+  'started_at',
+  'ended_at',
+  'requested_count',
+  'succeeded_count',
+  'outbound_count',
+  'retry_after_secs',
+  'recovered_on_startup',
+  'recovered_via',
+  'can_resume_poll',
+  'tool_invoked',
+  'blocked',
+  'urls',
+  'url',
+  'image_url',
+  'image_urls',
+  'timeline',
+  'stages',
+  'monitor',
+])
+
+function sanitizeLogUnknownValue(value: unknown, depth = 0): unknown {
+  if (depth > 8) return '[TRUNCATED]'
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') {
+    if (looksLikeCredentialString(value)) return '[REDACTED]'
+    return maskEmbeddedCredentials(value)
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value
+  }
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeLogUnknownValue(item, depth + 1))
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (SYSTEM_LOG_FORBIDDEN_KEYS.has(k.trim().toLowerCase())) {
+        continue
+      }
+      out[k] = sanitizeLogUnknownValue(v, depth + 1)
+    }
+    return out
+  }
+  return undefined
+}
+
+function asCleanLogString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined
+  const trimmed = value.trim()
+  if (!trimmed) return undefined
+  if (looksLikeCredentialString(trimmed)) return '[REDACTED]'
+  return maskEmbeddedCredentials(trimmed)
+}
+
+function asCleanLogNumber(value: unknown): number | null {
+  if (typeof value === 'number' && Number.isFinite(value)) {
+    return value
+  }
+  if (typeof value === 'string' && value.trim().length > 0) {
+    const num = Number(value.trim())
+    if (Number.isFinite(num)) return num
+  }
+  return null
+}
+
+function asCleanLogBool(value: unknown): boolean | null {
+  if (typeof value === 'boolean') return value
+  if (typeof value === 'string') {
+    const lower = value.trim().toLowerCase()
+    if (lower === 'true') return true
+    if (lower === 'false') return false
+  }
+  return null
+}
+
+function collectLogDetailUrls(detail: Record<string, unknown>): string[] {
+  const seen = new Set<string>()
+  const urls: string[] = []
+  const push = (val: unknown) => {
+    if (typeof val !== 'string') return
+    const trimmed = val.trim()
+    if (!trimmed || looksLikeCredentialString(trimmed) || seen.has(trimmed)) {
+      return
+    }
+    seen.add(trimmed)
+    urls.push(trimmed)
+  }
+  for (const key of ['url', 'image_url'] as const) {
+    push(detail[key])
+  }
+  for (const key of ['urls', 'image_urls'] as const) {
+    const list = detail[key]
+    if (Array.isArray(list)) {
+      for (const entry of list) {
+        push(entry)
+      }
+    }
+  }
+  return urls
+}
+
+function projectSystemLogDetail(
+  rawDetail: Record<string, unknown>,
+): SystemLogDetail {
+  const monitorRaw =
+    rawDetail.monitor &&
+    typeof rawDetail.monitor === 'object' &&
+    !Array.isArray(rawDetail.monitor)
+      ? (rawDetail.monitor as Record<string, unknown>)
+      : {}
+
+  const pickStr = (key: string, fallbackMonitorKey?: string): string | undefined => {
+    const primary = asCleanLogString(rawDetail[key])
+    if (primary !== undefined) return primary
+    if (fallbackMonitorKey) {
+      return asCleanLogString(monitorRaw[fallbackMonitorKey])
+    }
+    return undefined
+  }
+
+  const out: SystemLogDetail = {}
+  const endpoint = pickStr('endpoint')
+  if (endpoint !== undefined) out.endpoint = endpoint
+  const model = pickStr('model')
+  if (model !== undefined) out.model = model
+  const status = pickStr('status')
+  if (status !== undefined) out.status = status
+
+  const statusCode = asCleanLogNumber(rawDetail.status_code)
+  if (statusCode !== null) out.statusCode = statusCode
+  const httpStatus = asCleanLogNumber(rawDetail.http_status)
+  if (httpStatus !== null) out.httpStatus = httpStatus
+  const durationMs = asCleanLogNumber(rawDetail.duration_ms)
+  if (durationMs !== null) out.durationMs = durationMs
+  const elapsedMs = asCleanLogNumber(rawDetail.elapsed_ms)
+  if (elapsedMs !== null) out.elapsedMs = elapsedMs
+
+  // 严格保留独立结构化定位与关联证据字段，绝不合并或掩盖字段间冲突
+  const taskId = pickStr('task_id')
+  if (taskId !== undefined) out.taskId = taskId
+  const channel = pickStr('channel')
+  if (channel !== undefined) out.channel = channel
+  const channelId = pickStr('channel_id')
+  if (channelId !== undefined) out.channelId = channelId
+  const callerKind = pickStr('caller_kind')
+  if (callerKind !== undefined) out.callerKind = callerKind
+  const apiKeyId = pickStr('api_key_id')
+  if (apiKeyId !== undefined) out.apiKeyId = apiKeyId
+  const keyId = pickStr('key_id')
+  if (keyId !== undefined) out.keyId = keyId
+  const keyName = pickStr('key_name')
+  if (keyName !== undefined) out.keyName = keyName
+  const identityId = pickStr('identity_id')
+  if (identityId !== undefined) out.identityId = identityId
+  const accountId = pickStr('account_id')
+  if (accountId !== undefined) out.accountId = accountId
+  const accountEmail = pickStr('account_email')
+  if (accountEmail !== undefined) out.accountEmail = accountEmail
+  const conversationId = pickStr('conversation_id')
+  if (conversationId !== undefined) out.conversationId = conversationId
+  const line = pickStr('line')
+  if (line !== undefined) out.line = line
+  const lineId = pickStr('line_id')
+  if (lineId !== undefined) out.lineId = lineId
+  const operation = pickStr('operation')
+  if (operation !== undefined) out.operation = operation
+  const requestId = pickStr('request_id')
+  if (requestId !== undefined) out.requestId = requestId
+  const traceId = pickStr('trace_id')
+  if (traceId !== undefined) out.traceId = traceId
+  const upstreamId = pickStr('upstream_id')
+  if (upstreamId !== undefined) out.upstreamId = upstreamId
+
+  const proxySource = pickStr('proxy_source', 'proxy_source')
+  if (proxySource !== undefined) out.proxySource = proxySource
+  const proxyHash = pickStr('proxy_hash', 'proxy_hash')
+  if (proxyHash !== undefined) out.proxyHash = proxyHash
+  const egressKey = pickStr('egress_key', 'egress_key')
+  if (egressKey !== undefined) out.egressKey = egressKey
+  const egressLabel = pickStr('egress_label', 'egress_label')
+  if (egressLabel !== undefined) out.egressLabel = egressLabel
+  const proxyGroupId = pickStr('proxy_group_id', 'proxy_group_id')
+  if (proxyGroupId !== undefined) out.proxyGroupId = proxyGroupId
+  const proxyNodeId = pickStr('proxy_node_id', 'proxy_node_id')
+  if (proxyNodeId !== undefined) out.proxyNodeId = proxyNodeId
+  const proxyNodeName = pickStr('proxy_node_name', 'proxy_node_name')
+  if (proxyNodeName !== undefined) out.proxyNodeName = proxyNodeName
+  const imageEgressLimit = pickStr('image_egress_limit', 'image_egress_limit')
+  if (imageEgressLimit !== undefined) out.imageEgressLimit = imageEgressLimit
+  const hasProxy = asCleanLogBool(rawDetail.has_proxy ?? monitorRaw.has_proxy)
+  if (hasProxy !== null) out.hasProxy = hasProxy
+  const egressMode = pickStr('egress_mode', 'egress_mode')
+  if (egressMode !== undefined) out.egressMode = egressMode
+
+  const stage = pickStr('stage')
+  if (stage !== undefined) out.stage = stage
+  const error = pickStr('error')
+  if (error !== undefined) out.error = error
+  const errorCode = pickStr('error_code')
+  if (errorCode !== undefined) out.errorCode = errorCode
+  const failureCode = pickStr('failure_code')
+  if (failureCode !== undefined) out.failureCode = failureCode
+  const reason = pickStr('reason')
+  if (reason !== undefined) out.reason = reason
+  const rawUpstreamMessage = pickStr('raw_upstream_message')
+  if (rawUpstreamMessage !== undefined) {
+    out.rawUpstreamMessage = rawUpstreamMessage
+  }
+  const upstreamMessagePreview = pickStr('upstream_message_preview')
+  if (upstreamMessagePreview !== undefined) {
+    out.upstreamMessagePreview = upstreamMessagePreview
+  }
+  const upstreamErrorType = pickStr('upstream_error_type')
+  if (upstreamErrorType !== undefined) {
+    out.upstreamErrorType = upstreamErrorType
+  }
+  const upstreamRequestId = pickStr('upstream_request_id')
+  if (upstreamRequestId !== undefined) {
+    out.upstreamRequestId = upstreamRequestId
+  }
+  const requestText = pickStr('request_text')
+  if (requestText !== undefined) out.requestText = requestText
+  const requestTextFull = pickStr('request_text_full')
+  if (requestTextFull !== undefined) out.requestTextFull = requestTextFull
+  const requestTextTruncated = asCleanLogBool(rawDetail.request_text_truncated)
+  if (requestTextTruncated !== null) {
+    out.requestTextTruncated = requestTextTruncated
+  }
+  const requestShape = pickStr('request_shape')
+  if (requestShape !== undefined) out.requestShape = requestShape
+  const startedAt = pickStr('started_at')
+  if (startedAt !== undefined) out.startedAt = startedAt
+  const endedAt = pickStr('ended_at')
+  if (endedAt !== undefined) out.endedAt = endedAt
+
+  const requestedCount = asCleanLogNumber(rawDetail.requested_count)
+  if (requestedCount !== null) out.requestedCount = requestedCount
+  const succeededCount = asCleanLogNumber(rawDetail.succeeded_count)
+  if (succeededCount !== null) out.succeededCount = succeededCount
+  const outboundCount = asCleanLogNumber(rawDetail.outbound_count)
+  if (outboundCount !== null) out.outboundCount = outboundCount
+  const retryAfterSecs = asCleanLogNumber(rawDetail.retry_after_secs)
+  if (retryAfterSecs !== null) out.retryAfterSecs = retryAfterSecs
+
+  const recoveredOnStartup = asCleanLogBool(rawDetail.recovered_on_startup)
+  if (recoveredOnStartup !== null) out.recoveredOnStartup = recoveredOnStartup
+  const recoveredVia = pickStr('recovered_via')
+  if (recoveredVia !== undefined) out.recoveredVia = recoveredVia
+  const canResumePoll = asCleanLogBool(rawDetail.can_resume_poll)
+  if (canResumePoll !== null) out.canResumePoll = canResumePoll
+  const toolInvoked = asCleanLogBool(rawDetail.tool_invoked)
+  if (toolInvoked !== null) out.toolInvoked = toolInvoked
+  const blocked = asCleanLogBool(rawDetail.blocked)
+  if (blocked !== null) out.blocked = blocked
+
+  const urls = collectLogDetailUrls(rawDetail)
+  if (urls.length > 0) out.urls = urls
+
+  const rawTimeline = Array.isArray(rawDetail.timeline)
+    ? rawDetail.timeline
+    : Array.isArray(rawDetail.stages)
+      ? rawDetail.stages
+      : null
+  if (rawTimeline) {
+    out.timeline = rawTimeline
+      .filter(
+        (entry): entry is Record<string, unknown> =>
+          Boolean(entry) && typeof entry === 'object' && !Array.isArray(entry),
+      )
+      .map(
+        (entry) =>
+          sanitizeLogUnknownValue(entry) as Record<string, unknown>,
+      )
+  }
+
+  const extra: Record<string, unknown> = {}
+  for (const [k, v] of Object.entries(rawDetail)) {
+    const lower = k.trim().toLowerCase()
+    if (
+      SYSTEM_LOG_DETAIL_HANDLED_KEYS.has(lower) ||
+      SYSTEM_LOG_FORBIDDEN_KEYS.has(lower)
+    ) {
+      continue
+    }
+    const sanitized = sanitizeLogUnknownValue(v)
+    if (sanitized !== undefined) {
+      extra[k] = sanitized
+    }
+  }
+  if (Object.keys(extra).length > 0) {
+    out.extra = extra
+  }
+
+  return out
+}
+
+const logsFacetCountMapWireSchema = z
+  .record(z.string(), nonNegIntSchema)
+  .nullable()
+  .optional()
+
+const systemLogsListResponseWireSchema = z.object({
+  items: z.array(z.record(z.string(), z.unknown())),
+  total: nonNegIntSchema,
+  limit: nonNegIntSchema,
+  offset: nonNegIntSchema,
+  has_more: z.boolean(),
+  facets_scope: z.enum(['sql', 'window']),
+  stats_scope: z.enum(['sql', 'window']),
+  total_scope: z.enum(['sql', 'window']),
+  facets: z
+    .object({
+      statuses: logsFacetCountMapWireSchema,
+      endpoints: logsFacetCountMapWireSchema,
+      models: logsFacetCountMapWireSchema,
+      accounts: logsFacetCountMapWireSchema,
+    })
+    .nullable()
+    .optional(),
+  stats: logsStatsWireSchema,
+})
+
+function normalizeFacetRecord(
+  raw: Record<string, number> | null | undefined,
+): Record<string, number> {
+  if (!raw) return {}
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (looksLikeCredentialString(k)) continue
+    out[k] = v
+  }
+  return out
+}
+
+export function parseSystemLogsResponse(raw: unknown): SystemLogsResponse {
+  const parsed = systemLogsListResponseWireSchema.parse(raw)
+  const items: SystemLogItem[] = parsed.items.map((rawItem, idx) => {
+    const rawDetail =
+      rawItem.detail &&
+      typeof rawItem.detail === 'object' &&
+      !Array.isArray(rawItem.detail)
+        ? (rawItem.detail as Record<string, unknown>)
+        : {}
+    const detail = projectSystemLogDetail(rawDetail)
+
+    const rawServerId =
+      typeof rawItem.id === 'string' ? rawItem.id.trim() : ''
+    const hasServerId =
+      rawServerId.length > 0 && !looksLikeCredentialString(rawServerId)
+
+    const topChannel = asCleanLogString(rawItem.channel)
+    const topChannelId = asCleanLogString(rawItem.channel_id)
+    const channel = (
+      detail.channelId ??
+      detail.channel ??
+      topChannelId ??
+      topChannel ??
+      ''
+    ).toLowerCase()
+
+    const timestamp =
+      detail.startedAt ??
+      asCleanLogString(rawItem.time) ??
+      detail.endedAt ??
+      ''
+    const accountId = detail.accountId ?? ''
+    const account =
+      detail.accountEmail ??
+      detail.accountId ??
+      asCleanLogString(rawItem.account) ??
+      ''
+    const durationMs = detail.durationMs ?? detail.elapsedMs ?? null
+
+    const rawWireItem = sanitizeLogUnknownValue(rawItem) as Record<
+      string,
+      unknown
+    >
+
+    return {
+      id: hasServerId ? rawServerId : null,
+      hasServerId,
+      rowKey: hasServerId ? rawServerId : `row-${parsed.offset + idx}`,
+      timestamp,
+      type: asCleanLogString(rawItem.type) ?? '',
+      channel,
+      status: detail.status ?? asCleanLogString(rawItem.status) ?? '',
+      endpoint: detail.endpoint ?? '',
+      model: detail.model ?? '',
+      account,
+      accountId,
+      conversationId: detail.conversationId ?? '',
+      durationMs,
+      summary: asCleanLogString(rawItem.summary) ?? '',
+      detail,
+      rawWireItem,
+    }
+  })
+
+  return {
+    items,
+    total: parsed.total,
+    limit: parsed.limit,
+    offset: parsed.offset,
+    hasMore: parsed.has_more,
+    facets: {
+      statuses: normalizeFacetRecord(parsed.facets?.statuses),
+      endpoints: normalizeFacetRecord(parsed.facets?.endpoints),
+      models: normalizeFacetRecord(parsed.facets?.models),
+      accounts: normalizeFacetRecord(parsed.facets?.accounts),
+    },
+    stats: {
+      total: parsed.stats.total,
+      success: parsed.stats.success,
+      failed: parsed.stats.failed,
+      limited: parsed.stats.limited,
+      image: parsed.stats.image,
+    },
+    facetsScope: parsed.facets_scope as SystemLogsScope,
+    statsScope: parsed.stats_scope as SystemLogsScope,
+    totalScope: parsed.total_scope as SystemLogsScope,
+  }
+}
+
+const systemLogsDeleteResponseWireSchema = z.object({
+  removed: nonNegIntSchema,
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+  snapshot_id: z.string().optional(),
+})
+
+export function parseSystemLogsDeleteResponse(
+  raw: unknown,
+): SystemLogsDeleteResult {
+  const parsed = systemLogsDeleteResponseWireSchema.parse(raw)
+  const out: SystemLogsDeleteResult = {
+    removed: parsed.removed,
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+  if (parsed.snapshot_id && parsed.snapshot_id.trim().length > 0) {
+    out.snapshotId = parsed.snapshot_id.trim()
+  }
+  return out
+}
+
+const runtimeLogItemWireSchema = z.object({
+  id: z.string(),
+  time: z.string(),
+  level: z.string(),
+  message: z.string(),
+  source: z.string(),
+})
+
+const runtimeLogsListResponseWireSchema = z.object({
+  items: z.array(runtimeLogItemWireSchema),
+  total: nonNegIntSchema,
+  limit: nonNegIntSchema,
+  offset: nonNegIntSchema.optional(),
+  sources: z.object({
+    memory: z.boolean(),
+    files: z.array(z.string()),
+  }),
+})
+
+export function parseRuntimeLogsResponse(raw: unknown): RuntimeLogsResponse {
+  const parsed = runtimeLogsListResponseWireSchema.parse(raw)
+  const items: RuntimeLogItem[] = parsed.items.map((item) => ({
+    id: item.id,
+    time: item.time,
+    level: item.level,
+    message: maskEmbeddedCredentials(item.message),
+    source: item.source,
+  }))
+  return {
+    items,
+    total: parsed.total,
+    limit: parsed.limit,
+    offset: parsed.offset ?? 0,
+    sources: {
+      memory: parsed.sources.memory,
+      files: [...parsed.sources.files],
+    },
+    memoryCapacity: RUNTIME_LOG_MEMORY_CAPACITY,
+  }
+}
+
+// --- 图片任务列表与详情（/api/image-tasks、/api/image-tasks/{id}）---
+
+const imageTaskStorageSummaryWireSchema = z.object({
+  total: nonNegIntSchema,
+  local_available: nonNegIntSchema,
+  staging_available: nonNegIntSchema,
+  webdav_available: nonNegIntSchema,
+  pending_sync: nonNegIntSchema,
+  sync_failed: nonNegIntSchema,
+  expired: nonNegIntSchema,
+  unavailable: nonNegIntSchema,
+})
+
+function projectImageTaskStorageSummary(
+  s: z.infer<typeof imageTaskStorageSummaryWireSchema>,
+): ImageTaskStorageSummary {
+  return {
+    total: s.total,
+    localAvailable: s.local_available,
+    stagingAvailable: s.staging_available,
+    webdavAvailable: s.webdav_available,
+    pendingSync: s.pending_sync,
+    syncFailed: s.sync_failed,
+    expired: s.expired,
+    unavailable: s.unavailable,
+  }
+}
+
+const imageTaskListItemWireSchema = z.object({
+  task_id: nonEmptyTrimmedStringSchema,
+  created_at: nonNegIntSchema,
+  updated_at: nonNegIntSchema,
+  operation: z.string(),
+  channel_id: z.string(),
+  line_id: z.string().optional(),
+  model: z.string(),
+  caller_kind: z.string(),
+  caller_label: z.string(),
+  status: z.string(),
+  requested_count: nonNegIntSchema,
+  succeeded_count: nonNegIntSchema,
+  elapsed_ms: nonNegIntSchema,
+  generation_state: z.string(),
+  settlement_state: z.string(),
+  storage_summary: imageTaskStorageSummaryWireSchema,
+  recovery_state: z.string(),
+  recovery_reason_code: z.string().optional(),
+})
+
+function projectImageTaskSummaryItem(
+  item: z.infer<typeof imageTaskListItemWireSchema>,
+): ImageTaskSummaryItem {
+  return {
+    taskId: item.task_id.trim(),
+    createdAt: item.created_at,
+    updatedAt: item.updated_at,
+    operation: item.operation.trim(),
+    channelId: item.channel_id.trim(),
+    lineId: (item.line_id ?? '').trim(),
+    model: item.model.trim(),
+    callerKind: item.caller_kind.trim(),
+    callerLabel: sanitizeSafeOptionalText(item.caller_label) ?? '',
+    status: item.status.trim(),
+    requestedCount: item.requested_count,
+    succeededCount: item.succeeded_count,
+    elapsedMs: item.elapsed_ms,
+    generationState: item.generation_state.trim(),
+    settlementState: item.settlement_state.trim(),
+    storageSummary: projectImageTaskStorageSummary(item.storage_summary),
+    recoveryState: item.recovery_state.trim(),
+    recoveryReasonCode: (item.recovery_reason_code ?? '').trim(),
+  }
+}
+
+const imageTaskPageSizeWireSchema = z.union([
+  z.literal(20),
+  z.literal(50),
+  z.literal(100),
+])
+
+const imageTasksListResponseWireSchema = z.object({
+  items: z.array(imageTaskListItemWireSchema),
+  total: nonNegIntSchema,
+  page: posIntSchema,
+  page_size: imageTaskPageSizeWireSchema,
+  as_of: isoTimestampSchema,
+})
+
+export function parseImageTasksListResponse(
+  raw: unknown,
+): ImageTasksListResponse {
+  const parsed = imageTasksListResponseWireSchema.parse(raw)
+  return {
+    items: parsed.items.map(projectImageTaskSummaryItem),
+    total: parsed.total,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    asOf: parsed.as_of,
+  }
+}
+
+const imageTaskDetailItemWireSchema = imageTaskListItemWireSchema.extend({
+  account_alias: z.string().optional(),
+  error_code: z.string().optional(),
+  error_http_status: nonNegIntSchema.optional(),
+  // 服务端在 pending_verification 详情中可能携带 resolution_token；解析后强制剥离，绝不透传！
+  resolution_token: z.string().optional(),
+})
+
+const imageTaskArtifactWireSchema = z.object({
+  image_index: nonNegIntSchema,
+  rel: z.string().optional(),
+  url: z.string().optional(),
+  thumbnail_url: z.string().optional(),
+  mime_type: z.string().optional(),
+  size: nonNegIntSchema.optional(),
+  width: nonNegIntSchema.nullable().optional(),
+  height: nonNegIntSchema.nullable().optional(),
+  storage_mode: z.string().optional(),
+  replica_status: z.string().optional(),
+  local_available: z.boolean(),
+  staging_available: z.boolean(),
+  webdav_available: z.boolean(),
+  webdav_node_id: z.string().optional(),
+  webdav_node_disabled: z.boolean().optional(),
+  local_expired: z.boolean(),
+  remote_expired: z.boolean(),
+  remote_expires_in_seconds: z.number().finite().nullable().optional(),
+  last_sync_error: z.string().optional(),
+  readable: z.boolean(),
+  status_code: z.string(),
+})
+
+const imageTaskSettlementWireSchema = z.object({
+  state: z.enum([
+    'settled',
+    'pending_settlement',
+    'not_succeeded',
+    'conflict',
+    'unknown',
+  ]),
+  task_usage_recorded: z.boolean(),
+  dedup_usage_settled: z.boolean(),
+  usage_entry_present: z.boolean(),
+  usage_entry_aggregated_or_pruned: z.boolean(),
+  settled_count: nonNegIntSchema,
+})
+
+const imageTaskRecoveryWireSchema = z.object({
+  state: z.string(),
+  reason_code: z.string().optional(),
+  can_auto_recover: z.boolean(),
+  external_attempts: nonNegIntSchema,
+  max_external_attempts: nonNegIntSchema,
+  local_attempts: nonNegIntSchema,
+  next_attempt_at: nonNegIntSchema,
+  deadline_at: nonNegIntSchema,
+  source: z.string().optional(),
+})
+
+const imageTaskRelatedLogWireSchema = z.object({
+  id: z.string(),
+  time: z.string(),
+  status_code: nonNegIntSchema,
+  status_bucket: z.string(),
+  endpoint: z.string(),
+  channel_id: z.string().optional(),
+  model: z.string().optional(),
+  error_code: z.string().optional(),
+  summary: z.string(),
+})
+
+const imageTaskDetailResponseWireSchema = z.object({
+  item: imageTaskDetailItemWireSchema,
+  artifacts: z.array(imageTaskArtifactWireSchema),
+  settlement: imageTaskSettlementWireSchema,
+  recovery: imageTaskRecoveryWireSchema,
+  related_logs: z.object({
+    items: z.array(imageTaskRelatedLogWireSchema),
+    truncated: z.boolean(),
+  }),
+  as_of: isoTimestampSchema,
+})
+
+export function parseImageTaskDetailResponse(
+  raw: unknown,
+): ImageTaskDetailResponse {
+  const parsed = imageTaskDetailResponseWireSchema.parse(raw)
+  const summary = projectImageTaskSummaryItem(parsed.item)
+
+  // 显式构造全新详情主体，彻底剔除 resolution_token
+  const item: ImageTaskDetailItem = {
+    ...summary,
+    accountAlias: sanitizeSafeOptionalText(parsed.item.account_alias) ?? '',
+    errorCode: (parsed.item.error_code ?? '').trim(),
+    errorHttpStatus:
+      parsed.item.error_http_status !== undefined &&
+      parsed.item.error_http_status > 0
+        ? parsed.item.error_http_status
+        : null,
+  }
+
+  const artifacts: ImageTaskArtifactItem[] = parsed.artifacts.map((a) => {
+    const replicaStatus = (a.replica_status ?? '').trim()
+    const expired =
+      replicaStatus === 'expired' ||
+      (a.local_expired && (!a.webdav_available || a.remote_expired))
+    return {
+      imageIndex: a.image_index,
+      rel: (a.rel ?? '').trim(),
+      url: (a.url ?? '').trim(),
+      thumbnailUrl: (a.thumbnail_url ?? '').trim(),
+      mimeType: (a.mime_type ?? '').trim(),
+      size: a.size !== undefined ? a.size : null,
+      width: a.width ?? null,
+      height: a.height ?? null,
+      storageMode: (a.storage_mode ?? '').trim(),
+      replicaStatus,
+      readable: a.readable,
+      statusCode: a.status_code.trim(),
+      local: a.local_available,
+      webdav: a.webdav_available,
+      localAvailable: a.local_available,
+      webdavAvailable: a.webdav_available,
+      stagingAvailable: a.staging_available,
+      expired,
+      localExpired: a.local_expired,
+      remoteExpired: a.remote_expired,
+      remoteExpiresInSeconds: a.remote_expires_in_seconds ?? null,
+      webdavNodeId: (a.webdav_node_id ?? '').trim(),
+      webdavNodeDisabled: Boolean(a.webdav_node_disabled),
+      lastSyncError: sanitizeSyncError(a.last_sync_error),
+    }
+  })
+
+  const settlement: ImageTaskSettlementView = {
+    state: parsed.settlement.state as ImageTaskSettlementState,
+    taskUsageRecorded: parsed.settlement.task_usage_recorded,
+    dedupUsageSettled: parsed.settlement.dedup_usage_settled,
+    usageEntryPresent: parsed.settlement.usage_entry_present,
+    usageEntryAggregatedOrPruned:
+      parsed.settlement.usage_entry_aggregated_or_pruned,
+    settledCount: parsed.settlement.settled_count,
+  }
+
+  const recovery: ImageTaskRecoveryView = {
+    state: parsed.recovery.state.trim(),
+    reasonCode: (parsed.recovery.reason_code ?? '').trim(),
+    canAutoRecover: parsed.recovery.can_auto_recover,
+    externalAttempts: parsed.recovery.external_attempts,
+    maxExternalAttempts: parsed.recovery.max_external_attempts,
+    localAttempts: parsed.recovery.local_attempts,
+    nextAttemptAt: parsed.recovery.next_attempt_at,
+    deadlineAt: parsed.recovery.deadline_at,
+    source: (parsed.recovery.source ?? '').trim(),
+  }
+
+  const relatedLogs: ImageTaskRelatedLogsView = {
+    items: parsed.related_logs.items.map(
+      (logItem): ImageTaskRelatedLogItem => ({
+        id: logItem.id,
+        time: logItem.time,
+        statusCode: logItem.status_code,
+        statusBucket: logItem.status_bucket,
+        endpoint: logItem.endpoint,
+        channelId: (logItem.channel_id ?? '').trim(),
+        model: (logItem.model ?? '').trim(),
+        errorCode: (logItem.error_code ?? '').trim(),
+        summary: maskEmbeddedCredentials(logItem.summary),
+      }),
+    ),
+    truncated: parsed.related_logs.truncated,
+  }
+
+  return {
+    item,
+    artifacts,
+    settlement,
+    recovery,
+    relatedLogs,
+    asOf: parsed.as_of,
+  }
+}
+
+// --- 图库、标签与存储运维（/api/images* & /api/settings image_storage 节点切片）---
+
+const galleryMediaTypeWireSchema = z.enum(['all', 'image', 'video', 'music'])
+
+const galleryMediaItemWireSchema = z.object({
+  rel: z.string(),
+  path: z.string(),
+  name: z.string(),
+  filename: z.string(),
+  type: galleryMediaTypeWireSchema,
+  storage: z.string(),
+  created_at: z.string(),
+  date: z.string(),
+  mtime: z.number().finite(),
+  size: nonNegIntSchema,
+  width: nonNegIntSchema.nullable().optional(),
+  height: nonNegIntSchema.nullable().optional(),
+  sha256: z.string().optional(),
+  url: z.string().optional(),
+  thumbnail_url: z.string().optional(),
+  tags: z.array(z.string()).nullable().optional(),
+  channel_id: z.string().optional(),
+  model: z.string().optional(),
+  operation: z.string().optional(),
+  task_id: z.string().optional(),
+  call_id: z.string().optional(),
+  trace_id: z.string().optional(),
+  local: z.boolean(),
+  webdav: z.boolean(),
+  staging_available: z.boolean(),
+  expired: z.boolean(),
+  local_expired: z.boolean(),
+  remote_expired: z.boolean(),
+  expires_in_seconds: z.number().finite().nullable().optional(),
+  remote_expires_in_seconds: z.number().finite().nullable().optional(),
+  first_verified_at: z.string().optional(),
+  webdav_node_id: z.string().optional(),
+  webdav_node_disabled: z.boolean().optional(),
+  replica_status: z.string().optional(),
+  last_sync_error: z.string().optional(),
+})
+
+function projectGalleryMediaItem(
+  item: z.infer<typeof galleryMediaItemWireSchema>,
+): GalleryImageItem {
+  return {
+    rel: item.rel,
+    path: item.path,
+    name: item.name,
+    filename: item.filename,
+    type: item.type as GalleryMediaType,
+    storage: item.storage,
+    createdAt: item.created_at,
+    date: item.date,
+    mtime: item.mtime,
+    size: item.size,
+    width: item.width ?? null,
+    height: item.height ?? null,
+    sha256: (item.sha256 ?? '').trim(),
+    url: (item.url ?? '').trim(),
+    thumbnailUrl: (item.thumbnail_url ?? '').trim(),
+    tags: item.tags ? [...item.tags] : [],
+    channelId: (item.channel_id ?? '').trim(),
+    model: (item.model ?? '').trim(),
+    operation: (item.operation ?? '').trim(),
+    taskId: (item.task_id ?? '').trim(),
+    callId: (item.call_id ?? '').trim(),
+    traceId: (item.trace_id ?? '').trim(),
+    local: item.local,
+    webdav: item.webdav,
+    stagingAvailable: item.staging_available,
+    expired: item.expired,
+    localExpired: item.local_expired,
+    remoteExpired: item.remote_expired,
+    expiresInSeconds: item.expires_in_seconds ?? null,
+    remoteExpiresInSeconds: item.remote_expires_in_seconds ?? null,
+    firstVerifiedAt: (item.first_verified_at ?? '').trim(),
+    webdavNodeId: (item.webdav_node_id ?? '').trim(),
+    webdavNodeDisabled: Boolean(item.webdav_node_disabled),
+    replicaStatus: (item.replica_status ?? '').trim(),
+    lastSyncError: sanitizeSyncError(item.last_sync_error),
+  }
+}
+
+const galleryCountsWireSchema = z.object({
+  all: nonNegIntSchema,
+  image: nonNegIntSchema,
+  video: nonNegIntSchema,
+  music: nonNegIntSchema,
+})
+
+const galleryGroupWireSchema = z.object({
+  date: z.string(),
+  items: z.array(galleryMediaItemWireSchema),
+})
+
+const galleryListResponseWireSchema = z.object({
+  items: z.array(galleryMediaItemWireSchema),
+  groups: z.array(galleryGroupWireSchema).optional(),
+  total: nonNegIntSchema,
+  total_size: nonNegIntSchema,
+  counts: galleryCountsWireSchema,
+  media_type: galleryMediaTypeWireSchema,
+  limit: nonNegIntSchema,
+  offset: nonNegIntSchema,
+  has_more: z.boolean(),
+  page: posIntSchema,
+  page_size: nonNegIntSchema,
+  page_count: posIntSchema,
+  retention_days: nonNegIntSchema,
+})
+
+export function parseGalleryImagesResponse(
+  raw: unknown,
+): GalleryImagesResponse {
+  const parsed = galleryListResponseWireSchema.parse(raw)
+  const counts: GalleryCounts = {
+    all: parsed.counts.all,
+    image: parsed.counts.image,
+    video: parsed.counts.video,
+    music: parsed.counts.music,
+  }
+  const groups: GalleryGroupItem[] = (parsed.groups ?? []).map((g) => ({
+    date: g.date,
+    items: g.items.map(projectGalleryMediaItem),
+  }))
+  return {
+    items: parsed.items.map(projectGalleryMediaItem),
+    groups,
+    total: parsed.total,
+    totalSize: parsed.total_size,
+    counts,
+    mediaType: parsed.media_type as GalleryMediaType,
+    limit: parsed.limit,
+    offset: parsed.offset,
+    hasMore: parsed.has_more,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    pageCount: parsed.page_count,
+    retentionDays: parsed.retention_days,
+  }
+}
+
+const galleryTagsListResponseWireSchema = z.object({
+  tags: z.array(z.string()),
+})
+
+export function parseGalleryTagsResponse(raw: unknown): GalleryTagsResponse {
+  const parsed = galleryTagsListResponseWireSchema.parse(raw)
+  return {
+    tags: [...parsed.tags],
+  }
+}
+
+const gallerySetTagsResponseWireSchema = z.object({
+  ok: z.literal(true),
+  tags: z.array(z.string()),
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+  snapshot_id: z.string().optional(),
+})
+
+export function parseGalleryUpdateTagsResponse(
+  raw: unknown,
+): GalleryUpdateTagsResult {
+  const parsed = gallerySetTagsResponseWireSchema.parse(raw)
+  const out: GalleryUpdateTagsResult = {
+    ok: true,
+    tags: [...parsed.tags],
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+  if (parsed.snapshot_id && parsed.snapshot_id.trim().length > 0) {
+    out.snapshotId = parsed.snapshot_id.trim()
+  }
+  return out
+}
+
+const galleryDeleteTagResponseWireSchema = z.object({
+  ok: z.literal(true),
+  removed_from: nonNegIntSchema,
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+  snapshot_id: z.string().optional(),
+})
+
+export function parseGalleryDeleteGlobalTagResponse(
+  raw: unknown,
+): GalleryDeleteGlobalTagResult {
+  const parsed = galleryDeleteTagResponseWireSchema.parse(raw)
+  const out: GalleryDeleteGlobalTagResult = {
+    ok: true,
+    removedFrom: parsed.removed_from,
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+  if (parsed.snapshot_id && parsed.snapshot_id.trim().length > 0) {
+    out.snapshotId = parsed.snapshot_id.trim()
+  }
+  return out
+}
+
+const galleryStorageStatsResponseWireSchema = z.object({
+  disk_total_mb: nonNegIntSchema,
+  disk_used_mb: nonNegIntSchema,
+  disk_free_mb: nonNegIntSchema,
+  image_count: nonNegIntSchema,
+  image_size_mb: nonNegIntSchema,
+  image_size_bytes: nonNegIntSchema,
+  catalog_count: nonNegIntSchema.optional(),
+})
+
+export function parseImageStorageSummaryResponse(
+  raw: unknown,
+): ImageStorageSummary {
+  const parsed = galleryStorageStatsResponseWireSchema.parse(raw)
+  return {
+    diskTotalMb: parsed.disk_total_mb,
+    diskUsedMb: parsed.disk_used_mb,
+    diskFreeMb: parsed.disk_free_mb,
+    imageCount: parsed.image_count,
+    imageSizeMb: parsed.image_size_mb,
+    imageSizeBytes: parsed.image_size_bytes,
+    catalogCount:
+      parsed.catalog_count !== undefined ? parsed.catalog_count : null,
+  }
+}
+
+// 独立只读 /api/settings 的 F4 image_storage 节点白名单投影（绝不放宽或修改 parseProxySettingsResponse）
+const settingsImageStorageNodeWireSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  enabled: z.boolean().optional(),
+})
+
+const settingsImageStorageSliceWireSchema = z.object({
+  default_node_id: z.string().optional(),
+  nodes: z.array(settingsImageStorageNodeWireSchema).nullable().optional(),
+})
+
+const settingsImageStorageGetResponseWireSchema = z.object({
+  config: z.object({
+    image_storage: settingsImageStorageSliceWireSchema.nullable().optional(),
+  }),
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseImageStorageNodesSettingsResponse(
+  raw: unknown,
+): ImageStorageNodesSnapshot {
+  const parsed = settingsImageStorageGetResponseWireSchema.parse(raw)
+  const slice = parsed.config.image_storage
+  const defaultNodeId = (slice?.default_node_id ?? '').trim()
+  const seen = new Set<string>()
+  const nodes: ImageStorageNodeItem[] = []
+
+  for (const rawNode of slice?.nodes ?? []) {
+    const id = rawNode.id.trim()
+    if (!id || seen.has(id) || looksLikeCredentialString(id)) continue
+    seen.add(id)
+    const cleanName = sanitizeSafeOptionalText(rawNode.name) ?? id
+    nodes.push({
+      id,
+      name: cleanName,
+      enabled: rawNode.enabled === true,
+    })
+  }
+
+  return {
+    defaultNodeId,
+    nodes,
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+const mediaSyncRecentErrorWireSchema = z.object({
+  job_id: z.string(),
+  rel: z.string(),
+  node_id: z.string(),
+  source_kind: z.string(),
+  batch_id: z.string(),
+  status: z.string(),
+  attempts: nonNegIntSchema,
+  max_attempts: nonNegIntSchema,
+  last_error: z.string(),
+  updated_at: nonNegIntSchema,
+})
+
+const mediaSyncStatusResponseWireSchema = z.object({
+  paused: z.boolean(),
+  total: nonNegIntSchema,
+  pending: nonNegIntSchema,
+  running: nonNegIntSchema,
+  cleanup_staging: nonNegIntSchema,
+  succeeded: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  paused_node_disabled: nonNegIntSchema,
+  active_batch_id: z.string(),
+  batch_total: nonNegIntSchema,
+  batch_succeeded: nonNegIntSchema,
+  batch_failed: nonNegIntSchema,
+  batch_pending: nonNegIntSchema,
+  recent_errors: z.array(mediaSyncRecentErrorWireSchema),
+})
+
+export function parseStorageSyncStatusResponse(
+  raw: unknown,
+): StorageSyncStatusSnapshot {
+  const parsed = mediaSyncStatusResponseWireSchema.parse(raw)
+  const recentErrors: StorageSyncErrorItem[] = parsed.recent_errors.map(
+    (item) => ({
+      jobId: item.job_id,
+      rel: item.rel,
+      nodeId: item.node_id,
+      sourceKind: item.source_kind,
+      batchId: item.batch_id,
+      status: item.status,
+      attempts: item.attempts,
+      maxAttempts: item.max_attempts,
+      lastError: sanitizeSyncError(item.last_error),
+      updatedAt: item.updated_at,
+    }),
+  )
+  return {
+    paused: parsed.paused,
+    total: parsed.total,
+    pending: parsed.pending,
+    running: parsed.running,
+    cleanupStaging: parsed.cleanup_staging,
+    succeeded: parsed.succeeded,
+    failed: parsed.failed,
+    pausedNodeDisabled: parsed.paused_node_disabled,
+    activeBatchId: parsed.active_batch_id.trim(),
+    batchTotal: parsed.batch_total,
+    batchSucceeded: parsed.batch_succeeded,
+    batchFailed: parsed.batch_failed,
+    batchPending: parsed.batch_pending,
+    recentErrors,
+  }
+}
+
+const mediaSyncHistoryResponseWireSchema = z.object({
+  ok: z.literal(true),
+  batch_id: z.string(),
+  node_id: z.string(),
+  scanned: nonNegIntSchema,
+  enqueued: nonNegIntSchema,
+  skipped_already_synced: nonNegIntSchema,
+  skipped_already_queued: nonNegIntSchema,
+  skipped_no_local: nonNegIntSchema,
+  skipped_unowned: nonNegIntSchema,
+  skipped_expired: nonNegIntSchema,
+  skipped_other_node: nonNegIntSchema,
+})
+
+export function parseStorageSyncHistoryResponse(
+  raw: unknown,
+): StorageSyncHistoryResult {
+  const parsed = mediaSyncHistoryResponseWireSchema.parse(raw)
+  return {
+    ok: true,
+    batchId: parsed.batch_id.trim(),
+    nodeId: parsed.node_id.trim(),
+    scanned: parsed.scanned,
+    enqueued: parsed.enqueued,
+    skippedAlreadySynced: parsed.skipped_already_synced,
+    skippedAlreadyQueued: parsed.skipped_already_queued,
+    skippedNoLocal: parsed.skipped_no_local,
+    skippedUnowned: parsed.skipped_unowned,
+    skippedExpired: parsed.skipped_expired,
+    skippedOtherNode: parsed.skipped_other_node,
+  }
+}
+
+const mediaSyncRetryResponseWireSchema = z.object({
+  ok: z.literal(true),
+  retried: nonNegIntSchema,
+})
+
+export function parseStorageSyncRetryResponse(
+  raw: unknown,
+): StorageSyncRetryResult {
+  const parsed = mediaSyncRetryResponseWireSchema.parse(raw)
+  return {
+    ok: true,
+    retried: parsed.retried,
+  }
+}
+
+const mediaReconcileResponseWireSchema = z.object({
+  ok: z.literal(true),
+  available: nonNegIntSchema,
+  missing: nonNegIntSchema,
+  staging_available: nonNegIntSchema.optional(),
+  staging_missing: nonNegIntSchema.optional(),
+  remote_scanned: nonNegIntSchema.optional(),
+  remote_verified: nonNegIntSchema.optional(),
+  remote_missing: nonNegIntSchema.optional(),
+  remote_mismatch: nonNegIntSchema.optional(),
+  remote_skipped_disabled: nonNegIntSchema.optional(),
+  remote_errors: nonNegIntSchema.optional(),
+})
+
+export function parseStorageReconcileResponse(
+  raw: unknown,
+): StorageReconcileResult {
+  const parsed = mediaReconcileResponseWireSchema.parse(raw)
+  // 严格保留缺失字段为 null，绝不将未返回的远端/暂存字段伪造为 0 通过
+  return {
+    ok: true,
+    available: parsed.available,
+    missing: parsed.missing,
+    stagingAvailable:
+      parsed.staging_available !== undefined ? parsed.staging_available : null,
+    stagingMissing:
+      parsed.staging_missing !== undefined ? parsed.staging_missing : null,
+    remoteScanned:
+      parsed.remote_scanned !== undefined ? parsed.remote_scanned : null,
+    remoteVerified:
+      parsed.remote_verified !== undefined ? parsed.remote_verified : null,
+    remoteMissing:
+      parsed.remote_missing !== undefined ? parsed.remote_missing : null,
+    remoteMismatch:
+      parsed.remote_mismatch !== undefined ? parsed.remote_mismatch : null,
+    remoteSkippedDisabled:
+      parsed.remote_skipped_disabled !== undefined
+        ? parsed.remote_skipped_disabled
+        : null,
+    remoteErrors:
+      parsed.remote_errors !== undefined ? parsed.remote_errors : null,
+  }
+}
+
+const localRetentionReportWireSchema = z.object({
+  scanned: nonNegIntSchema,
+  removed: nonNegIntSchema,
+  protected_unsynced: nonNegIntSchema,
+  skipped_no_timestamp: nonNegIntSchema,
+  errors: nonNegIntSchema,
+  freed_bytes: nonNegIntSchema,
+})
+
+const remoteRetentionReportWireSchema = z.object({
+  enabled: z.boolean(),
+  scanned: nonNegIntSchema,
+  candidates: nonNegIntSchema,
+  removed: nonNegIntSchema,
+  skipped_disabled: nonNegIntSchema,
+  skipped_no_verified_at: nonNegIntSchema,
+  protected_unowned: nonNegIntSchema,
+  protected_in_flight: nonNegIntSchema,
+  protected_mismatch: nonNegIntSchema,
+  errors: nonNegIntSchema,
+  freed_bytes: nonNegIntSchema,
+})
+
+const thumbnailCleanupResultWireSchema = z.object({
+  scanned: nonNegIntSchema,
+  removed: nonNegIntSchema,
+  errors: nonNegIntSchema,
+  freed_bytes: nonNegIntSchema,
+})
+
+const mediaRetentionRunResponseWireSchema = z.object({
+  ok: z.literal(true),
+  report: z.object({
+    run_at: isoTimestampSchema,
+    local: localRetentionReportWireSchema,
+    remote: remoteRetentionReportWireSchema,
+    thumbnails: thumbnailCleanupResultWireSchema,
+  }),
+})
+
+export function parseStorageRetentionRunResponse(
+  raw: unknown,
+): StorageRetentionRunResult {
+  const parsed = mediaRetentionRunResponseWireSchema.parse(raw)
+  const local: LocalRetentionReport = {
+    scanned: parsed.report.local.scanned,
+    removed: parsed.report.local.removed,
+    protectedUnsynced: parsed.report.local.protected_unsynced,
+    skippedNoTimestamp: parsed.report.local.skipped_no_timestamp,
+    errors: parsed.report.local.errors,
+    freedBytes: parsed.report.local.freed_bytes,
+  }
+  const remote: RemoteRetentionReport = {
+    enabled: parsed.report.remote.enabled,
+    scanned: parsed.report.remote.scanned,
+    candidates: parsed.report.remote.candidates,
+    removed: parsed.report.remote.removed,
+    skippedDisabled: parsed.report.remote.skipped_disabled,
+    skippedNoVerifiedAt: parsed.report.remote.skipped_no_verified_at,
+    protectedUnowned: parsed.report.remote.protected_unowned,
+    protectedInFlight: parsed.report.remote.protected_in_flight,
+    protectedMismatch: parsed.report.remote.protected_mismatch,
+    errors: parsed.report.remote.errors,
+    freedBytes: parsed.report.remote.freed_bytes,
+  }
+  const thumbnails: ThumbnailCleanupResult = {
+    scanned: parsed.report.thumbnails.scanned,
+    removed: parsed.report.thumbnails.removed,
+    errors: parsed.report.thumbnails.errors,
+    freedBytes: parsed.report.thumbnails.freed_bytes,
+  }
+  return {
+    ok: true,
+    runAt: parsed.report.run_at,
+    local,
+    remote,
+    thumbnails,
+  }
+}
+
+// --- 实时模型目录、单图诊断与待核验条件裁决 ---
+
+const modelCatalogLineWireSchema = z.object({
+  channel_id: z.enum(RETAINED_CHANNELS),
+  line_id: z.enum(ACCOUNT_ROUTE_LINES),
+  enabled: z.boolean(),
+  wired: z.boolean(),
+  status: z.enum(['ready', 'unconfigured', 'unavailable', 'disabled']),
+  configured_accounts: nonNegIntSchema,
+  available_accounts: nonNegIntSchema,
+  supports_image: z.boolean(),
+  supports_edit: z.boolean(),
+  models: z.array(z.string()).nullable().optional(),
+})
+
+const modelCatalogResponseWireSchema = z.object({
+  object: z.literal('model_catalog'),
+  openai_models_endpoint: z.literal('/v1/models'),
+  source: z.object({
+    image: z.enum(['runtime', 'empty']),
+  }),
+  lines: z.array(modelCatalogLineWireSchema),
+  image_models: z.array(z.string()).nullable().optional(),
+  all_models: z.array(z.string()).nullable().optional(),
+})
+
+export function parseModelCatalogResponse(raw: unknown): ModelCatalogSnapshot {
+  const parsed = modelCatalogResponseWireSchema.parse(raw)
+  const lines: ModelCatalogLineItem[] = parsed.lines.map((line) => ({
+    channelId: line.channel_id as AccountChannel,
+    lineId: line.line_id,
+    enabled: line.enabled,
+    wired: line.wired,
+    status: line.status as ModelCatalogLineStatus,
+    configuredAccounts: line.configured_accounts,
+    availableAccounts: line.available_accounts,
+    supportsImage: line.supports_image,
+    supportsEdit: line.supports_edit,
+    models: [...(line.models ?? [])],
+  }))
+  return {
+    object: 'model_catalog',
+    openaiModelsEndpoint: '/v1/models',
+    source: { image: parsed.source.image },
+    lines,
+    imageModels: [...(parsed.image_models ?? [])],
+    allModels: [...(parsed.all_models ?? [])],
+  }
+}
+
+const diagnosticImageOutputItemWireSchema = z.object({
+  url: z.string().optional(),
+  b64_json: z.string().optional(),
+  revised_prompt: z.string().optional(),
+})
+
+const diagnosticsImageResponseWireSchema = z.object({
+  task_id: nonEmptyTrimmedStringSchema.refine((val) => isValidOpsTaskId(val.trim()), {
+    message: 'task_id 格式无效',
+  }),
+  created: nonNegIntSchema,
+  channel_id: nonEmptyTrimmedStringSchema,
+  line_id: z.string(),
+  model: nonEmptyTrimmedStringSchema,
+  operation: z.enum(['generate', 'edit']),
+  elapsed_ms: nonNegIntSchema,
+  replayed: z.boolean(),
+  saved_rels: z.array(z.string()).nullable().optional(),
+  proxy_source: z.string(),
+  caller_kind: z.literal('admin_diagnostic'),
+  data: z.array(diagnosticImageOutputItemWireSchema),
+})
+
+export function parseDiagnosticImageResponse(
+  raw: unknown,
+): DiagnosticImageResult {
+  const parsed = diagnosticsImageResponseWireSchema.parse(raw)
+  const savedRels = (parsed.saved_rels ?? []).map((rel) => rel.trim()).filter(Boolean)
+  const images: DiagnosticImageOutputItem[] = parsed.data.map((entry, idx) => {
+    const out: DiagnosticImageOutputItem = {}
+    if (entry.url && entry.url.trim().length > 0) {
+      out.url = entry.url.trim()
+    }
+    if (entry.b64_json && entry.b64_json.trim().length > 0) {
+      out.b64Json = entry.b64_json.trim()
+    }
+    const rel = savedRels[idx]
+    if (rel) {
+      out.rel = rel
+    }
+    if (entry.revised_prompt !== undefined && entry.revised_prompt.trim().length > 0) {
+      out.revisedPrompt = maskEmbeddedCredentials(entry.revised_prompt.trim())
+    }
+    return out
+  })
+
+  return {
+    taskId: parsed.task_id.trim(),
+    created: parsed.created,
+    channelId: parsed.channel_id.trim(),
+    lineId: parsed.line_id.trim(),
+    model: parsed.model.trim(),
+    operation: parsed.operation,
+    elapsedMs: parsed.elapsed_ms,
+    replayed: parsed.replayed,
+    savedRels,
+    proxySource: sanitizeDisplayProxy(parsed.proxy_source) ?? '',
+    callerKind: 'admin_diagnostic',
+    images,
+  }
+}
+
+const pendingVerificationSourceWireSchema = z.enum([
+  'image_task',
+  'dedup_fact',
+])
+
+const pendingVerificationItemWireSchema = z.object({
+  task_id: nonEmptyTrimmedStringSchema,
+  source: pendingVerificationSourceWireSchema,
+  caller_kind: z.string(),
+  caller_label: z.string(),
+  operation: z.string(),
+  channel_id: z.string(),
+  line_id: z.string().optional(),
+  model: z.string(),
+  account_alias: z.string().optional(),
+  requested_count: nonNegIntSchema,
+  outbound_count: nonNegIntSchema,
+  succeeded_count: nonNegIntSchema,
+  status: z.string(),
+  usage_recorded: z.boolean(),
+  error_http_status: nonNegIntSchema.optional(),
+  error_code: z.string().optional(),
+  error_type: z.string().optional(),
+  error_message: z.string().optional(),
+  created_at: nonNegIntSchema,
+  updated_at: nonNegIntSchema,
+  elapsed_ms: nonNegIntSchema,
+  recovery_state: z.string(),
+  recovery_reason_code: z.string().optional(),
+  resolution_token: nonEmptyTrimmedStringSchema,
+})
+
+const pendingVerificationListResponseWireSchema = z.object({
+  items: z.array(pendingVerificationItemWireSchema),
+  total: nonNegIntSchema,
+  page: posIntSchema,
+  page_size: imageTaskPageSizeWireSchema,
+  as_of: isoTimestampSchema,
+})
+
+export function parsePendingVerificationsResponse(
+  raw: unknown,
+): PendingVerificationsResponse {
+  const parsed = pendingVerificationListResponseWireSchema.parse(raw)
+  const items: PendingVerificationListItem[] = parsed.items.map((item) => ({
+    taskId: item.task_id.trim(),
+    source: item.source as PendingVerificationSource,
+    callerKind: item.caller_kind.trim(),
+    callerLabel: sanitizeSafeOptionalText(item.caller_label) ?? '',
+    operation: item.operation.trim(),
+    channelId: item.channel_id.trim(),
+    lineId: (item.line_id ?? '').trim(),
+    model: item.model.trim(),
+    accountAlias: sanitizeSafeOptionalText(item.account_alias) ?? '',
+    requestedCount: item.requested_count,
+    outboundCount: item.outbound_count,
+    succeededCount: item.succeeded_count,
+    status: item.status.trim(),
+    usageRecorded: item.usage_recorded,
+    errorHttpStatus:
+      item.error_http_status !== undefined && item.error_http_status > 0
+        ? item.error_http_status
+        : null,
+    errorCode: (item.error_code ?? '').trim(),
+    errorType: (item.error_type ?? '').trim(),
+    errorMessage: sanitizeSafeErrorText(item.error_message) ?? '',
+    createdAt: item.created_at,
+    updatedAt: item.updated_at,
+    elapsedMs: item.elapsed_ms,
+    recoveryState: item.recovery_state.trim(),
+    recoveryReasonCode: (item.recovery_reason_code ?? '').trim(),
+    resolutionToken: item.resolution_token.trim(),
+  }))
+
+  return {
+    items,
+    total: parsed.total,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    asOf: parsed.as_of,
+  }
+}
+
+const resolvedPendingSummaryWireSchema = z.object({
+  task_id: nonEmptyTrimmedStringSchema,
+  source: pendingVerificationSourceWireSchema,
+  caller_kind: z.string(),
+  caller_label: z.string(),
+  operation: z.string(),
+  channel_id: z.string(),
+  line_id: z.string().optional(),
+  model: z.string(),
+  account_alias: z.string().optional(),
+  requested_count: nonNegIntSchema,
+  outbound_count: nonNegIntSchema,
+  succeeded_count: nonNegIntSchema,
+  status: z.string(),
+  usage_recorded: z.boolean(),
+  error_http_status: nonNegIntSchema.optional(),
+  error_code: z.string().optional(),
+  error_type: z.string().optional(),
+  error_message: z.string().optional(),
+  created_at: nonNegIntSchema,
+  updated_at: nonNegIntSchema,
+  elapsed_ms: nonNegIntSchema,
+})
+
+const resolvePendingVerificationResponseWireSchema = z.object({
+  item: resolvedPendingSummaryWireSchema,
+})
+
+export function parseResolvePendingVerificationResponse(
+  raw: unknown,
+): ResolvePendingVerificationResult {
+  const parsed = resolvePendingVerificationResponseWireSchema.parse(raw)
+  const src = parsed.item
+  // 严格白名单构造无令牌摘要对象，杜绝任何 resolution_token 字段残留
+  const item: ResolvedPendingVerificationSummary = {
+    taskId: src.task_id.trim(),
+    source: src.source as PendingVerificationSource,
+    callerKind: src.caller_kind.trim(),
+    callerLabel: sanitizeSafeOptionalText(src.caller_label) ?? '',
+    operation: src.operation.trim(),
+    channelId: src.channel_id.trim(),
+    lineId: (src.line_id ?? '').trim(),
+    model: src.model.trim(),
+    accountAlias: sanitizeSafeOptionalText(src.account_alias) ?? '',
+    requestedCount: src.requested_count,
+    outboundCount: src.outbound_count,
+    succeededCount: src.succeeded_count,
+    status: src.status.trim(),
+    usageRecorded: src.usage_recorded,
+    errorHttpStatus:
+      src.error_http_status !== undefined && src.error_http_status > 0
+        ? src.error_http_status
+        : null,
+    errorCode: (src.error_code ?? '').trim(),
+    errorType: (src.error_type ?? '').trim(),
+    errorMessage: sanitizeSafeErrorText(src.error_message) ?? '',
+    createdAt: src.created_at,
+    updatedAt: src.updated_at,
+    elapsedMs: src.elapsed_ms,
+  }
+  return { item }
 }

@@ -37,7 +37,6 @@ function createMockAuth(initialOverrides?: Partial<AuthSession>) {
     sessionEpoch: 1,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,

@@ -102,9 +102,9 @@ function getScopeBadge(calls: OverviewCallsSnapshot): {
       return { label: '窗口样本（非全区间）', variant: 'limited' }
     case 'unavailable':
       return { label: '口径不可用', variant: 'abnormal' }
-    case 'demo':
+    default:
       return {
-        label: calls.scopeLabel || (__DEMO_MODE__ ? '本地合成样本' : '概览样本'),
+        label: calls.scopeLabel || '概览样本',
         variant: 'neutral',
       }
   }
@@ -393,7 +393,7 @@ function LegacyOverviewCharts({
       aria-label="调用趋势与模型占比"
       className="grid grid-cols-1 gap-[12px] lg:grid-cols-12"
     >
-      {/* 左卡（8 列）：F0 演示展示趋势图；F1 真实模式展示状态说明面板，不画空零线 */}
+      {/* 左卡（8 列）：具备序列时展示趋势图；否则展示状态说明面板，不画空零线 */}
       <Card className="flex min-w-0 flex-col lg:col-span-8">
         <CardHeader className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-2 pt-3.5">
           <div className="flex min-w-0 flex-wrap items-center gap-2">

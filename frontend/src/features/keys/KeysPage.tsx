@@ -11,7 +11,6 @@ import {
   AlertTriangle,
   FunnelX,
   Inbox,
-  Info,
   Plus,
   RefreshCw,
   Search,
@@ -51,6 +50,12 @@ import {
 import { cn } from '@/lib/utils'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { StatPills, type StatPillItem } from '@/components/console/StatPills'
+import {
+  TableColumnMenu,
+  usePersistedColumnVisibility,
+  type TableColumnMenuOption,
+} from '@/components/console/TableColumnMenu'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { RefreshButton } from '@/components/ui/refresh-button'
@@ -92,6 +97,7 @@ import {
   generateKeyIdempotencyKey,
   mergeApiKeyUsageFromPrevious,
   resolveSafeKeyReadErrorMessage,
+  restoreKeyOverlayFocus,
   sliceApiKeysPage,
   type ApiKeyPatchFields,
   type KeyFormDraft,
@@ -137,6 +143,57 @@ interface PageWriteNotice {
 
 const EMPTY_KEYS: readonly ApiKeyRecord[] = []
 
+function escapeKeySelectorAttr(value: string): string {
+  if (typeof CSS !== 'undefined' && typeof CSS.escape === 'function') {
+    return CSS.escape(value)
+  }
+  return value.replace(/["\\]/g, '\\$&')
+}
+
+function isKeyFocusTargetAvailable(el: HTMLElement): boolean {
+  if (!el.isConnected) return false
+  if (
+    el.hasAttribute('disabled') ||
+    el.getAttribute('aria-disabled') === 'true'
+  ) {
+    return false
+  }
+  if (
+    el.hidden ||
+    el.closest('[hidden]') ||
+    el.getAttribute('aria-hidden') === 'true'
+  ) {
+    return false
+  }
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.getComputedStyle === 'function'
+  ) {
+    const style = window.getComputedStyle(el)
+    if (style.display === 'none' || style.visibility === 'hidden') {
+      return false
+    }
+  }
+  return true
+}
+
+const KEYS_DEFAULT_COLUMNS: Record<string, boolean> = {
+  auth: true,
+  ip: true,
+  usage: true,
+  activity: true,
+}
+
+const KEYS_COLUMN_OPTIONS: readonly TableColumnMenuOption[] = [
+  { id: 'name', label: '密钥名称 / 前缀', locked: true },
+  { id: 'status', label: '状态', locked: true },
+  { id: 'auth', label: '渠道 / 线路授权' },
+  { id: 'ip', label: '单钥 IP 限制' },
+  { id: 'usage', label: '累计调用统计' },
+  { id: 'activity', label: '最近使用 / 轮换' },
+  { id: 'actions', label: '操作', locked: true },
+]
+
 export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
   const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
@@ -144,6 +201,10 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
 
   const isMobile = useIsMobileViewport()
   const isMidNarrow = useIsMidNarrowViewport()
+  const columnVisibility = usePersistedColumnVisibility(
+    'keys',
+    KEYS_DEFAULT_COLUMNS,
+  )
 
   const canManage =
     dataSource.mode === 'real' &&
@@ -284,6 +345,21 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
     session.authenticated && rowConfirmScoped?.epoch === session.sessionEpoch
       ? rowConfirmScoped.data
       : null
+
+  const lastRowConfirmRef = useRef<{
+    keyId: string
+    kind: RowConfirmAction['kind']
+  } | null>(null)
+  const wasRowConfirmOpenRef = useRef(false)
+
+  useLayoutEffect(() => {
+    if (activeRowConfirm) {
+      lastRowConfirmRef.current = {
+        keyId: activeRowConfirm.item.id,
+        kind: activeRowConfirm.kind,
+      }
+    }
+  }, [activeRowConfirm])
 
   // 4. 统一离页与草稿守卫（脏表单 / 一次性明文弹窗 / 在途写操作）
   const guardActive =
@@ -1516,10 +1592,32 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
     void handleSubmitCreate(draft, latestGeneration)
   }
 
-  // 13. 统计胶囊与分页摘要
-  const countPillText = hasActiveFilters
-    ? `筛选 ${counts.filtered} / 共 ${counts.total} 把（启用 ${counts.enabled} · 禁用 ${counts.disabled}）`
-    : `共 ${counts.total} 把密钥（启用 ${counts.enabled} · 禁用 ${counts.disabled}）`
+  // 13. 统计胶囊（DawmUI 独立 28px 竖条只读胶囊，不展示噪声工程版本号）
+  const statPillItems = useMemo<readonly StatPillItem[]>(() => {
+    const lead: StatPillItem = hasActiveFilters
+      ? {
+          id: 'matched',
+          label: '匹配',
+          value: `${counts.filtered}/${counts.total}`,
+          tone: 'primary',
+        }
+      : {
+          id: 'total',
+          label: '共',
+          value: counts.total,
+          tone: 'primary',
+        }
+    return [
+      lead,
+      { id: 'enabled', label: '启用', value: counts.enabled, tone: 'ok' },
+      {
+        id: 'disabled',
+        label: '禁用',
+        value: counts.disabled,
+        tone: 'neutral',
+      },
+    ]
+  }, [hasActiveFilters, counts])
 
   const isEmpty = !isInitialLoading && !isInitialError && paged.pageItems.length === 0
 
@@ -1599,6 +1697,76 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
       confirmVariant: 'destructive' as const,
     }
   })()
+
+  const rowConfirmOpen = Boolean(activeRowConfirm && rowConfirmDialogProps)
+
+  // 行确认弹窗关闭（取消/完成）后核验焦点归位：行仍在时回到对应触发钮，行已被删时安全回退至页标题或新建按钮
+  useEffect(() => {
+    if (rowConfirmOpen) {
+      wasRowConfirmOpenRef.current = true
+      return
+    }
+    if (!wasRowConfirmOpenRef.current) return
+    wasRowConfirmOpenRef.current = false
+    const last = lastRowConfirmRef.current
+    lastRowConfirmRef.current = null
+
+    if (
+      !last ||
+      activeSecretModal !== null ||
+      activeDrawer !== null ||
+      activeConflict !== null ||
+      guard.isBlocked
+    ) {
+      return
+    }
+
+    const active = document.activeElement
+    const escapedId = escapeKeySelectorAttr(last.keyId)
+    const rowContainer = document.querySelector<HTMLElement>(
+      `[data-key-row="${escapedId}"], [data-key-card="${escapedId}"]`,
+    )
+    if (
+      active instanceof HTMLElement &&
+      rowContainer &&
+      rowContainer.contains(active)
+    ) {
+      return
+    }
+
+    if (rowContainer) {
+      if (last.kind === 'rotate' || last.kind === 'delete') {
+        const moreTrigger = document.querySelector<HTMLElement>(
+          `[data-key-more-trigger="${escapedId}"]`,
+        )
+        if (moreTrigger && isKeyFocusTargetAvailable(moreTrigger)) {
+          moreTrigger.focus({ preventScroll: true })
+          moreTrigger.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+          return
+        }
+      }
+      restoreKeyOverlayFocus(last.keyId, 'keys-create-trigger')
+      return
+    }
+
+    const heading = document.getElementById('console-page-heading')
+    if (heading && active === heading) {
+      return
+    }
+    if (heading && isKeyFocusTargetAvailable(heading)) {
+      heading.focus({ preventScroll: true })
+      if (document.activeElement === heading) {
+        return
+      }
+    }
+    restoreKeyOverlayFocus(null, 'keys-create-trigger')
+  }, [
+    rowConfirmOpen,
+    activeSecretModal,
+    activeDrawer,
+    activeConflict,
+    guard.isBlocked,
+  ])
 
   return (
     <div
@@ -1719,170 +1887,145 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               </Button>
             </div>
 
-            <div
-              role="status"
-              aria-live="polite"
-              className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-1.5 text-[12px] text-[var(--muted-foreground)] num-tabular"
-            >
-              <span>{countPillText}</span>
-              {hasValidGeneration && (
-                <span className="text-[11px] text-[var(--subtle-foreground)]">
-                  版本 #{currentGeneration}
-                </span>
-              )}
+            <div role="status" aria-live="polite">
+              <StatPills ariaLabel="应用密钥统计" items={statPillItems} />
             </div>
           </div>
         ) : (
           <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            <div className="flex items-center gap-2">
-              <div className="relative w-[280px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[340px]">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="搜索应用密钥"
-                  placeholder="搜索名称、前缀、ID、渠道或 IP…"
-                  className="h-8 pl-8 pr-7 text-[13px]"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                  }}
-                  onCompositionEnd={(event) => {
-                    isComposingRef.current = false
-                    const val = event.currentTarget.value
-                    setSearchInput(val)
-                    setCommittedSearch(val)
-                  }}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
-                    setSearchInput(nextVal)
-                    if (!isComposingRef.current) {
-                      setCommittedSearch(nextVal)
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !event.nativeEvent.isComposing
-                    ) {
-                      event.preventDefault()
-                      setCommittedSearch(searchInput)
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索关键词"
-                    onClick={() => {
-                      setSearchInput('')
-                      setCommittedSearch('')
-                    }}
-                    className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <Select
-                value={status}
-                onValueChange={(value) =>
-                  handleStatusChange(value as KeysStatusFilter)
-                }
-              >
-                <SelectTrigger
-                  aria-label="筛选密钥状态"
-                  className="h-8 w-[112px] shrink-0 px-2.5 text-[12.5px]"
-                >
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="enabled">已启用</SelectItem>
-                  <SelectItem value="disabled">已禁用</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <div className="size-8 shrink-0">
-                {hasActiveFilters && (
-                  <Tooltip>
-                    <TooltipTrigger asChild>
-                      <Button
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label="清除筛选条件"
-                        onClick={handleClearFilters}
-                        className="text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
-                      >
-                        <FunnelX className="size-4" aria-hidden="true" />
-                      </Button>
-                    </TooltipTrigger>
-                    <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-                  </Tooltip>
-                )}
-              </div>
-            </div>
-
+            {/* DawmUI 四象限工具栏 Row 1：左 .dk-tb-filters 筛选簇，右 .dk-tb-actions 唯一实心创建按钮 */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="status"
-                aria-live="polite"
-                className="inline-flex h-7 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--canvas)]/65 px-3 text-[12px] text-[var(--muted-foreground)] num-tabular"
-              >
-                <span
-                  className="h-3 w-[2.5px] shrink-0 rounded-full bg-[var(--primary)]"
-                  aria-hidden="true"
-                />
-                <span>{countPillText}</span>
-                {hasValidGeneration && (
-                  <span className="border-l border-[var(--border)] pl-2 text-[11px] text-[var(--subtle-foreground)]">
-                    版本 #{currentGeneration}
-                  </span>
-                )}
+              <div className="dk-tb-filters flex min-w-0 flex-wrap items-center gap-2">
+                <div className="relative w-[268px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[316px]">
+                  <Search
+                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
+                    aria-hidden="true"
+                  />
+                  <Input
+                    value={searchInput}
+                    aria-label="搜索应用密钥"
+                    placeholder="搜索名称、前缀、ID、渠道或 IP…"
+                    className="h-8 pl-8 pr-7 text-[13px]"
+                    onCompositionStart={() => {
+                      isComposingRef.current = true
+                    }}
+                    onCompositionEnd={(event) => {
+                      isComposingRef.current = false
+                      const val = event.currentTarget.value
+                      setSearchInput(val)
+                      setCommittedSearch(val)
+                    }}
+                    onChange={(event) => {
+                      const nextVal = event.target.value
+                      setSearchInput(nextVal)
+                      if (!isComposingRef.current) {
+                        setCommittedSearch(nextVal)
+                      }
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === 'Enter' &&
+                        !isComposingRef.current &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault()
+                        setCommittedSearch(searchInput)
+                      }
+                    }}
+                  />
+                  {searchInput.length > 0 && (
+                    <button
+                      type="button"
+                      aria-label="清空搜索关键词"
+                      onClick={() => {
+                        setSearchInput('')
+                        setCommittedSearch('')
+                      }}
+                      className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                    >
+                      <X className="h-3.5 w-3.5" aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+
+                <Select
+                  value={status}
+                  onValueChange={(value) =>
+                    handleStatusChange(value as KeysStatusFilter)
+                  }
+                >
+                  <SelectTrigger
+                    aria-label="筛选密钥状态"
+                    className="h-8 w-[112px] shrink-0 px-2.5 text-[12.5px]"
+                  >
+                    <SelectValue placeholder="全部状态" />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部状态</SelectItem>
+                    <SelectItem value="enabled">已启用</SelectItem>
+                    <SelectItem value="disabled">已禁用</SelectItem>
+                  </SelectContent>
+                </Select>
+
+                <div className="size-8 shrink-0">
+                  {hasActiveFilters && (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <Button
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label="清除筛选条件"
+                          onClick={handleClearFilters}
+                          className="text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
+                        >
+                          <FunnelX className="size-4" aria-hidden="true" />
+                        </Button>
+                      </TooltipTrigger>
+                      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
+                    </Tooltip>
+                  )}
+                </div>
               </div>
 
-              <div className="flex items-center gap-1.5">
+              <div className="dk-tb-actions ml-auto flex shrink-0 items-center gap-1.5">
                 <Button
                   id="keys-create-trigger"
                   variant="primary"
                   size="sm"
                   disabled={writeLocked}
                   onClick={handleOpenCreate}
-                  className="h-7 px-2.5 text-[12px]"
+                  className="h-8 px-3 text-[12.5px]"
                 >
                   <Plus className="size-3.5" aria-hidden="true" />
                   <span>新建密钥</span>
                 </Button>
+              </div>
+            </div>
 
+            {/* DawmUI 四象限工具栏 Row 2：无横线，左独立 28px 竖条只读统计胶囊，右 28px 维护簇（刷新 + 视图） */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div role="status" aria-live="polite">
+                <StatPills ariaLabel="应用密钥统计" items={statPillItems} />
+              </div>
+
+              <div className="dk-toolbar-maint ml-auto flex shrink-0 items-center gap-1.5">
                 <RefreshButton
                   label="刷新密钥列表"
                   disabled={keysQuery.isFetching}
                   onRefresh={handleManualRefresh}
+                />
+                <TableColumnMenu
+                  columns={KEYS_COLUMN_OPTIONS}
+                  visible={columnVisibility.visible}
+                  defaultVisible={KEYS_DEFAULT_COLUMNS}
+                  onToggle={columnVisibility.setColumnVisible}
+                  onReset={columnVisibility.reset}
                 />
               </div>
             </div>
           </div>
         )}
       </section>
-
-      {/* 只读模式提示 */}
-      {!canManage && (
-        <div
-          role="note"
-          className="flex shrink-0 items-start gap-2 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)]/50 px-3 py-2 text-[12.5px] text-[var(--foreground)]"
-        >
-          <Info
-            className="mt-0.5 size-4 shrink-0 text-[var(--status-info)]"
-            aria-hidden="true"
-          />
-          <span>
-            当前数据源仅提供只读展示，创建、编辑、启停、轮换与删除操作已禁用。
-          </span>
-        </div>
-      )}
 
       {/* 版本号缺失保护横幅 */}
       {canManage && keysQuery.data && !hasValidGeneration && (
@@ -2115,6 +2258,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               isMidNarrow={isMidNarrow}
               isInitialLoading={isInitialLoading}
               showSkeleton={showSkeleton}
+              columnVisibility={columnVisibility.visible}
               onOpenEdit={handleOpenEdit}
               onRequestToggle={handleRequestToggle}
               onRequestRotate={handleRequestRotate}
@@ -2187,7 +2331,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
 
       {/* 行快捷操作确认弹窗（启停 / 轮换 / 删除） */}
       <ConfirmActionDialog
-        open={Boolean(activeRowConfirm && rowConfirmDialogProps)}
+        open={rowConfirmOpen}
         onOpenChange={(nextOpen) => {
           if (!nextOpen && !isWriting) {
             setRowConfirmScoped(null)

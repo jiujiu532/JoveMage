@@ -4,8 +4,17 @@ import {
   createRouter,
   type RouterHistory,
 } from '@tanstack/react-router'
+import {
+  clearConsoleSessionEphemeralState,
+  clearPendingLogsSubTabIfNotTargeting,
+  setPendingLogsSubTabSessionEpochReader,
+} from '@/components/layout/consoleRouteNav'
 import type { ConsoleServices } from '@/contracts/context'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
+import {
+  clearOpsHandoffIfNotTargeting,
+  setOpsHandoffSessionEpochReader,
+} from '@/lib/opsHandoff'
 import {
   computeInitialSanitizedLocation,
   getRouterBasePath,
@@ -32,6 +41,11 @@ export function createConsoleRouter(
   basepath = getRouterBasePath(),
   history?: RouterHistory,
 ) {
+  setOpsHandoffSessionEpochReader(() => services.auth.getSession().sessionEpoch)
+  setPendingLogsSubTabSessionEpochReader(
+    () => services.auth.getSession().sessionEpoch,
+  )
+
   const normalizeAccountsPageSize = services.auth.getSession().authenticated
 
   let resolvedHistory: RouterHistory
@@ -49,7 +63,9 @@ export function createConsoleRouter(
     if (sanitized.needsReplace) {
       history.replace(
         sanitized.targetUrl,
-        (sanitized.sanitizedState ?? undefined) as Record<string, unknown> | undefined,
+        (sanitized.sanitizedState ?? undefined) as
+          | Record<string, unknown>
+          | undefined,
       )
     }
     resolvedHistory = history
@@ -75,6 +91,7 @@ export function createConsoleRouter(
 
   // 注册同代次受保护请求 401 单次合流跳转回调：仅携带经白名单清洗的受控业务目标，并强制绕过未保存草稿守卫
   services.auth.setUnauthorizedRedirectHandler?.(() => {
+    clearConsoleSessionEphemeralState()
     const loc = router.state.location
     const pathname = loc.pathname.replace(/\/+$/, '') || '/'
     if (pathname === '/login' || pathname === '/setup') {
@@ -91,8 +108,21 @@ export function createConsoleRouter(
     )
   })
 
-  // 导航完成后兜底校验地址栏无非白名单敏感参数残留
-  router.subscribe('onResolved', () => {
+  // 导航开始若目标路径非当前跨页交接目标，立即清除陈旧交接与非 /logs 瞬态页签
+  router.subscribe('onBeforeNavigate', (event) => {
+    const targetPathname =
+      event.toLocation?.pathname?.replace(/\/+$/, '') || '/'
+    clearOpsHandoffIfNotTargeting(targetPathname)
+    clearPendingLogsSubTabIfNotTargeting(targetPathname)
+  })
+
+  // 导航完成后兜底校验地址栏无非白名单敏感参数残留，并清理非目标路由上的跨页交接与瞬态页签
+  router.subscribe('onResolved', (event) => {
+    const resolvedPathname =
+      event.toLocation?.pathname?.replace(/\/+$/, '') || '/'
+    clearOpsHandoffIfNotTargeting(resolvedPathname)
+    clearPendingLogsSubTabIfNotTargeting(resolvedPathname)
+
     const currentHref = resolvedHistory.location.href
     const cleaned = sanitizeLocationHref(currentHref, basepath, {
       normalizeAccountsPageSize: false,

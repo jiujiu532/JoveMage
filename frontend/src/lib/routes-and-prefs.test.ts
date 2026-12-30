@@ -1,8 +1,11 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
   ALLOWED_KEYS_PAGE_SIZES,
+  DEFAULT_GALLERY_PAGE_SIZE,
+  DEFAULT_IMAGE_TASKS_PAGE_SIZE,
   DEFAULT_KEYS_PAGE_SIZE,
   DEFAULT_MONITOR_REFRESH_INTERVAL_SECS,
+  DEFAULT_SYSTEM_LOGS_PAGE_SIZE,
   MAX_MONITOR_REFRESH_INTERVAL_SECS,
   MIN_MONITOR_REFRESH_INTERVAL_SECS,
   parseAccountsViewPreference,
@@ -10,35 +13,51 @@ import {
   parseMonitorRefreshInterval,
   readAccountsPageSizePreference,
   readAccountsViewPreference,
+  readGalleryPageSizePreference,
+  readImageTasksPageSizePreference,
   readKeysPageSizePreference,
   readMonitorRefreshIntervalPreference,
   readSidebarCollapsedPreference,
+  readSystemLogsPageSizePreference,
   readThemePreference,
   writeAccountsPageSizePreference,
+  writeGalleryPageSizePreference,
+  writeImageTasksPageSizePreference,
   writeKeysPageSizePreference,
   writeMonitorRefreshIntervalPreference,
+  writeSystemLogsPageSizePreference,
   writeThemePreference,
 } from './preferences'
 import {
   F1_CONSOLE_ROUTES,
   F2_CONSOLE_ROUTES,
   F3_CONSOLE_ROUTES,
+  F4_CONSOLE_ROUTES,
   MAX_INT32,
   UNMIGRATED_CONSOLE_ROUTES,
   buildAccountsSearch,
+  buildGalleryUrlSearch,
+  buildImageTasksUrlSearch,
   buildKeysSearch,
+  buildLogsUrlSearch,
   computeInitialSanitizedLocation,
   getRouterBasePath,
   getUnmigratedRouteMeta,
   isSafeHashAnchor,
   isSafePageForSize,
   parseAccountsSearch,
+  parseGalleryUrlSearch,
+  parseImageTasksUrlSearch,
   parseKeysSearch,
   parseLegacyHashTarget,
   parseLoginSearch,
+  parseLogsUrlSearch,
   resolveConsoleNavDestination,
   resolveNormalizedAccountsSearch,
+  resolveNormalizedGallerySearch,
+  resolveNormalizedImageTasksSearch,
   resolveNormalizedKeysSearch,
+  resolveNormalizedLogsSearch,
   resolveTrustedRouterTarget,
   safeTarget,
   sanitizeBrowserLocationBeforeRouter,
@@ -93,7 +112,7 @@ describe('F0 路由白名单与历史偏好兼容', () => {
     expect(readAccountsPageSizePreference()).toBe(50)
   })
 
-  it('兼容旧键只读识别且写入仅落在 jm-f0 隔离前缀，不改写旧键', () => {
+  it('兼容旧键只读识别且写入仅落在 jm-console 隔离前缀，不改写旧键', () => {
     // 新访客默认暗色
     expect(readThemePreference()).toBe('dark')
 
@@ -116,11 +135,11 @@ describe('F0 路由白名单与历史偏好兼容', () => {
       rawValue: 'double',
     })
 
-    // 主动切换主题仅写 jm-f0:theme-mode，保留原 theme-mode 不变
+    // 主动切换主题仅写 jm-console:theme-mode，保留原 theme-mode 不变
     writeThemePreference('light')
     expect(readThemePreference()).toBe('light')
     expect(window.localStorage.getItem('theme-mode')).toBe('mono-dark')
-    expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('light')
+    expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('light')
     expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
   })
 })
@@ -748,7 +767,7 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     window.history.replaceState(null, '', '/')
   })
 
-  it('UNMIGRATED_CONSOLE_ROUTES 完整保留剩余 15 条 F4/F5 未迁旧路由归属，并将 /monitor、/keys、/proxy 纳入 F3 已迁路由支持直达与旧 Hash 迁移', () => {
+  it('UNMIGRATED_CONSOLE_ROUTES 仅保留剩余 11 条 F5 未迁旧路由，并将 /logs、/logs/tasks、/gallery、/debug 纳入 F4 已迁 11 路', () => {
     expect(F2_CONSOLE_ROUTES).toEqual([
       '/setup',
       '/login',
@@ -765,12 +784,21 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
       '/keys',
       '/proxy',
     ])
+    expect(F4_CONSOLE_ROUTES).toEqual([
+      '/setup',
+      '/login',
+      '/',
+      '/monitor',
+      '/accounts',
+      '/keys',
+      '/proxy',
+      '/logs',
+      '/logs/tasks',
+      '/gallery',
+      '/debug',
+    ])
 
-    const expectedPhases: Record<string, 'F4' | 'F5'> = {
-      '/logs': 'F4',
-      '/logs/tasks': 'F4',
-      '/gallery': 'F4',
-      '/debug': 'F4',
+    const expectedPhases: Record<string, 'F5'> = {
       '/docs': 'F5',
       '/settings': 'F5',
       '/settings/basic': 'F5',
@@ -785,17 +813,25 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     }
 
     const unmigratedPaths = Object.keys(UNMIGRATED_CONSOLE_ROUTES)
-    // F3 7 条 + 未迁 15 条 = 旧控制台全部 22 条，互斥无交叠
-    expect(unmigratedPaths).toHaveLength(15)
-    expect(F3_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
-    for (const f3Path of F3_CONSOLE_ROUTES) {
-      expect(unmigratedPaths).not.toContain(f3Path)
+    // F4 11 条 + 未迁 F5 11 条 = 旧控制台全部 22 条，互斥无交叠
+    expect(unmigratedPaths).toHaveLength(11)
+    expect(F4_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
+    for (const f4Path of F4_CONSOLE_ROUTES) {
+      expect(unmigratedPaths).not.toContain(f4Path)
     }
 
-    // /monitor、/keys、/proxy 不再属于未迁路由
-    expect(getUnmigratedRouteMeta('/monitor')).toBeNull()
-    expect(getUnmigratedRouteMeta('/keys')).toBeNull()
-    expect(getUnmigratedRouteMeta('/proxy')).toBeNull()
+    // /monitor、/keys、/proxy、/logs、/logs/tasks、/gallery、/debug 均不再属于未迁路由
+    for (const migrated of [
+      '/monitor',
+      '/keys',
+      '/proxy',
+      '/logs',
+      '/logs/tasks',
+      '/gallery',
+      '/debug',
+    ]) {
+      expect(getUnmigratedRouteMeta(migrated)).toBeNull()
+    }
     expect(sanitizeRedirectTarget('/monitor')).toBe('/monitor')
     expect(sanitizeRedirectTarget('/monitor/?token=secret&a=1&a=2')).toBe(
       '/monitor',
@@ -906,7 +942,7 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     window.localStorage.setItem('jovemage_monitor_refresh_interval_secs', '15')
     expect(readMonitorRefreshIntervalPreference()).toBe(15)
     expect(
-      window.localStorage.getItem('jm-f0:monitor-refresh-interval-secs'),
+      window.localStorage.getItem('jm-console:monitor-refresh-interval-secs'),
     ).toBeNull()
 
     // 旧键为坏值时回退 5
@@ -918,7 +954,7 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     writeMonitorRefreshIntervalPreference(42.4)
     expect(readMonitorRefreshIntervalPreference()).toBe(42)
     expect(
-      window.localStorage.getItem('jm-f0:monitor-refresh-interval-secs'),
+      window.localStorage.getItem('jm-console:monitor-refresh-interval-secs'),
     ).toBe('42')
     expect(
       window.localStorage.getItem('jovemage_monitor_refresh_interval_secs'),
@@ -961,15 +997,15 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
       }).targetUrl,
     ).toBe('/accounts?channel=igly&page_size=100')
 
-    // 四项历史偏好键原封不动，且未意外写入 jm-f0:* 隔离键
+    // 四项历史偏好键原封不动，且未意外写入 jm-console:* 隔离键
     expect(window.localStorage.getItem('accounts-page-size')).toBe('50')
     expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
     expect(window.localStorage.getItem('theme-mode')).toBe('mono-dark')
     expect(window.localStorage.getItem('sidebar-collapsed')).toBe('1')
-    expect(window.localStorage.getItem('jm-f0:accounts-page-size')).toBeNull()
-    expect(window.localStorage.getItem('jm-f0:accounts-view-mode')).toBeNull()
-    expect(window.localStorage.getItem('jm-f0:theme-mode')).toBeNull()
-    expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:accounts-page-size')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:theme-mode')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBeNull()
   })
 })
 
@@ -1019,19 +1055,19 @@ describe('F3 /keys 与 /proxy 路由、密钥页长偏好及集中目标解析�
     // 只读兼容旧 Vue 键 keys-page-size，不写隔离键
     window.localStorage.setItem('keys-page-size', '20')
     expect(readKeysPageSizePreference()).toBe(20)
-    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:keys-page-size')).toBeNull()
 
     // 旧键非法时安全回退 10
     window.localStorage.setItem('keys-page-size', '100')
     expect(readKeysPageSizePreference()).toBe(10)
 
-    // 写入仅落入隔离前缀键 jm-f0:keys-page-size，不改旧 keys-page-size 或 accounts-page-size
+    // 写入仅落入隔离前缀键 jm-console:keys-page-size，不改旧 keys-page-size 或 accounts-page-size
     window.localStorage.setItem('keys-page-size', '20')
     writeKeysPageSizePreference(50)
     expect(readKeysPageSizePreference()).toBe(50)
-    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBe('50')
+    expect(window.localStorage.getItem('jm-console:keys-page-size')).toBe('50')
     expect(window.localStorage.getItem('keys-page-size')).toBe('20')
-    expect(window.localStorage.getItem('jm-f0:accounts-page-size')).toBe('50')
+    expect(window.localStorage.getItem('jm-console:accounts-page-size')).toBe('50')
     expect(window.localStorage.getItem('accounts-page-size')).toBe('100')
   })
 
@@ -1064,7 +1100,7 @@ describe('F3 /keys 与 /proxy 路由、密钥页长偏好及集中目标解析�
       needsReplace: false,
     })
     expect(readKeysPageSizePreference()).toBe(50)
-    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:keys-page-size')).toBeNull()
 
     // 2. buildKeysSearch 省略默认值
     expect(
@@ -1133,7 +1169,7 @@ describe('F3 /keys 与 /proxy 路由、密钥页长偏好及集中目标解析�
       sanitizeLocationHref('/keys', '/', { normalizeKeysPageSize: true }),
     ).toBe('/keys?page_size=50')
     expect(window.localStorage.getItem('keys-page-size')).toBe('50')
-    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:keys-page-size')).toBeNull()
   })
 
   it('/proxy 严格剥离全部查询参数，并验证双基址、旧 Hash 与无害锚点', () => {
@@ -1303,5 +1339,731 @@ describe('F3 /keys 与 /proxy 路由、密钥页长偏好及集中目标解析�
       search: {},
     })
     expect(resolveConsoleNavDestination('/proxy')).toEqual({ to: '/proxy' })
+  })
+})
+
+describe('F4 /logs、/logs/tasks、/gallery 与 /debug 路由白名单及查询清洗', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it('/logs 查询编解码与偏好归一化：兼容旧 limit/startDate/endDate，省略 type=call 且保留 type=all/account', () => {
+    expect(DEFAULT_SYSTEM_LOGS_PAGE_SIZE).toBe(20)
+    // 只读兼容旧键 system-log-limit，不覆写旧键
+    window.localStorage.setItem('system-log-limit', '100')
+
+    // 1. 裸 /logs 读偏好 100
+    const bare = resolveNormalizedLogsSearch(parseLogsUrlSearch({}))
+    expect(bare).toEqual({ normalized: { page_size: 100 }, needsReplace: true })
+
+    // 2. 带参分享链补默认 20，不读取也不覆写偏好
+    const withTypeAll = resolveNormalizedLogsSearch(
+      parseLogsUrlSearch({ type: 'all', channel: 'chatgpt', q: 'secret' }),
+    )
+    expect(withTypeAll).toEqual({
+      normalized: { type: 'all', channel: 'chatgpt', page_size: 20 },
+      needsReplace: true,
+    })
+
+    const withTypeAccount = resolveNormalizedLogsSearch(
+      parseLogsUrlSearch({ type: 'account', status: 'limited' }),
+    )
+    expect(withTypeAccount).toEqual({
+      normalized: { type: 'account', status: 'limited', page_size: 20 },
+      needsReplace: true,
+    })
+
+    // 3. 兼容旧 limit / startDate / endDate；显式 page_size 无需 replace
+    const legacyParsed = parseLogsUrlSearch({
+      limit: '50',
+      startDate: '2026-12-01',
+      endDate: '2026-12-05',
+      type: 'call',
+      q: 'secret',
+    })
+    expect(legacyParsed).toEqual({
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+      page_size: 50,
+    })
+    expect(resolveNormalizedLogsSearch(legacyParsed)).toEqual({
+      normalized: legacyParsed,
+      needsReplace: false,
+    })
+
+    // 规范键优先于旧别名
+    expect(
+      parseLogsUrlSearch({
+        start_date: '2026-12-02',
+        startDate: '2026-11-01',
+        end_date: '2026-12-06',
+        endDate: '2026-12-20',
+        page_size: '200',
+        limit: '50',
+      }),
+    ).toEqual({
+      start_date: '2026-12-02',
+      end_date: '2026-12-06',
+      page_size: 200,
+    })
+
+    // 4. buildLogsUrlSearch：省略 type=call/all/page=1，保留 type=all/account，拦截非法与逆序日期
+    expect(
+      buildLogsUrlSearch({
+        type: 'call',
+        channel: 'all',
+        status: 'all',
+        page: 1,
+        pageSize: 50,
+      }),
+    ).toEqual({ page_size: 50 })
+    expect(
+      buildLogsUrlSearch({
+        type: 'all',
+        channel: 'vivify',
+        status: 'failed',
+        startDate: '2026-12-01',
+        endDate: '2026-12-05',
+        page: 2,
+        pageSize: 100,
+      }),
+    ).toEqual({
+      type: 'all',
+      channel: 'vivify',
+      status: 'failed',
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+      page: 2,
+      page_size: 100,
+    })
+    expect(
+      buildLogsUrlSearch({
+        type: 'account',
+        startDate: '2026-12-10',
+        endDate: '2026-12-01',
+      }),
+    ).toEqual({ type: 'account' })
+    expect(
+      buildLogsUrlSearch({
+        startDate: '2026-02-30',
+        endDate: '2026-12-05',
+      }),
+    ).toEqual({ end_date: '2026-12-05' })
+
+    // 5. 偏好未被改写
+    expect(readSystemLogsPageSizePreference()).toBe(100)
+    expect(window.localStorage.getItem('system-log-limit')).toBe('100')
+    expect(window.localStorage.getItem('jm-console:system-log-limit')).toBeNull()
+  })
+
+  it('/logs/tasks 与 /gallery 查询编解码与偏好归一化：严禁 task_id / resolution_token / status / search / tag 泄露', () => {
+    expect(DEFAULT_IMAGE_TASKS_PAGE_SIZE).toBe(20)
+    expect(DEFAULT_GALLERY_PAGE_SIZE).toBe(24)
+
+    writeImageTasksPageSizePreference(100)
+    window.localStorage.setItem('gallery-page-size', '96')
+
+    // 1. /logs/tasks 裸列表读偏好 100，分享链补默认 20 且剔除敏感键与旧日志别名
+    expect(
+      resolveNormalizedImageTasksSearch(parseImageTasksUrlSearch({})),
+    ).toEqual({
+      normalized: { page_size: 100 },
+      needsReplace: true,
+    })
+
+    const parsedTaskSearch = parseImageTasksUrlSearch({
+      channel: 'igly',
+      status: 'pending_verification',
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+      task_id: 'imgtask_SECRET_01',
+      resolution_token: 'tok_SECRET_02',
+      limit: '50',
+      startDate: '2026-11-01',
+    })
+    expect(parsedTaskSearch).toEqual({
+      channel: 'igly',
+      status: 'pending_verification',
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+    })
+    expect('task_id' in parsedTaskSearch).toBe(false)
+    expect('resolution_token' in parsedTaskSearch).toBe(false)
+
+    expect(resolveNormalizedImageTasksSearch(parsedTaskSearch)).toEqual({
+      normalized: {
+        channel: 'igly',
+        status: 'pending_verification',
+        start_date: '2026-12-01',
+        end_date: '2026-12-05',
+        page_size: 20,
+      },
+      needsReplace: true,
+    })
+
+    expect(
+      buildImageTasksUrlSearch({
+        channel: 'chatgpt',
+        status: 'result_saved',
+        startDate: '2024-02-29',
+        endDate: '2024-02-29',
+        page: 3,
+        pageSize: 50,
+      }),
+    ).toEqual({
+      channel: 'chatgpt',
+      status: 'result_saved',
+      start_date: '2024-02-29',
+      end_date: '2024-02-29',
+      page: 3,
+      page_size: 50,
+    })
+
+    // 2. /gallery 裸列表读旧键偏好 96，分享链补默认 24 且彻底剔除 status/search/tag/task_id
+    expect(resolveNormalizedGallerySearch(parseGalleryUrlSearch({}))).toEqual({
+      normalized: { page_size: 96 },
+      needsReplace: true,
+    })
+
+    const parsedGallerySearch = parseGalleryUrlSearch({
+      channel: 'chatgpt',
+      status: 'failed',
+      search: 'secret-prompt',
+      tag: 'private-tag',
+      task_id: 'imgtask_SECRET',
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+    })
+    expect(parsedGallerySearch).toEqual({
+      channel: 'chatgpt',
+      start_date: '2026-12-01',
+      end_date: '2026-12-05',
+    })
+    expect('status' in parsedGallerySearch).toBe(false)
+    expect('search' in parsedGallerySearch).toBe(false)
+    expect('tag' in parsedGallerySearch).toBe(false)
+    expect('task_id' in parsedGallerySearch).toBe(false)
+
+    expect(resolveNormalizedGallerySearch(parsedGallerySearch)).toEqual({
+      normalized: {
+        channel: 'chatgpt',
+        start_date: '2026-12-01',
+        end_date: '2026-12-05',
+        page_size: 24,
+      },
+      needsReplace: true,
+    })
+
+    expect(
+      buildGalleryUrlSearch({
+        channel: 'vivify',
+        startDate: '2026-12-01',
+        endDate: '2026-12-08',
+        page: 2,
+        pageSize: 48,
+      }),
+    ).toEqual({
+      channel: 'vivify',
+      start_date: '2026-12-01',
+      end_date: '2026-12-08',
+      page: 2,
+      page_size: 48,
+    })
+
+    // 偏好均未被分享链覆写
+    expect(readImageTasksPageSizePreference()).toBe(100)
+    expect(readGalleryPageSizePreference()).toBe(96)
+    expect(window.localStorage.getItem('gallery-page-size')).toBe('96')
+    expect(window.localStorage.getItem('jm-console:gallery-page-size')).toBeNull()
+  })
+
+  it('重复键冲突、无效公历日期、逆序日期区间与 int32 页码溢出严格拦截', () => {
+    // 1. 重复键冲突全部丢弃，禁止首值走私
+    expect(
+      sanitizeRedirectTarget('/logs?channel=chatgpt&channel=vivify'),
+    ).toBe('/logs')
+    expect(sanitizeRedirectTarget('/logs?type=all&type=account')).toBe('/logs')
+    expect(sanitizeRedirectTarget('/logs?status=failed&status=limited')).toBe(
+      '/logs',
+    )
+    expect(sanitizeRedirectTarget('/logs?page=2&page=3')).toBe('/logs')
+    expect(sanitizeRedirectTarget('/logs?page_size=20&page_size=50')).toBe(
+      '/logs',
+    )
+    expect(sanitizeRedirectTarget('/logs?limit=50&limit=100')).toBe('/logs')
+    expect(
+      sanitizeRedirectTarget(
+        '/logs?start_date=2026-12-01&start_date=2026-12-02',
+      ),
+    ).toBe('/logs')
+    expect(
+      sanitizeRedirectTarget(
+        '/logs/tasks?status=failed&status=succeeded&channel=chatgpt',
+      ),
+    ).toBe('/logs/tasks?channel=chatgpt')
+    expect(
+      sanitizeRedirectTarget('/gallery?channel=chatgpt&channel=igly&page=2'),
+    ).toBe('/gallery?page=2')
+
+    // 2. 无效公历日期（2026-02-30、平年 2025-02-29）与逆序区间清空整段
+    expect(
+      sanitizeRedirectTarget(
+        '/logs?start_date=2026-02-30&end_date=2026-12-05',
+      ),
+    ).toBe('/logs?end_date=2026-12-05')
+    expect(
+      sanitizeRedirectTarget(
+        '/logs/tasks?start_date=2025-02-29&end_date=2025-03-01',
+      ),
+    ).toBe('/logs/tasks?end_date=2025-03-01')
+    expect(
+      sanitizeRedirectTarget(
+        '/logs?start_date=2026-12-10&end_date=2026-12-01&channel=chatgpt',
+      ),
+    ).toBe('/logs?channel=chatgpt')
+    expect(
+      sanitizeRedirectTarget(
+        '/logs/tasks?start_date=2026-12-10&end_date=2026-12-01',
+      ),
+    ).toBe('/logs/tasks')
+    expect(
+      sanitizeRedirectTarget(
+        '/gallery?start_date=2026-12-10&end_date=2026-12-01&channel=vivify',
+      ),
+    ).toBe('/gallery?channel=vivify')
+    // 合法闰年与同日区间放行
+    expect(
+      sanitizeRedirectTarget(
+        '/gallery?start_date=2024-02-29&end_date=2024-02-29',
+      ),
+    ).toBe('/gallery?start_date=2024-02-29&end_date=2024-02-29')
+
+    // 3. int32 页码溢出校验（覆盖 logs 500 / image-tasks 100 / gallery 96）
+    const maxLogsPage = Math.floor(MAX_INT32 / 500)
+    expect(
+      sanitizeRedirectTarget(`/logs?page=${maxLogsPage}&limit=500`),
+    ).toBe(`/logs?page=${maxLogsPage}&page_size=500`)
+    expect(
+      sanitizeRedirectTarget(`/logs?page=${maxLogsPage + 1}&limit=500`),
+    ).toBe('/logs?page_size=500')
+
+    const maxTasksPage = Math.floor(MAX_INT32 / 100)
+    expect(
+      sanitizeRedirectTarget(`/logs/tasks?page=${maxTasksPage}&page_size=100`),
+    ).toBe(`/logs/tasks?page=${maxTasksPage}&page_size=100`)
+    expect(
+      sanitizeRedirectTarget(
+        `/logs/tasks?page=${maxTasksPage + 1}&page_size=100`,
+      ),
+    ).toBe('/logs/tasks?page_size=100')
+
+    const maxGalleryPage = Math.floor(MAX_INT32 / 96)
+    expect(
+      sanitizeRedirectTarget(`/gallery?page=${maxGalleryPage}&page_size=96`),
+    ).toBe(`/gallery?page=${maxGalleryPage}&page_size=96`)
+    expect(
+      sanitizeRedirectTarget(
+        `/gallery?page=${maxGalleryPage + 1}&page_size=96`,
+      ),
+    ).toBe('/gallery?page_size=96')
+  })
+
+  it('显式仅带默认列表参数保留非裸列表语义（补默认 page_size 且不误读个人偏好）', () => {
+    writeSystemLogsPageSizePreference(200)
+    writeImageTasksPageSizePreference(100)
+    writeGalleryPageSizePreference(96)
+
+    // 1. sanitizeRedirectTarget 补齐默认 page_size
+    expect(sanitizeRedirectTarget('/logs?type=call')).toBe('/logs?page_size=20')
+    expect(sanitizeRedirectTarget('/logs?page=1')).toBe('/logs?page_size=20')
+    expect(sanitizeRedirectTarget('/logs?channel=all')).toBe(
+      '/logs?page_size=20',
+    )
+    expect(sanitizeRedirectTarget('/logs?status=all')).toBe(
+      '/logs?page_size=20',
+    )
+    expect(sanitizeRedirectTarget('/logs/tasks?status=all')).toBe(
+      '/logs/tasks?page_size=20',
+    )
+    expect(sanitizeRedirectTarget('/logs/tasks?channel=all')).toBe(
+      '/logs/tasks?page_size=20',
+    )
+    expect(sanitizeRedirectTarget('/logs/tasks?page=1')).toBe(
+      '/logs/tasks?page_size=20',
+    )
+    expect(sanitizeRedirectTarget('/gallery?channel=all')).toBe(
+      '/gallery?page_size=24',
+    )
+    expect(sanitizeRedirectTarget('/gallery?page=1')).toBe(
+      '/gallery?page_size=24',
+    )
+
+    // 2. 开启 normalize*PageSize 时：裸列表读个人偏好，带默认或冲突受管参数的深链固定读默认页长
+    expect(
+      sanitizeLocationHref('/logs', '/', { normalizeLogsPageSize: true }),
+    ).toBe('/logs?page_size=200')
+    expect(
+      sanitizeLocationHref('/logs?type=call', '/', {
+        normalizeLogsPageSize: true,
+      }),
+    ).toBe('/logs?page_size=20')
+    expect(
+      sanitizeLocationHref('/logs?channel=chatgpt&channel=vivify', '/', {
+        normalizeLogsPageSize: true,
+      }),
+    ).toBe('/logs?page_size=20')
+    expect(
+      sanitizeLocationHref('/logs?q=secret', '/', {
+        normalizeLogsPageSize: true,
+      }),
+    ).toBe('/logs?page_size=200')
+
+    expect(
+      sanitizeLocationHref('/logs/tasks', '/', {
+        normalizeImageTasksPageSize: true,
+      }),
+    ).toBe('/logs/tasks?page_size=100')
+    expect(
+      sanitizeLocationHref('/logs/tasks?status=all&task_id=SECRET', '/', {
+        normalizeImageTasksPageSize: true,
+      }),
+    ).toBe('/logs/tasks?page_size=20')
+
+    expect(
+      sanitizeLocationHref('/gallery', '/', { normalizeGalleryPageSize: true }),
+    ).toBe('/gallery?page_size=96')
+    expect(
+      sanitizeLocationHref('/gallery?channel=all&search=cat&tag=v1', '/', {
+        normalizeGalleryPageSize: true,
+      }),
+    ).toBe('/gallery?page_size=24')
+
+    // 3. 复用 normalizeAccountsPageSize 总开关（router.ts 透传契约）
+    expect(
+      sanitizeLocationHref('/logs', '/', { normalizeAccountsPageSize: true }),
+    ).toBe('/logs?page_size=200')
+    expect(
+      sanitizeLocationHref('/logs/tasks', '/', {
+        normalizeAccountsPageSize: true,
+      }),
+    ).toBe('/logs/tasks?page_size=100')
+    expect(
+      sanitizeLocationHref('/gallery', '/', {
+        normalizeAccountsPageSize: true,
+      }),
+    ).toBe('/gallery?page_size=96')
+
+    // 偏好完好无损
+    expect(readSystemLogsPageSizePreference()).toBe(200)
+    expect(readImageTasksPageSizePreference()).toBe(100)
+    expect(readGalleryPageSizePreference()).toBe(96)
+  })
+
+  it('支持根路径、单段前缀 /jovemage/ 与多段前缀 /ops/jovemage/ 直达、旧 Hash 迁移与双前缀拒绝', () => {
+    const mountBases = ['/', '/jovemage/', '/ops/jovemage/'] as const
+
+    for (const mountBase of mountBases) {
+      const prefix = mountBase === '/' ? '' : mountBase.slice(0, -1)
+
+      // 1. /logs 直达 + 旧参数迁移 + 安全锚点 + 剥离敏感参数
+      const directLogs = computeInitialSanitizedLocation({
+        pathname: `${prefix}/logs`,
+        search:
+          '?limit=50&startDate=2026-12-01&endDate=2026-12-05&q=SECRET_Q&task_id=SECRET_TID',
+        hash: '#logs-panel',
+        historyState: null,
+        mountBase,
+      })
+      expect(directLogs.target.valid).toBe(true)
+      expect(directLogs.target.name).toBe('logs')
+      expect(directLogs.target.path).toBe('/logs')
+      expect(directLogs.targetUrl).toBe(
+        `${prefix}/logs?start_date=2026-12-01&end_date=2026-12-05&page_size=50#logs-panel`,
+      )
+      expect(JSON.stringify(directLogs)).not.toContain('SECRET_')
+
+      // 2. /logs/tasks 直达（含尾斜杠归一）+ 剥离 task_id/resolution_token
+      const directTasks = computeInitialSanitizedLocation({
+        pathname: `${prefix}/logs/tasks/`,
+        search:
+          '?status=pending_verification&task_id=task-secret&resolution_token=res-tok',
+        hash: '#task-list',
+        historyState: null,
+        mountBase,
+      })
+      expect(directTasks.target.valid).toBe(true)
+      expect(directTasks.target.name).toBe('image-tasks')
+      expect(directTasks.target.path).toBe('/logs/tasks')
+      expect(directTasks.targetUrl).toBe(
+        `${prefix}/logs/tasks?status=pending_verification#task-list`,
+      )
+      expect(JSON.stringify(directTasks)).not.toContain('task-secret')
+      expect(JSON.stringify(directTasks)).not.toContain('res-tok')
+
+      // 3. /gallery 直达 + 剥离 status/tag/search/task_id
+      const directGallery = computeInitialSanitizedLocation({
+        pathname: `${prefix}/gallery`,
+        search:
+          '?channel=chatgpt&status=failed&tag=secret-tag&search=secret-q&task_id=t-secret',
+        hash: '#gallery-grid',
+        historyState: null,
+        mountBase,
+      })
+      expect(directGallery.target.valid).toBe(true)
+      expect(directGallery.target.name).toBe('gallery')
+      expect(directGallery.target.path).toBe('/gallery')
+      expect(directGallery.targetUrl).toBe(
+        `${prefix}/gallery?channel=chatgpt#gallery-grid`,
+      )
+      expect(JSON.stringify(directGallery)).not.toContain('secret')
+      expect(JSON.stringify(directGallery)).not.toContain('failed')
+
+      // 4. /debug 零查询参数，彻底剥离 task_id/resolution_token/prompt/key
+      const directDebug = computeInitialSanitizedLocation({
+        pathname: `${prefix}/debug/`,
+        search:
+          '?task_id=t1&resolution_token=tok-secret&prompt=cat-secret&key=sk-secret',
+        hash: '#diag-panel',
+        historyState: null,
+        mountBase,
+      })
+      expect(directDebug.target.valid).toBe(true)
+      expect(directDebug.target.name).toBe('debug')
+      expect(directDebug.target.path).toBe('/debug')
+      expect(directDebug.targetUrl).toBe(`${prefix}/debug#diag-panel`)
+      expect(JSON.stringify(directDebug)).not.toContain('secret')
+      expect(JSON.stringify(directDebug)).not.toContain('resolution_token')
+
+      // 5. 四条旧 Hash 书签在根入口单次迁移，绝不合并外层 query
+      const legacyLogs = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?task_id=OUTER_SECRET&channel=igly',
+        hash: '#/logs?limit=50&startDate=2026-12-01&endDate=2026-12-05&q=INNER_SECRET',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyLogs.migratedFromLegacyHash).toBe(true)
+      expect(legacyLogs.targetUrl).toBe(
+        `${prefix}/logs?start_date=2026-12-01&end_date=2026-12-05&page_size=50`,
+      )
+      expect(JSON.stringify(legacyLogs)).not.toContain('SECRET')
+
+      const legacyTasks = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?outer=OUTER_SECRET',
+        hash: '#/logs/tasks?status=pending_verification&task_id=task-secret',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyTasks.migratedFromLegacyHash).toBe(true)
+      expect(legacyTasks.targetUrl).toBe(
+        `${prefix}/logs/tasks?status=pending_verification`,
+      )
+      expect(JSON.stringify(legacyTasks)).not.toContain('secret')
+      expect(JSON.stringify(legacyTasks)).not.toContain('SECRET')
+
+      const legacyGallery = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?outer=OUTER_SECRET',
+        hash: '#/gallery?channel=chatgpt&status=failed&tag=secret&search=abc',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyGallery.migratedFromLegacyHash).toBe(true)
+      expect(legacyGallery.targetUrl).toBe(`${prefix}/gallery?channel=chatgpt`)
+      expect(JSON.stringify(legacyGallery)).not.toContain('secret')
+      expect(JSON.stringify(legacyGallery)).not.toContain('SECRET')
+
+      const legacyDebug = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?prompt=OUTER_PROMPT',
+        hash: '#/debug?task_id=t1&resolution_token=tok&prompt=INNER_PROMPT&key=sk-1',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyDebug.migratedFromLegacyHash).toBe(true)
+      expect(legacyDebug.targetUrl).toBe(`${prefix}/debug`)
+      expect(JSON.stringify(legacyDebug)).not.toContain('PROMPT')
+      expect(JSON.stringify(legacyDebug)).not.toContain('resolution_token')
+
+      // 6. 非根路径上的旧 Hash 不覆盖 History 路径，危险 hash 被剥离
+      const nonRootTasksHash = computeInitialSanitizedLocation({
+        pathname: `${prefix}/logs/tasks`,
+        search: '?status=failed',
+        hash: '#/login?redirect=/debug',
+        historyState: null,
+        mountBase,
+      })
+      expect(nonRootTasksHash.migratedFromLegacyHash).toBe(false)
+      expect(nonRootTasksHash.targetUrl).toBe(
+        `${prefix}/logs/tasks?status=failed`,
+      )
+
+      // 7. 反代前缀场景下拒绝双前缀直达与双前缀登录回跳
+      if (prefix) {
+        for (const routePath of ['/logs', '/logs/tasks', '/gallery', '/debug']) {
+          const doubleDirect = computeInitialSanitizedLocation({
+            pathname: `${prefix}${prefix}${routePath}`,
+            search: '?channel=chatgpt',
+            hash: '',
+            historyState: null,
+            mountBase,
+          })
+          expect(doubleDirect.target.valid).toBe(false)
+          expect(doubleDirect.targetUrl).toBe(`${prefix}/`)
+
+          expect(
+            sanitizeRedirectTarget(`${prefix}${routePath}`, mountBase),
+          ).toBe(routePath)
+          expect(
+            sanitizeRedirectTarget(`${prefix}${prefix}${routePath}`, mountBase),
+          ).toBe('/')
+
+          const loginDoubleRedirect = computeInitialSanitizedLocation({
+            pathname: `${prefix}/login`,
+            search: `?redirect=${encodeURIComponent(`${prefix}${prefix}${routePath}`)}`,
+            hash: '',
+            historyState: null,
+            mountBase,
+          })
+          expect(loginDoubleRedirect.targetUrl).toBe(`${prefix}/login`)
+        }
+      }
+    }
+  })
+
+  it('登录回跳、集中目标解析器与 history.state 清洗覆盖全部 F4 路由且零敏感残留', () => {
+    // 1. /login?redirect 清洗 F4 路由并剥离敏感参数
+    const loginToTasks = computeInitialSanitizedLocation({
+      pathname: '/ops/jovemage/login',
+      search: `?redirect=${encodeURIComponent('/ops/jovemage/logs/tasks?status=pending_verification&task_id=SECRET_TID&resolution_token=SECRET_TOK')}`,
+      hash: '#task_id=HASH_SECRET',
+      historyState: null,
+      mountBase: '/ops/jovemage/',
+    })
+    expect(loginToTasks.target.name).toBe('login')
+    expect(loginToTasks.target.query).toEqual({
+      redirect: '/logs/tasks?status=pending_verification',
+    })
+    expect(loginToTasks.targetUrl).toBe(
+      '/ops/jovemage/login?redirect=%2Flogs%2Ftasks%3Fstatus%3Dpending_verification',
+    )
+    expect(JSON.stringify(loginToTasks)).not.toContain('SECRET')
+
+    expect(
+      parseLoginSearch(
+        {
+          redirect:
+            '/jovemage/debug?task_id=t1&resolution_token=tok&prompt=secret&key=sk-1',
+        },
+        '/jovemage',
+      ),
+    ).toEqual({ redirect: '/debug' })
+
+    // 2. resolveTrustedRouterTarget 覆盖全部 F4 路由
+    expect(
+      resolveTrustedRouterTarget(
+        '/logs?type=all&limit=50&startDate=2026-12-01&endDate=2026-12-05&q=secret',
+      ),
+    ).toEqual({
+      to: '/logs',
+      search: {
+        type: 'all',
+        start_date: '2026-12-01',
+        end_date: '2026-12-05',
+        page_size: 50,
+      },
+    })
+    expect(resolveTrustedRouterTarget('/logs?type=call')).toEqual({
+      to: '/logs',
+      search: { page_size: 20 },
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/jovemage/logs/tasks?status=pending_verification&task_id=secret&resolution_token=tok',
+        '/jovemage',
+      ),
+    ).toEqual({
+      to: '/logs/tasks',
+      search: { status: 'pending_verification' },
+    })
+    expect(resolveTrustedRouterTarget('/logs/tasks?status=all')).toEqual({
+      to: '/logs/tasks',
+      search: { page_size: 20 },
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/ops/jovemage/gallery?channel=chatgpt&status=failed&tag=secret&search=abc&page=2&page_size=48',
+        '/ops/jovemage/',
+      ),
+    ).toEqual({
+      to: '/gallery',
+      search: { channel: 'chatgpt', page: 2, page_size: 48 },
+    })
+    expect(resolveTrustedRouterTarget('/gallery?channel=all')).toEqual({
+      to: '/gallery',
+      search: { page_size: 24 },
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/debug?task_id=t1&resolution_token=tok&prompt=secret&key=sk-1',
+      ),
+    ).toEqual({ to: '/debug' })
+
+    // 3. resolveConsoleNavDestination 映射全部 F4 导航项
+    expect(resolveConsoleNavDestination('/logs')).toEqual({
+      to: '/logs',
+      search: {},
+    })
+    expect(resolveConsoleNavDestination('/logs/tasks')).toEqual({
+      to: '/logs/tasks',
+      search: {},
+    })
+    expect(resolveConsoleNavDestination('/gallery')).toEqual({
+      to: '/gallery',
+      search: {},
+    })
+    expect(resolveConsoleNavDestination('/debug')).toEqual({ to: '/debug' })
+
+    // 4. 浏览器启动预清洗：确保 task_id / resolution_token / search / tag / prompt 不残留于 URL 与 history.state
+    window.history.replaceState(
+      {
+        task_id: 'STATE_TASK_SECRET',
+        resolution_token: 'STATE_TOKEN_SECRET',
+        search: 'STATE_SEARCH_SECRET',
+        tag: 'STATE_TAG_SECRET',
+        prompt: 'STATE_PROMPT_SECRET',
+        current: '/debug?task_id=OLD_SECRET',
+      },
+      '',
+      '/logs/tasks?status=pending_verification&task_id=URL_TASK_SECRET&resolution_token=URL_TOKEN_SECRET#prompt=HASH_PROMPT_SECRET',
+    )
+    const cleaned = sanitizeBrowserLocationBeforeRouter('/')
+    expect(cleaned?.needsReplace).toBe(true)
+    expect(window.location.pathname).toBe('/logs/tasks')
+    expect(window.location.search).toBe('?status=pending_verification')
+    expect(window.location.hash).toBe('')
+    expect(window.history.state).toBeNull()
+    expect(JSON.stringify(cleaned)).not.toContain('SECRET')
+
+    // 二次幂等
+    const second = sanitizeBrowserLocationBeforeRouter('/')
+    expect(second?.needsReplace).toBe(false)
+    window.history.replaceState(null, '', '/')
+
+    // 5. 拒绝 F4 子路径穿越、编码分隔符与未注册子路径
+    for (const badPath of [
+      '/logs/tasks/extra',
+      '/logs/./tasks',
+      '/logs/../api/logs',
+      '/logs%2ftasks',
+      '/gallery/item-1',
+      '/debug/extra',
+    ]) {
+      expect(
+        sanitizeRedirectTarget(badPath),
+        `应拒绝非法 F4 变体路径: ${badPath}`,
+      ).toBe('/')
+    }
   })
 })

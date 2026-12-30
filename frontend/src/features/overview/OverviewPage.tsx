@@ -64,7 +64,7 @@ function getTopBarScopeBadge(scope: OverviewCallsScope): {
       return { label: '窗口样本（非全区间）', variant: 'limited' }
     case 'unavailable':
       return { label: '口径不可用', variant: 'abnormal' }
-    case 'demo':
+    default:
       return null
   }
 }
@@ -362,24 +362,18 @@ export function OverviewPage({
   const session = useAuthSession()
   const queryClient = useQueryClient()
 
-  const pickerMode = dataSource.mode === 'real' ? 'real' : 'demo'
-  // 真实模式下具备 getOverviewStats 时一律走 F2 派生聚合统计；
-  // 演示模式（__DEMO_MODE__）或仅注入旧 getOverviewCalls 的兼容单测走旧读取通道。
-  const useDerivedStats =
-    pickerMode === 'real' && typeof dataSource.getOverviewStats === 'function'
-  const resolvedTodayDay =
-    todayDay ?? (pickerMode === 'real' ? getUtc8TodayDay() : undefined)
+  // 具备 getOverviewStats 时一律走派生聚合统计；仅注入旧 getOverviewCalls 的兼容场景走旧读取通道。
+  const useDerivedStats = typeof dataSource.getOverviewStats === 'function'
+  const resolvedTodayDay = todayDay ?? getUtc8TodayDay()
   const defaultRange: OverviewStatsRange = useDerivedStats
     ? '24h'
-    : pickerMode === 'real'
-      ? { start: resolvedTodayDay!, end: resolvedTodayDay! }
-      : '24h'
+    : { start: resolvedTodayDay, end: resolvedTodayDay }
 
   const rangeKey = ['overview-range', session.sessionEpoch] as const
   const [chartRange, setChartRange] = useState<OverviewStatsRange>(() => {
     const cached = queryClient.getQueryData<OverviewStatsRange>(rangeKey)
     if (!cached) return defaultRange
-    if (pickerMode === 'real' && !useDerivedStats && cached === '24h') {
+    if (!useDerivedStats && cached === '24h') {
       return defaultRange
     }
     return cached
@@ -387,9 +381,7 @@ export function OverviewPage({
   const [chartStyle, setChartStyle] = useState<TrendChartStyle>('area')
 
   const effectiveRange: OverviewStatsRange =
-    pickerMode === 'real' && !useDerivedStats && chartRange === '24h'
-      ? defaultRange
-      : chartRange
+    !useDerivedStats && chartRange === '24h' ? defaultRange : chartRange
   const rangeCacheKey = serializeOverviewStatsRangeKey(effectiveRange)
   const legacyChartRange = useMemo(
     () => toLegacyChartRange(effectiveRange, resolvedTodayDay),
@@ -502,9 +494,8 @@ export function OverviewPage({
   const topLegacyScopeBadge =
     !useDerivedStats && calls ? getTopBarScopeBadge(calls.scope) : null
   const activeRangeLabel = formatRangeLabel(effectiveRange, {
-    mode: pickerMode,
     todayDay: resolvedTodayDay,
-    supportsRolling24h: useDerivedStats || pickerMode === 'demo',
+    supportsRolling24h: useDerivedStats,
   })
 
   const statsBoundaryText = stats
@@ -541,9 +532,8 @@ export function OverviewPage({
       <Card className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <DateRangePicker
-            mode={pickerMode}
             todayDay={resolvedTodayDay}
-            supportsRolling24h={useDerivedStats || pickerMode === 'demo'}
+            supportsRolling24h={useDerivedStats}
             value={effectiveRange}
             onChange={(range) => {
               queryClient.setQueryData(rangeKey, range)
@@ -758,7 +748,6 @@ export function OverviewPage({
           {/* 第五段：1:1 渠道账号与渠道余额吸顶双栏明细 */}
           {pool && (
             <ChannelDetails
-              mode={pickerMode}
               channels={mergedChannels}
               stats={stats}
               calls={calls}

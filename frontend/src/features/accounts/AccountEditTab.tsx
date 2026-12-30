@@ -262,7 +262,7 @@ export function AccountEditTab({
   }
 
   return (
-    <div className="space-y-4">
+    <div className="divide-y divide-[var(--border)]">
       <AccountCredentialsSection
         account={account}
         active={active}
@@ -272,128 +272,130 @@ export function AccountEditTab({
       <form
         onSubmit={(event) => void handleSubmit(event)}
         aria-label="编辑账号配置表单"
-        className="space-y-3.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3.5"
+        className="divide-y divide-[var(--border)] pt-4"
       >
-        <div>
-          <h3 className="text-[13px] font-semibold text-[var(--foreground)]">
-            基础属性与代理配置
-          </h3>
-          <p className="mt-0.5 text-[11.5px] text-[var(--muted-foreground)]">
-            仅按稳定不透明 ID 原地更新；替换凭据输入框默认留空，不填则保留原有凭据不变。
-          </p>
+        <div className="space-y-3 pb-4">
+          <div>
+            <h3 className="text-[13px] font-semibold text-[var(--foreground)]">
+              基础属性与代理配置
+            </h3>
+            <p className="mt-0.5 text-[11.5px] text-[var(--muted-foreground)]">
+              仅按稳定不透明 ID 原地更新；替换凭据输入框默认留空，不填则保留原有凭据不变。
+            </p>
+          </div>
+
+          {formError && (
+            <div
+              role="alert"
+              className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
+            >
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                aria-hidden="true"
+              />
+              <span>{formError}</span>
+            </div>
+          )}
+
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-status-${account.id}`}
+                className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              >
+                账号状态
+              </label>
+              <Select
+                value={status}
+                onValueChange={(value) =>
+                  setStatus(value as AccountChineseStatus)
+                }
+              >
+                <SelectTrigger
+                  id={`edit-status-${account.id}`}
+                  aria-label="编辑账号状态"
+                  className="w-full"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {ACCOUNT_CHINESE_STATUS_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-quota-${account.id}`}
+                className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              >
+                {account.quota.unit === 'credits'
+                  ? '剩余积分（留空不改，0 表示零额）'
+                  : '额度上限（留空不改，0 表示零额）'}
+              </label>
+              <Input
+                id={`edit-quota-${account.id}`}
+                value={quotaText}
+                inputMode="numeric"
+                placeholder="留空不覆盖；输入 0 表示明确零额"
+                onChange={(event) => setQuotaText(event.target.value)}
+              />
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-group-${account.id}`}
+                className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              >
+                所属分组
+              </label>
+              <Select value={groupId} onValueChange={setGroupId}>
+                <SelectTrigger
+                  id={`edit-group-${account.id}`}
+                  aria-label="编辑账号所属分组"
+                  className="w-full"
+                >
+                  <SelectValue placeholder="未分组" />
+                </SelectTrigger>
+                <SelectContent>
+                  {groupChoices.map((opt) => (
+                    <SelectItem key={opt.id} value={opt.id}>
+                      {opt.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1">
+              <label
+                htmlFor={`edit-type-${account.id}`}
+                className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              >
+                套餐 / 类型标识
+              </label>
+              <Input
+                id={`edit-type-${account.id}`}
+                value={accountType}
+                placeholder={
+                  account.routeLine === 'codex'
+                    ? 'plus'
+                    : account.routeLine === 'web'
+                      ? 'free'
+                      : account.routeLine
+                }
+                onChange={(event) => setAccountType(event.target.value)}
+              />
+            </div>
+          </div>
         </div>
 
-        {formError && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
-          >
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-              aria-hidden="true"
-            />
-            <span>{formError}</span>
-          </div>
-        )}
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label
-              htmlFor={`edit-status-${account.id}`}
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              账号状态
-            </label>
-            <Select
-              value={status}
-              onValueChange={(value) =>
-                setStatus(value as AccountChineseStatus)
-              }
-            >
-              <SelectTrigger
-                id={`edit-status-${account.id}`}
-                aria-label="编辑账号状态"
-                className="w-full"
-              >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {ACCOUNT_CHINESE_STATUS_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={`edit-quota-${account.id}`}
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              {account.quota.unit === 'credits'
-                ? '剩余积分（留空不改，0 表示零额）'
-                : '额度上限（留空不改，0 表示零额）'}
-            </label>
-            <Input
-              id={`edit-quota-${account.id}`}
-              value={quotaText}
-              inputMode="numeric"
-              placeholder="留空不覆盖；输入 0 表示明确零额"
-              onChange={(event) => setQuotaText(event.target.value)}
-            />
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={`edit-group-${account.id}`}
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              所属分组
-            </label>
-            <Select value={groupId} onValueChange={setGroupId}>
-              <SelectTrigger
-                id={`edit-group-${account.id}`}
-                aria-label="编辑账号所属分组"
-                className="w-full"
-              >
-                <SelectValue placeholder="未分组" />
-              </SelectTrigger>
-              <SelectContent>
-                {groupChoices.map((opt) => (
-                  <SelectItem key={opt.id} value={opt.id}>
-                    {opt.name}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor={`edit-type-${account.id}`}
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              套餐 / 类型标识
-            </label>
-            <Input
-              id={`edit-type-${account.id}`}
-              value={accountType}
-              placeholder={
-                account.routeLine === 'codex'
-                  ? 'plus'
-                  : account.routeLine === 'web'
-                    ? 'free'
-                    : account.routeLine
-              }
-              onChange={(event) => setAccountType(event.target.value)}
-            />
-          </div>
-        </div>
-
-        {/* 代理配置四模式 */}
-        <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3">
+        {/* 代理配置四模式（平铺无套卡） */}
+        <div className="space-y-2.5 py-4">
           <div className="space-y-1">
             <label
               htmlFor={`edit-proxy-mode-${account.id}`}
@@ -497,8 +499,8 @@ export function AccountEditTab({
           )}
         </div>
 
-        {/* 可选替换凭据（默认留空，按渠道分两组） */}
-        <div className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--card)] p-3">
+        {/* 可选替换凭据（默认留空，平铺无套卡） */}
+        <div className="space-y-2.5 py-4">
           <div className="text-[12px] font-medium text-[var(--foreground)]">
             替换凭据（可选，留空表示不修改现有凭据）
           </div>
@@ -579,7 +581,7 @@ export function AccountEditTab({
           )}
         </div>
 
-        <div className="flex items-center justify-end gap-2 pt-1">
+        <div className="flex items-center justify-end gap-2 pt-3">
           <Button
             type="submit"
             variant="primary"

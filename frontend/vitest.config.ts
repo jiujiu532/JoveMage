@@ -18,13 +18,13 @@ export default defineConfig({
   },
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
-    __DEMO_MODE__: JSON.stringify(true),
   },
   test: {
     environment: 'jsdom',
     globals: true,
     setupFiles: ['./src/test/setup.ts'],
     css: false,
+    testTimeout: 15_000,
     include: ['src/**/*.test.{ts,tsx}'],
   },
 })

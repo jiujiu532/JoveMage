@@ -50,7 +50,6 @@ function createSetupMockServices(options?: {
     sessionEpoch: 1,
     displayName: '管理员',
     version: null,
-    isDemoPreview: false,
     setup: {
       state: options?.setupState ?? 'needs_setup',
       database: options?.database === undefined ? defaultDb : options.database,

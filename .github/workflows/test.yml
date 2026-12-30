@@ -96,10 +96,8 @@ jobs:
           pnpm run test:contract
           pnpm run build --base / --outDir "$RUNNER_TEMP/react-root"
           pnpm run build --base /jovemage/ --outDir "$RUNNER_TEMP/react-prefix"
-          pnpm run build:demo --base / --outDir "$RUNNER_TEMP/react-demo"
           pnpm run build:check-isolation "$RUNNER_TEMP/react-root" --expect-mode=real
           pnpm run build:check-isolation "$RUNNER_TEMP/react-prefix" --expect-mode=real
-          pnpm run build:check-isolation "$RUNNER_TEMP/react-demo" --expect-mode=demo
 
   integration:
     runs-on: ubuntu-24.04

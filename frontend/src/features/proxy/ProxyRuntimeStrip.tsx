@@ -1,9 +1,8 @@
-import { Activity, AlertTriangle, Eye } from 'lucide-react'
+import { AlertTriangle } from 'lucide-react'
 import type {
   ProxyAggregateSnapshot,
   ProxyRuntimeSnapshot,
 } from '@/contracts/console'
-import { Badge } from '@/components/ui/badge'
 import { formatConcurrencyLabel, maskProxyUrlForDisplay } from './proxyHelpers'
 
 export interface ProxyRuntimeStripProps {
@@ -54,57 +53,42 @@ export function ProxyRuntimeStrip({
   return (
     <div
       aria-label="代理运行态只读状态条"
-      className="rounded-lg border border-[var(--border)] bg-[var(--canvas)]/70 px-3.5 py-2.5 text-[12px]"
+      className="border-b border-[var(--border)] bg-[var(--canvas)]/45 px-5 py-3 text-[12px]"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-wrap items-center gap-2">
-          <span className="inline-flex items-center gap-1.5 font-medium text-[var(--foreground)]">
-            <Activity
-              className="size-3.5 shrink-0 text-[var(--primary)]"
-              aria-hidden="true"
-            />
-            <span>当前运行态与聚合快照</span>
+      {(runtimeError || aggregateError) && (
+        <div
+          role="status"
+          className="mb-2 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--status-limited)]"
+        >
+          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <span>
+            {runtimeError && aggregateError
+              ? '运行态与聚合只读快照暂不可用'
+              : runtimeError
+                ? '运行态快照读取失败'
+                : '聚合状态读取失败'}
           </span>
-          <Badge variant="neutral" className="h-5 px-1.5 text-[11px]">
-            <Eye className="size-3" aria-hidden="true" />
-            <span>只读（非编辑基线）</span>
-          </Badge>
         </div>
-
-        {(runtimeError || aggregateError) && (
-          <span
-            role="status"
-            className="inline-flex items-center gap-1 text-[11.5px] text-[var(--status-limited)]"
-          >
-            <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-            <span>
-              {runtimeError && aggregateError
-                ? '运行态与聚合只读快照暂不可用'
-                : runtimeError
-                  ? '运行态快照读取失败'
-                  : '聚合状态读取失败'}
-            </span>
-          </span>
-        )}
-      </div>
+      )}
 
       {loading && !status && !aggregate ? (
         <div
-          className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3"
+          className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4"
           aria-busy="true"
         >
-          <div className="console-skeleton h-5 rounded" />
-          <div className="console-skeleton h-5 rounded" />
-          <div className="console-skeleton h-5 rounded" />
+          <div className="console-skeleton h-8 rounded" />
+          <div className="console-skeleton h-8 rounded" />
+          <div className="console-skeleton h-8 rounded" />
+          <div className="console-skeleton h-8 rounded" />
         </div>
       ) : (
-        <dl className="mt-2 grid grid-cols-1 gap-x-4 gap-y-1.5 border-t border-[var(--border)] pt-2 sm:grid-cols-2 lg:grid-cols-4">
+        <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
           <div className="min-w-0">
             <dt className="text-[11px] text-[var(--muted-foreground)]">
               运行态出口
             </dt>
             <dd
-              className="truncate font-medium text-[var(--foreground)]"
+              className="mt-0.5 truncate font-medium text-[var(--foreground)]"
               title={effectiveEgress}
             >
               {effectiveEgress}
@@ -115,7 +99,7 @@ export function ProxyRuntimeStrip({
             <dt className="text-[11px] text-[var(--muted-foreground)]">
               来源与模式
             </dt>
-            <dd className="truncate text-[var(--foreground)]">
+            <dd className="mt-0.5 truncate text-[var(--foreground)]">
               {status
                 ? `${formatProxySourceLabel(status.proxySource)} · ${
                     runtimeCfg?.enabled
@@ -132,7 +116,7 @@ export function ProxyRuntimeStrip({
             <dt className="text-[11px] text-[var(--muted-foreground)]">
               运行态参考并发
             </dt>
-            <dd className="truncate text-[var(--foreground)] num-tabular">
+            <dd className="mt-0.5 truncate text-[var(--foreground)] num-tabular">
               {status
                 ? formatConcurrencyLabel(status.imageConcurrencyLimit)
                 : '—'}
@@ -143,7 +127,7 @@ export function ProxyRuntimeStrip({
             <dt className="text-[11px] text-[var(--muted-foreground)]">
               聚合视图关联
             </dt>
-            <dd className="truncate text-[var(--foreground)] num-tabular">
+            <dd className="mt-0.5 truncate text-[var(--foreground)] num-tabular">
               {aggregate
                 ? `${aggregate.groups.length} 组 · ${aggregate.namedProfiles.length} 命名配置 · ${accountGroupBindings ?? 0} 账号组绑定`
                 : '—'}

@@ -1,4 +1,5 @@
 import type { QueryClient } from '@tanstack/react-query'
+import { ConsoleServiceError } from '@/contracts/console'
 import type {
   AccountDetailRecord,
   AccountGroupsCatalog,
@@ -11,9 +12,16 @@ import type {
   ChartRange,
   ConsoleAuthService,
   ConsoleDataSource,
-  DemoControlHandle,
-  DemoControlState,
-  DemoScenarioMode,
+  FetchPrivateMediaOptions,
+  GalleryImagesQuery,
+  GalleryImagesResponse,
+  GalleryTagsResponse,
+  ImageStorageNodesSnapshot,
+  ImageStorageSummary,
+  ImageTaskDetailResponse,
+  ImageTasksListResponse,
+  ImageTasksQuery,
+  ModelCatalogSnapshot,
   MonitorCallRecord,
   MonitorRealtimeQuery,
   MonitorRealtimeSnapshot,
@@ -22,12 +30,22 @@ import type {
   OverviewStatsBucket,
   OverviewStatsRange,
   OverviewStatsSnapshot,
+  PendingVerificationsQuery,
+  PendingVerificationsResponse,
+  PrivateMediaBlobResult,
   ProxyAggregateSnapshot,
   ProxyGroupsListSnapshot,
   ProxyProfilesListSnapshot,
   ProxyRuntimeSnapshot,
   ProxySettingsSnapshot,
+  RuntimeLogsQuery,
+  RuntimeLogsResponse,
+  StorageSyncStatusSnapshot,
+  SystemLogsQuery,
+  SystemLogsResponse,
 } from '@/contracts/console'
+import { composePrivateMediaUrl } from '@/lib/mediaPaths'
+import { clearOpsHandoff } from '@/lib/opsHandoff'
 import {
   DEMO_ACCOUNT_DETAILS,
   DEMO_SNAPSHOT_AT,
@@ -36,6 +54,19 @@ import {
 } from './dataset'
 
 export const DEMO_PASSWORD = 'demo'
+
+/** 1x1 像素合法 PNG 二进制样本，供演示预览模式合成受控私图 Blob */
+const DEMO_1X1_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+])
 
 function createAbortError(): DOMException {
   return new DOMException('请求已取消', 'AbortError')
@@ -58,10 +89,13 @@ function waitAbortable(ms: number, signal?: AbortSignal): Promise<void> {
   })
 }
 
+export type TestScenarioMode = 'normal' | 'slow' | 'fail-next'
+export interface TestControlState { mode: TestScenarioMode; failNextArmed: boolean; dropOneOnNextRefresh: boolean }
+export interface TestControlHandle { getState: () => TestControlState; subscribe: (listener: () => void) => () => void; setMode: (mode: TestScenarioMode) => void; armFailNext: () => void; armDropOneOnNextRefresh: () => void; reset: () => void }
 export interface DemoServicesBundle {
   auth: ConsoleAuthService
   dataSource: ConsoleDataSource
-  demoControls: DemoControlHandle
+  demoControls: TestControlHandle
 }
 
 export function createDemoServices(
@@ -82,9 +116,8 @@ export function createDemoServices(
     phase: initialAuth ? 'authenticated' : 'unauthenticated',
     authenticated: initialAuth,
     sessionEpoch: 1,
-    displayName: '管理员（模拟预览）',
+    displayName: '管理员',
     version: __APP_VERSION__,
-    isDemoPreview: true,
     setup: {
       state: 'installed',
       database: null,
@@ -95,12 +128,24 @@ export function createDemoServices(
   }
   const authListeners = new Set<() => void>()
 
-  let controlState: DemoControlState = {
+  let controlState: TestControlState = {
     mode: 'normal',
     failNextArmed: false,
     dropOneOnNextRefresh: false,
   }
   const controlListeners = new Set<() => void>()
+  const demoBlobUrls = new Set<string>()
+
+  const revokeDemoBlobUrls = () => {
+    for (const url of Array.from(demoBlobUrls)) {
+      demoBlobUrls.delete(url)
+      try {
+        URL.revokeObjectURL(url)
+      } catch {
+        // 忽略释放异常
+      }
+    }
+  }
 
   const notifyAuth = () => {
     authListeners.forEach((fn) => fn())
@@ -149,6 +194,8 @@ export function createDemoServices(
         sessionNotice: null,
       }
       // 退出时立即中止全部在途读请求并清空缓存，防止过期响应或旧快照残留
+      clearOpsHandoff()
+      revokeDemoBlobUrls()
       void queryClient.cancelQueries()
       queryClient.clear()
       notifyAuth()
@@ -161,7 +208,7 @@ export function createDemoServices(
     },
   }
 
-  const demoControls: DemoControlHandle = {
+  const demoControls: TestControlHandle = {
     getState: () => controlState,
     subscribe: (listener) => {
       controlListeners.add(listener)
@@ -169,7 +216,7 @@ export function createDemoServices(
         controlListeners.delete(listener)
       }
     },
-    setMode: (mode: DemoScenarioMode) => {
+    setMode: (mode: TestScenarioMode) => {
       controlState = {
         ...controlState,
         mode,
@@ -243,7 +290,7 @@ export function createDemoServices(
   )
 
   const dataSource: ConsoleDataSource = {
-    mode: 'demo',
+    mode: 'real',
 
     getAccountPoolSummary: (signal?: AbortSignal) =>
       runSimulatedRead<OverviewPoolSnapshot>(
@@ -314,7 +361,7 @@ export function createDemoServices(
             chartRange: snap.chartRange,
             chartRangeLabel: snap.chartRangeLabel,
             chartWindowDescription: snap.chartWindowDescription,
-            scope: 'demo',
+            scope: 'sql',
             scopeLabel: '本地合成样本',
             totalCalls: snap.totalCallsInRange,
             successCalls,
@@ -974,6 +1021,806 @@ export function createDemoServices(
           generation: 3,
         }),
         signal,
+      ),
+
+    // --- F4 只读演示样本（日志、图片任务、图库、存储状态、模型目录与待核验；所有 F4 写操作保持 undefined） ---
+
+    listSystemLogs: (query?: SystemLogsQuery, signal?: AbortSignal) =>
+      runSimulatedRead<SystemLogsResponse>(
+        '系统日志',
+        () => {
+          const allItems: SystemLogsResponse['items'] = [
+            {
+              id: 'demo-log-01',
+              hasServerId: true,
+              rowKey: 'demo-log-01',
+              timestamp: '2026-12-29T13:18:10+08:00',
+              type: 'call',
+              channel: 'chatgpt',
+              status: 'success',
+              endpoint: '/v1/images/generations',
+              model: 'gpt-image-2.6',
+              account: 'cg***@demo.invalid',
+              accountId: 'acc-cgpt-01',
+              conversationId: 'demo-conv-01',
+              durationMs: 4820,
+              summary: '文生图完成（演示样本）',
+              detail: {
+                endpoint: '/v1/images/generations',
+                model: 'gpt-image-2.6',
+                status: 'success',
+                statusCode: 200,
+                durationMs: 4820,
+                taskId: 'demo-task-001',
+                channel: 'chatgpt',
+                channelId: 'chatgpt',
+                callerKind: 'api_key',
+                apiKeyId: 'demo-key-all-01',
+                keyId: 'demo-key-all-01',
+                lineId: 'codex',
+                proxySource: 'group:demo-egress-main',
+              },
+              rawWireItem: {
+                id: 'demo-log-01',
+                time: '2026-12-29T13:18:10+08:00',
+                type: 'call',
+                channel: 'chatgpt',
+                summary: '文生图完成（演示样本）',
+                detail: {
+                  endpoint: '/v1/images/generations',
+                  model: 'gpt-image-2.6',
+                  status: 'success',
+                  task_id: 'demo-task-001',
+                  channel_id: 'chatgpt',
+                  caller_kind: 'api_key',
+                  api_key_id: 'demo-key-all-01',
+                },
+              },
+            },
+            {
+              id: 'demo-log-02',
+              hasServerId: true,
+              rowKey: 'demo-log-02',
+              timestamp: '2026-12-29T13:12:44+08:00',
+              type: 'call',
+              channel: 'vivify',
+              status: 'failed',
+              endpoint: '/api/diagnostics/images',
+              model: 'vivify-wan-2.7-image',
+              account: 'vv***@demo.invalid',
+              accountId: 'acc-vvfy-01',
+              conversationId: '',
+              durationMs: 19240,
+              summary: '受理后超时转待核验（演示样本）',
+              detail: {
+                endpoint: '/api/diagnostics/images',
+                model: 'vivify-wan-2.7-image',
+                status: 'failed',
+                statusCode: 504,
+                durationMs: 19240,
+                taskId: 'demo-task-pending-002',
+                channel: 'vivify',
+                channelId: 'vivify',
+                callerKind: 'admin_diagnostic',
+                lineId: 'vivify',
+                errorCode: 'verification_pending',
+              },
+              rawWireItem: {
+                id: 'demo-log-02',
+                time: '2026-12-29T13:12:44+08:00',
+                type: 'call',
+                channel: 'vivify',
+                summary: '受理后超时转待核验（演示样本）',
+                detail: {
+                  endpoint: '/api/diagnostics/images',
+                  model: 'vivify-wan-2.7-image',
+                  status: 'failed',
+                  task_id: 'demo-task-pending-002',
+                  channel_id: 'vivify',
+                  caller_kind: 'admin_diagnostic',
+                  error_code: 'verification_pending',
+                },
+              },
+            },
+          ]
+
+          const channel = query?.channel?.trim().toLowerCase() ?? ''
+          const status = query?.status?.trim().toLowerCase() ?? ''
+          const search = query?.search?.trim().toLowerCase() ?? ''
+          const filtered = allItems.filter((item) => {
+            if (channel && channel !== 'all' && item.channel !== channel) {
+              return false
+            }
+            if (status && status !== 'all' && item.status !== status) {
+              return false
+            }
+            if (search) {
+              const haystack = `${item.summary} ${item.model} ${item.endpoint} ${item.detail.taskId ?? ''}`.toLowerCase()
+              if (!haystack.includes(search)) return false
+            }
+            return true
+          })
+
+          const limit = query?.limit ?? 20
+          const offset = query?.offset ?? 0
+          const items = filtered.slice(offset, offset + limit)
+
+          return {
+            items,
+            total: filtered.length,
+            limit,
+            offset,
+            hasMore: offset + items.length < filtered.length,
+            facets: {
+              statuses: { success: 1, failed: 1 },
+              endpoints: {
+                '/v1/images/generations': 1,
+                '/api/diagnostics/images': 1,
+              },
+              models: {
+                'gpt-image-2.6': 1,
+                'vivify-wan-2.7-image': 1,
+              },
+              accounts: {
+                'acc-cgpt-01': 1,
+                'acc-vvfy-01': 1,
+              },
+            },
+            stats: {
+              total: filtered.length,
+              success: filtered.filter((i) => i.status === 'success').length,
+              failed: filtered.filter((i) => i.status === 'failed').length,
+              limited: 0,
+              image: filtered.length,
+            },
+            facetsScope: 'sql',
+            statsScope: 'sql',
+            totalScope: 'sql',
+          }
+        },
+        signal,
+      ),
+
+    listRuntimeLogs: (query?: RuntimeLogsQuery, signal?: AbortSignal) =>
+      runSimulatedRead<RuntimeLogsResponse>(
+        '运行日志',
+        () => {
+          const allItems: RuntimeLogsResponse['items'] = [
+            {
+              id: 'rt-demo-02',
+              time: '2026-12-29T13:19:02+08:00',
+              level: 'info',
+              source: 'memory',
+              message: '[demo] media sync worker idle (0 pending jobs)',
+            },
+            {
+              id: 'rt-demo-01',
+              time: '2026-12-29T13:18:10+08:00',
+              level: 'warning',
+              source: 'memory',
+              message: '[demo] task demo-task-pending-002 awaiting verification',
+            },
+          ]
+          const level = query?.level?.trim().toLowerCase() ?? ''
+          const search = query?.search?.trim().toLowerCase() ?? ''
+          const filtered = allItems.filter((item) => {
+            if (level && level !== 'all' && item.level !== level) return false
+            if (
+              search &&
+              !`${item.level} ${item.message}`.toLowerCase().includes(search)
+            ) {
+              return false
+            }
+            return true
+          })
+          const limit = query?.limit ?? 500
+          const offset = query?.offset ?? 0
+          return {
+            items: filtered.slice(offset, offset + limit),
+            total: filtered.length,
+            limit,
+            offset,
+            sources: { memory: true, files: [] },
+            memoryCapacity: 1000,
+          }
+        },
+        signal,
+      ),
+
+    listImageTasks: (query?: ImageTasksQuery, signal?: AbortSignal) =>
+      runSimulatedRead<ImageTasksListResponse>(
+        '图片任务列表',
+        () => {
+          const allItems: ImageTasksListResponse['items'] = [
+            {
+              taskId: 'demo-task-001',
+              createdAt: 1798521490,
+              updatedAt: 1798521495,
+              operation: 'generate',
+              channelId: 'chatgpt',
+              lineId: 'codex',
+              model: 'gpt-image-2.6',
+              callerKind: 'api_key',
+              callerLabel: '演示生产网关（全渠道）',
+              status: 'succeeded',
+              requestedCount: 1,
+              succeededCount: 1,
+              elapsedMs: 4820,
+              generationState: 'succeeded',
+              settlementState: 'settled',
+              storageSummary: {
+                total: 1,
+                localAvailable: 1,
+                stagingAvailable: 0,
+                webdavAvailable: 1,
+                pendingSync: 0,
+                syncFailed: 0,
+                expired: 0,
+                unavailable: 0,
+              },
+              recoveryState: 'none',
+              recoveryReasonCode: '',
+            },
+            {
+              taskId: 'demo-task-pending-002',
+              createdAt: 1798521164,
+              updatedAt: 1798521183,
+              operation: 'generate',
+              channelId: 'vivify',
+              lineId: 'vivify',
+              model: 'vivify-wan-2.7-image',
+              callerKind: 'admin_diagnostic',
+              callerLabel: '管理员单图检测',
+              status: 'pending_verification',
+              requestedCount: 1,
+              succeededCount: 0,
+              elapsedMs: 19240,
+              generationState: 'pending_verification',
+              settlementState: 'not_succeeded',
+              storageSummary: {
+                total: 0,
+                localAvailable: 0,
+                stagingAvailable: 0,
+                webdavAvailable: 0,
+                pendingSync: 0,
+                syncFailed: 0,
+                expired: 0,
+                unavailable: 0,
+              },
+              recoveryState: 'manual_required',
+              recoveryReasonCode: 'uncertain_acceptance',
+            },
+          ]
+
+          const channel = query?.channel?.trim().toLowerCase() ?? ''
+          const status = query?.status?.trim().toLowerCase() ?? ''
+          const taskId = query?.taskId?.trim() ?? ''
+          const filtered = allItems.filter((item) => {
+            if (taskId && item.taskId !== taskId) return false
+            if (channel && channel !== 'all' && item.channelId !== channel) {
+              return false
+            }
+            if (status && status !== 'all' && item.status !== status) {
+              return false
+            }
+            return true
+          })
+
+          const pageSize = query?.pageSize ?? 20
+          const page = Math.max(1, query?.page ?? 1)
+          const start = (page - 1) * pageSize
+          return {
+            items: filtered.slice(start, start + pageSize),
+            total: filtered.length,
+            page,
+            pageSize,
+            asOf: DEMO_SNAPSHOT_AT,
+          }
+        },
+        signal,
+      ),
+
+    getImageTaskDetail: (taskId: string, signal?: AbortSignal) =>
+      runSimulatedRead<ImageTaskDetailResponse>(
+        '图片任务详情',
+        () => {
+          if (taskId === 'demo-task-pending-002') {
+            return {
+              item: {
+                taskId: 'demo-task-pending-002',
+                createdAt: 1798521164,
+                updatedAt: 1798521183,
+                operation: 'generate',
+                channelId: 'vivify',
+                lineId: 'vivify',
+                model: 'vivify-wan-2.7-image',
+                callerKind: 'admin_diagnostic',
+                callerLabel: '管理员单图检测',
+                status: 'pending_verification',
+                requestedCount: 1,
+                succeededCount: 0,
+                elapsedMs: 19240,
+                generationState: 'pending_verification',
+                settlementState: 'not_succeeded',
+                storageSummary: {
+                  total: 0,
+                  localAvailable: 0,
+                  stagingAvailable: 0,
+                  webdavAvailable: 0,
+                  pendingSync: 0,
+                  syncFailed: 0,
+                  expired: 0,
+                  unavailable: 0,
+                },
+                recoveryState: 'manual_required',
+                recoveryReasonCode: 'uncertain_acceptance',
+                accountAlias: 'vv***@demo.invalid',
+                errorCode: 'verification_pending',
+                errorHttpStatus: 504,
+              },
+              artifacts: [],
+              settlement: {
+                state: 'not_succeeded',
+                taskUsageRecorded: false,
+                dedupUsageSettled: false,
+                usageEntryPresent: false,
+                usageEntryAggregatedOrPruned: false,
+                settledCount: 0,
+              },
+              recovery: {
+                state: 'manual_required',
+                reasonCode: 'uncertain_acceptance',
+                canAutoRecover: false,
+                externalAttempts: 2,
+                maxExternalAttempts: 2,
+                localAttempts: 0,
+                nextAttemptAt: 0,
+                deadlineAt: 1798521783,
+                source: 'checkpoint',
+              },
+              relatedLogs: {
+                items: [
+                  {
+                    id: 'demo-log-02',
+                    time: '2026-12-29T13:12:44+08:00',
+                    statusCode: 504,
+                    statusBucket: 'failed',
+                    endpoint: '/api/diagnostics/images',
+                    channelId: 'vivify',
+                    model: 'vivify-wan-2.7-image',
+                    errorCode: 'verification_pending',
+                    summary: '受理后超时转待核验（演示样本）',
+                  },
+                ],
+                truncated: false,
+              },
+              asOf: DEMO_SNAPSHOT_AT,
+            }
+          }
+          if (taskId === 'demo-task-001') {
+            return {
+              item: {
+                taskId: 'demo-task-001',
+                createdAt: 1798521490,
+                updatedAt: 1798521495,
+                operation: 'generate',
+                channelId: 'chatgpt',
+                lineId: 'codex',
+                model: 'gpt-image-2.6',
+                callerKind: 'api_key',
+                callerLabel: '演示生产网关（全渠道）',
+                status: 'succeeded',
+                requestedCount: 1,
+                succeededCount: 1,
+                elapsedMs: 4820,
+                generationState: 'succeeded',
+                settlementState: 'settled',
+                storageSummary: {
+                  total: 1,
+                  localAvailable: 1,
+                  stagingAvailable: 0,
+                  webdavAvailable: 1,
+                  pendingSync: 0,
+                  syncFailed: 0,
+                  expired: 0,
+                  unavailable: 0,
+                },
+                recoveryState: 'none',
+                recoveryReasonCode: '',
+                accountAlias: 'cg***@demo.invalid',
+                errorCode: '',
+                errorHttpStatus: null,
+              },
+              artifacts: [
+                {
+                  imageIndex: 0,
+                  rel: '2026-12-29/demo-sample-01.png',
+                  url: '/images/2026-12-29/demo-sample-01.png',
+                  thumbnailUrl: '/image-thumbnails/2026-12-29/demo-sample-01.png',
+                  mimeType: 'image/png',
+                  size: DEMO_1X1_PNG_BYTES.byteLength,
+                  width: 1024,
+                  height: 1024,
+                  storageMode: 'local+webdav',
+                  replicaStatus: 'synced',
+                  readable: true,
+                  statusCode: 'available',
+                  local: true,
+                  webdav: true,
+                  localAvailable: true,
+                  webdavAvailable: true,
+                  stagingAvailable: false,
+                  expired: false,
+                  localExpired: false,
+                  remoteExpired: false,
+                  remoteExpiresInSeconds: null,
+                  webdavNodeId: 'demo-wd-main',
+                  webdavNodeDisabled: false,
+                  lastSyncError: '',
+                },
+              ],
+              settlement: {
+                state: 'settled',
+                taskUsageRecorded: true,
+                dedupUsageSettled: true,
+                usageEntryPresent: true,
+                usageEntryAggregatedOrPruned: false,
+                settledCount: 1,
+              },
+              recovery: {
+                state: 'none',
+                reasonCode: '',
+                canAutoRecover: false,
+                externalAttempts: 0,
+                maxExternalAttempts: 0,
+                localAttempts: 0,
+                nextAttemptAt: 0,
+                deadlineAt: 0,
+                source: '',
+              },
+              relatedLogs: {
+                items: [
+                  {
+                    id: 'demo-log-01',
+                    time: '2026-12-29T13:18:10+08:00',
+                    statusCode: 200,
+                    statusBucket: 'success',
+                    endpoint: '/v1/images/generations',
+                    channelId: 'chatgpt',
+                    model: 'gpt-image-2.6',
+                    errorCode: '',
+                    summary: '文生图完成（演示样本）',
+                  },
+                ],
+                truncated: false,
+              },
+              asOf: DEMO_SNAPSHOT_AT,
+            }
+          }
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            status: 404,
+            code: 'task_not_found',
+            message: '任务不存在或已被清理',
+            outcomeUnknown: false,
+          })
+        },
+        signal,
+      ),
+
+    listGalleryImages: (query: GalleryImagesQuery, signal?: AbortSignal) =>
+      runSimulatedRead<GalleryImagesResponse>(
+        '图库列表',
+        () => {
+          const sampleItems: GalleryImagesResponse['items'] = [
+            {
+              rel: '2026-12-29/demo-sample-01.png',
+              path: '2026-12-29/demo-sample-01.png',
+              name: 'demo-sample-01.png',
+              filename: 'demo-sample-01.png',
+              type: 'image',
+              storage: 'local+webdav',
+              createdAt: '2026-12-29T13:18:15+08:00',
+              date: '2026-12-29',
+              mtime: 1798521495,
+              size: DEMO_1X1_PNG_BYTES.byteLength,
+              width: 1024,
+              height: 1024,
+              sha256: 'demo-sha256-0001',
+              url: '/images/2026-12-29/demo-sample-01.png',
+              thumbnailUrl: '/image-thumbnails/2026-12-29/demo-sample-01.png',
+              tags: ['演示', '海报'],
+              channelId: 'chatgpt',
+              model: 'gpt-image-2.6',
+              operation: 'generate',
+              taskId: 'demo-task-001',
+              callId: 'demo-log-01',
+              traceId: 'demo-trace-01',
+              local: true,
+              webdav: true,
+              stagingAvailable: false,
+              expired: false,
+              localExpired: false,
+              remoteExpired: false,
+              expiresInSeconds: 1_296_000,
+              remoteExpiresInSeconds: null,
+              firstVerifiedAt: '2026-12-29T13:18:20+08:00',
+              webdavNodeId: 'demo-wd-main',
+              webdavNodeDisabled: false,
+              replicaStatus: 'synced',
+              lastSyncError: '',
+            },
+          ]
+
+          const channel = query.channel?.trim().toLowerCase() ?? ''
+          const tag = query.tag?.trim() ?? ''
+          const search = query.search?.trim().toLowerCase() ?? ''
+          const filtered = sampleItems.filter((item) => {
+            if (channel && channel !== 'all' && item.channelId !== channel) {
+              return false
+            }
+            if (tag && tag !== 'all' && !item.tags.includes(tag)) {
+              return false
+            }
+            if (
+              search &&
+              !`${item.name} ${item.rel} ${item.tags.join(' ')}`
+                .toLowerCase()
+                .includes(search)
+            ) {
+              return false
+            }
+            return true
+          })
+
+          const limit = Math.max(1, query.limit)
+          const offset = Math.max(0, query.offset ?? 0)
+          const pageItems = filtered.slice(offset, offset + limit)
+          const pageSize = limit
+          const page = Math.floor(offset / pageSize) + 1
+          const pageCount = Math.max(1, Math.ceil(filtered.length / pageSize))
+
+          return {
+            items: pageItems,
+            groups:
+              pageItems.length > 0
+                ? [{ date: '2026-12-29', items: pageItems }]
+                : [],
+            total: filtered.length,
+            totalSize: filtered.reduce((acc, i) => acc + i.size, 0),
+            counts: {
+              all: filtered.length,
+              image: filtered.length,
+              video: 0,
+              music: 0,
+            },
+            mediaType: query.mediaType ?? 'all',
+            limit,
+            offset,
+            hasMore: offset + pageItems.length < filtered.length,
+            page,
+            pageSize,
+            pageCount,
+            retentionDays: 15,
+          }
+        },
+        signal,
+      ),
+
+    listGalleryTags: (signal?: AbortSignal) =>
+      runSimulatedRead<GalleryTagsResponse>(
+        '图库标签',
+        () => ({ tags: ['演示', '海报'] }),
+        signal,
+      ),
+
+    getImageStorageSummary: (signal?: AbortSignal) =>
+      runSimulatedRead<ImageStorageSummary>(
+        '图库存储统计',
+        () => ({
+          diskTotalMb: 102_400,
+          diskUsedMb: 42_000,
+          diskFreeMb: 60_400,
+          imageCount: 1,
+          imageSizeMb: 0,
+          imageSizeBytes: DEMO_1X1_PNG_BYTES.byteLength,
+          catalogCount: 1,
+        }),
+        signal,
+      ),
+
+    getImageStorageNodes: (signal?: AbortSignal) =>
+      runSimulatedRead<ImageStorageNodesSnapshot>(
+        '存储节点列表',
+        () => ({
+          defaultNodeId: 'demo-wd-main',
+          nodes: [
+            { id: 'demo-wd-main', name: '演示 WebDAV 主节点', enabled: true },
+            { id: 'demo-wd-cold', name: '演示归档节点（停用）', enabled: false },
+          ],
+          generation: 3,
+        }),
+        signal,
+      ),
+
+    getStorageSyncStatus: (_options, signal?: AbortSignal) =>
+      runSimulatedRead<StorageSyncStatusSnapshot>(
+        '同步队列状态',
+        () => ({
+          paused: false,
+          total: 1,
+          pending: 0,
+          running: 0,
+          cleanupStaging: 0,
+          succeeded: 1,
+          failed: 0,
+          pausedNodeDisabled: 0,
+          activeBatchId: '',
+          batchTotal: 0,
+          batchSucceeded: 0,
+          batchFailed: 0,
+          batchPending: 0,
+          recentErrors: [],
+        }),
+        signal,
+      ),
+
+    getModelCatalog: (signal?: AbortSignal) =>
+      runSimulatedRead<ModelCatalogSnapshot>(
+        '实时图片模型目录',
+        () => ({
+          object: 'model_catalog',
+          openaiModelsEndpoint: '/v1/models',
+          source: { image: 'runtime' },
+          lines: [
+            {
+              channelId: 'chatgpt',
+              lineId: 'web',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configuredAccounts: 2,
+              availableAccounts: 2,
+              supportsImage: true,
+              supportsEdit: true,
+              models: ['gpt-image-2.6'],
+            },
+            {
+              channelId: 'chatgpt',
+              lineId: 'codex',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configuredAccounts: 2,
+              availableAccounts: 1,
+              supportsImage: true,
+              supportsEdit: true,
+              models: ['gpt-image-2.6'],
+            },
+            {
+              channelId: 'vivify',
+              lineId: 'vivify',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configuredAccounts: 2,
+              availableAccounts: 1,
+              supportsImage: true,
+              supportsEdit: false,
+              models: ['vivify-wan-2.7-image'],
+            },
+            {
+              channelId: 'igly',
+              lineId: 'igly',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configuredAccounts: 1,
+              availableAccounts: 1,
+              supportsImage: true,
+              supportsEdit: false,
+              models: ['igly-flash'],
+            },
+          ],
+          imageModels: ['gpt-image-2.6', 'vivify-wan-2.7-image', 'igly-flash'],
+          allModels: ['gpt-image-2.6', 'vivify-wan-2.7-image', 'igly-flash'],
+        }),
+        signal,
+      ),
+
+    listPendingVerifications: (
+      query?: PendingVerificationsQuery,
+      signal?: AbortSignal,
+    ) =>
+      runSimulatedRead<PendingVerificationsResponse>(
+        '待核验任务列表',
+        () => {
+          const allItems: PendingVerificationsResponse['items'] = [
+            {
+              taskId: 'demo-task-pending-002',
+              source: 'image_task',
+              callerKind: 'admin_diagnostic',
+              callerLabel: '管理员单图检测',
+              operation: 'generate',
+              channelId: 'vivify',
+              lineId: 'vivify',
+              model: 'vivify-wan-2.7-image',
+              accountAlias: 'vv***@demo.invalid',
+              requestedCount: 1,
+              outboundCount: 1,
+              succeededCount: 0,
+              status: 'pending_verification',
+              usageRecorded: false,
+              errorHttpStatus: 504,
+              errorCode: 'verification_pending',
+              errorType: 'server_error',
+              errorMessage: '模拟受理后超时待核验',
+              createdAt: 1798521164,
+              updatedAt: 1798521183,
+              elapsedMs: 19240,
+              recoveryState: 'manual_required',
+              recoveryReasonCode: 'uncertain_acceptance',
+              resolutionToken: 'demo-synthetic-token-002',
+            },
+          ]
+          const taskId = query?.taskId?.trim() ?? ''
+          const channel = query?.channel?.trim().toLowerCase() ?? ''
+          const filtered = allItems.filter((item) => {
+            if (taskId && item.taskId !== taskId) return false
+            if (channel && channel !== 'all' && item.channelId !== channel) {
+              return false
+            }
+            return true
+          })
+          const pageSize = query?.pageSize ?? 50
+          const page = Math.max(1, query?.page ?? 1)
+          const start = (page - 1) * pageSize
+          return {
+            items: filtered.slice(start, start + pageSize),
+            total: filtered.length,
+            page,
+            pageSize,
+            asOf: DEMO_SNAPSHOT_AT,
+          }
+        },
+        signal,
+      ),
+
+    fetchPrivateMediaBlob: (
+      rawUrl: string,
+      options?: FetchPrivateMediaOptions,
+    ) =>
+      runSimulatedRead<PrivateMediaBlobResult>(
+        '受控私图样本',
+        () => {
+          const safeUrl = composePrivateMediaUrl(rawUrl, {
+            fallbackLogicalPath: options?.fallbackLogicalPath,
+          })
+          if (!safeUrl) {
+            throw new Error('演示模式拒绝非法私有媒体路径。')
+          }
+          const blob = new Blob([DEMO_1X1_PNG_BYTES], { type: 'image/png' })
+          const objectUrl = URL.createObjectURL(blob)
+          demoBlobUrls.add(objectUrl)
+          let revoked = false
+          return {
+            blob,
+            objectUrl,
+            contentType: 'image/png',
+            size: blob.size,
+            revoke: () => {
+              if (revoked) return
+              revoked = true
+              demoBlobUrls.delete(objectUrl)
+              try {
+                URL.revokeObjectURL(objectUrl)
+              } catch {
+                // 忽略释放异常
+              }
+            },
+          }
+        },
+        options?.signal,
       ),
   }
 

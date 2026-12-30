@@ -8,6 +8,10 @@ import {
 } from '@tanstack/react-router'
 import { toast } from 'sonner'
 import {
+  clearConsoleSessionEphemeralState,
+  navigateFromConsoleNav,
+} from '@/components/layout/consoleRouteNav'
+import {
   ConsoleShell,
   type ConsoleNavPath,
 } from '@/components/layout/ConsoleShell'
@@ -16,7 +20,6 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
   parseKeysSearch,
-  resolveConsoleNavDestination,
   sanitizeRedirectTarget,
 } from '@/lib/routes'
 
@@ -39,24 +42,7 @@ function KeysRouteComponent() {
   }
 
   const handleNavigate = (to: ConsoleNavPath) => {
-    const dest = resolveConsoleNavDestination(to)
-    switch (dest.to) {
-      case '/monitor':
-        void navigate({ to: '/monitor' })
-        break
-      case '/accounts':
-        void navigate({ to: '/accounts', search: dest.search })
-        break
-      case '/keys':
-        void navigate({ to: '/keys', search: dest.search })
-        break
-      case '/proxy':
-        void navigate({ to: '/proxy' })
-        break
-      default:
-        void navigate({ to: '/' })
-        break
-    }
+    navigateFromConsoleNav(navigate, to)
   }
 
   return (
@@ -70,6 +56,7 @@ function KeysRouteComponent() {
       onLogout={async () => {
         const result = await auth.logout()
         if (result.status === 'logged_out') {
+          clearConsoleSessionEphemeralState()
           queryClient.clear()
           await runWithForcedNavigationBypass(() =>
             navigate({ to: '/login', search: {}, replace: true }),
@@ -79,6 +66,7 @@ function KeysRouteComponent() {
         }
       }}
       onPasswordChanged={() => {
+        clearConsoleSessionEphemeralState()
         queryClient.clear()
         void runWithForcedNavigationBypass(() =>
           navigate({ to: '/login', search: {}, replace: true }),

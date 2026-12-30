@@ -3,16 +3,16 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover" />
-    <meta name="jovemage-build-kind" content="__CONSOLE_BUILD_KIND__" />
+    <meta name="jovemage-build-kind" content="jovemage-console" />
     <link rel="icon" type="image/svg+xml" href="%BASE_URL%logo.svg" />
     <meta name="theme-color" content="#0F1013" />
-    <title>__CONSOLE_TITLE__</title>
+    <title>JoveMage · 管理控制台</title>
     <script>
-      // 首绘前同步解析外观主题，当前模式键与历史 theme-mode（含 mono-dark）只读兼容，新访客默认暗色
+      // 首绘前同步解析外观主题与排印字体预设，历史 theme-mode（含 mono-dark）只读兼容，新访客默认暗色与 friendly
       (function () {
         try {
           var raw =
-            window.localStorage.getItem('__CONSOLE_THEME_KEY__') ||
+            window.localStorage.getItem('jm-console:theme-mode') ||
             window.localStorage.getItem('theme-mode') ||
             'dark'
           var normalized = raw === 'mono-dark' ? 'dark' : raw
@@ -29,6 +29,15 @@
           root.classList.toggle('dark', resolved === 'dark')
           root.dataset.theme = resolved
           root.style.colorScheme = resolved
+          var savedFont = window.localStorage.getItem('jm-console:font-preset')
+          if (
+            savedFont === 'friendly' ||
+            savedFont === 'technical' ||
+            savedFont === 'warm' ||
+            savedFont === 'swiss'
+          ) {
+            root.dataset.font = savedFont
+          }
           var meta = document.querySelector('meta[name="theme-color"]')
           if (meta) {
             meta.setAttribute('content', resolved === 'dark' ? '#0F1013' : '#EEE8DC')
@@ -42,6 +51,6 @@
   </head>
   <body>
     <div id="root"></div>
-    <script type="module" src="__CONSOLE_ENTRY__"></script>
+    <script type="module" src="/src/main.tsx"></script>
   </body>
 </html>

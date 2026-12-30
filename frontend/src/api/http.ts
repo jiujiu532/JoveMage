@@ -8,6 +8,10 @@ import { parseApiErrorEnvelope } from './schemas'
 
 export const DEFAULT_READ_TIMEOUT_MS = 30_000
 export const DEFAULT_WRITE_TIMEOUT_MS = 45_000
+/** 管理员单图诊断专用超时（1,200,000 ms，覆盖 ChatGPT Codex 长耗时生图与编辑） */
+export const DIAGNOSTIC_IMAGE_TIMEOUT_MS = 1_200_000
+/** 存储核验与保留期实际清理专用超时（120,000 ms） */
+export const STORAGE_LONG_OP_TIMEOUT_MS = 120_000
 
 export type HttpMethod = 'GET' | 'HEAD' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
 
@@ -24,6 +28,16 @@ const UNAUTHORIZED_HOOK_EXEMPT_PATHS = new Set<string>([
   '/auth/login',
   '/auth/logout',
 ])
+
+function hasAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
 
 export function createAbortError(message = '请求已取消'): DOMException {
   return new DOMException(message, 'AbortError')
@@ -42,6 +56,8 @@ export function toConsoleErrorInfo(err: unknown): ConsoleErrorInfo {
       kind: err.kind,
       status: err.status,
       code: err.code ?? null,
+      errorType: err.errorType ?? null,
+      elapsedMs: err.elapsedMs ?? null,
       message: err.message,
       retryAfterSeconds: err.retryAfterSeconds ?? null,
       outcomeUnknown: err.outcomeUnknown,
@@ -51,6 +67,8 @@ export function toConsoleErrorInfo(err: unknown): ConsoleErrorInfo {
   return {
     kind: 'unknown',
     code: null,
+    errorType: null,
+    elapsedMs: null,
     message: '请求未能完成，请稍后重试。',
     retryAfterSeconds: null,
     outcomeUnknown: false,
@@ -77,6 +95,8 @@ export interface AdminRequestOptions {
   body?: unknown
   /** 仅写请求附加 X-CSRF-Token，绝不写入存储或日志 */
   csrfToken?: string
+  /** 可选受控 Idempotency-Key 头（仅写请求有效，拒绝控制字符） */
+  idempotencyKey?: string
   signal?: AbortSignal
   timeoutMs?: number
   sessionEpoch?: number
@@ -190,8 +210,14 @@ export function createAdminHttpClient(
     const headers = new Headers()
     headers.set('Accept', 'application/json')
 
-    let serializedBody: string | undefined
-    if (reqOptions?.body !== undefined) {
+    const isFormDataBody =
+      typeof FormData !== 'undefined' && reqOptions?.body instanceof FormData
+
+    let serializedBody: BodyInit | undefined
+    if (isFormDataBody) {
+      // 显式 FormData 通道：绝不设置 Content-Type，交由浏览器自动生成含 boundary 的 multipart/form-data
+      serializedBody = reqOptions.body as FormData
+    } else if (reqOptions?.body !== undefined) {
       headers.set('Content-Type', 'application/json')
       serializedBody = JSON.stringify(reqOptions.body)
     }
@@ -200,6 +226,13 @@ export function createAdminHttpClient(
       const trimmedCsrf = reqOptions.csrfToken.trim()
       if (trimmedCsrf.length > 0) {
         headers.set('X-CSRF-Token', trimmedCsrf)
+      }
+    }
+
+    if (isWrite && reqOptions?.idempotencyKey) {
+      const trimmedIdem = reqOptions.idempotencyKey.trim()
+      if (trimmedIdem.length > 0 && !hasAsciiControlChar(trimmedIdem)) {
+        headers.set('Idempotency-Key', trimmedIdem)
       }
     }
 
@@ -284,10 +317,12 @@ export function createAdminHttpClient(
     }
 
     if (!response.ok) {
+      const normalizedPath = normalizeRoutePath(path)
       const safeErr = parseApiErrorEnvelope(
         response.status,
         jsonParseFailed ? undefined : parsedBody,
         response.headers.get('Retry-After'),
+        { path: normalizedPath },
       )
 
       if (
@@ -317,6 +352,8 @@ export function createAdminHttpClient(
         kind: safeErr.kind,
         status: safeErr.status,
         code: safeErr.code,
+        errorType: safeErr.errorType,
+        elapsedMs: safeErr.elapsedMs,
         message:
           writeOutcomeUnknown && safeErr.code === null
             ? '网关或服务端响应异常，无法确认本次写操作是否已生效，请先刷新核查状态，切勿直接重发。'

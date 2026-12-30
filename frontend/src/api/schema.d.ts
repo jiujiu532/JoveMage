@@ -250,6 +250,252 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/diagnostics/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行管理员单张图片诊断生成或编辑（强制 confirm_quota_consumption=true 与 N=1，支持 JSON 文生图与 multipart/form-data 多参考图有序编辑及可选首图蒙版） */
+        post: operations["postApiDiagnosticsImages"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/diagnostics/pending-verifications": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询处于 pending_verification 的待人工核验任务与孤立防重事实（附带绑定维护世代与记录版本的 resolution_token，强制 Cache-Control: no-store） */
+        get: operations["getApiDiagnosticsPendingVerifications"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测待核验任务列表接口响应头（无响应体，禁止缓存） */
+        head: operations["headApiDiagnosticsPendingVerifications"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/diagnostics/pending-verifications/{id}/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 基于最新有效 resolution_token 对指定待核验任务执行条件裁决（控制台仅开放 confirm_failed 与 allow_retry，返回无令牌摘要 item，强制 Cache-Control: no-store） */
+        post: operations["postApiDiagnosticsResolvePending"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/image-tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询可见持久化图片任务列表（不并入孤立防重事实，强制 Cache-Control: no-store） */
+        get: operations["getApiImageTasks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测持久化图片任务列表接口响应头（无响应体，禁止缓存） */
+        head: operations["headApiImageTasks"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/image-tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按精确大小写 task_id 查询单个图片任务详情（含逐图产物、结算状态、恢复进度与关联日志，强制 Cache-Control: no-store） */
+        get: operations["getApiImageTaskById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测单图片任务详情接口响应头（无响应体，禁止缓存） */
+        head: operations["headApiImageTaskById"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按渠道、日期、标签与关键词服务端筛选分页查询私有图库列表（附零远端 I/O 节点启用态标注） */
+        get: operations["getApiImages"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测私有图库列表接口响应头（无响应体） */
+        head: operations["headApiImages"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/reconcile": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 核验本地正式原图、私有暂存原图与可选 WebDAV 远端副本完整性（默认不访问远端，显式 verify_remote=true 才远端复核；不重生不计费） */
+        post: operations["postApiImagesReconcile"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/retention/run": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 立即按已保存策略执行一次三通道独立保留期实际清理（本地原图、远端 WebDAV、缩略图缓存；非预演，须二次确认） */
+        post: operations["postApiImagesRetentionRun"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/storage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取本地图片目录磁盘容量统计与可选 SQL 全目录计数（catalog_count 含仅远端 WebDAV 条目） */
+        get: operations["getApiImagesStorage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测图库存储统计接口响应头（无响应体） */
+        head: operations["headApiImagesStorage"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/sync/history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 手动发起历史本地图片向指定/默认已启用 WebDAV 节点的分批补传入队 */
+        post: operations["postApiImagesSyncHistory"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/sync/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 重新入队失败或已恢复启用节点的补传任务（非空 job_ids 优先于 rels；两者均空表示全量重试） */
+        post: operations["postApiImagesSyncRetry"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/sync/status": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取 WebDAV 后台补传队列全局统计、当前/指定批次进度与脱敏失败明细（省略 batch_id 自动恢复最近批次） */
+        get: operations["getApiImagesSyncStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测同步队列状态接口响应头（无响应体） */
+        head: operations["headApiImagesSyncStatus"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取图库所有唯一标签列表 */
+        get: operations["getApiImagesTags"];
+        put?: never;
+        /** 全量替换单张图库图片的标签集合（传空数组清空标签；支持可选 expected_generation 与 idempotency_key） */
+        post: operations["postApiImagesTags"];
+        delete?: never;
+        options?: never;
+        /** 探测图库标签列表接口响应头（无响应体） */
+        head: operations["headApiImagesTags"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/images/tags/{tag}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 从图库全部记录中全局移除指定标签（支持可选 JSON 控制体 expected_generation / idempotency_key；单图编辑不得调用此全局删除接口） */
+        delete: operations["deleteApiImagesTagByName"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/keys": {
         parameters: {
             query?: never;
@@ -312,14 +558,49 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 按自然日区间读取调用日志聚合统计与模型分布（F1 使用 limit=1 且仅消费 stats 与 facets.models） */
+        /** 按多维条件分页查询系统调用日志、脱敏详情、聚合口径、分面与汇总计数（F1 概览固定 limit=1 仅消费 stats 与 facets.models；F4 系统日志消费完整脱敏明细） */
         get: operations["getApiLogs"];
         put?: never;
         post?: never;
         delete?: never;
         options?: never;
-        /** 探测调用日志接口响应头（无响应体） */
+        /** 探测系统调用日志接口响应头（无响应体） */
         head: operations["headApiLogs"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/logs/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按真实日志 ID 批量删除系统日志记录（不删除图片任务、图库产物或计量账本；支持可选 expected_generation 与 idempotency_key） */
+        post: operations["postApiLogsDelete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/model-catalog": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取管理端实时纯图片模型目录与三渠道四线路可用性状态（与 /v1/models 保持同口径） */
+        get: operations["getApiModelCatalog"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测实时图片模型目录接口响应头（无响应体） */
+        head: operations["headApiModelCatalog"];
         patch?: never;
         trace?: never;
     };
@@ -482,6 +763,24 @@ export interface paths {
         options?: never;
         /** 探测代理运行状态接口响应头（无响应体） */
         head: operations["headApiProxyRuntime"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/runtime-logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取进程内存运行日志窗口（最多保留最新 1000 条，最新在前，仅 memory 来源） */
+        get: operations["getApiRuntimeLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测运行日志接口响应头（无响应体） */
+        head: operations["headApiRuntimeLogs"];
         patch?: never;
         trace?: never;
     };
@@ -1050,13 +1349,14 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description 管理端共享配置公开脱敏投影（F3 显式覆盖代理字段 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余配置项） */
+        /** @description 管理端共享配置公开脱敏投影（F3 显式覆盖代理字段 proxy / fallback_proxy / proxy_runtime，F4 新增只读 image_storage 节点投影，保留 additionalProperties: true 供 F5 扩展其余配置项） */
         AdminSettingsConfig: {
             basic?: components["schemas"]["AdminSettingsBasic"];
             /** @description 备用出口配置（空串表示关闭，与显式 direct 含义不同） */
             fallback_proxy?: string;
             has_fallback_proxy?: boolean;
             has_proxy?: boolean;
+            image_storage?: components["schemas"]["AdminSettingsImageStorageSummary"];
             /** @description 默认出口配置（空串 / direct / group:<id> / profile:<id> / 脱敏代理 URL） */
             proxy?: string;
             proxy_runtime?: components["schemas"]["AdminSettingsProxyRuntime"];
@@ -1066,6 +1366,21 @@ export interface components {
         AdminSettingsGetResponse: {
             config: components["schemas"]["AdminSettingsConfig"];
             generation: number;
+        };
+        /** @description F4 图库存储弹层消费的 WebDAV 节点只读摘要投影（保留 additionalProperties: true 供 F5 配置页扩展） */
+        AdminSettingsImageStorageNodeSummary: {
+            enabled: boolean;
+            id: string;
+            name: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description F4 图库存储弹层只读消费的 image_storage 节点切片（保留 additionalProperties: true 供 F5 扩展完整存储配置） */
+        AdminSettingsImageStorageSummary: {
+            default_node_id?: string;
+            nodes?: components["schemas"]["AdminSettingsImageStorageNodeSummary"][];
+        } & {
+            [key: string]: unknown;
         };
         /** @description 配置增量补丁对象（F3 显式覆盖 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余白名单键） */
         AdminSettingsPatch: {
@@ -1279,6 +1594,89 @@ export interface components {
         };
         /** @enum {string} */
         DatabaseBackend: "sqlite" | "mysql" | "postgres";
+        /** @description 管理员单图诊断与人工裁决标准脱敏错误体（无 task_id，保留错误码、错误类型、真实耗时及可选限流等待秒数） */
+        DiagnosticErrorDetailObject: {
+            code: string;
+            elapsed_ms: number;
+            error: string;
+            retry_after_secs?: number;
+            type: string;
+        } & {
+            [key: string]: unknown;
+        };
+        DiagnosticErrorEnvelope: {
+            detail: components["schemas"]["DiagnosticErrorDetailObject"];
+        };
+        /** @description 管理员单图诊断 JSON 请求体（文生图不夹带参考图/蒙版；服务端亦支持 JSON 内联 base64/data URL 编辑） */
+        DiagnosticsImageJsonRequest: {
+            /** @enum {string} */
+            channel?: "chatgpt" | "vivify" | "igly";
+            /** @enum {string} */
+            channel_id?: "chatgpt" | "vivify" | "igly";
+            confirm_quota_consumption: boolean;
+            idempotency_key?: string;
+            image?: string | string[];
+            images?: string[];
+            mask?: string;
+            model: string;
+            /** @default 1 */
+            n: number;
+            operation?: components["schemas"]["DiagnosticsImageOperation"];
+            prompt: string;
+            quality?: string;
+            response_format?: components["schemas"]["DiagnosticsResponseFormat"];
+            size?: string;
+        };
+        /** @description 管理员单图诊断 multipart/form-data 请求体（支持重复 image 字段保序上传 1–16 张参考图，以及至多 1 张与首图同尺寸的可选 mask 文件） */
+        DiagnosticsImageMultipartRequest: {
+            /** @enum {string} */
+            channel?: "chatgpt" | "vivify" | "igly";
+            /** @enum {string} */
+            channel_id?: "chatgpt" | "vivify" | "igly";
+            /** @description 显式确认真实额度消耗（multipart 表单传 "true"） */
+            confirm_quota_consumption: boolean | string;
+            idempotency_key?: string;
+            /** @description 有序参考图文件列表（重复 image 字段上传，1–16 张，单张 <= 10 MiB） */
+            image?: string[];
+            /**
+             * Format: binary
+             * @description 可选首图蒙版文件（至多一张，与首图尺寸一致）
+             */
+            mask?: string;
+            model: string;
+            /** @description 单图诊断固定传 1 */
+            n?: number | string;
+            operation?: components["schemas"]["DiagnosticsImageOperation"];
+            prompt: string;
+            quality?: string;
+            response_format?: components["schemas"]["DiagnosticsResponseFormat"];
+            size?: string;
+        };
+        /** @enum {string} */
+        DiagnosticsImageOperation: "generate" | "edit" | "image";
+        DiagnosticsImageOutputItem: {
+            b64_json?: string;
+            revised_prompt?: string;
+            url?: string;
+        };
+        DiagnosticsImageResponse: {
+            /** @constant */
+            caller_kind: "admin_diagnostic";
+            channel_id: string;
+            created: number;
+            data: components["schemas"]["DiagnosticsImageOutputItem"][];
+            elapsed_ms: number;
+            line_id: string;
+            model: string;
+            /** @enum {string} */
+            operation: "generate" | "edit";
+            proxy_source: string;
+            replayed: boolean;
+            saved_rels: string[] | null;
+            task_id: string;
+        };
+        /** @enum {string} */
+        DiagnosticsResponseFormat: "b64_json" | "url";
         /** @enum {string} */
         EffectiveStatus: "normal" | "limited" | "abnormal" | "disabled";
         ErrorDetailEnvelope: {
@@ -1290,13 +1688,282 @@ export interface components {
             code?: string;
             current_generation?: number;
             domain?: string;
+            elapsed_ms?: number;
             error?: string;
             generation?: number;
             message?: string;
             reason?: string;
             retry_after_secs?: number;
+            type?: string;
         } & {
             [key: string]: unknown;
+        };
+        GalleryCounts: {
+            all: number;
+            image: number;
+            music: number;
+            video: number;
+        };
+        GalleryDeleteTagResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            /** @constant */
+            ok: true;
+            previous_generation: number;
+            removed_from: number;
+            snapshot_id?: string;
+        };
+        GalleryGroup: {
+            date: string;
+            items: components["schemas"]["GalleryMediaItem"][];
+        };
+        GalleryListResponse: {
+            counts: components["schemas"]["GalleryCounts"];
+            groups: components["schemas"]["GalleryGroup"][];
+            has_more: boolean;
+            items: components["schemas"]["GalleryMediaItem"][];
+            limit: number;
+            media_type: components["schemas"]["GalleryMediaType"];
+            offset: number;
+            page: number;
+            page_count: number;
+            page_size: number;
+            retention_days: number;
+            total: number;
+            total_size: number;
+        };
+        GalleryMediaItem: {
+            call_id?: string;
+            channel_id?: string;
+            created_at: string;
+            date: string;
+            expired: boolean;
+            expires_in_seconds: number | null;
+            filename: string;
+            first_verified_at?: string;
+            height?: number | null;
+            last_sync_error?: string;
+            local: boolean;
+            local_expired: boolean;
+            model?: string;
+            mtime: number;
+            name: string;
+            operation?: string;
+            path: string;
+            rel: string;
+            remote_expired: boolean;
+            remote_expires_in_seconds?: number | null;
+            replica_status?: components["schemas"]["GalleryReplicaStatus"];
+            sha256?: string;
+            size: number;
+            staging_available: boolean;
+            storage: string;
+            tags: string[] | null;
+            task_id?: string;
+            thumbnail_url?: string;
+            trace_id?: string;
+            type: components["schemas"]["GalleryMediaType"];
+            url?: string;
+            webdav: boolean;
+            webdav_node_disabled?: boolean;
+            webdav_node_id?: string;
+            width?: number | null;
+        };
+        /** @enum {string} */
+        GalleryMediaType: "all" | "image" | "video" | "music";
+        /** @enum {string} */
+        GalleryReplicaStatus: "available" | "missing_local" | "pending_sync" | "synced" | "sync_failed" | "expired";
+        GallerySetTagsRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+            /** @description 目标图片相对路径（rel） */
+            path: string;
+            /** @description 全量替换后的标签列表（空数组表示清空单图标签） */
+            tags: string[];
+        };
+        GallerySetTagsResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            /** @constant */
+            ok: true;
+            previous_generation: number;
+            snapshot_id?: string;
+            tags: string[];
+        };
+        GalleryStorageStatsResponse: {
+            /** @description 可选：SQL 图库目录总记录数（含仅远端 WebDAV 条目） */
+            catalog_count?: number;
+            disk_free_mb: number;
+            disk_total_mb: number;
+            disk_used_mb: number;
+            image_count: number;
+            image_size_bytes: number;
+            image_size_mb: number;
+        };
+        GalleryTagsControlMetaRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+        };
+        GalleryTagsListResponse: {
+            tags: string[];
+        };
+        ImageTaskArtifactView: {
+            height?: number | null;
+            image_index: number;
+            local_available: boolean;
+            local_expired: boolean;
+            mime_type?: string;
+            readable: boolean;
+            rel?: string;
+            remote_expired: boolean;
+            replica_status?: string;
+            size?: number;
+            staging_available: boolean;
+            status_code: string;
+            storage_mode?: string;
+            thumbnail_url?: string;
+            url?: string;
+            webdav_available: boolean;
+            webdav_node_disabled?: boolean;
+            webdav_node_id?: string;
+            width?: number | null;
+        };
+        ImageTaskDetailItem: {
+            account_alias?: string;
+            caller_kind: string;
+            caller_label: string;
+            channel_id: string;
+            created_at: number;
+            elapsed_ms: number;
+            error_code?: string;
+            error_http_status?: number;
+            generation_state: string;
+            line_id?: string;
+            model: string;
+            operation: string;
+            recovery_reason_code?: string;
+            recovery_state: string;
+            requested_count: number;
+            /** @description 仅待核验任务在服务端按需签发；详情 UI 消费层须剥离且绝不展示、缓存或跨页交接 */
+            resolution_token?: string;
+            settlement_state: string;
+            status: string;
+            storage_summary: components["schemas"]["ImageTaskStorageSummary"];
+            succeeded_count: number;
+            task_id: string;
+            updated_at: number;
+        };
+        ImageTaskDetailResponse: {
+            artifacts: components["schemas"]["ImageTaskArtifactView"][];
+            /** Format: date-time */
+            as_of: string;
+            item: components["schemas"]["ImageTaskDetailItem"];
+            recovery: components["schemas"]["ImageTaskRecoveryView"];
+            related_logs: components["schemas"]["ImageTaskRelatedLogsView"];
+            settlement: components["schemas"]["ImageTaskSettlementView"];
+        };
+        ImageTaskListItem: {
+            caller_kind: string;
+            caller_label: string;
+            channel_id: string;
+            created_at: number;
+            elapsed_ms: number;
+            generation_state: string;
+            line_id?: string;
+            model: string;
+            operation: string;
+            recovery_reason_code?: string;
+            recovery_state: string;
+            requested_count: number;
+            settlement_state: string;
+            status: string;
+            storage_summary: components["schemas"]["ImageTaskStorageSummary"];
+            succeeded_count: number;
+            task_id: string;
+            updated_at: number;
+        };
+        ImageTaskListResponse: {
+            /** Format: date-time */
+            as_of: string;
+            items: components["schemas"]["ImageTaskListItem"][];
+            page: number;
+            /** @enum {integer} */
+            page_size: 20 | 50 | 100;
+            total: number;
+        };
+        ImageTaskRecoveryView: {
+            can_auto_recover: boolean;
+            deadline_at: number;
+            external_attempts: number;
+            local_attempts: number;
+            max_external_attempts: number;
+            next_attempt_at: number;
+            reason_code?: string;
+            source?: string;
+            state: string;
+        };
+        ImageTaskRelatedLogItem: {
+            channel_id?: string;
+            endpoint: string;
+            error_code?: string;
+            id: string;
+            model?: string;
+            status_bucket: string;
+            status_code: number;
+            summary: string;
+            time: string;
+        };
+        ImageTaskRelatedLogsView: {
+            items: components["schemas"]["ImageTaskRelatedLogItem"][];
+            truncated: boolean;
+        };
+        ImageTaskSettlementView: {
+            dedup_usage_settled: boolean;
+            settled_count: number;
+            /** @enum {string} */
+            state: "settled" | "pending_settlement" | "not_succeeded" | "conflict" | "unknown";
+            task_usage_recorded: boolean;
+            usage_entry_aggregated_or_pruned: boolean;
+            usage_entry_present: boolean;
+        };
+        /** @enum {string} */
+        ImageTaskStatus: "submitting" | "pending_verification" | "result_saved" | "succeeded" | "failed";
+        ImageTaskStorageSummary: {
+            expired: number;
+            local_available: number;
+            pending_sync: number;
+            staging_available: number;
+            sync_failed: number;
+            total: number;
+            unavailable: number;
+            webdav_available: number;
+        };
+        LocalRetentionReport: {
+            errors: number;
+            freed_bytes: number;
+            protected_unsynced: number;
+            removed: number;
+            scanned: number;
+            skipped_no_timestamp: number;
+        };
+        LogsDeleteRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+            /** @description 要删除的真实服务端日志 ID 列表（不含前端合成占位 ID） */
+            ids: string[];
+        };
+        LogsDeleteResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            previous_generation: number;
+            removed: number;
+            snapshot_id?: string;
         };
         LogsFacetCountMap: {
             [key: string]: number;
@@ -1311,9 +1978,7 @@ export interface components {
             facets: components["schemas"]["LogsFacets"];
             facets_scope: components["schemas"]["LogsScope"];
             has_more: boolean;
-            items: {
-                [key: string]: unknown;
-            }[];
+            items: components["schemas"]["SystemLogItem"][];
             limit: number;
             offset: number;
             stats: components["schemas"]["LogsStats"];
@@ -1330,8 +1995,124 @@ export interface components {
             success: number;
             total: number;
         };
+        MediaReconcileRequest: {
+            /** @description 可选：仅在 verify_remote=true 时限定复核指定远端节点 */
+            node_id?: string;
+            /**
+             * @description 是否显式对已绑定 WebDAV 远端副本执行完整性复核（默认 false 仅核验本地与暂存）
+             * @default false
+             */
+            verify_remote: boolean;
+        };
+        MediaReconcileResponse: {
+            available: number;
+            missing: number;
+            /** @constant */
+            ok: true;
+            remote_errors?: number;
+            remote_mismatch?: number;
+            remote_missing?: number;
+            remote_scanned?: number;
+            remote_skipped_disabled?: number;
+            remote_verified?: number;
+            staging_available?: number;
+            staging_missing?: number;
+        };
+        /** @description 立即按已保存策略执行三通道保留期实际清理（空对象） */
+        MediaRetentionRunRequest: Record<string, unknown>;
+        MediaRetentionRunResponse: {
+            /** @constant */
+            ok: true;
+            report: components["schemas"]["RetentionRunReport"];
+        };
+        MediaSyncHistoryRequest: {
+            /** @description 目标已启用 WebDAV 节点 ID；留空时使用默认写入节点 */
+            node_id?: string;
+        };
+        MediaSyncHistoryResponse: {
+            batch_id: string;
+            enqueued: number;
+            node_id: string;
+            /** @constant */
+            ok: true;
+            scanned: number;
+            skipped_already_queued: number;
+            skipped_already_synced: number;
+            skipped_expired: number;
+            skipped_no_local: number;
+            skipped_other_node: number;
+            skipped_unowned: number;
+        };
+        MediaSyncRecentErrorItem: {
+            attempts: number;
+            batch_id: string;
+            job_id: string;
+            last_error: string;
+            max_attempts: number;
+            node_id: string;
+            rel: string;
+            source_kind: string;
+            status: string;
+            updated_at: number;
+        };
+        /** @description 非空 job_ids 优先于 rels；两者均为空或省略时执行全量重试（控制台须单独确认全量意图，禁止过滤空数组意外扩大为全量） */
+        MediaSyncRetryRequest: {
+            job_ids?: string[];
+            rels?: string[];
+        };
+        MediaSyncRetryResponse: {
+            /** @constant */
+            ok: true;
+            retried: number;
+        };
+        MediaSyncStatusResponse: {
+            active_batch_id: string;
+            batch_failed: number;
+            batch_pending: number;
+            batch_succeeded: number;
+            batch_total: number;
+            cleanup_staging: number;
+            failed: number;
+            paused: boolean;
+            paused_node_disabled: number;
+            pending: number;
+            recent_errors: components["schemas"]["MediaSyncRecentErrorItem"][];
+            running: number;
+            succeeded: number;
+            total: number;
+        };
         /** @enum {string} */
         MeterKind: "quota" | "credits";
+        ModelCatalogLine: {
+            available_accounts: number;
+            /** @enum {string} */
+            channel_id: "chatgpt" | "vivify" | "igly";
+            configured_accounts: number;
+            enabled: boolean;
+            /** @enum {string} */
+            line_id: "web" | "codex" | "vivify" | "igly";
+            models: string[] | null;
+            status: components["schemas"]["ModelCatalogLineStatus"];
+            supports_edit: boolean;
+            supports_image: boolean;
+            wired: boolean;
+        };
+        /** @enum {string} */
+        ModelCatalogLineStatus: "ready" | "unconfigured" | "unavailable" | "disabled";
+        ModelCatalogResponse: {
+            all_models: string[] | null;
+            image_models: string[] | null;
+            lines: components["schemas"]["ModelCatalogLine"][];
+            /** @constant */
+            object: "model_catalog";
+            /** @constant */
+            openai_models_endpoint: "/v1/models";
+            source: components["schemas"]["ModelCatalogSource"];
+        };
+        ModelCatalogSource: {
+            /** @enum {string} */
+            image: "runtime" | "empty";
+        };
         MonitorCallInfo: {
             active?: boolean;
             call_id: string;
@@ -1545,6 +2326,73 @@ export interface components {
             unnamed_channel_calls_total: number;
             unnamed_model_calls_total: number;
         };
+        /** @description 待人工核验列表条目（包含当次签发的必填 resolution_token；严禁与裁决成功响应摘要共用 Schema） */
+        PendingVerificationItem: {
+            account_alias?: string;
+            caller_kind: string;
+            caller_label: string;
+            channel_id: string;
+            created_at: number;
+            elapsed_ms: number;
+            error_code?: string;
+            error_http_status?: number;
+            error_message?: string;
+            error_type?: string;
+            line_id?: string;
+            model: string;
+            operation: string;
+            outbound_count: number;
+            recovery_reason_code?: string;
+            recovery_state: string;
+            requested_count: number;
+            resolution_token: string;
+            source: components["schemas"]["PendingVerificationSource"];
+            status: string;
+            succeeded_count: number;
+            task_id: string;
+            updated_at: number;
+            usage_recorded: boolean;
+        };
+        PendingVerificationListResponse: {
+            /** Format: date-time */
+            as_of: string;
+            items: components["schemas"]["PendingVerificationItem"][];
+            page: number;
+            /** @enum {integer} */
+            page_size: 20 | 50 | 100;
+            total: number;
+        };
+        /**
+         * @description 后端接受 confirm_failed / allow_retry / confirm_succeeded；管理台 UI 仅开放 confirm_failed 与 allow_retry（不开放 confirm_succeeded 人工补图）
+         * @enum {string}
+         */
+        PendingVerificationResolveAction: "confirm_failed" | "allow_retry" | "confirm_succeeded";
+        /** @description 人工裁决成功响应中的严格脱敏任务摘要（不含 resolution_token，与 PendingVerificationItem 严格分离） */
+        PendingVerificationResolvedSummary: {
+            account_alias?: string;
+            caller_kind: string;
+            caller_label: string;
+            channel_id: string;
+            created_at: number;
+            elapsed_ms: number;
+            error_code?: string;
+            error_http_status?: number;
+            error_message?: string;
+            error_type?: string;
+            line_id?: string;
+            model: string;
+            operation: string;
+            outbound_count: number;
+            requested_count: number;
+            source: components["schemas"]["PendingVerificationSource"];
+            status: string;
+            succeeded_count: number;
+            task_id: string;
+            updated_at: number;
+            usage_recorded: boolean;
+        };
+        /** @enum {string} */
+        PendingVerificationSource: "image_task" | "dedup_fact";
         /** @enum {string} */
         ProxyClearanceMode: "none" | "manual" | "flaresolverr";
         /** @description 代理配置与代理组删除操作的可选 JSON 控制体 */
@@ -1754,6 +2602,56 @@ export interface components {
             runtime: components["schemas"]["ProxyPublicRuntimeSettings"];
             status: components["schemas"]["ProxyPublicRuntimeStatus"];
         };
+        RemoteRetentionReport: {
+            candidates: number;
+            enabled: boolean;
+            errors: number;
+            freed_bytes: number;
+            protected_in_flight: number;
+            protected_mismatch: number;
+            protected_unowned: number;
+            removed: number;
+            scanned: number;
+            skipped_disabled: number;
+            skipped_no_verified_at: number;
+        };
+        ResolvePendingVerificationRequest: {
+            action: components["schemas"]["PendingVerificationResolveAction"];
+            /** @description 后端 confirm_succeeded 可选补图载荷（管理台 UI 不发送） */
+            images?: string[];
+            reason?: string;
+            resolution_token: string;
+            /** @description 后端 confirm_succeeded 可选上游标识（管理台 UI 不发送） */
+            upstream_id?: string;
+        };
+        ResolvePendingVerificationResponse: {
+            item: components["schemas"]["PendingVerificationResolvedSummary"];
+        };
+        RetentionRunReport: {
+            local: components["schemas"]["LocalRetentionReport"];
+            remote: components["schemas"]["RemoteRetentionReport"];
+            /** Format: date-time */
+            run_at: string;
+            thumbnails: components["schemas"]["ThumbnailCleanupResult"];
+        };
+        RuntimeLogRecord: {
+            id: string;
+            level: string;
+            message: string;
+            source: string;
+            time: string;
+        };
+        RuntimeLogsListResponse: {
+            items: components["schemas"]["RuntimeLogRecord"][];
+            limit: number;
+            offset: number;
+            sources: components["schemas"]["RuntimeLogSources"];
+            total: number;
+        };
+        RuntimeLogSources: {
+            files: string[];
+            memory: boolean;
+        };
         /** @enum {string} */
         SettingsApplyMode: "hot" | "restart_required" | "rolled_back" | "degraded";
         /** @description 结构化数据库连接输入（严禁传入原始 DSN 或自定义 SQLite 路径） */
@@ -1797,6 +2695,61 @@ export interface components {
             disabled: number;
             limited: number;
             normal: number;
+        };
+        /** @description 系统调用日志脱敏明细对象（覆盖 SQL / JSONL / 内存三类来源的常见结构化字段） */
+        SystemLogDetail: {
+            account_email?: string;
+            account_id?: string;
+            api_key_id?: string;
+            caller_kind?: string;
+            channel?: string;
+            channel_id?: string;
+            conversation_id?: string;
+            duration_ms?: number;
+            elapsed_ms?: number;
+            endpoint?: string;
+            error?: string;
+            error_code?: string;
+            failure_code?: string;
+            http_status?: number;
+            identity_id?: string;
+            key_id?: string;
+            key_name?: string;
+            line?: string;
+            line_id?: string;
+            model?: string;
+            operation?: string;
+            outbound_count?: number;
+            proxy_source?: string;
+            reason?: string;
+            recovered_on_startup?: boolean;
+            recovered_via?: string;
+            request_id?: string;
+            request_text?: string;
+            request_text_full?: string;
+            requested_count?: number;
+            retry_after_secs?: number;
+            stage?: string;
+            status?: string;
+            status_code?: number;
+            succeeded_count?: number;
+            task_id?: string;
+            trace_id?: string;
+            upstream_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description 单条系统日志脱敏投影条目（保留向后兼容的可选字段，真实删除仅允许使用服务端返回的非空 id） */
+        SystemLogItem: {
+            channel?: string;
+            channel_id?: string;
+            detail?: components["schemas"]["SystemLogDetail"];
+            id?: string;
+            summary?: string;
+            time?: string;
+            type?: string;
+        } & {
+            [key: string]: unknown;
         };
         TaskCancelResponse: {
             batch_remaining: number;
@@ -1853,6 +2806,12 @@ export interface components {
         };
         /** @enum {string} */
         TaskTier: "light" | "heavy";
+        ThumbnailCleanupResult: {
+            errors: number;
+            freed_bytes: number;
+            removed: number;
+            scanned: number;
+        };
         /** @enum {string} */
         UsageAction: "image" | "video" | "edit" | "chat" | "refresh" | "circuit";
         UsageAppendRequest: {
@@ -1960,6 +2919,14 @@ export interface components {
             };
             content?: never;
         };
+        /** @description HEAD 服务端内部读取错误（无响应体，禁止缓存） */
+        HeadInternalServerErrorNoStore: {
+            headers: {
+                "Cache-Control": components["headers"]["CacheControlNoStore"];
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
         /** @description HEAD 目标资源不存在或已离开实时窗口（无响应体） */
         HeadNotFound: {
             headers: {
@@ -2046,6 +3013,42 @@ export interface components {
         AccountsStatusParam: string;
         /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
         APIKeyIdPathParam: string;
+        /** @description 可选请求级幂等键（优先于请求体 idempotency_key；均省略时由服务端自动生成 diag-* 键） */
+        DiagnosticsIdempotencyKeyHeaderParam: string;
+        /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+        GalleryChannelParam: "all" | "chatgpt" | "vivify" | "igly";
+        /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+        GalleryEndDateParam: string;
+        /** @description 每页返回条数（0 表示全量，上限 500；控制台显式传正数 24 / 48 / 96） */
+        GalleryLimitParam: number;
+        /** @description 媒体类型筛选（默认 all；可选 image / video / music） */
+        GalleryMediaTypeParam: "all" | "image" | "video" | "music";
+        /** @description 分页偏移量（>= 0，默认 0） */
+        GalleryOffsetParam: number;
+        /** @description 按文件名、相对路径、创建时间、存储模式或标签模糊检索 */
+        GallerySearchParam: string;
+        /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+        GalleryStartDateParam: string;
+        /** @description 要全局移除的目标标签名（单段 URL 编码） */
+        GalleryTagNamePathParam: string;
+        /** @description 精确标签筛选（all 或空表示不限） */
+        GalleryTagParam: string;
+        /** @description 图片任务稳定 ID（精确大小写，1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+        ImageTaskIdPathParam: string;
+        /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+        ImageTasksChannelParam: "all" | "chatgpt" | "vivify" | "igly";
+        /** @description 任务创建结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+        ImageTasksEndDateParam: string;
+        /** @description 1-based 页码，默认 1（禁止重复提供） */
+        ImageTasksPageParam: number;
+        /** @description 每页条数，仅支持 20、50、100（默认 20） */
+        ImageTasksPageSizeParam: 20 | 50 | 100;
+        /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+        ImageTasksStartDateParam: string;
+        /** @description 可选任务状态筛选（all / submitting / pending_verification / result_saved / succeeded / failed，禁止重复提供） */
+        ImageTasksStatusParam: "all" | "submitting" | "pending_verification" | "result_saved" | "succeeded" | "failed";
+        /** @description 大小写精确匹配的图片任务 ID（1~128 位字母/数字/_ . : -，排除单独 . 或含 ..） */
+        ImageTasksTaskIdParam: string;
         /** @description 按账号标识筛选 */
         LogsAccountParam: string;
         /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
@@ -2070,6 +3073,8 @@ export interface components {
         LogsStatusParam: string;
         /** @description 日志类型筛选，F1 概览固定传 call */
         LogsTypeParam: string;
+        /** @description 可选历史同步批次 ID；省略时服务端自动恢复最新未终态或最近批次 */
+        MediaSyncBatchIdParam: string;
         /** @description 单次调用唯一标识 */
         MonitorCallIdPathParam: string;
         /** @description 按渠道精确筛选（不区分大小写） */
@@ -2094,10 +3099,30 @@ export interface components {
         OverviewStatsRangeParam: "24h";
         /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期） */
         OverviewStatsStartDateParam: string;
+        /** @description 待人工裁决的目标任务 ID（精确大小写，1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+        PendingVerificationIdPathParam: string;
+        /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+        PendingVerificationsChannelParam: "all" | "chatgpt" | "vivify" | "igly";
+        /** @description 1-based 页码，默认 1（禁止重复提供） */
+        PendingVerificationsPageParam: number;
+        /** @description 每页条数，仅支持 20、50、100（默认 50） */
+        PendingVerificationsPageSizeParam: 20 | 50 | 100;
+        /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+        PendingVerificationsTaskIdParam: string;
         /** @description 代理分组稳定 ID（动态路径单段 URL 编码） */
         ProxyGroupIdPathParam: string;
         /** @description 命名代理配置稳定 ID（动态路径单段 URL 编码） */
         ProxyProfileIdPathParam: string;
+        /** @description 运行日志级别筛选（debug / info / warning / error） */
+        RuntimeLogsLevelParam: "debug" | "info" | "warning" | "error";
+        /** @description 单次返回条数上限（默认 300，最大 2000；内存环形缓冲上限 1000 条） */
+        RuntimeLogsLimitParam: number;
+        /** @description 分页偏移量（>= 0，默认 0） */
+        RuntimeLogsOffsetParam: number;
+        /** @description 运行日志关键词检索（不区分大小写匹配 time / level / message / source） */
+        RuntimeLogsSearchParam: string;
+        /** @description 运行日志来源筛选（仅内存实际来源） */
+        RuntimeLogsSourceParam: string;
         /** @description 任务唯一 ID */
         TaskIdPathParam: string;
         /** @description 按非敏感投影账号标识筛选 */
@@ -3501,6 +4526,1172 @@ export interface operations {
             503: components["responses"]["HeadServiceUnavailable"];
         };
     };
+    postApiDiagnosticsImages: {
+        parameters: {
+            query?: never;
+            header?: {
+                /** @description 可选请求级幂等键（优先于请求体 idempotency_key；均省略时由服务端自动生成 diag-* 键） */
+                "Idempotency-Key"?: components["parameters"]["DiagnosticsIdempotencyKeyHeaderParam"];
+            };
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DiagnosticsImageJsonRequest"];
+                "multipart/form-data": components["schemas"]["DiagnosticsImageMultipartRequest"];
+            };
+        };
+        responses: {
+            /** @description 单图诊断执行成功，返回任务 ID、实际执行渠道与线路、真实耗时及结果图像数据 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticsImageResponse"];
+                };
+            };
+            /** @description 未确认耗额、渠道模型错配、未知模型、不支持的编辑操作或参考图/蒙版校验失败（quota_confirmation_required / invalid_request / unknown_model / unsupported_operation / invalid_image / missing_image） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 幂等键冲突、同请求在途或原任务处于待核验状态（idempotency_conflict / request_in_progress / verification_pending） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 幂等重放命中已完成任务但历史图片产物在恢复后不可用（image_unavailable） */
+            410: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 请求体超过上限（payload_too_large / request_too_large） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 上游或本地限流/额度不足（rate_limit_exceeded / insufficient_quota） */
+            429: {
+                headers: {
+                    "Retry-After": components["headers"]["RetryAfterSeconds"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 诊断执行内部错误 */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 上游故障或提交窗口断连导致受理不明（upstream_error / verification_pending） */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、渠道停用/不可用、无可用账号、强制代理不可用或熔断（setup_required / maintenance_mode / business_storage_not_ready / channel_disabled / channel_unavailable / proxy_unavailable / no_available_account / circuit_open） */
+            503: {
+                headers: {
+                    "Retry-After": components["headers"]["RetryAfterSeconds"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 上游提交窗口超时导致受理不明（verification_pending） */
+            504: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+        };
+    };
+    getApiDiagnosticsPendingVerifications: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["PendingVerificationsChannelParam"];
+                /** @description 1-based 页码，默认 1（禁止重复提供） */
+                page?: components["parameters"]["PendingVerificationsPageParam"];
+                /** @description 每页条数，仅支持 20、50、100（默认 50） */
+                page_size?: components["parameters"]["PendingVerificationsPageSizeParam"];
+                /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+                task_id?: components["parameters"]["PendingVerificationsTaskIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 待核验列表响应，每条记录均包含最新签发的 resolution_token */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PendingVerificationListResponse"];
+                };
+            };
+            /** @description 重复参数、非法任务号/渠道或分页越界（invalid_request / invalid_channel / invalid_task_id / invalid_page_size / invalid_page） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 令牌签发失败（upstream_error） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或待核验查询失败（setup_required / maintenance_mode / business_storage_not_ready / pending_verifications_read_failed） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiDiagnosticsPendingVerifications: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["PendingVerificationsChannelParam"];
+                /** @description 1-based 页码，默认 1（禁止重复提供） */
+                page?: components["parameters"]["PendingVerificationsPageParam"];
+                /** @description 每页条数，仅支持 20、50、100（默认 50） */
+                page_size?: components["parameters"]["PendingVerificationsPageSizeParam"];
+                /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+                task_id?: components["parameters"]["PendingVerificationsTaskIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            500: components["responses"]["HeadInternalServerErrorNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiDiagnosticsResolvePending: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 待人工裁决的目标任务 ID（精确大小写，1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+                id: components["parameters"]["PendingVerificationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ResolvePendingVerificationRequest"];
+            };
+        };
+        responses: {
+            /** @description 条件裁决完成，返回无 resolution_token 的脱敏摘要对象 item */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResolvePendingVerificationResponse"];
+                };
+            };
+            /** @description 非法 task_id、缺失或非法 action 或请求体 JSON 无效（invalid_request / invalid_image） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标待核验任务或防重事实不存在（Go 实际返回 404 invalid_request / not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 核验令牌缺失/过期/不匹配、系统维护世代变化或任务状态已推进冲突（stale_resolution_token / task_state_conflict） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DiagnosticErrorEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或图片生成服务未装配（setup_required / maintenance_mode / business_storage_not_ready / channel_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiImageTasks: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["ImageTasksChannelParam"];
+                /** @description 任务创建结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+                end_date?: components["parameters"]["ImageTasksEndDateParam"];
+                /** @description 1-based 页码，默认 1（禁止重复提供） */
+                page?: components["parameters"]["ImageTasksPageParam"];
+                /** @description 每页条数，仅支持 20、50、100（默认 20） */
+                page_size?: components["parameters"]["ImageTasksPageSizeParam"];
+                /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+                start_date?: components["parameters"]["ImageTasksStartDateParam"];
+                /** @description 可选任务状态筛选（all / submitting / pending_verification / result_saved / succeeded / failed，禁止重复提供） */
+                status?: components["parameters"]["ImageTasksStatusParam"];
+                /** @description 大小写精确匹配的图片任务 ID（1~128 位字母/数字/_ . : -，排除单独 . 或含 ..） */
+                task_id?: components["parameters"]["ImageTasksTaskIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 脱敏持久化图片任务分页列表与三态独立摘要 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageTaskListResponse"];
+                };
+            };
+            /** @description 重复参数、非法字符、非法渠道/状态/日期区间/任务号或分页越界（invalid_request / invalid_channel / invalid_status / invalid_date / invalid_date_range / invalid_task_id / invalid_page_size / invalid_page） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或图片任务查询失败（setup_required / maintenance_mode / business_storage_not_ready / image_tasks_not_ready / image_tasks_read_failed） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImageTasks: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["ImageTasksChannelParam"];
+                /** @description 任务创建结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+                end_date?: components["parameters"]["ImageTasksEndDateParam"];
+                /** @description 1-based 页码，默认 1（禁止重复提供） */
+                page?: components["parameters"]["ImageTasksPageParam"];
+                /** @description 每页条数，仅支持 20、50、100（默认 20） */
+                page_size?: components["parameters"]["ImageTasksPageSizeParam"];
+                /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+                start_date?: components["parameters"]["ImageTasksStartDateParam"];
+                /** @description 可选任务状态筛选（all / submitting / pending_verification / result_saved / succeeded / failed，禁止重复提供） */
+                status?: components["parameters"]["ImageTasksStatusParam"];
+                /** @description 大小写精确匹配的图片任务 ID（1~128 位字母/数字/_ . : -，排除单独 . 或含 ..） */
+                task_id?: components["parameters"]["ImageTasksTaskIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiImageTaskById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 图片任务稳定 ID（精确大小写，1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+                id: components["parameters"]["ImageTaskIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 严格脱敏的单任务详情视图（生成、计量、存储、恢复与相关日志相互独立） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ImageTaskDetailResponse"];
+                };
+            };
+            /** @description 非法 task_id 路径参数（invalid_task_id） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未找到对应的可见图片任务记录（task_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或图片任务详情查询失败（setup_required / maintenance_mode / business_storage_not_ready / image_tasks_not_ready / image_tasks_read_failed） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImageTaskById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 图片任务稳定 ID（精确大小写，1~128 位字母/数字/_ . : -，排除 . 及 ..） */
+                id: components["parameters"]["ImageTaskIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiImages: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["GalleryChannelParam"];
+                /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+                end_date?: components["parameters"]["GalleryEndDateParam"];
+                /** @description 每页返回条数（0 表示全量，上限 500；控制台显式传正数 24 / 48 / 96） */
+                limit?: components["parameters"]["GalleryLimitParam"];
+                /** @description 媒体类型筛选（默认 all；可选 image / video / music） */
+                media_type?: components["parameters"]["GalleryMediaTypeParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["GalleryOffsetParam"];
+                /** @description 按文件名、相对路径、创建时间、存储模式或标签模糊检索 */
+                search?: components["parameters"]["GallerySearchParam"];
+                /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+                start_date?: components["parameters"]["GalleryStartDateParam"];
+                /** @description 精确标签筛选（all 或空表示不限） */
+                tag?: components["parameters"]["GalleryTagParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 私有图库服务端先过滤后统计分页结果（含本地/暂存/远端副本状态） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryListResponse"];
+                };
+            };
+            /** @description channel 参数非法或重复（invalid_channel） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或图库查询失败（setup_required / maintenance_mode / business_storage_not_ready / gallery_read_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImages: {
+        parameters: {
+            query?: {
+                /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
+                channel?: components["parameters"]["GalleryChannelParam"];
+                /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日） */
+                end_date?: components["parameters"]["GalleryEndDateParam"];
+                /** @description 每页返回条数（0 表示全量，上限 500；控制台显式传正数 24 / 48 / 96） */
+                limit?: components["parameters"]["GalleryLimitParam"];
+                /** @description 媒体类型筛选（默认 all；可选 image / video / music） */
+                media_type?: components["parameters"]["GalleryMediaTypeParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["GalleryOffsetParam"];
+                /** @description 按文件名、相对路径、创建时间、存储模式或标签模糊检索 */
+                search?: components["parameters"]["GallerySearchParam"];
+                /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日） */
+                start_date?: components["parameters"]["GalleryStartDateParam"];
+                /** @description 精确标签筛选（all 或空表示不限） */
+                tag?: components["parameters"]["GalleryTagParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            400: components["responses"]["HeadBadRequest"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiImagesReconcile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaReconcileRequest"];
+            };
+        };
+        responses: {
+            /** @description 多副本核验结果（本地必返回；暂存与远端字段按实际装配与参数条件返回） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaReconcileResponse"];
+                };
+            };
+            /** @description 请求体 JSON 非法（invalid_request） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、图库未装配或核验失败（setup_required / maintenance_mode / business_storage_not_ready / gallery_not_ready / reconcile_failed / reconcile_staging_failed / reconcile_remote_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiImagesRetentionRun: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaRetentionRunRequest"];
+            };
+        };
+        responses: {
+            /** @description 三通道保留期巡检清理报告（含本地、远端与缩略图扫描/删除/保护/错误计数） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaRetentionRunResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、清理引擎未装配或执行失败（setup_required / maintenance_mode / business_storage_not_ready / media_retention_not_ready / media_retention_run_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiImagesStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 磁盘空间统计、本地图片数量/体积与可选 SQL 目录总记录数 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryStorageStatsResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或业务存储未就绪（setup_required / maintenance_mode / business_storage_not_ready） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImagesStorage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiImagesSyncHistory: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaSyncHistoryRequest"];
+            };
+        };
+        responses: {
+            /** @description 历史同步扫描与入队结果（含批次号、目标节点与六类跳过统计） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaSyncHistoryResponse"];
+                };
+            };
+            /** @description 请求体无效、目标节点已禁用或未配置可用节点（invalid_request / node_disabled / node_not_configured） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、同步引擎未装配或入队失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_not_ready / history_sync_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiImagesSyncRetry: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["MediaSyncRetryRequest"];
+            };
+        };
+        responses: {
+            /** @description 重试入队结果（retried 表示实际重新入队的任务数，不等于同步已完成） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaSyncRetryResponse"];
+                };
+            };
+            /** @description 请求体 JSON 非法（invalid_request） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、同步引擎未装配或重试失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_not_ready / media_sync_retry_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiImagesSyncStatus: {
+        parameters: {
+            query?: {
+                /** @description 可选历史同步批次 ID；省略时服务端自动恢复最新未终态或最近批次 */
+                batch_id?: components["parameters"]["MediaSyncBatchIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 同步队列全局统计、批次进度与最多 50 条脱敏近期失败明细 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaSyncStatusResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或队列读取失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_status_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImagesSyncStatus: {
+        parameters: {
+            query?: {
+                /** @description 可选历史同步批次 ID；省略时服务端自动恢复最新未终态或最近批次 */
+                batch_id?: components["parameters"]["MediaSyncBatchIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiImagesTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前图库唯一标签数组 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryTagsListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或标签读取失败（setup_required / maintenance_mode / business_storage_not_ready / gallery_tags_read_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiImagesTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["GallerySetTagsRequest"];
+            };
+        };
+        responses: {
+            /** @description 单图标签替换成功，返回规范化标签集合与版本/幂等/降级元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GallerySetTagsResponse"];
+                };
+            };
+            /** @description 请求体或字段格式无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标图片 rel 不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或外部修改冲突（generation_conflict / idempotency_conflict / stale_gallery_tags） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 请求体超过 4 MiB 上限（request_too_large） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 标签写入失败（gallery_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / gallery_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImagesTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    deleteApiImagesTagByName: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 要全局移除的目标标签名（单段 URL 编码） */
+                tag: components["parameters"]["GalleryTagNamePathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["GalleryTagsControlMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 全局标签移除完成，返回受影响图片数 removed_from 与版本/幂等/降级元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GalleryDeleteTagResponse"];
+                };
+            };
+            /** @description 标签为空或控制体格式无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或外部修改冲突（generation_conflict / idempotency_conflict / stale_gallery_tags） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 请求体超过 4 MiB 上限（request_too_large） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 标签删除写入失败（gallery_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / gallery_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
     getApiKeys: {
         parameters: {
             query?: never;
@@ -4124,6 +6315,145 @@ export interface operations {
         responses: {
             200: components["responses"]["HeadOk"];
             400: components["responses"]["HeadBadRequest"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiLogsDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LogsDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description 日志删除完成，返回真实删除条数 removed 与域版本/幂等/降级元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogsDeleteResponse"];
+                };
+            };
+            /** @description 请求体格式无效或字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或底层文件已漂移（generation_conflict / idempotency_conflict / stale_write） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 请求体超过 4 MiB 上限（request_too_large） */
+            413: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 日志删除写入失败（logs_delete_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、日志写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / logs_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiModelCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 实时可用图片模型列表与四条渠道执行线路状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModelCatalogResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiModelCatalog: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
             401: components["responses"]["HeadUnauthorized"];
             503: components["responses"]["HeadServiceUnavailable"];
         };
@@ -4902,6 +7232,80 @@ export interface operations {
     headApiProxyRuntime: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiRuntimeLogs: {
+        parameters: {
+            query?: {
+                /** @description 运行日志级别筛选（debug / info / warning / error） */
+                level?: components["parameters"]["RuntimeLogsLevelParam"];
+                /** @description 单次返回条数上限（默认 300，最大 2000；内存环形缓冲上限 1000 条） */
+                limit?: components["parameters"]["RuntimeLogsLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["RuntimeLogsOffsetParam"];
+                /** @description 运行日志关键词检索（不区分大小写匹配 time / level / message / source） */
+                search?: components["parameters"]["RuntimeLogsSearchParam"];
+                /** @description 运行日志来源筛选（仅内存实际来源） */
+                source?: components["parameters"]["RuntimeLogsSourceParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 运行日志内存窗口分页结果与真实来源说明（memory=true, files=[]） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuntimeLogsListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiRuntimeLogs: {
+        parameters: {
+            query?: {
+                /** @description 运行日志级别筛选（debug / info / warning / error） */
+                level?: components["parameters"]["RuntimeLogsLevelParam"];
+                /** @description 单次返回条数上限（默认 300，最大 2000；内存环形缓冲上限 1000 条） */
+                limit?: components["parameters"]["RuntimeLogsLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["RuntimeLogsOffsetParam"];
+                /** @description 运行日志关键词检索（不区分大小写匹配 time / level / message / source） */
+                search?: components["parameters"]["RuntimeLogsSearchParam"];
+                /** @description 运行日志来源筛选（仅内存实际来源） */
+                source?: components["parameters"]["RuntimeLogsSourceParam"];
+            };
             header?: never;
             path?: never;
             cookie?: never;

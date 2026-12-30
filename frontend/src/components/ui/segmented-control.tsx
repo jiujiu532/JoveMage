@@ -5,6 +5,7 @@ export interface SegmentedOption<T extends string> {
   value: T
   label: string
   icon?: React.ComponentType<{ className?: string }>
+  disabled?: boolean
 }
 
 export interface SegmentedControlProps<T extends string> {
@@ -13,12 +14,19 @@ export interface SegmentedControlProps<T extends string> {
   options: readonly SegmentedOption<T>[]
   ariaLabel: string
   size?: 'sm' | 'xs'
+  /** 视觉模态：surface 浅面浮起滑块（默认） / solid 高对比实体滑块（对象属性开关） */
+  variant?: 'surface' | 'solid'
+  /** 等宽网格分布，令多组 2/3/4 项分段选择器左右齐平 */
+  equal?: boolean
   className?: string
 }
 
 /**
- * DawmUI 浅面滑块分段选择器（.dk-seg surface 变体）：
- * 内凹暖石轨道 + 浮起浅面选中块 + 品牌主色激活态，全站周期/图表/视图切换统一复用。
+ * DawmUI v4.4 双模态物理弹簧分段选择器（.dk-seg / .dk-seg-solid）：
+ * - 独立 .dk-seg-slider 测量激活按钮 offsetLeft/offsetWidth 实现真实滑动与换档果冻微拉伸；
+ * - 首帧测量写入 data-animate="false" 杜绝首屏飞入；
+ * - 无布局尺寸（SSR / jsdom）自动回落静态激活态；
+ * - 镜像 .dk-seg-label::after 预留 600 字重宽度，切换激活项零抖动。
  */
 export function SegmentedControl<T extends string>({
   value,
@@ -26,44 +34,176 @@ export function SegmentedControl<T extends string>({
   options,
   ariaLabel,
   size = 'sm',
+  variant = 'surface',
+  equal = false,
   className,
 }: SegmentedControlProps<T>) {
+  const containerRef = React.useRef<HTMLDivElement>(null)
+  const sliderRef = React.useRef<HTMLSpanElement>(null)
+  const buttonRefs = React.useRef<Map<string, HTMLButtonElement>>(new Map())
+  const hasMeasuredRef = React.useRef(false)
+  const prevValueRef = React.useRef<T>(value)
+  const hopTimerRef = React.useRef<number | null>(null)
+  const lastMetricsRef = React.useRef<{ left: number; width: number } | null>(
+    null,
+  )
+
+  const optionsSignature = options
+    .map((opt) => `${opt.value}:${opt.label}:${opt.disabled ? '1' : '0'}`)
+    .join('\0')
+
+  const syncSlider = React.useCallback(
+    (animate: boolean, triggerHop: boolean) => {
+      const container = containerRef.current
+      const slider = sliderRef.current
+      const activeBtn = buttonRefs.current.get(value)
+      if (!container || !slider || !activeBtn) {
+        lastMetricsRef.current = null
+        if (container) delete container.dataset.ready
+        if (slider) slider.style.opacity = '0'
+        return
+      }
+
+      const width = activeBtn.offsetWidth
+      const left = activeBtn.offsetLeft
+
+      if (width <= 0) {
+        lastMetricsRef.current = null
+        delete container.dataset.ready
+        slider.style.opacity = '0'
+        return
+      }
+
+      const isFirstMeasure = !hasMeasuredRef.current
+      const shouldAnimate = animate && !isFirstMeasure
+
+      lastMetricsRef.current = { left, width }
+      slider.dataset.animate = shouldAnimate ? 'true' : 'false'
+      slider.style.width = `${width}px`
+      slider.style.transform = `translate3d(${left}px, 0, 0)`
+      slider.style.opacity = '1'
+      container.dataset.ready = 'true'
+      hasMeasuredRef.current = true
+
+      if (shouldAnimate && triggerHop) {
+        if (hopTimerRef.current !== null) {
+          window.clearTimeout(hopTimerRef.current)
+        }
+        slider.classList.remove('is-hopping')
+        // 触发回流，确保快速连续切换也能重播果冻微拉伸动画
+        void slider.offsetWidth
+        slider.classList.add('is-hopping')
+        hopTimerRef.current = window.setTimeout(() => {
+          slider.classList.remove('is-hopping')
+          hopTimerRef.current = null
+        }, 250)
+      }
+    },
+    [value],
+  )
+
+  const syncSliderRef = React.useRef(syncSlider)
+  const valueRef = React.useRef(value)
+
+  React.useLayoutEffect(() => {
+    syncSliderRef.current = syncSlider
+    valueRef.current = value
+    const valueChanged = prevValueRef.current !== value
+    prevValueRef.current = value
+    syncSlider(valueChanged, valueChanged)
+  }, [value, optionsSignature, size, equal, variant, syncSlider])
+
+  // 稳定 ResizeObserver 生命周期：仅选项数量变化时重建，跳过 observe() 首次初始回调，
+  // 且仅在观测尺寸与当前激活项位置/宽度真实变化时无动画重测，避免抹杀 data-animate="true"。
+  React.useLayoutEffect(() => {
+    const container = containerRef.current
+    if (!container || typeof ResizeObserver === 'undefined') return
+    const observedSizes = new WeakMap<Element, string>()
+    const observer = new ResizeObserver((entries) => {
+      let sizeChanged = entries.length === 0
+      for (const entry of entries) {
+        const { width, height } = entry.contentRect
+        const nextSize = `${Math.round(width)}x${Math.round(height)}`
+        const prevSize = observedSizes.get(entry.target)
+        observedSizes.set(entry.target, nextSize)
+        if (prevSize !== undefined && prevSize !== nextSize) {
+          sizeChanged = true
+        }
+      }
+      if (hasMeasuredRef.current && !sizeChanged) return
+
+      const activeBtn = buttonRefs.current.get(valueRef.current)
+      const prevMetrics = lastMetricsRef.current
+      if (
+        hasMeasuredRef.current &&
+        activeBtn &&
+        prevMetrics &&
+        activeBtn.offsetLeft === prevMetrics.left &&
+        activeBtn.offsetWidth === prevMetrics.width
+      ) {
+        return
+      }
+      syncSliderRef.current(false, false)
+    })
+    observer.observe(container)
+    buttonRefs.current.forEach((btn) => observer.observe(btn))
+    return () => observer.disconnect()
+  }, [options.length])
+
+  React.useEffect(() => {
+    return () => {
+      if (hopTimerRef.current !== null) {
+        window.clearTimeout(hopTimerRef.current)
+        hopTimerRef.current = null
+      }
+    }
+  }, [])
+
   return (
     <div
+      ref={containerRef}
       role="group"
       aria-label={ariaLabel}
       className={cn(
-        'inline-flex w-fit items-center rounded-[9px] border border-[var(--border)] bg-[var(--seg-track)] p-[2.5px]',
+        'dk-seg w-fit',
+        variant === 'solid' && 'dk-seg-solid',
+        equal && 'dk-seg-equal',
+        size === 'xs' && 'dk-seg-xs',
         className,
       )}
     >
+      <span
+        ref={sliderRef}
+        aria-hidden="true"
+        data-animate="false"
+        className="dk-seg-slider"
+        style={{ opacity: 0 }}
+      />
       {options.map((option) => {
         const active = option.value === value
         const Icon = option.icon
         return (
           <button
             key={option.value}
+            ref={(node) => {
+              if (node) {
+                buttonRefs.current.set(option.value, node)
+              } else {
+                buttonRefs.current.delete(option.value)
+              }
+            }}
             type="button"
+            disabled={option.disabled}
             aria-pressed={active}
             onClick={() => onValueChange(option.value)}
-            className={cn(
-              'inline-flex items-center justify-center gap-1.5 rounded-[6.5px] font-medium transition-all duration-150 cursor-pointer select-none whitespace-nowrap',
-              size === 'xs' ? 'h-[24px] px-2.5 text-[12px]' : 'h-[27px] px-3 text-[12.5px]',
-              active
-                ? 'border border-[var(--seg-thumb-border)] bg-[var(--seg-thumb)] text-[var(--primary-text)] shadow-[var(--shadow-sm)]'
-                : 'border border-transparent text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
-            )}
+            className="dk-seg-btn"
           >
             {Icon && (
-              <Icon
-                className={cn(
-                  'h-3.5 w-3.5 shrink-0',
-                  active && 'text-[var(--primary)]',
-                )}
-                aria-hidden="true"
-              />
+              <Icon className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             )}
-            <span>{option.label}</span>
+            <span className="dk-seg-label" data-text={option.label}>
+              {option.label}
+            </span>
           </button>
         )
       })}

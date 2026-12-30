@@ -37,7 +37,6 @@ export interface ProxyGroupsSectionProps {
   loading: boolean
   error: string | null
   canWrite: boolean
-  isDemoMode: boolean
   togglingGroupId: string | null
   deletingGroupId: string | null
   actionLocked: boolean
@@ -86,7 +85,6 @@ export function ProxyGroupsSection({
   loading,
   error,
   canWrite,
-  isDemoMode,
   togglingGroupId,
   deletingGroupId,
   actionLocked,
@@ -99,22 +97,22 @@ export function ProxyGroupsSection({
 }: ProxyGroupsSectionProps) {
   const hasValidGen = isValidGeneration(generation)
   const writeDisabled =
-    isDemoMode || !canWrite || !hasValidGen || Boolean(error) || actionLocked
+    !canWrite || !hasValidGen || Boolean(error) || actionLocked
 
-  const disabledReason = !isDemoMode
-    ? error
+  const disabledReason = !canWrite
+    ? null
+    : error
       ? '代理组列表读取失败，已禁用编辑、启停与删除操作，请先重试读取。'
       : !loading && !hasValidGen
         ? '服务端未返回有效的 proxy 域版本号（generation），已禁用代理组写操作，请刷新后重试。'
         : null
-    : null
 
   return (
     <Card
       aria-labelledby="proxy-groups-heading"
       className="min-w-0 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-3.5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2
@@ -123,10 +121,6 @@ export function ProxyGroupsSection({
             >
               代理组与节点
             </h2>
-            <Badge variant="neutral" className="h-5 px-1.5 text-[11px]">
-              proxy 域
-              {hasValidGen ? ` · v${generation}` : ' · 版本未知'}
-            </Badge>
             <span className="text-[12px] text-[var(--muted-foreground)] num-tabular">
               共 {groups.length} 组
             </span>
@@ -148,282 +142,280 @@ export function ProxyGroupsSection({
         )}
       </div>
 
-      <div className="space-y-3 px-4 py-4">
-        {disabledReason && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/55 px-3 py-2 text-[12px] text-[var(--foreground)]"
-          >
+      {disabledReason && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
+        >
+          <AlertTriangle
+            className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+            aria-hidden="true"
+          />
+          <span>{disabledReason}</span>
+        </div>
+      )}
+
+      {notice && (
+        <div
+          role={notice.tone === 'error' ? 'alert' : 'status'}
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2 border-b px-5 py-2.5 text-[12px] text-[var(--foreground)]',
+            notice.tone === 'error'
+              ? 'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]'
+              : notice.tone === 'warning'
+                ? 'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45'
+                : 'border-[var(--status-info-border)] bg-[var(--status-info-bg)]/45',
+          )}
+        >
+          <div className="flex min-w-0 items-start gap-2">
             <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-              aria-hidden="true"
-            />
-            <span>{disabledReason}</span>
-          </div>
-        )}
-
-        {notice && (
-          <div
-            role={notice.tone === 'error' ? 'alert' : 'status'}
-            className={cn(
-              'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-[12px] text-[var(--foreground)]',
-              notice.tone === 'error'
-                ? 'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]'
-                : notice.tone === 'warning'
-                  ? 'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/55'
-                  : 'border-[var(--status-info-border)] bg-[var(--status-info-bg)]/55',
-            )}
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              <AlertTriangle
-                className={cn(
-                  'mt-0.5 size-4 shrink-0',
-                  notice.tone === 'error'
-                    ? 'text-[var(--status-abnormal)]'
-                    : notice.tone === 'warning'
-                      ? 'text-[var(--status-limited)]'
-                      : 'text-[var(--status-info)]',
-                )}
-                aria-hidden="true"
-              />
-              <span className="break-words">{notice.message}</span>
-            </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              {notice.actionLabel && notice.onAction && (
-                <Button variant="outline" size="sm" onClick={notice.onAction}>
-                  {notice.actionLabel}
-                </Button>
+              className={cn(
+                'mt-0.5 size-4 shrink-0',
+                notice.tone === 'error'
+                  ? 'text-[var(--status-abnormal)]'
+                  : notice.tone === 'warning'
+                    ? 'text-[var(--status-limited)]'
+                    : 'text-[var(--status-info)]',
               )}
-              <Button variant="ghost" size="sm" onClick={onDismissNotice}>
-                知道了
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {loading && groups.length === 0 ? (
-          <div
-            className="space-y-2.5"
-            aria-busy="true"
-            aria-label="正在加载代理组列表"
-          >
-            <div className="console-skeleton h-20 rounded-lg" />
-            <div className="console-skeleton h-20 rounded-lg" />
-          </div>
-        ) : groups.length === 0 ? (
-          <div
-            aria-label="代理组空状态"
-            className="flex flex-col items-center justify-center py-10 text-center"
-          >
-            <Layers
-              className="size-7 text-[var(--subtle-foreground)]"
               aria-hidden="true"
             />
-            <p className="mt-2.5 text-[13.5px] font-medium text-[var(--foreground)]">
-              暂无代理组
-            </p>
-            <p className="mt-1 max-w-sm text-[12px] text-[var(--muted-foreground)]">
-              使用页面右上角“新建代理组”创建出口组并添加节点，创建后可绑定至默认出口、备用出口或账号分组。
-            </p>
+            <span className="break-words">{notice.message}</span>
           </div>
-        ) : (
-          <ul
-            aria-label="代理组列表"
-            className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)]/45"
-          >
-            {groups.map((group) => {
-              const enabledNodes = group.nodes.filter((n) => n.enabled).length
-              const isToggling = togglingGroupId === group.id
-              const isDeleting = deletingGroupId === group.id
-              const rowBusy = isToggling || isDeleting
+          <div className="flex shrink-0 items-center gap-1.5">
+            {notice.actionLabel && notice.onAction && (
+              <Button variant="outline" size="sm" onClick={notice.onAction}>
+                {notice.actionLabel}
+              </Button>
+            )}
+            <Button variant="ghost" size="sm" onClick={onDismissNotice}>
+              知道了
+            </Button>
+          </div>
+        </div>
+      )}
 
-              return (
-                <li
-                  key={group.id}
-                  data-group-id={group.id}
-                  className="min-w-0 space-y-3 p-3.5 sm:p-4"
-                >
-                  {/* 代理组头行与操作 */}
-                  <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
-                    <div className="min-w-0 flex-1 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="truncate text-[14px] font-semibold text-[var(--foreground)]">
-                          {group.name}
-                        </span>
-                        <code className="font-mono-tech rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--muted-foreground)]">
-                          {group.id}
-                        </code>
-                        <Badge variant={group.enabled ? 'normal' : 'disabled'}>
-                          {group.enabled ? '已启用' : '已停用'}
-                        </Badge>
-                        <Badge variant="info">
-                          {formatStrategyLabel(group.strategy)}
-                          {(group.strategy === 'time_window' ||
-                            group.rotationIntervalMinutes > 0) &&
-                            ` · ${group.rotationIntervalMinutes} 分钟`}
-                        </Badge>
-                      </div>
+      {loading && groups.length === 0 ? (
+        <div
+          className="space-y-2.5 px-5 py-4"
+          aria-busy="true"
+          aria-label="正在加载代理组列表"
+        >
+          <div className="console-skeleton h-20 rounded-lg" />
+          <div className="console-skeleton h-20 rounded-lg" />
+        </div>
+      ) : groups.length === 0 ? (
+        <div
+          aria-label="代理组空状态"
+          className="flex flex-col items-center justify-center px-5 py-10 text-center"
+        >
+          <Layers
+            className="size-7 text-[var(--subtle-foreground)]"
+            aria-hidden="true"
+          />
+          <p className="mt-2.5 text-[13.5px] font-medium text-[var(--foreground)]">
+            暂无代理组
+          </p>
+          <p className="mt-1 max-w-sm text-[12px] text-[var(--muted-foreground)]">
+            使用页面右上角“新建代理组”创建出口组并添加节点，创建后可绑定至默认出口、备用出口或账号分组。
+          </p>
+        </div>
+      ) : (
+        <ul
+          aria-label="代理组列表"
+          className="divide-y divide-[var(--border)]"
+        >
+          {groups.map((group) => {
+            const enabledNodes = group.nodes.filter((n) => n.enabled).length
+            const isToggling = togglingGroupId === group.id
+            const isDeleting = deletingGroupId === group.id
+            const rowBusy = isToggling || isDeleting
 
-                      <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px] text-[var(--muted-foreground)] num-tabular">
-                        <span>
-                          节点：启用 {enabledNodes} / 共 {group.nodes.length}
-                        </span>
-                        <span>·</span>
-                        <span>{summarizeGroupConcurrency(group)}</span>
-                        {group.notes && (
-                          <>
-                            <span>·</span>
-                            <span className="truncate" title={group.notes}>
-                              {group.notes}
-                            </span>
-                          </>
-                        )}
-                      </div>
+            return (
+              <li
+                key={group.id}
+                data-group-id={group.id}
+                className="min-w-0 space-y-2.5 px-5 py-4"
+              >
+                {/* 代理组头行与操作 */}
+                <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="truncate text-[14px] font-semibold text-[var(--foreground)]">
+                        {group.name}
+                      </span>
+                      <code className="font-mono-tech rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--muted-foreground)]">
+                        {group.id}
+                      </code>
+                      <Badge variant={group.enabled ? 'normal' : 'disabled'}>
+                        {group.enabled ? '已启用' : '已停用'}
+                      </Badge>
+                      <Badge variant="info">
+                        {formatStrategyLabel(group.strategy)}
+                        {(group.strategy === 'time_window' ||
+                          group.rotationIntervalMinutes > 0) &&
+                          ` · ${group.rotationIntervalMinutes} 分钟`}
+                      </Badge>
                     </div>
 
-                    <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={writeDisabled || rowBusy}
-                        aria-label={`编辑代理组 ${group.name}`}
-                        onClick={(event) =>
-                          onEditGroup(group, event.currentTarget)
-                        }
-                      >
-                        <Pencil className="size-3.5" aria-hidden="true" />
-                        <span>编辑</span>
-                      </Button>
-
-                      <Button
-                        variant="secondary"
-                        size="sm"
-                        disabled={writeDisabled || rowBusy}
-                        aria-busy={isToggling}
-                        aria-label={`${group.enabled ? '停用' : '启用'}代理组 ${group.name}`}
-                        onClick={() => onToggleGroup(group)}
-                      >
-                        {isToggling ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Power className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>{group.enabled ? '停用' : '启用'}</span>
-                      </Button>
-
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={writeDisabled || rowBusy}
-                        aria-busy={isDeleting}
-                        aria-label={`删除代理组 ${group.name}`}
-                        onClick={(event) =>
-                          onDeleteGroup(group, event.currentTarget)
-                        }
-                      >
-                        {isDeleting ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Trash2 className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>删除</span>
-                      </Button>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--muted-foreground)] num-tabular">
+                      <span>
+                        启用 {enabledNodes}/{group.nodes.length}
+                      </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{summarizeGroupConcurrency(group)}</span>
+                      {group.notes && (
+                        <>
+                          <span aria-hidden="true">·</span>
+                          <span className="truncate" title={group.notes}>
+                            {group.notes}
+                          </span>
+                        </>
+                      )}
                     </div>
                   </div>
 
-                  {/* 组内节点紧凑清单 */}
-                  {group.nodes.length > 0 && (
-                    <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--card)]/75">
-                      {group.nodes.map((node) => {
-                        const health = findPublicNodeHealth(
-                          aggregate,
-                          group.id,
-                          node.id,
-                        )
-                        const maskedUrl = maskProxyUrlForDisplay(node.url)
-                        return (
-                          <div
-                            key={node.id}
-                            className="flex flex-col gap-1.5 px-3 py-2 text-[12px] sm:flex-row sm:items-center sm:justify-between"
-                          >
-                            <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                              <span
-                                aria-hidden="true"
-                                className={cn(
-                                  'size-2 shrink-0 rounded-full',
-                                  node.enabled
-                                    ? 'bg-[var(--status-normal-bar)]'
-                                    : 'bg-[var(--status-disabled-bar)]',
-                                )}
-                              />
-                              <span className="font-medium text-[var(--foreground)]">
-                                {node.name || node.id}
-                              </span>
-                              <span
-                                className="font-mono-tech min-w-0 truncate text-[11.5px] text-[var(--muted-foreground)]"
-                                title={maskedUrl}
-                              >
-                                {maskedUrl || '—'}
-                              </span>
-                              {!node.enabled && (
-                                <Badge
-                                  variant="disabled"
-                                  className="h-5 px-1.5 text-[11px]"
-                                >
-                                  停用
-                                </Badge>
-                              )}
-                            </div>
+                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={writeDisabled || rowBusy}
+                      aria-label={`编辑代理组 ${group.name}`}
+                      onClick={(event) =>
+                        onEditGroup(group, event.currentTarget)
+                      }
+                    >
+                      <Pencil className="size-3.5" aria-hidden="true" />
+                      <span>编辑</span>
+                    </Button>
 
-                            <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                    <Button
+                      variant="outline"
+                      size="sm"
+                      disabled={writeDisabled || rowBusy}
+                      aria-busy={isToggling}
+                      aria-label={`${group.enabled ? '停用' : '启用'}代理组 ${group.name}`}
+                      onClick={() => onToggleGroup(group)}
+                    >
+                      {isToggling ? (
+                        <Loader2
+                          className="size-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Power className="size-3.5" aria-hidden="true" />
+                      )}
+                      <span>{group.enabled ? '停用' : '启用'}</span>
+                    </Button>
+
+                    <Button
+                      variant="destructive"
+                      size="sm"
+                      disabled={writeDisabled || rowBusy}
+                      aria-busy={isDeleting}
+                      aria-label={`删除代理组 ${group.name}`}
+                      onClick={(event) =>
+                        onDeleteGroup(group, event.currentTarget)
+                      }
+                    >
+                      {isDeleting ? (
+                        <Loader2
+                          className="size-3.5 animate-spin"
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Trash2 className="size-3.5" aria-hidden="true" />
+                      )}
+                      <span>删除</span>
+                    </Button>
+                  </div>
+                </div>
+
+                {/* 组内节点缩进平铺行（无嵌套卡片边框） */}
+                {group.nodes.length > 0 && (
+                  <div className="ml-2 divide-y divide-[var(--border)]/60 border-l-2 border-[var(--border)] pl-3.5">
+                    {group.nodes.map((node) => {
+                      const health = findPublicNodeHealth(
+                        aggregate,
+                        group.id,
+                        node.id,
+                      )
+                      const maskedUrl = maskProxyUrlForDisplay(node.url)
+                      return (
+                        <div
+                          key={node.id}
+                          className="flex flex-col gap-1.5 py-2 text-[12px] first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
+                        >
+                          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                            <span
+                              aria-hidden="true"
+                              className={cn(
+                                'size-2 shrink-0 rounded-full',
+                                node.enabled
+                                  ? 'bg-[var(--status-normal-bar)]'
+                                  : 'bg-[var(--status-disabled-bar)]',
+                              )}
+                            />
+                            <span className="font-medium text-[var(--foreground)]">
+                              {node.name || node.id}
+                            </span>
+                            <span
+                              className="font-mono-tech min-w-0 truncate text-[11.5px] text-[var(--muted-foreground)]"
+                              title={maskedUrl}
+                            >
+                              {maskedUrl || '—'}
+                            </span>
+                            {!node.enabled && (
                               <Badge
-                                variant={
-                                  node.imageConcurrencyLimit === 0
-                                    ? 'info'
-                                    : 'neutral'
-                                }
+                                variant="disabled"
                                 className="h-5 px-1.5 text-[11px]"
                               >
-                                {formatConcurrencyLabel(
-                                  node.imageConcurrencyLimit,
-                                )}
+                                停用
                               </Badge>
-
-                              {health && health.lastLatencyMs !== null && (
-                                <span
-                                  className="text-[11px] text-[var(--muted-foreground)] num-tabular"
-                                  title="只读历史观测延迟（非主动测速）"
-                                >
-                                  {health.lastLatencyMs} ms
-                                </span>
-                              )}
-
-                              {health && health.failCount > 0 && (
-                                <Badge
-                                  variant="limited"
-                                  className="h-5 px-1.5 text-[11px]"
-                                >
-                                  历史失败 {health.failCount}
-                                </Badge>
-                              )}
-                            </div>
+                            )}
                           </div>
-                        )
-                      })}
-                    </div>
-                  )}
-                </li>
-              )
-            })}
-          </ul>
-        )}
-      </div>
+
+                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                            <span
+                              className={cn(
+                                'text-[11.5px] num-tabular',
+                                node.imageConcurrencyLimit === 0
+                                  ? 'font-medium text-[var(--status-info)]'
+                                  : 'text-[var(--muted-foreground)]',
+                              )}
+                            >
+                              {formatConcurrencyLabel(
+                                node.imageConcurrencyLimit,
+                              )}
+                            </span>
+
+                            {health && health.lastLatencyMs !== null && (
+                              <span
+                                className="text-[11.5px] text-[var(--muted-foreground)] num-tabular"
+                                title="只读历史观测延迟（非主动测速）"
+                              >
+                                {health.lastLatencyMs} ms
+                              </span>
+                            )}
+
+                            {health && health.failCount > 0 && (
+                              <Badge
+                                variant="limited"
+                                className="h-5 px-1.5 text-[11px]"
+                              >
+                                历史失败 {health.failCount}
+                              </Badge>
+                            )}
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                )}
+              </li>
+            )
+          })}
+        </ul>
+      )}
     </Card>
   )
 }

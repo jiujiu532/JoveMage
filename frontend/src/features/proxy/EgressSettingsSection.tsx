@@ -72,7 +72,6 @@ export interface EgressSettingsSectionProps {
   aggregateError: boolean
   runtimeLoading: boolean
   canWrite: boolean
-  isDemoMode: boolean
   sessionEpoch: number
   onRetryReadSettings: () => Promise<ProxySettingsSnapshot | null>
   onSubmitSettings: (
@@ -134,7 +133,6 @@ export const EgressSettingsSection = React.forwardRef<
     aggregateError,
     runtimeLoading,
     canWrite,
-    isDemoMode,
     sessionEpoch,
     onRetryReadSettings,
     onSubmitSettings,
@@ -262,24 +260,21 @@ export const EgressSettingsSection = React.forwardRef<
     return isEgressFormDirty(draftSession.base, draftSession.draft)
   }, [draftSession])
 
-  const writesDisabledReason: string | null = React.useMemo(() => {
-    if (isDemoMode) return '只读预览模式下出口配置不可修改。'
-    if (!canWrite) return '当前数据源未启用出口设置写入能力。'
+  const isWriteAllowed =
+    canWrite &&
+    !settingsError &&
+    Boolean(settings) &&
+    hasValidSettingsGeneration
+
+  const writesDisabledAlert: string | null = React.useMemo(() => {
+    if (!canWrite) return null
     if (settingsError) return '出口设置读取失败，已禁用写入；请先刷新读取。'
-    if (!settings) return '正在读取出口配置与 settings 版本号…'
-    if (!hasValidSettingsGeneration) {
+    if (!settingsLoading && !hasValidSettingsGeneration) {
       return '服务端未返回有效的 settings 版本号（generation），已阻止保存以防止盲覆盖，请先刷新核对。'
     }
     return null
-  }, [
-    isDemoMode,
-    canWrite,
-    settingsError,
-    settings,
-    hasValidSettingsGeneration,
-  ])
+  }, [canWrite, settingsError, settingsLoading, hasValidSettingsGeneration])
 
-  const isWriteAllowed = writesDisabledReason === null
   const egressControlsDisabled =
     !isWriteAllowed || saving || outcomeUnknownLocked || conflictState !== null
 
@@ -288,7 +283,6 @@ export const EgressSettingsSection = React.forwardRef<
       !settings ||
       !hasValidSettingsGeneration ||
       !canWrite ||
-      isDemoMode ||
       conflictState !== null ||
       outcomeUnknownLocked
     ) {
@@ -717,7 +711,7 @@ export const EgressSettingsSection = React.forwardRef<
       aria-labelledby="proxy-egress-heading"
       className="min-w-0 overflow-hidden"
     >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-3">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-3.5">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
             <h2
@@ -726,12 +720,6 @@ export const EgressSettingsSection = React.forwardRef<
             >
               默认与备用出口配置
             </h2>
-            <Badge variant="info" className="h-5 px-1.5 text-[11px]">
-              settings 域
-              {hasValidSettingsGeneration
-                ? ` · v${draftSession?.frozenGeneration ?? settingsGeneration}`
-                : ' · 版本未知'}
-            </Badge>
             {isDirty && (
               <Badge variant="limited" className="h-5 px-1.5 text-[11px]">
                 未保存改动
@@ -739,7 +727,7 @@ export const EgressSettingsSection = React.forwardRef<
             )}
           </div>
           <p className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
-            独立读写全局默认出口与备用出口配置，仅提交实际变更字段，不与代理组域版本号混用。
+            独立读写全局默认出口与备用出口配置，仅提交实际变更字段。
           </p>
         </div>
 
@@ -759,247 +747,245 @@ export const EgressSettingsSection = React.forwardRef<
         )}
       </div>
 
-      <div className="space-y-4 px-4 py-4">
-        {/* 只读运行态与聚合视图状态条 */}
-        <ProxyRuntimeStrip
-          runtime={runtime}
-          aggregate={aggregate}
-          runtimeError={runtimeError}
-          aggregateError={aggregateError}
-          loading={runtimeLoading}
-        />
+      {/* 只读运行态与聚合视图平铺表面条（无嵌套边框盒子） */}
+      <ProxyRuntimeStrip
+        runtime={runtime}
+        aggregate={aggregate}
+        runtimeError={runtimeError}
+        aggregateError={aggregateError}
+        loading={runtimeLoading}
+      />
 
-        {/* 读取失败或版本缺失阻断写入提示 */}
-        {writesDisabledReason && !isDemoMode && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/55 px-3 py-2 text-[12px] text-[var(--foreground)]"
+      {/* 读取失败或版本缺失阻断写入提示（仅异常时出现） */}
+      {writesDisabledAlert && (
+        <div
+          role="alert"
+          className="flex items-start gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
+        >
+          <AlertTriangle
+            className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+            aria-hidden="true"
+          />
+          <span>{writesDisabledAlert}</span>
+        </div>
+      )}
+
+      {/* 未知结果锁定横幅 */}
+      {outcomeUnknownLocked && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-5 py-2.5 text-[12px] text-[var(--foreground)]"
+        >
+          <div className="flex min-w-0 items-start gap-2">
+            <ShieldAlert
+              className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+              aria-hidden="true"
+            />
+            <span>
+              上次出口配置写入结果未知，已锁定再次提交以避免重复写入。请先刷新核对当前服务端配置。
+            </span>
+          </div>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={retryingRead}
+            onClick={() => void handleRefreshAfterUnknown()}
           >
+            <RefreshCw
+              className={retryingRead ? 'size-3.5 animate-spin' : 'size-3.5'}
+              aria-hidden="true"
+            />
+            <span>{retryingRead ? '刷新中…' : '刷新并核对状态'}</span>
+          </Button>
+        </div>
+      )}
+
+      {/* 409 版本冲突差异对比条 */}
+      {conflictState && (
+        <div
+          role="alert"
+          aria-label="出口配置版本冲突对比"
+          className="space-y-3 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 px-5 py-3.5 text-[12.5px]"
+        >
+          <div className="flex items-start gap-2">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
               aria-hidden="true"
             />
-            <span>{writesDisabledReason}</span>
-          </div>
-        )}
-
-        {/* 未知结果锁定横幅 */}
-        {outcomeUnknownLocked && (
-          <div
-            role="alert"
-            className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px] text-[var(--foreground)]"
-          >
-            <div className="flex min-w-0 items-start gap-2">
-              <ShieldAlert
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-                aria-hidden="true"
-              />
-              <span>
-                上次出口配置写入结果未知，已锁定再次提交以避免重复写入。请先刷新核对当前服务端配置。
-              </span>
+            <div className="min-w-0 space-y-0.5">
+              <p className="font-medium text-[var(--foreground)]">
+                检测到 settings 域版本冲突（原基线 v
+                {conflictState.previousGeneration}
+                {conflictState.latestSettings &&
+                isValidGeneration(conflictState.latestSettings.generation)
+                  ? ` → 服务端最新 v${conflictState.latestSettings.generation}`
+                  : conflictState.conflictGenerationHint !== null
+                    ? ` → 服务端 v${conflictState.conflictGenerationHint}`
+                    : ''}
+                ）
+              </p>
+              <p className="text-[12px] text-[var(--muted-foreground)]">
+                您的草稿已保留；冲突处理期间下方出口选项已暂时锁定，避免与待重提差量失配。请选择「以最新版本重新应用我的改动」（仅提交您主动改动的字段，不覆盖对方已更新的未触碰字段）或「放弃草稿并加载最新」。
+              </p>
             </div>
+          </div>
+
+          {conflictState.reloadError ? (
+            <div className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[12px] text-[var(--status-abnormal)]">
+              {conflictState.reloadError}
+            </div>
+          ) : conflictState.latestSettings ? (
+            <dl className="divide-y divide-[var(--border)] border-y border-[var(--border)] bg-[var(--card)]/80 px-3 text-[12px]">
+              <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3 sm:gap-3">
+                <dt className="font-medium text-[var(--muted-foreground)]">
+                  默认出口
+                </dt>
+                <dd className="text-[var(--foreground)]">
+                  服务端最新：
+                  {formatEgressDisplayLabel(
+                    conflictState.latestSettings.proxy,
+                    'default',
+                    groups,
+                    profiles,
+                  )}
+                </dd>
+                <dd className="text-[var(--foreground)]">
+                  {conflictState.requestedPatch.proxy !== undefined ? (
+                    <span className="font-medium text-[var(--primary-text)]">
+                      你的改动：
+                      {formatEgressDisplayLabel(
+                        conflictState.requestedPatch.proxy,
+                        'default',
+                        groups,
+                        profiles,
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-[var(--muted-foreground)]">
+                      未改动（重提时省略，保留服务端最新）
+                    </span>
+                  )}
+                </dd>
+              </div>
+
+              <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3 sm:gap-3">
+                <dt className="font-medium text-[var(--muted-foreground)]">
+                  备用出口
+                </dt>
+                <dd className="text-[var(--foreground)]">
+                  服务端最新：
+                  {formatEgressDisplayLabel(
+                    conflictState.latestSettings.fallbackProxy,
+                    'fallback',
+                    groups,
+                    profiles,
+                  )}
+                </dd>
+                <dd className="text-[var(--foreground)]">
+                  {conflictState.requestedPatch.fallbackProxy !==
+                  undefined ? (
+                    <span className="font-medium text-[var(--primary-text)]">
+                      你的改动：
+                      {formatEgressDisplayLabel(
+                        conflictState.requestedPatch.fallbackProxy,
+                        'fallback',
+                        groups,
+                        profiles,
+                      )}
+                    </span>
+                  ) : (
+                    <span className="text-[var(--muted-foreground)]">
+                      未改动（重提时省略，保留服务端最新）
+                    </span>
+                  )}
+                </dd>
+              </div>
+            </dl>
+          ) : null}
+
+          <div className="flex flex-wrap items-center justify-end gap-2">
             <Button
               variant="outline"
               size="sm"
-              disabled={retryingRead}
-              onClick={() => void handleRefreshAfterUnknown()}
+              disabled={saving}
+              onClick={resetDraft}
             >
-              <RefreshCw
-                className={retryingRead ? 'size-3.5 animate-spin' : 'size-3.5'}
-                aria-hidden="true"
-              />
-              <span>{retryingRead ? '刷新中…' : '刷新并核对状态'}</span>
+              放弃草稿并加载最新
+            </Button>
+            <Button
+              variant="primary"
+              size="sm"
+              disabled={
+                saving ||
+                outcomeUnknownLocked ||
+                !conflictState.latestSettings ||
+                !isValidGeneration(conflictState.latestSettings.generation)
+              }
+              onClick={handleRequestConflictReapply}
+            >
+              以最新版本重新应用我的改动
             </Button>
           </div>
-        )}
+        </div>
+      )}
 
-        {/* 409 版本冲突差异对比面板 */}
-        {conflictState && (
-          <div
-            role="alert"
-            aria-label="出口配置版本冲突对比"
-            className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12.5px]"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-medium text-[var(--foreground)]">
-                  检测到 settings 域版本冲突（原基线 v
-                  {conflictState.previousGeneration}
-                  {conflictState.latestSettings &&
-                  isValidGeneration(conflictState.latestSettings.generation)
-                    ? ` → 服务端最新 v${conflictState.latestSettings.generation}`
-                    : conflictState.conflictGenerationHint !== null
-                      ? ` → 服务端 v${conflictState.conflictGenerationHint}`
-                      : ''}
-                  ）
-                </p>
-                <p className="text-[12px] text-[var(--muted-foreground)]">
-                  您的草稿已保留；冲突处理期间下方出口选项已暂时锁定，避免与待重提差量失配。请选择「以最新版本重新应用我的改动」（仅提交您主动改动的字段，不覆盖对方已更新的未触碰字段）或「放弃草稿并加载最新」。
-                </p>
-              </div>
-            </div>
-
-            {conflictState.reloadError ? (
-              <div className="rounded-md border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px]">
-                {conflictState.reloadError}
-              </div>
-            ) : conflictState.latestSettings ? (
-              <dl className="divide-y divide-[var(--border)] rounded-md border border-[var(--border)] bg-[var(--card)] px-3 text-[12px]">
-                <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3 sm:gap-3">
-                  <dt className="font-medium text-[var(--muted-foreground)]">
-                    默认出口
-                  </dt>
-                  <dd className="text-[var(--foreground)]">
-                    服务端最新：
-                    {formatEgressDisplayLabel(
-                      conflictState.latestSettings.proxy,
-                      'default',
-                      groups,
-                      profiles,
-                    )}
-                  </dd>
-                  <dd className="text-[var(--foreground)]">
-                    {conflictState.requestedPatch.proxy !== undefined ? (
-                      <span className="font-medium text-[var(--primary-text)]">
-                        你的改动：
-                        {formatEgressDisplayLabel(
-                          conflictState.requestedPatch.proxy,
-                          'default',
-                          groups,
-                          profiles,
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-[var(--muted-foreground)]">
-                        未改动（重提时省略，保留服务端最新）
-                      </span>
-                    )}
-                  </dd>
-                </div>
-
-                <div className="grid grid-cols-1 gap-1 py-2 sm:grid-cols-3 sm:gap-3">
-                  <dt className="font-medium text-[var(--muted-foreground)]">
-                    备用出口
-                  </dt>
-                  <dd className="text-[var(--foreground)]">
-                    服务端最新：
-                    {formatEgressDisplayLabel(
-                      conflictState.latestSettings.fallbackProxy,
-                      'fallback',
-                      groups,
-                      profiles,
-                    )}
-                  </dd>
-                  <dd className="text-[var(--foreground)]">
-                    {conflictState.requestedPatch.fallbackProxy !==
-                    undefined ? (
-                      <span className="font-medium text-[var(--primary-text)]">
-                        你的改动：
-                        {formatEgressDisplayLabel(
-                          conflictState.requestedPatch.fallbackProxy,
-                          'fallback',
-                          groups,
-                          profiles,
-                        )}
-                      </span>
-                    ) : (
-                      <span className="text-[var(--muted-foreground)]">
-                        未改动（重提时省略，保留服务端最新）
-                      </span>
-                    )}
-                  </dd>
-                </div>
-              </dl>
-            ) : null}
-
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                onClick={resetDraft}
-              >
-                放弃草稿并加载最新
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={
-                  saving ||
-                  outcomeUnknownLocked ||
-                  !conflictState.latestSettings ||
-                  !isValidGeneration(conflictState.latestSettings.generation)
-                }
-                onClick={handleRequestConflictReapply}
-              >
-                以最新版本重新应用我的改动
-              </Button>
-            </div>
-          </div>
-        )}
-
-        {/* 操作结果反馈条 */}
-        {feedback && (
-          <div
-            role={feedback.tone === 'error' ? 'alert' : 'status'}
-            className={
-              feedback.tone === 'error'
-                ? 'flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]'
-                : feedback.tone === 'warning'
-                  ? 'flex items-start gap-2 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/55 px-3 py-2 text-[12px] text-[var(--foreground)]'
-                  : 'flex items-start gap-2 rounded-lg border border-[var(--status-normal-border)] bg-[var(--status-normal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]'
-            }
-          >
-            {feedback.tone === 'success' ? (
-              <CheckCircle2
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-normal)]"
-                aria-hidden="true"
-              />
-            ) : (
-              <AlertTriangle
-                className={
-                  feedback.tone === 'error'
-                    ? 'mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]'
-                    : 'mt-0.5 size-4 shrink-0 text-[var(--status-limited)]'
-                }
-                aria-hidden="true"
-              />
+      {/* 操作结果反馈条 */}
+      {feedback && (
+        <div
+          role={feedback.tone === 'error' ? 'alert' : 'status'}
+          className={
+            feedback.tone === 'error'
+              ? 'flex items-start gap-2 border-b border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-5 py-2.5 text-[12px] text-[var(--foreground)]'
+              : feedback.tone === 'warning'
+                ? 'flex items-start gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]'
+                : 'flex items-start gap-2 border-b border-[var(--status-normal-border)] bg-[var(--status-normal-bg)] px-5 py-2.5 text-[12px] text-[var(--foreground)]'
+          }
+        >
+          {feedback.tone === 'success' ? (
+            <CheckCircle2
+              className="mt-0.5 size-4 shrink-0 text-[var(--status-normal)]"
+              aria-hidden="true"
+            />
+          ) : (
+            <AlertTriangle
+              className={
+                feedback.tone === 'error'
+                  ? 'mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]'
+                  : 'mt-0.5 size-4 shrink-0 text-[var(--status-limited)]'
+              }
+              aria-hidden="true"
+            />
+          )}
+          <div className="min-w-0 space-y-1">
+            <p>{feedback.message}</p>
+            {feedback.details && feedback.details.length > 0 && (
+              <ul className="list-disc pl-4 text-[11.5px] text-[var(--muted-foreground)]">
+                {feedback.details.map((note) => (
+                  <li key={note}>{note}</li>
+                ))}
+              </ul>
             )}
-            <div className="min-w-0 space-y-1">
-              <p>{feedback.message}</p>
-              {feedback.details && feedback.details.length > 0 && (
-                <ul className="list-disc pl-4 text-[11.5px] text-[var(--muted-foreground)]">
-                  {feedback.details.map((note) => (
-                    <li key={note}>{note}</li>
-                  ))}
-                </ul>
-              )}
-            </div>
           </div>
-        )}
+        </div>
+      )}
 
-        {settingsLoading && !settings ? (
-          <div
-            className="grid grid-cols-1 gap-4 md:grid-cols-2"
-            aria-busy="true"
-            aria-label="正在加载出口配置"
-          >
-            <div className="console-skeleton h-28 rounded-lg" />
-            <div className="console-skeleton h-28 rounded-lg" />
-          </div>
-        ) : (
-          <form
-            aria-label="默认与备用出口设置表单"
-            onSubmit={handleRequestSave}
-            className="space-y-4"
-          >
-            <div className="grid grid-cols-1 gap-4 divide-y divide-[var(--border)] md:grid-cols-2 md:divide-x md:divide-y-0">
-              {/* 默认出口（proxy） */}
-              <div className="min-w-0 space-y-2.5 md:pr-4">
+      {settingsLoading && !settings ? (
+        <div
+          className="grid grid-cols-1 gap-5 px-5 py-4 lg:grid-cols-2"
+          aria-busy="true"
+          aria-label="正在加载出口配置"
+        >
+          <div className="console-skeleton h-28 rounded-lg" />
+          <div className="console-skeleton h-28 rounded-lg" />
+        </div>
+      ) : (
+        <form
+          aria-label="默认与备用出口设置表单"
+          onSubmit={handleRequestSave}
+        >
+          <div className="grid grid-cols-1 divide-y divide-[var(--border)] px-5 py-4 lg:grid-cols-2 lg:divide-x lg:divide-y-0">
+            {/* 默认出口（proxy） */}
+            <div className="min-w-0 space-y-2.5 pb-4 lg:pb-0 lg:pr-5">
                 <div className="space-y-0.5">
                   <label
                     htmlFor="default-egress-mode"
@@ -1205,7 +1191,7 @@ export const EgressSettingsSection = React.forwardRef<
               </div>
 
               {/* 备用出口（fallback_proxy） */}
-              <div className="min-w-0 space-y-2.5 pt-4 md:pt-0 md:pl-4">
+              <div className="min-w-0 space-y-2.5 pt-4 lg:pt-0 lg:pl-5">
                 <div className="space-y-0.5">
                   <label
                     htmlFor="fallback-egress-mode"
@@ -1398,56 +1384,55 @@ export const EgressSettingsSection = React.forwardRef<
               </div>
             </div>
 
-            {/* 诚实说明与操作底栏 */}
-            <div className="flex flex-col gap-3 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center sm:justify-between">
-              <p className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
-                <Info
-                  className="mt-0.5 size-3.5 shrink-0 text-[var(--subtle-foreground)]"
-                  aria-hidden="true"
-                />
-                <span>{HONEST_FALLBACK_NOTICE}</span>
-              </p>
+          {/* 诚实说明与操作底栏 */}
+          <div className="flex flex-col gap-3 border-t border-[var(--border)] px-5 py-3 sm:flex-row sm:items-center sm:justify-between">
+            <p className="flex min-w-0 items-start gap-1.5 text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
+              <Info
+                className="mt-0.5 size-3.5 shrink-0 text-[var(--subtle-foreground)]"
+                aria-hidden="true"
+              />
+              <span>{HONEST_FALLBACK_NOTICE}</span>
+            </p>
 
-              <div className="flex shrink-0 items-center justify-end gap-2">
-                {isDirty && (
-                  <Button
-                    variant="ghost"
-                    size="sm"
-                    disabled={saving}
-                    onClick={resetDraft}
-                  >
-                    <RotateCcw className="size-3.5" aria-hidden="true" />
-                    <span>重置草稿</span>
-                  </Button>
-                )}
+            <div className="flex shrink-0 items-center justify-end gap-2">
+              {isDirty && (
                 <Button
-                  type="submit"
-                  variant="secondary"
+                  variant="ghost"
                   size="sm"
-                  disabled={
-                    !isWriteAllowed ||
-                    !isDirty ||
-                    saving ||
-                    outcomeUnknownLocked ||
-                    conflictState !== null
-                  }
-                  aria-busy={saving}
+                  disabled={saving}
+                  onClick={resetDraft}
                 >
-                  {saving ? (
-                    <Loader2
-                      className="size-3.5 animate-spin"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Save className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>{saving ? '保存中…' : '保存出口配置'}</span>
+                  <RotateCcw className="size-3.5" aria-hidden="true" />
+                  <span>重置草稿</span>
                 </Button>
-              </div>
+              )}
+              <Button
+                type="submit"
+                variant="secondary"
+                size="sm"
+                disabled={
+                  !isWriteAllowed ||
+                  !isDirty ||
+                  saving ||
+                  outcomeUnknownLocked ||
+                  conflictState !== null
+                }
+                aria-busy={saving}
+              >
+                {saving ? (
+                  <Loader2
+                    className="size-3.5 animate-spin"
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Save className="size-3.5" aria-hidden="true" />
+                )}
+                <span>{saving ? '保存中…' : '保存出口配置'}</span>
+              </Button>
             </div>
-          </form>
-        )}
-      </div>
+          </div>
+        </form>
+      )}
 
       {/* 保存出口配置二次确认弹窗 */}
       <ConfirmActionDialog

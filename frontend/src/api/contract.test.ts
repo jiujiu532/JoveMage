@@ -21,6 +21,7 @@ import {
   parseChannelsResponse,
   parseLoginResponse,
   parseLogsOverviewResponse,
+  parseModelCatalogResponse,
   parseOkResponse,
   parseSetupStatusResponse,
   parseSetupSubmitResponse,
@@ -90,8 +91,8 @@ afterEach(() => {
   }
 })
 
-describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', () => {
-  it('declares all 38 canonical paths, 70 covered operations (F1=18, F2=30, F3=22), 21 body-less HEAD operations, and 41 pending operations (F4/F5 only)', () => {
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', () => {
+  it('declares all 55 canonical paths, 97 covered operations (F1=18, F2=30, F3=22, F4=27), 30 body-less HEAD operations, and 14 pending operations (F5 only)', () => {
     const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
       openapi: string
       paths: Record<
@@ -107,6 +108,7 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', 
               string,
               {
                 $ref?: string
+                description?: string
                 headers?: Record<string, { $ref?: string }>
                 content?: Record<string, { schema?: { $ref?: string } }>
               }
@@ -129,24 +131,26 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', 
         F1: Array<{ method: string; path: string }>
         F2: Array<{ method: string; path: string }>
         F3: Array<{ method: string; path: string }>
+        F4: Array<{ method: string; path: string }>
       }
       pending: Array<{ method: string; path: string; phase: string }>
     }
 
     expect(spec.openapi).toBe('3.1.0')
-    expect(Object.keys(spec.paths)).toHaveLength(38)
+    expect(Object.keys(spec.paths)).toHaveLength(55)
     expect(pending.schema_version).toBe(1)
     expect(pending.baseline_admin_paths).toBe(63)
     expect(pending.baseline_admin_operations).toBe(111)
-    expect(pending.covered_operations_count).toBe(70)
-    expect(pending.pending_operations_count).toBe(41)
+    expect(pending.covered_operations_count).toBe(97)
+    expect(pending.pending_operations_count).toBe(14)
     expect(pending.covered_phases.F1).toHaveLength(18)
     expect(pending.covered_phases.F2).toHaveLength(30)
     expect(pending.covered_phases.F3).toHaveLength(22)
-    expect(pending.pending).toHaveLength(41)
-    expect(pending.pending.every((item) => ['F4', 'F5'].includes(item.phase))).toBe(true)
-    expect(pending.pending.filter((item) => item.phase === 'F4')).toHaveLength(25)
-    expect(pending.pending.filter((item) => item.phase === 'F5')).toHaveLength(16)
+    expect(pending.covered_phases.F4).toHaveLength(27)
+    expect(pending.pending).toHaveLength(14)
+    expect(pending.pending.every((item) => item.phase === 'F5')).toBe(true)
+    expect(pending.pending.filter((item) => item.phase === 'F4')).toHaveLength(0)
+    expect(pending.pending.filter((item) => item.phase === 'F5')).toHaveLength(14)
 
     // 核对 F2 关键扩展字段已写入 OpenAPI Schema
     const poolSummaryProps = spec.components.schemas.AccountPoolSummaryResponse?.properties as Record<string, unknown>
@@ -270,6 +274,189 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', 
       expect(settingsUpdateRespProps).toHaveProperty(prop)
     }
 
+    // 核对 F4 关键扩展与契约：
+    // 1) AdminSettingsConfig 扩展只读 image_storage 节点切片，不修改 AdminSettingsPatch
+    expect(settingsCfgProps).toHaveProperty('image_storage')
+    expect(settingsPatchProps).not.toHaveProperty('image_storage')
+    const imgStorageSummary = spec.components.schemas.AdminSettingsImageStorageSummary
+    const imgStorageNodeSummary = spec.components.schemas.AdminSettingsImageStorageNodeSummary
+    expect(imgStorageSummary?.additionalProperties).toBe(true)
+    expect(imgStorageSummary?.properties).toHaveProperty('default_node_id')
+    expect(imgStorageSummary?.properties).toHaveProperty('nodes')
+    expect(imgStorageNodeSummary?.additionalProperties).toBe(true)
+    expect(imgStorageNodeSummary?.required).toEqual(['id', 'name', 'enabled'])
+
+    // 2) /api/logs 丰富 SystemLogItem / SystemLogDetail 同时保留 F1 概览统计字段
+    const logsListProps = spec.components.schemas.LogsListResponse?.properties as Record<
+      string,
+      { items?: { $ref?: string } }
+    >
+    expect(logsListProps.items?.items?.$ref).toBe('#/components/schemas/SystemLogItem')
+    const sysLogDetailProps = spec.components.schemas.SystemLogDetail?.properties as Record<string, unknown>
+    for (const prop of ['endpoint', 'model', 'status', 'task_id', 'channel', 'caller_kind', 'api_key_id']) {
+      expect(sysLogDetailProps).toHaveProperty(prop)
+    }
+
+    // 3) POST /api/diagnostics/images 同时声明 application/json 与 multipart/form-data、413 及诊断错误信封
+    const diagPost = spec.paths['/api/diagnostics/images']?.post
+    expect(diagPost?.requestBody?.required).toBe(true)
+    expect(diagPost?.requestBody?.content?.['application/json']?.schema?.$ref).toBe(
+      '#/components/schemas/DiagnosticsImageJsonRequest',
+    )
+    expect(diagPost?.requestBody?.content?.['multipart/form-data']?.schema?.$ref).toBe(
+      '#/components/schemas/DiagnosticsImageMultipartRequest',
+    )
+    expect(diagPost?.responses?.['413']).toBeDefined()
+    expect(
+      diagPost?.responses?.['413']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/ErrorDetailEnvelope')
+    const diagMultipartProps = spec.components.schemas.DiagnosticsImageMultipartRequest
+      ?.properties as Record<string, { type?: string; items?: { format?: string }; format?: string }>
+    expect(diagMultipartProps.image?.type).toBe('array')
+    expect(diagMultipartProps.image?.items?.format).toBe('binary')
+    expect(diagMultipartProps.mask?.format).toBe('binary')
+    const diagErrProps = spec.components.schemas.DiagnosticErrorDetailObject?.properties as Record<string, unknown>
+    for (const prop of ['error', 'code', 'type', 'elapsed_ms', 'retry_after_secs']) {
+      expect(diagErrProps).toHaveProperty(prop)
+    }
+
+    // 4) 待核验与图片任务强制 Cache-Control: no-store，且 PendingVerificationItem 与裁决摘要严格分离
+    for (const noStoreGetPath of [
+      '/api/image-tasks',
+      '/api/image-tasks/{id}',
+      '/api/diagnostics/pending-verifications',
+    ]) {
+      const getOp = spec.paths[noStoreGetPath]?.get
+      expect(getOp).toBeDefined()
+      for (const resp of Object.values(getOp?.responses ?? {})) {
+        expect(resp.headers?.['Cache-Control']?.$ref).toBe(
+          '#/components/headers/CacheControlNoStore',
+        )
+      }
+      const headOp = spec.paths[noStoreGetPath]?.head
+      expect(headOp).toBeDefined()
+      for (const resp of Object.values(headOp?.responses ?? {})) {
+        expect(typeof resp.$ref).toBe('string')
+        const refName = (resp.$ref ?? '').replace('#/components/responses/', '')
+        const resolved = spec.components.responses[refName] as {
+          headers?: Record<string, { $ref?: string }>
+        }
+        expect(resolved?.headers?.['Cache-Control']?.$ref).toBe(
+          '#/components/headers/CacheControlNoStore',
+        )
+      }
+    }
+    const resolvePost = spec.paths['/api/diagnostics/pending-verifications/{id}/resolve']?.post
+    expect(resolvePost).toBeDefined()
+    for (const resp of Object.values(resolvePost?.responses ?? {})) {
+      expect(resp.headers?.['Cache-Control']?.$ref).toBe(
+        '#/components/headers/CacheControlNoStore',
+      )
+    }
+    expect(
+      resolvePost?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/ResolvePendingVerificationResponse')
+    expect(resolvePost?.responses?.['404']?.description).toContain('invalid_request')
+    expect(resolvePost?.responses?.['404']?.description).toContain('not_found')
+    const pendingItemSchema = spec.components.schemas.PendingVerificationItem
+    const resolvedSummarySchema = spec.components.schemas.PendingVerificationResolvedSummary
+    expect(pendingItemSchema?.required).toContain('resolution_token')
+    expect(pendingItemSchema?.properties).toHaveProperty('resolution_token')
+    expect(resolvedSummarySchema?.required).not.toContain('resolution_token')
+    expect(resolvedSummarySchema?.properties).not.toHaveProperty('resolution_token')
+
+    // 5) /api/logs/delete、/api/images/tags 与 /api/images/tags/{tag} 建模控制字段与返回字段
+    const logsDelReqProps = spec.components.schemas.LogsDeleteRequest?.properties as Record<string, unknown>
+    expect(logsDelReqProps).toHaveProperty('ids')
+    expect(logsDelReqProps).toHaveProperty('expected_generation')
+    expect(logsDelReqProps).toHaveProperty('idempotency_key')
+    const logsDelRespProps = spec.components.schemas.LogsDeleteResponse?.properties as Record<string, unknown>
+    for (const prop of [
+      'removed',
+      'generation',
+      'current_generation',
+      'previous_generation',
+      'idempotent',
+      'degraded',
+      'snapshot_id',
+    ]) {
+      expect(logsDelRespProps).toHaveProperty(prop)
+    }
+
+    const setTagsReqProps = spec.components.schemas.GallerySetTagsRequest?.properties as Record<string, unknown>
+    for (const prop of ['path', 'tags', 'expected_generation', 'idempotency_key']) {
+      expect(setTagsReqProps).toHaveProperty(prop)
+    }
+    const delTagOp = spec.paths['/api/images/tags/{tag}']?.delete
+    expect(delTagOp?.requestBody?.required).toBe(false)
+    expect(delTagOp?.requestBody?.content?.['application/json']?.schema?.$ref).toBe(
+      '#/components/schemas/GalleryTagsControlMetaRequest',
+    )
+    const delTagRespProps = spec.components.schemas.GalleryDeleteTagResponse?.properties as Record<string, unknown>
+    for (const prop of [
+      'ok',
+      'removed_from',
+      'generation',
+      'current_generation',
+      'previous_generation',
+      'idempotent',
+      'degraded',
+      'snapshot_id',
+    ]) {
+      expect(delTagRespProps).toHaveProperty(prop)
+    }
+
+    // 6) 模型目录、运行日志、图库存储运维关键 Schema 存在
+    for (const schemaName of [
+      'RuntimeLogsListResponse',
+      'ImageTaskListResponse',
+      'ImageTaskDetailResponse',
+      'GalleryListResponse',
+      'GalleryStorageStatsResponse',
+      'MediaReconcileResponse',
+      'MediaSyncStatusResponse',
+      'MediaSyncHistoryResponse',
+      'MediaSyncRetryResponse',
+      'MediaRetentionRunResponse',
+      'ModelCatalogResponse',
+    ]) {
+      expect(spec.components.schemas).toHaveProperty(schemaName)
+    }
+
+    // 空号池下 Go 可能将 all_models / image_models / models 序列化为 null，OpenAPI 必须显式允许 ["array", "null"]
+    const modelCatalogProps = spec.components.schemas.ModelCatalogResponse
+      ?.properties as Record<string, { type?: unknown }>
+    expect(modelCatalogProps.all_models?.type).toEqual(['array', 'null'])
+    expect(modelCatalogProps.image_models?.type).toEqual(['array', 'null'])
+    const modelCatalogLineProps = spec.components.schemas.ModelCatalogLine
+      ?.properties as Record<string, { type?: unknown }>
+    expect(modelCatalogLineProps.models?.type).toEqual(['array', 'null'])
+
+    const normalizedEmptyCatalog = parseModelCatalogResponse({
+      object: 'model_catalog',
+      openai_models_endpoint: '/v1/models',
+      source: { image: 'empty' },
+      image_models: null,
+      all_models: null,
+      lines: [
+        {
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          enabled: true,
+          wired: true,
+          status: 'unconfigured',
+          configured_accounts: 0,
+          available_accounts: 0,
+          supports_image: true,
+          supports_edit: true,
+          models: null,
+        },
+      ],
+    })
+    expect(normalizedEmptyCatalog.imageModels).toEqual([])
+    expect(normalizedEmptyCatalog.allModels).toEqual([])
+    expect(normalizedEmptyCatalog.lines[0]?.models).toEqual([])
+
     const headPaths: string[] = []
     for (const [routePath, item] of Object.entries(spec.paths)) {
       if (item.head) {
@@ -297,8 +484,16 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', 
       '/api/accounts/summary',
       '/api/channel-usage',
       '/api/channels',
+      '/api/diagnostics/pending-verifications',
+      '/api/image-tasks',
+      '/api/image-tasks/{id}',
+      '/api/images',
+      '/api/images/storage',
+      '/api/images/sync/status',
+      '/api/images/tags',
       '/api/keys',
       '/api/logs',
+      '/api/model-catalog',
       '/api/monitor/realtime',
       '/api/monitor/realtime/{call_id}',
       '/api/overview/stats',
@@ -306,6 +501,7 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', 
       '/api/proxy/groups',
       '/api/proxy/profiles',
       '/api/proxy/runtime',
+      '/api/runtime-logs',
       '/api/settings',
       '/api/tasks',
       '/api/tasks/{id}',
@@ -1066,7 +1262,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F4' })
+    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F5' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)
@@ -1090,7 +1286,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/account-groups',
-      phase: 'F4',
+      phase: 'F5',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -1116,7 +1312,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/overview/stats',
-      phase: 'F4',
+      phase: 'F5',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -1142,7 +1338,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/keys',
-      phase: 'F4',
+      phase: 'F5',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -1150,6 +1346,32 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
     expect(res.stderr).toContain('Covered F3 operation missing from admin.json (regression forbidden)')
+  })
+
+  it('fails non-zero when a covered F4 operation regresses back to pending.json (regress_f4)', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/image-tasks']?.get
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'GET',
+      path: '/api/image-tasks',
+      phase: 'F5',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('Covered F4 operation missing from admin.json (regression forbidden)')
   })
 
   it('fails non-zero when pending.json still contains a disallowed F2 phase entry', () => {
@@ -1162,7 +1384,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
-    expect(res.stderr).toContain('must declare phase in F4|F5')
+    expect(res.stderr).toContain('must declare phase in F5')
   })
 
   it('fails non-zero when pending.json still contains a disallowed F3 phase entry', () => {
@@ -1175,7 +1397,20 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
-    expect(res.stderr).toContain('must declare phase in F4|F5')
+    expect(res.stderr).toContain('must declare phase in F5')
+  })
+
+  it('fails non-zero when pending.json still contains a disallowed F4 phase entry (pending_with_f4)', () => {
+    const copy = createTempContractCopy()
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    pending.pending[0]!.phase = 'F4'
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('must declare phase in F5')
   })
 
   it('fails non-zero when a HEAD operation declares response content', () => {

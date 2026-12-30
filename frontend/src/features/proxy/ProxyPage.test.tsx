@@ -88,7 +88,6 @@ function createMockAuth(initialOverrides?: Partial<AuthSession>) {
     sessionEpoch: 1,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -287,7 +286,7 @@ function makeDefaultRuntime(
 }
 
 interface HarnessOptions {
-  mode?: 'real' | 'demo'
+  readOnlyDataSource?: boolean
   settings?: ProxySettingsSnapshot
   groups?: ProxyGroupsListSnapshot
   profiles?: ProxyProfilesListSnapshot
@@ -303,9 +302,7 @@ function renderProxyHarness(options?: HarnessOptions) {
     },
   })
 
-  const { auth, updateSession, recheckSession } = createMockAuth({
-    isDemoPreview: options?.mode === 'demo',
-  })
+  const { auth, updateSession, recheckSession } = createMockAuth()
 
   let currentSettings = options?.settings ?? makeDefaultSettings()
   let currentGroups = options?.groups ?? makeDefaultGroups()
@@ -471,10 +468,10 @@ function renderProxyHarness(options?: HarnessOptions) {
     },
   )
 
-  const isDemo = options?.mode === 'demo'
+  const readOnlyDataSource = options?.readOnlyDataSource === true
 
   const dataSource: ConsoleDataSource = {
-    mode: isDemo ? 'demo' : 'real',
+    mode: 'real',
     getAccountPoolSummary: vi.fn(),
     getChannelCatalog: vi.fn(),
     getOverviewCalls: vi.fn(),
@@ -484,7 +481,7 @@ function renderProxyHarness(options?: HarnessOptions) {
     listProxyProfiles,
     getProxyAggregate,
     getProxyRuntime,
-    ...(isDemo
+    ...(readOnlyDataSource
       ? {}
       : {
           updateProxySettings,
@@ -693,14 +690,42 @@ describe('proxyHelpers pure validations', () => {
 })
 
 describe('ProxyPage', () => {
-  it('渲染三层结构、零原生 select、演示只读模式禁用所有写控件', async () => {
-    const { container, spies } = renderProxyHarness({ mode: 'demo' })
+  it('渲染扁平三层单卡片结构、分离统计胶囊、零原生 select、数据源缺写方法时禁用写控件且不显示伪造演示横幅', async () => {
+    const { container, spies } = renderProxyHarness({
+      readOnlyDataSource: true,
+    })
 
     await screen.findByText('时间窗出口组')
     expect(screen.getByText('默认与备用出口配置')).toBeInTheDocument()
     expect(screen.getByText('代理组与节点')).toBeInTheDocument()
     expect(screen.getByText('命名代理配置')).toBeInTheDocument()
-    expect(screen.getByText(/只读预览模式/)).toBeInTheDocument()
+    // 彻底移除演示/只读预览横幅
+    expect(screen.queryByText(/只读预览模式/)).not.toBeInTheDocument()
+
+    // 顶部独立统计胶囊（DawmUI StatPills，数字零等宽字族）
+    const statGroup = screen.getByRole('group', { name: '代理状态汇总' })
+    expect(within(statGroup).getByText('默认出口')).toBeInTheDocument()
+    expect(within(statGroup).getByText('备用出口')).toBeInTheDocument()
+    expect(within(statGroup).getByText('代理组')).toBeInTheDocument()
+    expect(within(statGroup).getByText('1/1')).toBeInTheDocument()
+    expect(within(statGroup).getByText('节点')).toBeInTheDocument()
+    expect(within(statGroup).getByText('1/2')).toBeInTheDocument()
+    expect(statGroup.querySelectorAll('.font-mono-tech').length).toBe(0)
+
+    // 反嵌套结构断言：运行态条、代理组列表、节点子清单与命名配置列表均无嵌套圆角边框盒
+    const runtimeStrip = screen.getByLabelText('代理运行态只读状态条')
+    expect(runtimeStrip.classList.contains('rounded-lg')).toBe(false)
+    expect(runtimeStrip.classList.contains('border')).toBe(false)
+    expect(runtimeStrip.classList.contains('border-b')).toBe(true)
+
+    const groupsList = screen.getByRole('list', { name: '代理组列表' })
+    expect(groupsList.classList.contains('rounded-xl')).toBe(false)
+    expect(groupsList.classList.contains('border')).toBe(false)
+    expect(groupsList.querySelector('.rounded-lg.border')).toBeNull()
+
+    const profilesList = screen.getByRole('list', { name: '命名代理配置列表' })
+    expect(profilesList.classList.contains('rounded-xl')).toBe(false)
+    expect(profilesList.classList.contains('border')).toBe(false)
 
     // 零可见原生 <select>（Radix Select 仅在 <form> 内挂 aria-hidden 隐藏桥接节点）
     expect(
@@ -713,7 +738,7 @@ describe('ProxyPage', () => {
       screen.getByRole('combobox', { name: '备用出口模式' }),
     ).toBeInTheDocument()
 
-    // 全部写入口禁用
+    // 全部写入口安全禁用
     expect(
       screen.getByRole('button', { name: /新建代理组/ }),
     ).toBeDisabled()
@@ -747,9 +772,20 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByText('时间窗出口组')
-    expect(screen.getByText('settings 域 · v0')).toBeInTheDocument()
-    expect(screen.getByText('proxy 域 · v0')).toBeInTheDocument()
-    expect(screen.getByText('proxy 域 · 版本未知')).toBeInTheDocument()
+    // 主卡片头不展示冗余版本胶囊；仅版本无效时在对应区域弹出告警
+    expect(screen.queryByText('settings 域 · v0')).not.toBeInTheDocument()
+    expect(screen.queryByText('proxy 域 · v0')).not.toBeInTheDocument()
+    expect(
+      screen.getByText(
+        /服务端未返回有效的 proxy 域版本号（generation），已禁用命名配置写操作/,
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/服务端未返回有效的 settings 版本号/),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/已禁用代理组写操作/),
+    ).not.toBeInTheDocument()
 
     // 命名配置 generation=null 禁写，绝不伪造 0
     expect(
@@ -1413,7 +1449,7 @@ describe('ProxyPage', () => {
 
   it('脏弹窗关闭走统一离页守卫、Esc 仅关闭顶层确认框、后台刷新不覆盖未保存草稿、idempotency_conflict 不自动重放', async () => {
     const user = userEvent.setup()
-    const updateSpy = vi.fn(async () => {
+    const updateSpy = vi.fn(async (_input: ProxySettingsUpdateInput) => {
       throw new ConsoleServiceError({
         kind: 'conflict',
         status: 409,
@@ -1449,13 +1485,13 @@ describe('ProxyPage', () => {
     await waitFor(() => {
       expect(spies.getProxySettings.mock.calls.length).toBeGreaterThanOrEqual(2)
     })
-    // 仍展示冻结的 v10 且保留未保存草稿
-    expect(screen.getByText('settings 域 · v10')).toBeInTheDocument()
+    // 仍保留未保存草稿，且提交确认弹窗仍携带冻结的 v10 基线而非后台新读到的 v11
     expect(screen.getByText('未保存改动')).toBeInTheDocument()
 
     // 2. 提交命中 409 idempotency_conflict -> 明确提示且绝不自动换键重放
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const confirmSave = await screen.findByRole('dialog')
+    expect(within(confirmSave).getByText('settings v10')).toBeInTheDocument()
     await user.click(
       within(confirmSave).getByRole('button', { name: '确认保存' }),
     )
@@ -1463,6 +1499,10 @@ describe('ProxyPage', () => {
       await screen.findByText(/409 idempotency_conflict/),
     ).toBeInTheDocument()
     expect(updateSpy).toHaveBeenCalledTimes(1)
+    expect(updateSpy.mock.calls[0]![0]).toMatchObject({
+      expectedGeneration: 10,
+      fallbackProxy: 'direct',
+    })
 
     // 重置 Layer 1 草稿后测试 Layer 2 脏弹窗关闭与顶层 Esc 分层处理
     await user.click(screen.getByRole('button', { name: /重置草稿/ }))

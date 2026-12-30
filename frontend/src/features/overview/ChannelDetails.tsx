@@ -25,7 +25,6 @@ import { getChannelColor } from './channelColors'
 import type { OverviewPageProps } from './OverviewPage'
 
 interface ChannelDetailsProps extends OverviewPageProps {
-  mode?: 'real' | 'demo'
   channels: ChannelOverviewItem[]
   stats?: OverviewStatsSnapshot
   calls?: OverviewCallsSnapshot
@@ -53,7 +52,6 @@ const title =
 const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[34px]'
 
 export function ChannelDetails({
-  mode,
   channels,
   stats,
   calls,
@@ -311,14 +309,13 @@ export function ChannelDetails({
                   const { balance, channel, label, counts } = item
                   const images = balance.unit === 'images_per_day'
                   const unlimitedCount = balance.unlimitedCount ?? 0
-                  const isRealModeBalance =
-                    mode !== undefined ? mode === 'real' : balance.zeroCount === null
                   const isAllDisabled =
                     counts.total > 0 && counts.disabled === counts.total
-                  // 真实后端 SummarizeAccounts 剔除禁用账号，计次基数同样排除 disabled，避免禁用+无限或全禁用误显 0
-                  const activeBaseCount = isRealModeBalance
-                    ? Math.max(0, counts.total - counts.disabled)
-                    : counts.total
+                  // 后端 SummarizeAccounts 剔除禁用账号，计次基数同样排除 disabled，避免禁用+无限或全禁用误显 0
+                  const activeBaseCount = Math.max(
+                    0,
+                    counts.total - counts.disabled,
+                  )
                   const numericAccountCount = Math.max(
                     0,
                     activeBaseCount - balance.unknownCount - unlimitedCount,

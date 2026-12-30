@@ -1,15 +1,9 @@
 import { createContext, useContext } from 'react'
-import type {
-  ConsoleAuthService,
-  ConsoleDataSource,
-  DemoControlHandle,
-} from './console'
+import type { ConsoleAuthService, ConsoleDataSource } from './console'
 
 export interface ConsoleServices {
   dataSource: ConsoleDataSource
   auth: ConsoleAuthService
-  /** 仅在显式 F0 演示入口下提供，F1 真实入口不包含此字段 */
-  demoControls?: DemoControlHandle
 }
 
 const ConsoleServicesContext = createContext<ConsoleServices | null>(null)

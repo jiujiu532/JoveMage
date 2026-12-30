@@ -2,11 +2,20 @@ import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
 import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootstrapRealConsoleServices } from '@/api/bootstrap'
+import {
+  getActivePrivateMediaUrlCount,
+  revokeAllActivePrivateMediaUrls,
+} from '@/api/mediaBinary'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { ConsoleServicesProvider } from '@/contracts/context'
-import { createDemoServices } from '@/demo/demoServices'
+import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
+import {
+  clearOpsHandoff,
+  peekOpsHandoffTargetPath,
+  setOpsHandoff,
+} from '@/lib/opsHandoff'
 import { createConsoleQueryClient, createConsoleRouter } from './router'
 
 function renderRouterApp(
@@ -193,10 +202,10 @@ describe('F0 端到端路由集成（A3/A6/A8 与子路径基址）', () => {
     expect(barBtn).toHaveAttribute('aria-pressed', 'true')
 
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 7 天' }))
+    await user.click(screen.getByRole('button', { name: '近 7 日' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
     await waitFor(() => {
-      expect(screen.getByText('5,233')).toBeInTheDocument()
+      expect(screen.getAllByText('5,233').length).toBeGreaterThan(0)
     })
     expect(
       screen.getByRole('button', { name: '柱状图' }),
@@ -208,8 +217,10 @@ describe('F0 端到端路由集成（A3/A6/A8 与子路径基址）', () => {
     await user.click(screen.getByRole('button', { name: 'Vivify · 限流 1' }))
     await screen.findByRole('heading', { name: '账号管理', level: 1 })
     history.back()
-    expect(await screen.findByRole('button', { name: /日期范围：2026-12-23/ })).toBeInTheDocument()
-    expect(await screen.findByText('5,233')).toBeInTheDocument()
+    expect(await screen.findByRole('button', { name: /日期范围：.*近 7 日/ })).toBeInTheDocument()
+    await waitFor(() => {
+      expect(screen.getAllByText('5,233').length).toBeGreaterThan(0)
+    })
   })
 })
 
@@ -219,6 +230,29 @@ function jsonResponse(body: unknown, status = 200, headers?: Record<string, stri
     headers: {
       'Content-Type': 'application/json',
       ...(headers ?? {}),
+    },
+  })
+}
+
+/** 最小合法 1×1 透明 PNG 二进制（用于私图与缩略图受控读取集成测试） */
+const MINIMAL_1X1_PNG_BYTES = new Uint8Array([
+  0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a,
+  0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52,
+  0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+  0x08, 0x06, 0x00, 0x00, 0x00, 0x1f, 0x15, 0xc4,
+  0x89, 0x00, 0x00, 0x00, 0x0a, 0x49, 0x44, 0x41,
+  0x54, 0x78, 0x9c, 0x63, 0x00, 0x01, 0x00, 0x00,
+  0x05, 0x00, 0x01, 0x0d, 0x0a, 0x2d, 0xb4, 0x00,
+  0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae,
+  0x42, 0x60, 0x82,
+])
+
+function pngImageResponse() {
+  return new Response(new Uint8Array(MINIMAL_1X1_PNG_BYTES), {
+    status: 200,
+    headers: {
+      'Content-Type': 'image/png',
+      'Cache-Control': 'no-store',
     },
   })
 }
@@ -235,7 +269,12 @@ function createRealBackendMock(initial: {
   let csrfToken = authenticated ? 'csrf-token-initial' : ''
   let currentPassword = 'AdminPass!2026'
   const logoutMode = initial.logoutMode ?? 'ok'
-  const requests: Array<{ method: string; url: string; csrf: string | null }> = []
+  const requests: Array<{
+    method: string
+    url: string
+    csrf: string | null
+    body?: string | null
+  }> = []
 
   const summaryBody = {
     as_of: '2026-12-29T10:00:00Z',
@@ -392,11 +431,431 @@ function createRealBackendMock(initial: {
   ]
   const proxyProfilesState: Array<Record<string, unknown>> = []
 
+  // F4 日志、图片任务、图库与待核验合成内存态
+  let logsGen = 1
+  let tagsGen = 1
+  const systemLogsState: Array<Record<string, unknown>> = [
+    {
+      id: 'log-f4-int-001',
+      time: '2026-12-30T06:00:00Z',
+      type: 'call',
+      channel: 'chatgpt',
+      channel_id: 'chatgpt',
+      status: 'success',
+      summary: '生成图片成功（gpt-image-2.6）',
+      detail: {
+        endpoint: '/v1/images/generations',
+        model: 'gpt-image-2.6',
+        status: 'success',
+        status_code: 200,
+        duration_ms: 3420,
+        task_id: 'task-f4-succeeded-001',
+        channel: 'chatgpt',
+        channel_id: 'chatgpt',
+        line_id: 'web',
+        operation: 'generate',
+        caller_kind: 'api_key',
+        api_key_id: 'key-f3-int-01',
+        key_id: 'key-f3-int-01',
+        key_name: '默认业务密钥',
+        account_id: 'acct-chatgpt-01',
+        account_email: 'ops-chatgpt@example.com',
+        trace_id: 'trace-f4-int-001',
+        request_id: 'req-f4-int-001',
+        requested_count: 2,
+        succeeded_count: 2,
+        started_at: '2026-12-30T06:00:00Z',
+        ended_at: '2026-12-30T06:00:03Z',
+        timeline: [
+          {
+            stage: 'ingress',
+            status: 'ok',
+            at: '2026-12-30T06:00:00Z',
+            elapsed_ms: 12,
+          },
+          {
+            stage: 'upstream_generate',
+            status: 'ok',
+            at: '2026-12-30T06:00:03Z',
+            elapsed_ms: 3180,
+          },
+          {
+            stage: 'result_save',
+            status: 'ok',
+            at: '2026-12-30T06:00:03Z',
+            elapsed_ms: 3420,
+          },
+        ],
+      },
+    },
+    {
+      id: 'log-f4-int-002',
+      time: '2026-12-30T05:45:00Z',
+      type: 'call',
+      channel: 'vivify',
+      channel_id: 'vivify',
+      status: 'limited',
+      summary: 'Vivify 窗口限流',
+      detail: {
+        endpoint: '/v1/images/generations',
+        model: 'vivify-wan-2.7-image',
+        status: 'limited',
+        status_code: 429,
+        duration_ms: 680,
+        channel: 'vivify',
+        channel_id: 'vivify',
+        account_id: 'token:vvfy112233',
+      },
+    },
+  ]
+
+  const imageTasksState: Array<Record<string, unknown>> = [
+    {
+      task_id: 'task-f4-succeeded-001',
+      created_at: 1798610400,
+      updated_at: 1798610403,
+      operation: 'generate',
+      channel_id: 'chatgpt',
+      line_id: 'web',
+      model: 'gpt-image-2.6',
+      caller_kind: 'api_key',
+      caller_label: '默认业务密钥',
+      status: 'succeeded',
+      requested_count: 2,
+      succeeded_count: 2,
+      elapsed_ms: 3420,
+      generation_state: 'succeeded',
+      settlement_state: 'settled',
+      storage_summary: {
+        total: 2,
+        local_available: 2,
+        staging_available: 0,
+        webdav_available: 2,
+        pending_sync: 0,
+        sync_failed: 0,
+        expired: 0,
+        unavailable: 0,
+      },
+      recovery_state: 'none',
+      recovery_reason_code: '',
+    },
+    {
+      task_id: 'task-f4-pending-002',
+      created_at: 1798610100,
+      updated_at: 1798610115,
+      operation: 'edit',
+      channel_id: 'chatgpt',
+      line_id: 'codex',
+      model: 'gpt-image-2.6',
+      caller_kind: 'admin_diagnostic',
+      caller_label: '管理员诊断',
+      status: 'pending_verification',
+      requested_count: 1,
+      succeeded_count: 0,
+      elapsed_ms: 15200,
+      generation_state: 'pending_verification',
+      settlement_state: 'not_succeeded',
+      storage_summary: {
+        total: 0,
+        local_available: 0,
+        staging_available: 0,
+        webdav_available: 0,
+        pending_sync: 0,
+        sync_failed: 0,
+        expired: 0,
+        unavailable: 0,
+      },
+      recovery_state: 'awaiting_manual_verification',
+      recovery_reason_code: 'post_accept_disconnect',
+    },
+  ]
+
+  const imageTaskDetailsMap: Record<string, Record<string, unknown>> = {
+    'task-f4-succeeded-001': {
+      item: {
+        ...imageTasksState[0],
+        account_alias: 'ops-chatgpt@example.com',
+        error_code: '',
+        error_http_status: 0,
+      },
+      artifacts: [
+        {
+          image_index: 0,
+          rel: '2026-12-30/f4-int-001.png',
+          url: '/images/2026-12-30/f4-int-001.png',
+          thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-001.png',
+          mime_type: 'image/png',
+          size: MINIMAL_1X1_PNG_BYTES.byteLength,
+          width: 1024,
+          height: 1024,
+          storage_mode: 'local+webdav',
+          replica_status: 'synced',
+          local_available: true,
+          staging_available: false,
+          webdav_available: true,
+          webdav_node_id: 'wd-main',
+          webdav_node_disabled: false,
+          local_expired: false,
+          remote_expired: false,
+          remote_expires_in_seconds: null,
+          last_sync_error: '',
+          readable: true,
+          status_code: 'available',
+        },
+        {
+          image_index: 1,
+          rel: '2026-12-30/f4-int-002.png',
+          url: '/images/2026-12-30/f4-int-002.png',
+          thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-002.png',
+          mime_type: 'image/png',
+          size: MINIMAL_1X1_PNG_BYTES.byteLength,
+          width: 1024,
+          height: 1024,
+          storage_mode: 'local+webdav',
+          replica_status: 'synced',
+          local_available: true,
+          staging_available: false,
+          webdav_available: true,
+          webdav_node_id: 'wd-main',
+          webdav_node_disabled: false,
+          local_expired: false,
+          remote_expired: false,
+          remote_expires_in_seconds: null,
+          last_sync_error: '',
+          readable: true,
+          status_code: 'available',
+        },
+      ],
+      settlement: {
+        state: 'settled',
+        task_usage_recorded: true,
+        dedup_usage_settled: true,
+        usage_entry_present: true,
+        usage_entry_aggregated_or_pruned: false,
+        settled_count: 2,
+      },
+      recovery: {
+        state: 'none',
+        reason_code: '',
+        can_auto_recover: false,
+        external_attempts: 0,
+        max_external_attempts: 3,
+        local_attempts: 0,
+        next_attempt_at: 0,
+        deadline_at: 0,
+        source: '',
+      },
+      related_logs: {
+        items: [
+          {
+            id: 'log-f4-int-001',
+            time: '2026-12-30T06:00:00Z',
+            status_code: 200,
+            status_bucket: 'success',
+            endpoint: '/v1/images/generations',
+            channel_id: 'chatgpt',
+            model: 'gpt-image-2.6',
+            error_code: '',
+            summary: '生成图片成功（gpt-image-2.6）',
+          },
+        ],
+        truncated: false,
+      },
+      as_of: '2026-12-30T06:05:00Z',
+    },
+    'task-f4-pending-002': {
+      item: {
+        ...imageTasksState[1],
+        account_alias: 'ops-codex@example.com',
+        error_code: 'verification_pending',
+        error_http_status: 504,
+        // 故意在任务详情线缆上夹带敏感令牌，验证解析层彻底剔除、不泄露至 DOM/缓存
+        resolution_token: 'rtok_f4_int_secret_999',
+      },
+      artifacts: [],
+      settlement: {
+        state: 'not_succeeded',
+        task_usage_recorded: false,
+        dedup_usage_settled: false,
+        usage_entry_present: false,
+        usage_entry_aggregated_or_pruned: false,
+        settled_count: 0,
+      },
+      recovery: {
+        state: 'awaiting_manual_verification',
+        reason_code: 'post_accept_disconnect',
+        can_auto_recover: false,
+        external_attempts: 3,
+        max_external_attempts: 3,
+        local_attempts: 2,
+        next_attempt_at: 0,
+        deadline_at: 0,
+        source: 'image_task',
+      },
+      related_logs: {
+        items: [],
+        truncated: false,
+      },
+      as_of: '2026-12-30T06:05:00Z',
+    },
+  }
+
+  const galleryPage1Items: Array<Record<string, unknown>> = [
+    {
+      rel: '2026-12-30/f4-int-001.png',
+      path: '2026-12-30/f4-int-001.png',
+      name: 'f4-int-001.png',
+      filename: 'f4-int-001.png',
+      type: 'image',
+      storage: 'local+webdav',
+      created_at: '2026-12-30T06:00:03Z',
+      date: '2026-12-30',
+      mtime: 1798610403,
+      size: MINIMAL_1X1_PNG_BYTES.byteLength,
+      width: 1024,
+      height: 1024,
+      sha256: 'f4intsha001',
+      url: '/images/2026-12-30/f4-int-001.png',
+      thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-001.png',
+      tags: ['联调', '海报'],
+      channel_id: 'chatgpt',
+      model: 'gpt-image-2.6',
+      operation: 'generate',
+      task_id: 'task-f4-succeeded-001',
+      call_id: 'call-f4-int-001',
+      trace_id: 'trace-f4-int-001',
+      local: true,
+      webdav: true,
+      staging_available: false,
+      expired: false,
+      local_expired: false,
+      remote_expired: false,
+      expires_in_seconds: 86400,
+      remote_expires_in_seconds: null,
+      first_verified_at: '2026-12-30T06:01:00Z',
+      webdav_node_id: 'wd-main',
+      webdav_node_disabled: false,
+      replica_status: 'synced',
+      last_sync_error: '',
+    },
+    {
+      rel: '2026-12-30/f4-int-002.png',
+      path: '2026-12-30/f4-int-002.png',
+      name: 'f4-int-002.png',
+      filename: 'f4-int-002.png',
+      type: 'image',
+      storage: 'local+webdav',
+      created_at: '2026-12-30T06:00:04Z',
+      date: '2026-12-30',
+      mtime: 1798610404,
+      size: MINIMAL_1X1_PNG_BYTES.byteLength,
+      width: 1024,
+      height: 1024,
+      sha256: 'f4intsha002',
+      url: '/images/2026-12-30/f4-int-002.png',
+      thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-002.png',
+      tags: ['联调'],
+      channel_id: 'chatgpt',
+      model: 'gpt-image-2.6',
+      operation: 'generate',
+      task_id: 'task-f4-succeeded-001',
+      call_id: 'call-f4-int-001',
+      trace_id: 'trace-f4-int-001',
+      local: true,
+      webdav: true,
+      staging_available: false,
+      expired: false,
+      local_expired: false,
+      remote_expired: false,
+      expires_in_seconds: 86400,
+      remote_expires_in_seconds: null,
+      first_verified_at: '2026-12-30T06:01:00Z',
+      webdav_node_id: 'wd-main',
+      webdav_node_disabled: false,
+      replica_status: 'synced',
+      last_sync_error: '',
+    },
+  ]
+  const galleryPage2Items: Array<Record<string, unknown>> = [
+    {
+      rel: '2026-12-29/f4-int-page2.png',
+      path: '2026-12-29/f4-int-page2.png',
+      name: 'f4-int-page2.png',
+      filename: 'f4-int-page2.png',
+      type: 'image',
+      storage: 'local',
+      created_at: '2026-12-29T10:00:00Z',
+      date: '2026-12-29',
+      mtime: 1798538400,
+      size: MINIMAL_1X1_PNG_BYTES.byteLength,
+      width: 512,
+      height: 512,
+      sha256: 'f4intsha003',
+      url: '/images/2026-12-29/f4-int-page2.png',
+      thumbnail_url: '/image-thumbnails/2026-12-29/f4-int-page2.png',
+      tags: ['历史'],
+      channel_id: 'vivify',
+      model: 'vivify-wan-2.7-image',
+      operation: 'generate',
+      task_id: 'task-f4-other-003',
+      call_id: 'call-f4-int-003',
+      trace_id: 'trace-f4-int-003',
+      local: true,
+      webdav: false,
+      staging_available: false,
+      expired: false,
+      local_expired: false,
+      remote_expired: false,
+      expires_in_seconds: 86400,
+      remote_expires_in_seconds: null,
+      first_verified_at: '',
+      webdav_node_id: '',
+      webdav_node_disabled: false,
+      replica_status: 'local_only',
+      last_sync_error: '',
+    },
+  ]
+  let galleryTagsState: string[] = ['联调', '海报', '历史']
+
+  const pendingVerificationsState: Array<Record<string, unknown>> = [
+    {
+      task_id: 'task-f4-pending-002',
+      source: 'image_task',
+      caller_kind: 'admin_diagnostic',
+      caller_label: '管理员诊断',
+      operation: 'edit',
+      channel_id: 'chatgpt',
+      line_id: 'codex',
+      model: 'gpt-image-2.6',
+      account_alias: 'ops-codex@example.com',
+      requested_count: 1,
+      outbound_count: 1,
+      succeeded_count: 0,
+      status: 'pending_verification',
+      usage_recorded: false,
+      error_http_status: 504,
+      error_code: 'verification_pending',
+      error_type: 'upstream_timeout',
+      error_message: '受理后断连，等待人工核验',
+      created_at: 1798610100,
+      updated_at: 1798610115,
+      elapsed_ms: 15200,
+      recovery_state: 'awaiting_manual_verification',
+      recovery_reason_code: 'post_accept_disconnect',
+      resolution_token: 'rtok_f4_int_secret_999',
+    },
+  ]
+
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl = typeof input === 'string' ? input : input.toString()
     const method = (init?.method ?? 'GET').toUpperCase()
     const headers = new Headers(init?.headers)
-    requests.push({ method, url: rawUrl, csrf: headers.get('X-CSRF-Token') })
+    requests.push({
+      method,
+      url: rawUrl,
+      csrf: headers.get('X-CSRF-Token'),
+      body: typeof init?.body === 'string' ? init.body : null,
+    })
 
     const parsed = new URL(rawUrl, 'http://localhost')
     const pathname = parsed.pathname.replace(/^\/jovemage(?=\/|$)/, '') || '/'
@@ -761,24 +1220,377 @@ function createRealBackendMock(initial: {
         },
       })
     }
-    if (pathname === '/api/logs') {
+    if (pathname === '/api/logs' && method === 'GET') {
+      const filterType = (parsed.searchParams.get('type') || '').trim().toLowerCase()
+      const filterChannel = (parsed.searchParams.get('channel') || '').trim().toLowerCase()
+      const filterStatus = (parsed.searchParams.get('status') || '').trim().toLowerCase()
+      const limit = Number(parsed.searchParams.get('limit') || 20)
+      const offset = Number(parsed.searchParams.get('offset') || 0)
+
+      const filtered = systemLogsState.filter((item) => {
+        if (filterType && filterType !== 'all' && String(item.type) !== filterType) {
+          return false
+        }
+        if (filterChannel && filterChannel !== 'all' && String(item.channel) !== filterChannel) {
+          return false
+        }
+        if (filterStatus && filterStatus !== 'all' && String(item.status) !== filterStatus) {
+          return false
+        }
+        return true
+      })
+      const paged = filtered.slice(offset, offset + limit)
       return jsonResponse({
-        items: [],
-        total: 120,
-        limit: 1,
-        offset: 0,
-        has_more: true,
+        items: paged,
+        total: filtered.length,
+        limit,
+        offset,
+        has_more: offset + paged.length < filtered.length,
         facets_scope: 'sql',
         stats_scope: 'sql',
         total_scope: 'sql',
         facets: {
-          statuses: { success: 110, failed: 6, limited: 4 },
-          endpoints: { '/v1/images/generations': 120 },
-          models: { 'gpt-image-2.6': 80, 'vivify-wan-2.7-image': 40 },
-          accounts: { 'secret-acct': 120 },
+          statuses: { success: 1, limited: 1 },
+          endpoints: { '/v1/images/generations': filtered.length },
+          models: { 'gpt-image-2.6': 1, 'vivify-wan-2.7-image': 1 },
+          accounts: { 'acct-chatgpt-01': 1, 'token:vvfy112233': 1 },
         },
-        stats: { total: 120, success: 110, failed: 6, limited: 4, image: 120 },
+        stats: {
+          total: filtered.length,
+          success: filtered.filter((item) => item.status === 'success').length,
+          failed: filtered.filter((item) => item.status === 'failed').length,
+          limited: filtered.filter((item) => item.status === 'limited').length,
+          image: filtered.length,
+        },
       })
+    }
+    if (pathname === '/api/logs/delete' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as { ids?: string[] }
+      const targetIds = new Set(Array.isArray(body.ids) ? body.ids : [])
+      const prevLen = systemLogsState.length
+      for (let i = systemLogsState.length - 1; i >= 0; i -= 1) {
+        if (targetIds.has(String(systemLogsState[i]?.id ?? ''))) {
+          systemLogsState.splice(i, 1)
+        }
+      }
+      const removed = prevLen - systemLogsState.length
+      const prevGen = logsGen
+      logsGen += 1
+      return jsonResponse({
+        removed,
+        generation: logsGen,
+        current_generation: logsGen,
+        previous_generation: prevGen,
+        idempotent: false,
+        degraded: false,
+      })
+    }
+    if (pathname === '/api/runtime-logs' && method === 'GET') {
+      const limit = Number(parsed.searchParams.get('limit') || 500)
+      return jsonResponse({
+        items: [
+          {
+            id: 'rt-f4-001',
+            time: '2026-12-30T06:01:00Z',
+            level: 'info',
+            message: 'image gateway ready',
+            source: 'memory',
+          },
+        ],
+        total: 1,
+        limit,
+        offset: 0,
+        sources: { memory: true, files: [] },
+      })
+    }
+    if (pathname === '/api/image-tasks' && method === 'GET') {
+      const filterChannel = (parsed.searchParams.get('channel') || '').trim().toLowerCase()
+      const filterStatus = (parsed.searchParams.get('status') || '').trim().toLowerCase()
+      const exactTaskId = (parsed.searchParams.get('task_id') || '').trim()
+      const page = Math.max(1, Number(parsed.searchParams.get('page') || 1))
+      const rawPageSize = Number(parsed.searchParams.get('page_size') || 20)
+      const pageSize = rawPageSize === 50 || rawPageSize === 100 ? rawPageSize : 20
+
+      const matched = imageTasksState.filter((task) => {
+        if (exactTaskId && String(task.task_id) !== exactTaskId) return false
+        if (filterChannel && filterChannel !== 'all' && String(task.channel_id) !== filterChannel) {
+          return false
+        }
+        if (filterStatus && filterStatus !== 'all' && String(task.status) !== filterStatus) {
+          return false
+        }
+        return true
+      })
+      const start = (page - 1) * pageSize
+      return jsonResponse({
+        items: matched.slice(start, start + pageSize),
+        total: matched.length,
+        page,
+        page_size: pageSize,
+        as_of: '2026-12-30T06:05:00Z',
+      })
+    }
+    const imageTaskDetailMatch = pathname.match(/^\/api\/image-tasks\/([^/]+)$/)
+    if (imageTaskDetailMatch && method === 'GET') {
+      const decodedTaskId = decodeURIComponent(imageTaskDetailMatch[1]!)
+      const detail = imageTaskDetailsMap[decodedTaskId]
+      if (!detail) {
+        return jsonResponse({ detail: { code: 'not_found', error: 'task not found' } }, 404)
+      }
+      return jsonResponse(detail)
+    }
+    if (pathname === '/api/images' && method === 'GET') {
+      const limit = Math.max(1, Number(parsed.searchParams.get('limit') || 24))
+      const offset = Math.max(0, Number(parsed.searchParams.get('offset') || 0))
+      const filterChannel = (parsed.searchParams.get('channel') || '').trim().toLowerCase()
+      const page = Math.floor(offset / limit) + 1
+      const sourceItems = page >= 2 ? galleryPage2Items : galleryPage1Items
+      const filteredItems = sourceItems.filter(
+        (it) => !filterChannel || filterChannel === 'all' || String(it.channel_id) === filterChannel,
+      )
+      const total = filterChannel === 'chatgpt' ? 2 : 26
+      const pageCount = Math.max(1, Math.ceil(total / limit))
+      return jsonResponse({
+        items: filteredItems,
+        groups:
+          filteredItems.length > 0
+            ? [{ date: String(filteredItems[0]!.date), items: filteredItems }]
+            : [],
+        total,
+        total_size: total * MINIMAL_1X1_PNG_BYTES.byteLength,
+        counts: { all: total, image: total, video: 0, music: 0 },
+        media_type: 'image',
+        limit,
+        offset,
+        has_more: page < pageCount,
+        page,
+        page_size: limit,
+        page_count: pageCount,
+        retention_days: 7,
+      })
+    }
+    if (pathname === '/api/images/tags' && method === 'GET') {
+      return jsonResponse({ tags: galleryTagsState })
+    }
+    if (pathname === '/api/images/tags' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        path?: string
+        tags?: string[]
+      }
+      const nextTags = Array.isArray(body.tags) ? [...body.tags] : []
+      for (const item of [...galleryPage1Items, ...galleryPage2Items]) {
+        if (item.rel === body.path) {
+          item.tags = nextTags
+        }
+      }
+      galleryTagsState = Array.from(new Set([...galleryTagsState, ...nextTags]))
+      const prevGen = tagsGen
+      tagsGen += 1
+      return jsonResponse({
+        ok: true,
+        tags: nextTags,
+        generation: tagsGen,
+        current_generation: tagsGen,
+        previous_generation: prevGen,
+        idempotent: false,
+        degraded: false,
+      })
+    }
+    if (pathname === '/api/images/storage' && method === 'GET') {
+      return jsonResponse({
+        disk_total_mb: 102400,
+        disk_used_mb: 32000,
+        disk_free_mb: 70400,
+        image_count: 26,
+        image_size_mb: 1,
+        image_size_bytes: 26 * MINIMAL_1X1_PNG_BYTES.byteLength,
+        catalog_count: 26,
+      })
+    }
+    if (pathname === '/api/images/sync/status' && method === 'GET') {
+      return jsonResponse({
+        paused: false,
+        total: 2,
+        pending: 0,
+        running: 0,
+        cleanup_staging: 0,
+        succeeded: 2,
+        failed: 0,
+        paused_node_disabled: 0,
+        active_batch_id: '',
+        batch_total: 0,
+        batch_succeeded: 0,
+        batch_failed: 0,
+        batch_pending: 0,
+        recent_errors: [],
+      })
+    }
+    if (pathname === '/api/model-catalog' && method === 'GET') {
+      return jsonResponse({
+        object: 'model_catalog',
+        openai_models_endpoint: '/v1/models',
+        source: { image: 'runtime' },
+        lines: [
+          {
+            channel_id: 'chatgpt',
+            line_id: 'web',
+            enabled: true,
+            wired: true,
+            status: 'ready',
+            configured_accounts: 1,
+            available_accounts: 1,
+            supports_image: true,
+            supports_edit: true,
+            models: ['gpt-image-2.6'],
+          },
+          {
+            channel_id: 'chatgpt',
+            line_id: 'codex',
+            enabled: true,
+            wired: true,
+            status: 'ready',
+            configured_accounts: 1,
+            available_accounts: 1,
+            supports_image: true,
+            supports_edit: true,
+            models: ['gpt-image-2.6'],
+          },
+          {
+            channel_id: 'vivify',
+            line_id: 'vivify',
+            enabled: true,
+            wired: true,
+            status: 'ready',
+            configured_accounts: 2,
+            available_accounts: 1,
+            supports_image: true,
+            supports_edit: false,
+            models: ['vivify-wan-2.7-image'],
+          },
+          {
+            channel_id: 'igly',
+            line_id: 'igly',
+            enabled: true,
+            wired: true,
+            status: 'ready',
+            configured_accounts: 1,
+            available_accounts: 1,
+            supports_image: true,
+            supports_edit: false,
+            models: ['igly-flash'],
+          },
+        ],
+        image_models: ['gpt-image-2.6', 'vivify-wan-2.7-image', 'igly-flash'],
+        all_models: ['gpt-image-2.6', 'vivify-wan-2.7-image', 'igly-flash'],
+      })
+    }
+    if (pathname === '/api/diagnostics/images' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      return jsonResponse({
+        task_id: 'task-f4-diag-099',
+        created: 1798610900,
+        channel_id: 'chatgpt',
+        line_id: 'web',
+        model: 'gpt-image-2.6',
+        operation: 'generate',
+        elapsed_ms: 2210,
+        replayed: false,
+        saved_rels: ['2026-12-30/f4-int-001.png'],
+        proxy_source: 'direct',
+        caller_kind: 'admin_diagnostic',
+        data: [{ url: '/images/2026-12-30/f4-int-001.png' }],
+      })
+    }
+    if (pathname === '/api/diagnostics/pending-verifications' && method === 'GET') {
+      const exactTaskId = (parsed.searchParams.get('task_id') || '').trim()
+      const filterChannel = (parsed.searchParams.get('channel') || '').trim().toLowerCase()
+      const page = Math.max(1, Number(parsed.searchParams.get('page') || 1))
+      const rawPageSize = Number(parsed.searchParams.get('page_size') || 50)
+      const pageSize = rawPageSize === 20 || rawPageSize === 100 ? rawPageSize : 50
+      const matched = pendingVerificationsState.filter((item) => {
+        if (exactTaskId && String(item.task_id) !== exactTaskId) return false
+        if (filterChannel && filterChannel !== 'all' && String(item.channel_id) !== filterChannel) {
+          return false
+        }
+        return true
+      })
+      const start = (page - 1) * pageSize
+      return jsonResponse(
+        {
+          items: matched.slice(start, start + pageSize),
+          total: matched.length,
+          page,
+          page_size: pageSize,
+          as_of: '2026-12-30T06:06:00Z',
+        },
+        200,
+        { 'Cache-Control': 'no-store' },
+      )
+    }
+    const resolvePendingMatch = pathname.match(
+      /^\/api\/diagnostics\/pending-verifications\/([^/]+)\/resolve$/,
+    )
+    if (resolvePendingMatch && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const targetTaskId = decodeURIComponent(resolvePendingMatch[1]!)
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        action?: string
+        resolution_token?: string
+        reason?: string
+      }
+      const idx = pendingVerificationsState.findIndex(
+        (item) => String(item.task_id) === targetTaskId,
+      )
+      if (idx < 0) {
+        return jsonResponse({ detail: { code: 'not_found' } }, 404)
+      }
+      const target = pendingVerificationsState[idx]!
+      if (body.resolution_token !== target.resolution_token) {
+        return jsonResponse(
+          { detail: { code: 'stale_resolution_token', error: 'token mismatch' } },
+          409,
+        )
+      }
+      if (body.action !== 'confirm_failed' && body.action !== 'allow_retry') {
+        return jsonResponse({ detail: { code: 'unsupported_operation' } }, 400)
+      }
+      pendingVerificationsState.splice(idx, 1)
+      // 返回无令牌摘要（彻底不含 resolution_token）
+      const {
+        resolution_token: _omittedToken,
+        recovery_state: _omittedRecovery,
+        recovery_reason_code: _omittedReason,
+        ...summaryWithoutToken
+      } = target
+      void _omittedToken
+      void _omittedRecovery
+      void _omittedReason
+      return jsonResponse(
+        {
+          item: {
+            ...summaryWithoutToken,
+            status: body.action === 'confirm_failed' ? 'failed' : 'pending_verification',
+          },
+        },
+        200,
+        { 'Cache-Control': 'no-store' },
+      )
+    }
+    if (
+      (pathname.startsWith('/images/') || pathname.startsWith('/image-thumbnails/')) &&
+      method === 'GET'
+    ) {
+      return pngImageResponse()
     }
     if (pathname === '/api/accounts') {
       const ch = parsed.searchParams.get('channel')
@@ -847,6 +1659,13 @@ function createRealBackendMock(initial: {
           proxy_runtime: {
             egress_mode: 'direct',
             clearance_mode: 'none',
+          },
+          image_storage: {
+            default_node_id: 'wd-main',
+            nodes: [
+              { id: 'wd-main', name: '主 WebDAV 节点', enabled: true },
+              { id: 'wd-archive', name: '备用归档节点', enabled: false },
+            ],
           },
           unrelated_f5_secret_field: 'must-be-stripped',
         },
@@ -1468,4 +2287,554 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
     expect(acctGroupsCalls.length).toBeGreaterThanOrEqual(1)
     unmount()
   })
+})
+
+describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () => {
+  let blobUrlSeq = 0
+  let createdBlobUrls: string[] = []
+  let revokedBlobUrls: string[] = []
+  const origCreateObjectURL = URL.createObjectURL
+  const origRevokeObjectURL = URL.revokeObjectURL
+
+  beforeEach(() => {
+    window.localStorage.clear()
+    clearOpsHandoff()
+    revokeAllActivePrivateMediaUrls()
+    blobUrlSeq = 0
+    createdBlobUrls = []
+    revokedBlobUrls = []
+    URL.createObjectURL = vi.fn(() => {
+      blobUrlSeq += 1
+      const url = `blob:http://localhost/f4-int-media-${blobUrlSeq}`
+      createdBlobUrls.push(url)
+      return url
+    })
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedBlobUrls.push(url)
+    })
+  })
+
+  afterEach(() => {
+    clearOpsHandoff()
+    revokeAllActivePrivateMediaUrls()
+    URL.createObjectURL = origCreateObjectURL
+    URL.revokeObjectURL = origRevokeObjectURL
+  })
+
+  it('用例 1：双基址 /jovemage/ 旧 Hash 书签规范化回跳零泄露，且冷开 /logs/tasks 严格隔离零请求日志接口', async () => {
+    const user = userEvent.setup()
+
+    // 1. 未登录访问 /jovemage/#/logs?limit=50&startDate=2026-12-01&endDate=2026-12-05&q=secret&key=leak
+    const loginBackend = createRealBackendMock({
+      installed: true,
+      authenticated: false,
+    })
+    const hashApp = renderRealRouterApp(
+      ['/jovemage/#/logs?limit=50&startDate=2026-12-01&endDate=2026-12-05&q=secret&key=leak'],
+      loginBackend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    const pw = await screen.findByLabelText(/管理员密码/)
+    expect(hashApp.router.state.location.pathname).toBe('/login')
+    expect(hashApp.history.location.pathname).toBe('/jovemage/login')
+    expect(hashApp.history.location.href).not.toContain('/jovemage/jovemage')
+    expect(hashApp.history.location.href).not.toContain('secret')
+    expect(hashApp.history.location.href).not.toContain('leak')
+    expect(hashApp.router.state.location.search).toEqual({
+      redirect: '/logs?start_date=2026-12-01&end_date=2026-12-05&page_size=50',
+    })
+
+    // 登录后直达 /jovemage/logs，保留规范化后的日期与 page_size=50 且地址栏零泄露
+    await user.type(pw, 'AdminPass!2026')
+    await user.click(screen.getByRole('button', { name: /进入控制台/ }))
+
+    expect(
+      await screen.findByText('生成图片成功（gpt-image-2.6）'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(hashApp.router.state.location.pathname).toBe('/logs')
+      expect(hashApp.history.location.pathname).toBe('/jovemage/logs')
+      expect(hashApp.router.state.location.search).toEqual({
+        start_date: '2026-12-01',
+        end_date: '2026-12-05',
+        page_size: 50,
+      })
+    })
+    expect(hashApp.history.location.href).not.toContain('q=')
+    expect(hashApp.history.location.href).not.toContain('secret')
+    expect(hashApp.history.location.href).not.toContain('key=')
+    expect(hashApp.history.location.href).not.toContain('leak')
+    expect(hashApp.history.location.href).not.toContain('startDate')
+    expect(hashApp.history.location.href).not.toContain('endDate')
+    expect(hashApp.history.location.href).not.toContain('limit=')
+    expect(hashApp.history.location.href).not.toContain('/jovemage/jovemage')
+    hashApp.unmount()
+
+    // 2. 冷开直达 /jovemage/logs/tasks?status=pending_verification&task_id=task-leak
+    const coldTasksBackend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const coldTasksApp = renderRealRouterApp(
+      ['/jovemage/logs/tasks?status=pending_verification&task_id=task-leak'],
+      coldTasksBackend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    expect(await screen.findByText('task-f4-pending-002')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(coldTasksApp.router.state.location.pathname).toBe('/logs/tasks')
+      expect(coldTasksApp.history.location.pathname).toBe('/jovemage/logs/tasks')
+      expect(coldTasksApp.router.state.location.search).toEqual({
+        status: 'pending_verification',
+        page_size: 20,
+      })
+    })
+    expect(coldTasksApp.history.location.href).not.toContain('task_id')
+    expect(coldTasksApp.history.location.href).not.toContain('task-leak')
+    expect(coldTasksApp.history.location.href).not.toContain('/jovemage/jovemage')
+
+    // 侧栏高亮「日志管理」
+    const nav = screen.getByRole('navigation', { name: '控制台导航' })
+    const logsNavLink = within(nav).getByRole('link', { name: '日志管理' })
+    expect(logsNavLink).toHaveAttribute('aria-current', 'page')
+
+    // 严格发出 /api/image-tasks（且未带泄露的 task-leak），零请求 /api/logs 与 /api/runtime-logs
+    const imageTasksCalls = coldTasksBackend.requests.filter((r) =>
+      r.url.includes('/api/image-tasks'),
+    )
+    expect(imageTasksCalls.length).toBeGreaterThanOrEqual(1)
+    expect(
+      imageTasksCalls.some((r) => r.url.includes('status=pending_verification')),
+    ).toBe(true)
+    expect(
+      imageTasksCalls.some((r) => r.url.includes('task-leak')),
+    ).toBe(false)
+    expect(
+      coldTasksBackend.requests.filter((r) => r.url.includes('/api/logs')).length,
+    ).toBe(0)
+    expect(
+      coldTasksBackend.requests.filter((r) => r.url.includes('/api/runtime-logs'))
+        .length,
+    ).toBe(0)
+
+    coldTasksApp.unmount()
+  }, 15_000)
+
+  it('用例 2：完整跨页交接链：系统日志 → 原任务详情 → 图库 imageIndex=0 精确定位与一次性销毁', async () => {
+    const user = userEvent.setup()
+    const backend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const { router, history, unmount } = renderRealRouterApp(
+      ['/logs'],
+      backend.fetchMock as unknown as typeof fetch,
+      '/',
+    )
+
+    // 1. 在 /logs 打开结构化调用日志详情
+    const logDetailBtn = await screen.findByRole('button', {
+      name: '查看日志详情 log-f4-int-001',
+    })
+    await user.click(logDetailBtn)
+
+    const logDrawer = await screen.findByTestId('log-detail-drawer')
+    expect(within(logDrawer).getByText('task-f4-succeeded-001')).toBeInTheDocument()
+    expect(within(logDrawer).getByText('upstream_generate')).toBeInTheDocument()
+
+    // 2. 点击「查看原图片任务」打开 ImageTaskDetailModal
+    await user.click(
+      within(logDrawer).getByRole('button', { name: /查看原图片任务/ }),
+    )
+    const taskModal = await screen.findByTestId('image-task-detail-modal')
+    expect(
+      await within(taskModal).findByText(/图 #1（index:\s*0）/),
+    ).toBeInTheDocument()
+    expect(
+      backend.requests.filter((r) =>
+        r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+      ).length,
+    ).toBe(1)
+
+    // 3. 点击第 0 张产物（image_index: 0）「在图库定位此图」跳至 /gallery
+    const artifact0Card = taskModal.querySelector('[data-artifact-index="0"]')
+    expect(artifact0Card).not.toBeNull()
+    await user.click(
+      within(artifact0Card as HTMLElement).getByRole('button', {
+        name: /在图库定位此图/,
+      }),
+    )
+
+    // 4. 自动消费一次 gallery_task 交接、独立拉取 /api/image-tasks/{id}、展示聚焦产物区并打开灯箱预览
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/gallery')
+    })
+    const focusedRegion = await screen.findByRole('region', {
+      name: '已定位图片任务产物',
+    })
+    expect(
+      await within(focusedRegion).findByText('task-f4-succeeded-001'),
+    ).toBeInTheDocument()
+    expect(
+      await within(focusedRegion).findByText(/图 #1（index=0）/),
+    ).toBeInTheDocument()
+
+    const lightbox = await screen.findByRole('dialog')
+    expect(within(lightbox).getByText('f4-int-001.png')).toBeInTheDocument()
+    expect(within(lightbox).getByText(/任务产物\s*1\s*\/\s*2/)).toBeInTheDocument()
+
+    // 验证独立拉取原任务详情（弹窗 1 次 + 图库 1 次）且已读取同源私图原件
+    await waitFor(() => {
+      expect(
+        backend.requests.filter((r) =>
+          r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+        ).length,
+      ).toBe(2)
+      expect(
+        backend.requests.some(
+          (r) =>
+            r.method === 'GET' &&
+            r.url.includes('/images/2026-12-30/f4-int-001.png'),
+        ),
+      ).toBe(true)
+    })
+
+    // 交接一次性销毁，且 URL 与 history.state 绝不含 task_id
+    expect(peekOpsHandoffTargetPath()).toBeNull()
+    expect(history.location.href).not.toContain('task_id')
+    expect(history.location.href).not.toContain('task-f4-succeeded-001')
+    expect(JSON.stringify(history.location.state ?? null)).not.toContain('task_id')
+    expect(JSON.stringify(history.location.state ?? null)).not.toContain(
+      'task-f4-succeeded-001',
+    )
+
+    // 5. 关闭灯箱并清除定位后，翻页与再次回访绝不重复触发交接
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    await user.click(
+      within(focusedRegion).getByRole('button', { name: '清除定位' }),
+    )
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('region', { name: '已定位图片任务产物' }),
+      ).not.toBeInTheDocument()
+    })
+
+    const detailCountBeforePage = backend.requests.filter((r) =>
+      r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+    ).length
+    expect(detailCountBeforePage).toBe(2)
+
+    const galleryNav = screen.getByRole('navigation', { name: '图库分页导航' })
+    await user.click(within(galleryNav).getByRole('button', { name: '下一页' }))
+    await waitFor(() => {
+      expect(router.state.location.search.page).toBe(2)
+    })
+    expect(
+      screen.queryByRole('region', { name: '已定位图片任务产物' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      backend.requests.filter((r) =>
+        r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+      ).length,
+    ).toBe(detailCountBeforePage)
+
+    // 切离再回访 /gallery 同样绝不重放交接
+    await user.click(screen.getByRole('link', { name: '账号管理' }))
+    expect(
+      await screen.findByRole('heading', { name: '账号管理', level: 1 }),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('link', { name: '图片管理' }))
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/gallery')
+    })
+    expect(await screen.findByText('f4-int-001.png')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('region', { name: '已定位图片任务产物' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(
+      backend.requests.filter((r) =>
+        r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+      ).length,
+    ).toBe(detailCountBeforePage)
+
+    unmount()
+  }, 15_000)
+
+  it('用例 3：待核验完整交接与条件裁决零泄露（/logs/tasks → /debug → confirm_failed）', async () => {
+    const user = userEvent.setup()
+    const backend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const { router, history, queryClient, unmount } = renderRealRouterApp(
+      ['/logs/tasks'],
+      backend.fetchMock as unknown as typeof fetch,
+      '/',
+    )
+
+    // 1. 在 /logs/tasks 打开 pending_verification 任务详情
+    const pendingDetailBtn = await screen.findByRole('button', {
+      name: '查看任务详情 task-f4-pending-002',
+    })
+    await user.click(pendingDetailBtn)
+
+    const taskModal = await screen.findByTestId('image-task-detail-modal')
+    const goPendingBtn = await within(taskModal).findByRole('button', {
+      name: /前往待核验处理/,
+    })
+    // 即使任务详情线缆带令牌，解析层已剔除，DOM 与缓存零残留
+    expect(document.body.innerHTML).not.toContain('rtok_f4_int_secret_999')
+
+    // 2. 点击「前往待核验处理」跳至 /debug
+    await user.click(goPendingBtn)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/debug')
+    })
+
+    // 3. 验证自动展开待核验工作区并精确查询该 taskId
+    const pendingWorkspace = await screen.findByTestId(
+      'pending-verifications-workspace',
+    )
+    expect(
+      await within(pendingWorkspace).findByText('task-f4-pending-002'),
+    ).toBeInTheDocument()
+    const toggleBtn = within(pendingWorkspace).getByRole('button', {
+      name: /待核验条件裁决工作区/,
+    })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(peekOpsHandoffTargetPath()).toBeNull()
+
+    const initialPendingCalls = backend.requests.filter(
+      (r) =>
+        r.method === 'GET' &&
+        r.url.includes('/api/diagnostics/pending-verifications') &&
+        r.url.includes('task_id=task-f4-pending-002'),
+    )
+    expect(initialPendingCalls.length).toBeGreaterThanOrEqual(1)
+
+    // 4. 严格核验 rtok_f4_int_secret_999 绝不出现在 URL、history.state、QueryClient 缓存或页面可见 DOM
+    const assertSecretNotLeaked = () => {
+      expect(history.location.href).not.toContain('rtok_f4_int_secret_999')
+      expect(history.location.href).not.toContain('task-f4-pending-002')
+      expect(JSON.stringify(history.location.state ?? null)).not.toContain(
+        'rtok_f4_int_secret_999',
+      )
+      expect(JSON.stringify(history.location.state ?? null)).not.toContain(
+        'task-f4-pending-002',
+      )
+      const serializedCache = JSON.stringify(
+        queryClient.getQueryCache().getAll().map((q) => ({
+          key: q.queryKey,
+          data: q.state.data,
+        })),
+      )
+      expect(serializedCache).not.toContain('rtok_f4_int_secret_999')
+      expect(document.body.innerHTML).not.toContain('rtok_f4_int_secret_999')
+    }
+    assertSecretNotLeaked()
+
+    // 5. 点击「确认失败」→ 二次确认提交 POST /api/diagnostics/pending-verifications/{id}/resolve
+    await user.click(
+      within(pendingWorkspace).getByRole('button', {
+        name: '确认失败 task-f4-pending-002',
+      }),
+    )
+    const confirmDialog = await screen.findByRole('dialog')
+    expect(
+      within(confirmDialog).getByText(/二次确认：标记为确认失败/),
+    ).toBeInTheDocument()
+    assertSecretNotLeaked()
+
+    await user.type(
+      within(confirmDialog).getByLabelText(/核验说明/),
+      '已核实上游未出图',
+    )
+    const pendingListCountBeforeResolve = backend.requests.filter(
+      (r) =>
+        r.method === 'GET' &&
+        r.url.includes('/api/diagnostics/pending-verifications'),
+    ).length
+
+    await user.click(
+      within(confirmDialog).getByRole('button', { name: '确认闭合为失败' }),
+    )
+
+    // 6. 验证仅提交 1 次 resolve（携带正确 resolution_token 且绝不触发 /api/diagnostics/images），并自动重读列表
+    await waitFor(() => {
+      const resolveCalls = backend.requests.filter(
+        (r) =>
+          r.method === 'POST' &&
+          r.url.includes(
+            '/api/diagnostics/pending-verifications/task-f4-pending-002/resolve',
+          ),
+      )
+      expect(resolveCalls).toHaveLength(1)
+      expect(resolveCalls[0]!.csrf).toBeTruthy()
+      const payload = JSON.parse(resolveCalls[0]!.body ?? '{}') as Record<
+        string,
+        unknown
+      >
+      expect(payload).toEqual({
+        action: 'confirm_failed',
+        resolution_token: 'rtok_f4_int_secret_999',
+        reason: '已核实上游未出图',
+      })
+    })
+
+    await waitFor(() => {
+      const pendingListCountAfterResolve = backend.requests.filter(
+        (r) =>
+          r.method === 'GET' &&
+          r.url.includes('/api/diagnostics/pending-verifications'),
+      ).length
+      expect(pendingListCountAfterResolve).toBeGreaterThan(
+        pendingListCountBeforeResolve,
+      )
+    })
+
+    expect(
+      await within(pendingWorkspace).findByText('已提交确认失败裁决'),
+    ).toBeInTheDocument()
+    expect(
+      backend.requests.filter((r) =>
+        r.url.includes('/api/diagnostics/images'),
+      ).length,
+    ).toBe(0)
+    assertSecretNotLeaked()
+
+    unmount()
+  }, 15_000)
+
+  it('用例 4：旧 Hash /gallery 与 /debug 清敏零泄露、非目标导航清交接，以及退出清理缓存、交接与私图 Blob URL', async () => {
+    const user = userEvent.setup()
+
+    // 1. /jovemage/#/gallery?channel=chatgpt&status=failed&tag=secret 严格清敏（仅保留 channel=chatgpt 与默认 page_size=24）
+    const galleryHashBackend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const galleryHashApp = renderRealRouterApp(
+      ['/jovemage/#/gallery?channel=chatgpt&status=failed&tag=secret'],
+      galleryHashBackend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    expect(await screen.findByText('f4-int-001.png')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(galleryHashApp.router.state.location.pathname).toBe('/gallery')
+      expect(galleryHashApp.history.location.pathname).toBe('/jovemage/gallery')
+      expect(galleryHashApp.router.state.location.search).toEqual({
+        channel: 'chatgpt',
+        page_size: 24,
+      })
+    })
+    expect(galleryHashApp.history.location.href).not.toContain('status=')
+    expect(galleryHashApp.history.location.href).not.toContain('failed')
+    expect(galleryHashApp.history.location.href).not.toContain('tag=')
+    expect(galleryHashApp.history.location.href).not.toContain('secret')
+    expect(galleryHashApp.history.location.href).not.toContain('/jovemage/jovemage')
+    galleryHashApp.unmount()
+
+    // 2. /jovemage/#/debug?task_id=leak&resolution_token=tok 严格零查询清敏
+    const debugHashBackend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const debugHashApp = renderRealRouterApp(
+      ['/jovemage/#/debug?task_id=leak&resolution_token=tok'],
+      debugHashBackend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    expect(
+      await screen.findByTestId('pending-verifications-workspace'),
+    ).toBeInTheDocument()
+    await waitFor(() => {
+      expect(debugHashApp.router.state.location.pathname).toBe('/debug')
+      expect(debugHashApp.history.location.pathname).toBe('/jovemage/debug')
+      expect(debugHashApp.history.location.search).toBe('')
+    })
+    expect(debugHashApp.history.location.href).not.toContain('task_id')
+    expect(debugHashApp.history.location.href).not.toContain('leak')
+    expect(debugHashApp.history.location.href).not.toContain('resolution_token')
+    expect(debugHashApp.history.location.href).not.toContain('tok')
+    expect(debugHashApp.history.location.href).not.toContain('/jovemage/jovemage')
+    debugHashApp.unmount()
+
+    // 3. 挂起交接后导航至非目标页（/accounts）立即清空挂起交接；退出登录后清空 QueryClient、交接与活跃私图 Blob URL
+    const cleanupBackend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const cleanupApp = renderRealRouterApp(
+      ['/gallery'],
+      cleanupBackend.fetchMock as unknown as typeof fetch,
+      '/',
+    )
+
+    expect(await screen.findByText('f4-int-001.png')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(getActivePrivateMediaUrlCount()).toBeGreaterThan(0)
+    })
+
+    const sessionEpoch = cleanupApp.services.auth.getSession().sessionEpoch
+    expect(
+      setOpsHandoff(
+        { kind: 'pending_task', taskId: 'task-f4-pending-002' },
+        { sessionEpoch },
+      ),
+    ).toBe(true)
+    expect(peekOpsHandoffTargetPath()).toBe('/debug')
+
+    // 导航至非目标页 /accounts：立即清空挂起交接，并写入账号查询缓存
+    await user.click(screen.getByRole('link', { name: '账号管理' }))
+    expect(
+      await screen.findByRole('heading', { name: '账号管理', level: 1 }),
+    ).toBeInTheDocument()
+    expect(peekOpsHandoffTargetPath()).toBeNull()
+    await waitFor(() => {
+      expect(
+        cleanupApp.queryClient.getQueryCache().getAll().length,
+      ).toBeGreaterThan(0)
+    })
+
+    // 回到 /gallery 使活跃私图 Blob URL 与 QueryClient 缓存同时存在，再写入挂起交接并退出登录
+    await user.click(screen.getByRole('link', { name: '图片管理' }))
+    expect(await screen.findByText('f4-int-001.png')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(getActivePrivateMediaUrlCount()).toBeGreaterThan(0)
+    })
+    expect(
+      setOpsHandoff(
+        { kind: 'pending_task', taskId: 'task-f4-pending-002' },
+        { sessionEpoch: cleanupApp.services.auth.getSession().sessionEpoch },
+      ),
+    ).toBe(true)
+    expect(peekOpsHandoffTargetPath()).toBe('/debug')
+    expect(
+      cleanupApp.queryClient.getQueryCache().getAll().length,
+    ).toBeGreaterThan(0)
+
+    const revokedBeforeLogout = revokedBlobUrls.length
+    await user.click(screen.getByRole('button', { name: '管理员菜单' }))
+    await user.click(screen.getByRole('button', { name: /退出登录/ }))
+
+    await waitFor(() => {
+      expect(cleanupApp.router.state.location.pathname).toBe('/login')
+      expect(cleanupApp.queryClient.getQueryCache().getAll()).toHaveLength(0)
+      expect(peekOpsHandoffTargetPath()).toBeNull()
+      expect(getActivePrivateMediaUrlCount()).toBe(0)
+    })
+    expect(createdBlobUrls.length).toBeGreaterThan(0)
+    expect(revokedBlobUrls.length).toBeGreaterThan(revokedBeforeLogout)
+
+    cleanupApp.unmount()
+  }, 15_000)
 })

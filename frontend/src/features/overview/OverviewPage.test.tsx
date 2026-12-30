@@ -17,7 +17,7 @@ import {
   ConsoleServicesProvider,
   type ConsoleServices,
 } from '@/contracts/context'
-import { createDemoServices } from '@/demo/demoServices'
+import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { OverviewPage, type OverviewPageProps } from './OverviewPage'
 
 function renderOverview(options?: {
@@ -44,7 +44,10 @@ function renderOverview(options?: {
   const utils = render(
     <QueryClientProvider client={queryClient}>
       <ConsoleServicesProvider value={services}>
-        <OverviewPage onDrilldownAccounts={onDrilldownAccounts} />
+        <OverviewPage
+          todayDay="2026-12-29"
+          onDrilldownAccounts={onDrilldownAccounts}
+        />
       </ConsoleServicesProvider>
     </QueryClientProvider>,
   )
@@ -417,7 +420,6 @@ function renderRealOverview(options?: {
     sessionEpoch: 2,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -524,7 +526,7 @@ function renderRealOverview(options?: {
   }
 }
 
-describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
+describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
   it('展示由统一样本计算的 24 = 19 + 2 + 1 + 2 号池统计与单位隔离的三渠道余额', async () => {
     renderOverview()
 
@@ -661,7 +663,7 @@ describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
     expect(within(chartsSection).queryByText('798 次')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 7 天' }))
+    await user.click(screen.getByRole('button', { name: '近 7 日' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
 
     expect(await kpi.findByText('5,233')).toBeInTheDocument()
@@ -675,8 +677,8 @@ describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
     expect(
       screen.queryByText(/查看调用趋势数值明细/),
     ).not.toBeInTheDocument()
-    expect(screen.getByText('近 7 天调用趋势数值明细')).toBeInTheDocument()
-    expect(screen.getByText('gpt-image-2.6')).toBeInTheDocument()
+    expect(screen.getByText('近 7 天调用统计时间桶明细')).toBeInTheDocument()
+    expect(screen.getAllByText('gpt-image-2.6').length).toBeGreaterThanOrEqual(1)
 
     const channelsChartToggle = screen.getByRole('button', { name: '分渠道' })
     await user.click(channelsChartToggle)
@@ -694,10 +696,10 @@ describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
     await user.click(
       within(breakdownGroup).getByRole('button', { name: '模型' }),
     )
-    expect(screen.getByText('gpt-image-2.6')).toBeInTheDocument()
+    expect(screen.getAllByText('gpt-image-2.6').length).toBeGreaterThanOrEqual(1)
 
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 24 小时' }))
+    await user.click(screen.getByRole('button', { name: '滚动 24 小时' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
     expect(await kpi.findByText('798')).toBeInTheDocument()
     expect(
@@ -766,20 +768,20 @@ describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
     renderOverview({
       beforeRender: ({ dataSource }) => {
         const poolOrig = dataSource.getAccountPoolSummary
-        const callsOrig = dataSource.getOverviewCalls
+        const statsOrig = dataSource.getOverviewStats!
         vi.spyOn(dataSource, 'getAccountPoolSummary')
           .mockRejectedValueOnce(new Error('模拟号池首次失败'))
           .mockImplementation(poolOrig)
-        vi.spyOn(dataSource, 'getOverviewCalls')
+        vi.spyOn(dataSource, 'getOverviewStats')
           .mockRejectedValueOnce(new Error('模拟调用首次失败'))
-          .mockImplementation(callsOrig)
+          .mockImplementation(statsOrig)
       },
     })
 
     const alerts = await screen.findAllByRole('alert')
     expect(alerts).toHaveLength(2)
     expect(screen.getByText('号池快照读取失败')).toBeInTheDocument()
-    expect(screen.getByText('近 24 小时调用统计读取失败')).toBeInTheDocument()
+    expect(screen.getByText('滚动 24 小时调用统计读取失败')).toBeInTheDocument()
 
     expect(
       screen.queryByRole('region', { name: '号池账号统计' }),

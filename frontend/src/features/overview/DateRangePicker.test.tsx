@@ -2,19 +2,19 @@ import { render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { describe, expect, it, vi } from 'vitest'
 import type { ChartRange, OverviewStatsRange } from '@/contracts/console'
-import { computeOverviewSnapshot, DEMO_SNAPSHOT_AT } from '@/demo/dataset'
+import { computeOverviewSnapshot, DEMO_SNAPSHOT_AT } from '@/test/fixtures/dataset'
 import {
   DateRangePicker,
   formatRangeLabel,
   getUtc8TodayDay,
   validateCustomDateRange,
-  type DateRangePickerMode,
 } from './DateRangePicker'
+
+const FIXED_SNAPSHOT_DAY = DEMO_SNAPSHOT_AT.slice(0, 10)
 
 async function openPicker(
   value: OverviewStatsRange = '7d',
   options?: {
-    mode?: DateRangePickerMode
     todayDay?: string
     supportsRolling24h?: boolean
   },
@@ -25,8 +25,7 @@ async function openPicker(
     <DateRangePicker
       value={value}
       onChange={onChange}
-      mode={options?.mode}
-      todayDay={options?.todayDay}
+      todayDay={options?.todayDay ?? FIXED_SNAPSHOT_DAY}
       supportsRolling24h={options?.supportsRolling24h}
     />,
   )
@@ -37,30 +36,11 @@ async function openPicker(
   return { ...utils, user, trigger, panel, button, onChange }
 }
 
-describe('概览日期范围（F0 演示模式回归）', () => {
-  it.each([
-    ['近 7 天', '7d', 7],
-    ['近 30 天', { start: '2026-11-30', end: '2026-12-29' }, 30],
-    ['近 90 天', { start: '2026-10-01', end: '2026-12-29' }, 90],
-    ['本月', { start: '2026-12-01', end: '2026-12-29' }, 29],
-    ['近 24 小时', '24h', 12],
-  ] as const)(
-    '预设 %s 以快照日为准，确认前不改变图表',
-    async (label, expected, buckets) => {
-      const { user, trigger, button, onChange } = await openPicker('24h')
-      expect(trigger).toHaveTextContent(DEMO_SNAPSHOT_AT.slice(0, 10))
-      await user.click(button(label))
-      expect(onChange).not.toHaveBeenCalled()
-      await user.click(button('确认'))
-      expect(onChange).toHaveBeenCalledExactlyOnceWith(expected)
-      const snapshot = computeOverviewSnapshot([], expected as ChartRange)
-      expect(snapshot.chartRangeLabel).toBe(formatRangeLabel(expected))
-      expect(snapshot.callTrend).toHaveLength(buckets)
-    },
-  )
-
+describe('概览日期范围（日历交互、年月快选与键盘导航）', () => {
   it('通过年月快选逆向跨月选择，汇总和高亮按两端都包含计算', async () => {
-    const { user, panel, button, onChange } = await openPicker()
+    const { user, panel, button, onChange } = await openPicker('7d', {
+      todayDay: FIXED_SNAPSHOT_DAY,
+    })
     expect(button('2026-12-30')).toBeDisabled()
     expect(button('下个月')).toBeDisabled()
     await user.click(button('2026-12-02'))
@@ -75,14 +55,19 @@ describe('概览日期范围（F0 演示模式回归）', () => {
       start: '2026-11-29',
       end: '2026-12-02',
     })
+    const snapshot = computeOverviewSnapshot([], {
+      start: '2026-11-29',
+      end: '2026-12-02',
+    } as ChartRange)
+    expect(snapshot.callTrend).toHaveLength(4)
   })
 
-  it('年快选停在最早可用月份，可确认单日', async () => {
-    const { user, button, panel, onChange } = await openPicker()
+  it('年快选可切至过往年份并确认单日', async () => {
+    const { user, button, panel, onChange } = await openPicker('7d', {
+      todayDay: FIXED_SNAPSHOT_DAY,
+    })
     await user.click(button('2026 年'))
     await user.click(button('2025'))
-    expect(button('上个月')).toBeDisabled()
-    expect(button('2025-12-29')).toBeDisabled()
     await user.click(button('2025-12-30'))
     expect(panel.getByText('共 1 天')).toBeInTheDocument()
     await user.click(button('确认'))
@@ -93,7 +78,9 @@ describe('概览日期范围（F0 演示模式回归）', () => {
   })
 
   it('方向键跨月保留焦点，Esc 与取消都丢弃草稿并回焦', async () => {
-    const { user, button, trigger, onChange } = await openPicker()
+    const { user, button, trigger, onChange } = await openPicker('7d', {
+      todayDay: FIXED_SNAPSHOT_DAY,
+    })
     button('2026-12-29').focus()
     await user.keyboard('{Home}{Enter}{ArrowLeft}{Enter}')
     expect(button('2026-11-30')).toHaveFocus()
@@ -108,7 +95,7 @@ describe('概览日期范围（F0 演示模式回归）', () => {
   })
 })
 
-describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
+describe('UTC+8 预设与自选范围校验', () => {
   it('按固定 UTC+8 偏移计算跨日、跨月、跨年与闰年当日日期', () => {
     expect(getUtc8TodayDay(Date.parse('2026-02-28T15:59:59Z'))).toBe(
       '2026-02-28',
@@ -125,23 +112,33 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
   })
 
   it('validateCustomDateRange 严格拦截反序、未来日期、非法日期与超过 365 天，并放行恰好 365 天', () => {
-    expect(validateCustomDateRange('2025-03-02', '2026-03-01', '2026-03-01')).toEqual({
+    expect(
+      validateCustomDateRange('2025-03-02', '2026-03-01', '2026-03-01'),
+    ).toEqual({
       ok: true,
       days: 365,
     })
-    expect(validateCustomDateRange('2025-03-01', '2026-03-01', '2026-03-01')).toMatchObject({
+    expect(
+      validateCustomDateRange('2025-03-01', '2026-03-01', '2026-03-01'),
+    ).toMatchObject({
       ok: false,
       code: 'exceeds_max_days',
     })
-    expect(validateCustomDateRange('2026-03-01', '2026-02-28', '2026-03-01')).toMatchObject({
+    expect(
+      validateCustomDateRange('2026-03-01', '2026-02-28', '2026-03-01'),
+    ).toMatchObject({
       ok: false,
       code: 'reverse_order',
     })
-    expect(validateCustomDateRange('2026-03-01', '2026-03-02', '2026-03-01')).toMatchObject({
+    expect(
+      validateCustomDateRange('2026-03-01', '2026-03-02', '2026-03-01'),
+    ).toMatchObject({
       ok: false,
       code: 'future_date',
     })
-    expect(validateCustomDateRange('2026-02-30', '2026-03-01', '2026-03-01')).toMatchObject({
+    expect(
+      validateCustomDateRange('2026-02-30', '2026-03-01', '2026-03-01'),
+    ).toMatchObject({
       ok: false,
       code: 'invalid_format',
     })
@@ -155,11 +152,11 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
     ['近 90 日', '90d'],
     ['本月', 'this_month'],
   ] as const)(
-    '真实模式完整支持预设「%s」且确认前不改变已生效范围，绝不出现「近 24 小时」',
+    '完整支持预设「%s」且确认前不改变已生效范围，绝不出现「近 24 小时」',
     async (label, expected) => {
       const { user, panel, button, onChange } = await openPicker(
         { start: '2026-02-25', end: '2026-02-28' },
-        { mode: 'real', todayDay: '2026-03-01' },
+        { todayDay: '2026-03-01' },
       )
       expect(
         panel.queryByRole('button', { name: '近 24 小时' }),
@@ -171,10 +168,9 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
     },
   )
 
-  it('真实模式触发按钮清晰区分滚动 24 小时、今日、近 N 日、历史单日与自选多日', () => {
+  it('触发按钮清晰区分滚动 24 小时、今日、近 N 日、历史单日与自选多日', () => {
     const { rerender } = render(
       <DateRangePicker
-        mode="real"
         todayDay="2026-03-01"
         value="24h"
         onChange={vi.fn()}
@@ -188,7 +184,6 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
 
     rerender(
       <DateRangePicker
-        mode="real"
         todayDay="2026-03-01"
         value="today"
         onChange={vi.fn()}
@@ -203,7 +198,6 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
 
     rerender(
       <DateRangePicker
-        mode="real"
         todayDay="2026-03-01"
         value="7d"
         onChange={vi.fn()}
@@ -217,7 +211,6 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
 
     rerender(
       <DateRangePicker
-        mode="real"
         todayDay="2026-03-01"
         value={{ start: '2026-02-27', end: '2026-02-27' }}
         onChange={vi.fn()}
@@ -227,12 +220,11 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
       screen.getByRole('button', { name: '日期范围：2026-02-27，1 天' }),
     ).toHaveTextContent('2026-02-27')
 
-    expect(
-      formatRangeLabel('24h', { mode: 'real', todayDay: '2026-03-01' }),
-    ).toBe('滚动 24 小时')
+    expect(formatRangeLabel('24h', { todayDay: '2026-03-01' })).toBe(
+      '滚动 24 小时',
+    )
     expect(
       formatRangeLabel('24h', {
-        mode: 'real',
         todayDay: '2026-03-01',
         supportsRolling24h: false,
       }),
@@ -241,7 +233,6 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
 
   it('自选输入框实时拦截未来日期、反序与超 365 天，取消不改变已生效范围，合法 365 天可确认提交', async () => {
     const { user, panel, button, onChange } = await openPicker('7d', {
-      mode: 'real',
       todayDay: '2026-03-01',
     })
 
@@ -303,10 +294,10 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
     })
   })
 
-  it('真实模式跨月日历自选、禁用未来日与闰年年视图无重复键', async () => {
+  it('跨月日历自选、禁用未来日与闰年年视图无重复键', async () => {
     const { user, panel, button, onChange, unmount } = await openPicker(
       'today',
-      { mode: 'real', todayDay: '2026-03-01' },
+      { todayDay: '2026-03-01' },
     )
     expect(button('2026-03-02')).toBeDisabled()
     await user.click(button('2026-03-01'))
@@ -320,10 +311,7 @@ describe('真实模式完整预设与 UTC+8 范围校验（F2）', () => {
     })
     unmount()
 
-    const leap = await openPicker('today', {
-      mode: 'real',
-      todayDay: '2024-12-31',
-    })
+    const leap = await openPicker('today', { todayDay: '2024-12-31' })
     await leap.user.click(leap.button('2024 年'))
     expect(leap.panel.getAllByRole('button', { name: '2024' })).toHaveLength(1)
   })

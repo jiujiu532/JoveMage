@@ -87,9 +87,9 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
 
   if (!hasUsageApi) {
     return (
-      <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-4 text-[12.5px] text-[var(--muted-foreground)]">
+      <p className="py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
         当前数据源未启用账号用量记录查询能力。
-      </div>
+      </p>
     )
   }
 
@@ -182,7 +182,7 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
       )}
 
       {items.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-10 text-center">
+        <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-10 text-center">
           <Inbox
             className="size-7 text-[var(--subtle-foreground)]"
             aria-hidden="true"
@@ -195,9 +195,9 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
           </p>
         </div>
       ) : (
-        <ul className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)]">
+        <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
           {items.map((entry) => (
-            <li key={entry.id} className="space-y-1.5 px-3.5 py-2.5 text-[12px]">
+            <li key={entry.id} className="space-y-1.5 py-3 text-[12px] last:pb-0">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="font-medium text-[var(--foreground)]">

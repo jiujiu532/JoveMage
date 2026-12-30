@@ -1562,8 +1562,8 @@ export function DerivedOverviewCharts({
                 </tr>
               </thead>
               <tbody>
-                {buckets.map((bucket) => (
-                  <tr key={bucket.start}>
+                {buckets.map((bucket, idx) => (
+                  <tr key={`${bucket.start}-${idx}`}>
                     <td>{bucket.label}</td>
                     <td>{bucket.covered ? '已覆盖' : '未覆盖'}</td>
                     <td>{bucket.covered ? bucket.total : '—'}</td>

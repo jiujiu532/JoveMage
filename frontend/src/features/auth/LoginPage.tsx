@@ -5,7 +5,6 @@ import {
   Clock,
   Eye,
   EyeOff,
-  FlaskConical,
   Info,
   Loader2,
   LockKeyhole,
@@ -13,7 +12,6 @@ import {
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { ThemeControl } from '@/components/layout/ThemeControl'
-import { Badge } from '@/components/ui/badge'
 import { BrandMark } from '@/components/ui/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
@@ -28,25 +26,17 @@ export interface LoginPageProps {
   onLoginSuccess: (safeTarget: string) => void
 }
 
-function createLoginFormSchema(isDemoPreview: boolean) {
-  return z.object({
-    password: z.string().refine((value) => value.trim().length > 0, {
-      message: isDemoPreview ? '请输入演示密码' : '请输入管理员密码',
-    }),
-  })
-}
+const loginFormSchema = z.object({
+  password: z.string().refine((value) => value.trim().length > 0, {
+    message: '请输入管理员密码',
+  }),
+})
 
-type LoginFormValues = z.infer<ReturnType<typeof createLoginFormSchema>>
+type LoginFormValues = z.infer<typeof loginFormSchema>
 
 export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
-  const { auth, demoControls } = useConsoleServices()
+  const { auth } = useConsoleServices()
   const session = useAuthSession()
-  const isDemoPreview =
-    __DEMO_MODE__ && (Boolean(demoControls) || session.isDemoPreview)
-  const loginFormSchema = React.useMemo(
-    () => createLoginFormSchema(isDemoPreview),
-    [isDemoPreview],
-  )
 
   const [showPassword, setShowPassword] = React.useState(false)
   const [submitting, setSubmitting] = React.useState(false)
@@ -203,22 +193,8 @@ export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
             return
           }
 
-          // F0 模拟预览模式保留原有 Error 提示与清框回焦；真实模式绝不透传未知错误原文
-          const fallbackMessage =
-            isDemoPreview && err instanceof Error && err.message
-              ? err.message
-              : '登录请求未能完成，请核对网络与服务状态后重试。'
-          setAuthError(fallbackMessage)
-          if (isDemoPreview) {
-            setValue('password', '', {
-              shouldValidate: false,
-              shouldDirty: false,
-            })
-            submittingRef.current = false
-            setSubmitting(false)
-            passwordInputRef.current?.focus()
-            return
-          }
+          // 未知非受控异常绝不透传原文，统一展示白名单安全中文提示
+          setAuthError('登录请求未能完成，请核对网络与服务状态后重试。')
           submittingRef.current = false
           setSubmitting(false)
         } finally {
@@ -261,12 +237,6 @@ export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
                 </span>
               </div>
             </div>
-            {isDemoPreview && (
-              <Badge variant="primary" className="gap-1">
-                <FlaskConical className="h-3 w-3" aria-hidden="true" />
-                <span>模拟预览</span>
-              </Badge>
-            )}
           </div>
 
           <div className="mt-5">
@@ -289,18 +259,6 @@ export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
                 aria-hidden="true"
               />
               <span>{sessionNotice}</span>
-            </div>
-          )}
-
-          {isDemoPreview && (
-            <div className="mt-4 rounded-lg border border-[var(--primary-soft-border)] bg-[var(--primary-soft)] px-3.5 py-2.5">
-              <p className="text-[12px] leading-relaxed text-[var(--foreground)]">
-                模拟预览模式：请输入公开示例密码{' '}
-                <code className="font-mono-tech rounded border border-[var(--border)] bg-[var(--card)] px-1.5 py-0.5 text-[12px] font-semibold text-[var(--primary-text)]">
-                  demo
-                </code>{' '}
-                进入（不会发送任何真实请求，也不会保存输入）
-              </p>
             </div>
           )}
 
@@ -329,9 +287,7 @@ export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
                   autoCapitalize="off"
                   autoCorrect="off"
                   spellCheck={false}
-                  placeholder={
-                    isDemoPreview ? '请输入示例密码 demo' : '请输入管理员密码'
-                  }
+                  placeholder="请输入管理员密码"
                   readOnly={submitting}
                   aria-busy={submitting}
                   aria-invalid={Boolean(errorMessage)}

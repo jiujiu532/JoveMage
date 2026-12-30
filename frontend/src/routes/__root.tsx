@@ -21,9 +21,12 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useTheme } from '@/hooks/useTheme'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
+  clearConsoleSessionEphemeralState,
+  navigateToTrustedDestination,
+} from '@/components/layout/consoleRouteNav'
+import {
   resolveTrustedRouterTarget,
   sanitizeRedirectTarget,
-  type TrustedRouterDestination,
 } from '@/lib/routes'
 
 export interface ConsoleRouterContext {
@@ -38,6 +41,10 @@ const KNOWN_CONSOLE_PATHS = new Set([
   '/accounts',
   '/keys',
   '/proxy',
+  '/logs',
+  '/logs/tasks',
+  '/gallery',
+  '/debug',
   '/login',
   '/setup',
 ])
@@ -57,28 +64,6 @@ function RootLayout() {
   const [retryingBoot, setRetryingBoot] = useState(false)
   const [recheckingSession, setRecheckingSession] = useState(false)
 
-  const navigateToTrustedDestination = async (
-    dest: TrustedRouterDestination,
-    replace: boolean,
-  ) => {
-    switch (dest.to) {
-      case '/monitor':
-        await navigate({ to: '/monitor', replace })
-        return
-      case '/accounts':
-        await navigate({ to: '/accounts', search: dest.search, replace })
-        return
-      case '/keys':
-        await navigate({ to: '/keys', search: dest.search, replace })
-        return
-      case '/proxy':
-        await navigate({ to: '/proxy', replace })
-        return
-      default:
-        await navigate({ to: '/', replace })
-    }
-  }
-
   // 运行期若检测到实例进入首装态/中断态或未认证滞留在受保护路径，兜底收敛路由防白屏
   useEffect(() => {
     if (isRouteTransitioning || retryingBoot || recheckingSession) return
@@ -87,6 +72,7 @@ function RootLayout() {
         session.phase === 'setup_interrupted') &&
       pathname !== '/setup'
     ) {
+      clearConsoleSessionEphemeralState()
       void runWithForcedNavigationBypass(() =>
         navigate({ to: '/setup', replace: true }),
       )
@@ -97,6 +83,7 @@ function RootLayout() {
       pathname !== '/login' &&
       pathname !== '/setup'
     ) {
+      clearConsoleSessionEphemeralState()
       void runWithForcedNavigationBypass(() =>
         navigate({ to: '/login', search: {}, replace: true }),
       )
@@ -149,7 +136,7 @@ function RootLayout() {
             searchParams.get('redirect'),
             basePath,
           )
-          await navigateToTrustedDestination(dest, true)
+          await navigateToTrustedDestination(navigate, dest, true)
           return
         }
         await navigate({ to: '/', replace: true })

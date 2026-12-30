@@ -1,9 +1,19 @@
 import { QueryClient } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ConsoleServiceError } from '@/contracts/console'
+import {
+  clearOpsHandoff,
+  consumeOpsHandoff,
+  peekOpsHandoffTargetPath,
+  setOpsHandoff,
+} from '@/lib/opsHandoff'
 import { CrossOriginAdminApiError } from '@/lib/runtimePaths'
 import { createRealAuthRuntime, createRealAuthService } from './authService'
 import { createAdminHttpClient, isAbortError } from './http'
+import {
+  getActivePrivateMediaUrlCount,
+  revokeAllActivePrivateMediaUrls,
+} from './mediaBinary'
 
 function jsonResponse(
   body: unknown,
@@ -301,7 +311,6 @@ describe('createRealAuthService & createRealAuthRuntime', () => {
     expect(s2.phase).toBe('authenticated')
     expect(s1.authenticated).toBe(true)
     expect(s1.version).toBe('1.2.3')
-    expect(s1.isDemoPreview).toBe(false)
 
     // 私有 CSRF 绝不进入 AuthSession、storage 或 QueryClient
     expect(JSON.stringify(auth.getSession())).not.toContain(
@@ -1660,5 +1669,124 @@ describe('createRealAuthService & createRealAuthRuntime', () => {
     expect(
       captured.filter((c) => c.url === '/api/accounts/update'),
     ).toHaveLength(1)
+  })
+
+  it('F4 会话切代联动清理：同步绑定 opsHandoff 代次读取器，在退出、401 与改密重登时立即清空交接与全部私图 Blob URL', async () => {
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    let blobSeq = 0
+    const revokedUrls: string[] = []
+    URL.createObjectURL = vi.fn(() => {
+      blobSeq += 1
+      return `blob:http://localhost/auth-cleanup-${blobSeq}`
+    })
+    URL.revokeObjectURL = vi.fn((url: string) => {
+      revokedUrls.push(url)
+    })
+
+    try {
+      clearOpsHandoff()
+      revokeAllActivePrivateMediaUrls()
+
+      let media401 = false
+      const qc = createQueryClient()
+      const runtime = createRealAuthRuntime(qc, {
+        apiBase: '/jovemage',
+        fetchImpl: vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input)
+          if (url === '/jovemage/auth/login') {
+            return jsonResponse({
+              ok: true,
+              authenticated: true,
+              csrf_token: 'csrf-f4-cleanup',
+              version: '1.0.0',
+            })
+          }
+          if (url === '/jovemage/auth/logout') {
+            return jsonResponse({ ok: true })
+          }
+          if (url === '/jovemage/api/auth/password') {
+            return jsonResponse({ ok: true })
+          }
+          if (url.startsWith('/jovemage/images/')) {
+            if (media401) {
+              return jsonResponse(
+                { detail: { code: 'unauthorized', error: 'expired' } },
+                { status: 401 },
+              )
+            }
+            return new Response(new Uint8Array([0x89, 0x50, 0x4e, 0x47]), {
+              status: 200,
+              headers: { 'Content-Type': 'image/png' },
+            })
+          }
+          return jsonResponse({ ok: true })
+        }),
+      })
+
+      // 1. 未认证时 protectedMediaFetch 零请求拒绝
+      await expect(
+        runtime.protectedMediaFetch('/images/2026/a.png'),
+      ).rejects.toMatchObject({ kind: 'unauthorized', status: 401 })
+
+      // 2. 登录后写入 opsHandoff 与私图 Blob，验证代次一致可消费，随后 logout 立即双清
+      await runtime.auth.login('admin-pass')
+      expect(
+        setOpsHandoff({ kind: 'gallery_task', taskId: 'task-epoch-01', imageIndex: 0 }),
+      ).toBe(true)
+      expect(peekOpsHandoffTargetPath()).toBe('/gallery')
+
+      const img1 = await runtime.protectedMediaFetch('/images/2026/a.png')
+      expect(getActivePrivateMediaUrlCount()).toBe(1)
+
+      await runtime.auth.logout()
+      expect(peekOpsHandoffTargetPath()).toBeNull()
+      expect(consumeOpsHandoff('gallery_task')).toBeNull()
+      expect(getActivePrivateMediaUrlCount()).toBe(0)
+      expect(revokedUrls).toContain(img1.objectUrl)
+
+      // 3. 重新登录后通过 protectedMediaFetch 遭遇 401：立即触发失效并清理交接与已存 Blob URL
+      await runtime.auth.login('admin-pass')
+      const onRedirect = vi.fn()
+      runtime.auth.setUnauthorizedRedirectHandler?.(onRedirect)
+
+      const img2 = await runtime.protectedMediaFetch('/images/2026/b.png')
+      expect(
+        setOpsHandoff({ kind: 'pending_task', taskId: 'task-pending-401' }),
+      ).toBe(true)
+      expect(getActivePrivateMediaUrlCount()).toBe(1)
+
+      media401 = true
+      await expect(
+        runtime.protectedMediaFetch('/images/2026/c.png'),
+      ).rejects.toMatchObject({ kind: 'unauthorized', status: 401 })
+
+      expect(onRedirect).toHaveBeenCalledTimes(1)
+      expect(runtime.auth.getSession().phase).toBe('unauthenticated')
+      expect(peekOpsHandoffTargetPath()).toBeNull()
+      expect(getActivePrivateMediaUrlCount()).toBe(0)
+      expect(revokedUrls).toContain(img2.objectUrl)
+
+      // 4. 改密成功同样推进代次并清理交接与 Blob URL
+      media401 = false
+      await runtime.auth.login('admin-pass')
+      const img3 = await runtime.protectedMediaFetch('/images/2026/d.png')
+      expect(
+        setOpsHandoff({ kind: 'gallery_task', taskId: 'task-pwd-change' }),
+      ).toBe(true)
+
+      await runtime.auth.changePassword?.({
+        currentPassword: 'old-password',
+        newPassword: 'new-strong-password',
+      })
+      expect(peekOpsHandoffTargetPath()).toBeNull()
+      expect(getActivePrivateMediaUrlCount()).toBe(0)
+      expect(revokedUrls).toContain(img3.objectUrl)
+    } finally {
+      clearOpsHandoff()
+      revokeAllActivePrivateMediaUrls()
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
   })
 })

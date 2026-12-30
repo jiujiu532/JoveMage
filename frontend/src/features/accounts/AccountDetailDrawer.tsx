@@ -1,7 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { useQuery } from '@tanstack/react-query'
 import {
-  AlertTriangle,
   Clock,
   Info,
   KeyRound,
@@ -13,14 +11,11 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type {
-  AccountDetailRecord,
   AccountGroupOption,
   AccountQuota,
   AccountRecord,
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
-import { useAuthSession } from '@/hooks/useAuthSession'
-import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
@@ -41,12 +36,8 @@ import {
   resolveSafeMutationErrorMessage,
 } from './accountFormUtils'
 
-const REAL_READ_ONLY_NOTICE =
+const READ_ONLY_NOTICE =
   '当前数据源仅提供只读账号台账与诊断状态展示，未启用账号编辑、凭据查看与写操作能力。'
-
-const DEMO_FALLBACK_READ_ONLY_NOTICE = __DEMO_MODE__
-  ? 'F0 样板仅展示脱敏只读信息，凭据操作与真实探活将在 F2 接入。'
-  : ''
 
 type DrawerTab = 'overview' | 'edit' | 'usage'
 
@@ -58,10 +49,8 @@ const DRAWER_TAB_OPTIONS = [
 
 export interface AccountDetailDrawerProps {
   accountId: string | null
-  /** 真实模式下直接复用当前页已投影记录，严守零额外请求 */
+  /** 直接复用当前页已投影记录，严守零额外请求 */
   selectedRecord?: AccountRecord | null
-  /** 短期单调修订号，用于 F0 演示模式隔离查询缓存键且不把账号标识写入缓存键 */
-  requestRevision?: number
   availableGroups?: readonly AccountGroupOption[]
   canManage?: boolean
   isMobile: boolean
@@ -103,10 +92,7 @@ function isFocusableTrigger(el: HTMLElement): boolean {
   return true
 }
 
-function focusSafelyAfterClose(
-  targetId: string | null,
-  isRealMode: boolean,
-): void {
+function focusSafelyAfterClose(targetId: string | null): void {
   if (targetId) {
     const selector = `[data-account-detail-trigger="${escapeAttrSelector(targetId)}"]`
     const triggerEl = document.querySelector<HTMLElement>(selector)
@@ -118,17 +104,15 @@ function focusSafelyAfterClose(
     }
   }
 
-  // 真实模式下若原行因刷新/翻页/筛选离开当前页，优先回焦当前页可见的首个详情触发按钮
-  if (isRealMode) {
-    const triggers = document.querySelectorAll<HTMLElement>(
-      '[data-account-detail-trigger]',
-    )
-    for (const candidate of triggers) {
-      if (isFocusableTrigger(candidate)) {
-        candidate.focus({ preventScroll: true })
-        candidate.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
-        return
-      }
+  // 若原行因刷新/翻页/筛选离开当前页，优先回焦当前页可见的首个详情触发按钮
+  const triggers = document.querySelectorAll<HTMLElement>(
+    '[data-account-detail-trigger]',
+  )
+  for (const candidate of triggers) {
+    if (isFocusableTrigger(candidate)) {
+      candidate.focus({ preventScroll: true })
+      candidate.scrollIntoView?.({ block: 'nearest', inline: 'nearest' })
+      return
     }
   }
 
@@ -156,7 +140,6 @@ function describeQuotaExplanation(quota: AccountQuota): string {
 export function AccountDetailDrawer({
   accountId,
   selectedRecord = null,
-  requestRevision = 0,
   availableGroups = [],
   canManage = false,
   isMobile,
@@ -164,9 +147,8 @@ export function AccountDetailDrawer({
   onAccountMutated,
 }: AccountDetailDrawerProps) {
   const { dataSource } = useConsoleServices()
-  const session = useAuthSession()
-  const isRealMode = !__DEMO_MODE__ || dataSource.mode === 'real'
-  const isOpen = Boolean(accountId) && (!isRealMode || Boolean(selectedRecord))
+  const detail: AccountRecord | null = selectedRecord
+  const isOpen = Boolean(accountId) && Boolean(detail)
 
   const [tabState, setTabState] = useState<{
     accountId: string | null
@@ -241,35 +223,10 @@ export function AccountDetailDrawer({
       wasOpenRef.current = false
       if (!handledCloseFocusRef.current) {
         handledCloseFocusRef.current = true
-        focusSafelyAfterClose(lastOpenedIdRef.current, isRealMode)
+        focusSafelyAfterClose(lastOpenedIdRef.current)
       }
     }
-  }, [isOpen, isRealMode])
-
-  const detailQuery = useQuery({
-    queryKey: ['account-detail', session.sessionEpoch, requestRevision],
-    queryFn: ({ signal }) => {
-      if (!dataSource.getAccountDetail || !accountId) {
-        throw new Error('账号详情读取能力不可用')
-      }
-      return dataSource.getAccountDetail(accountId, signal)
-    },
-    enabled:
-      !isRealMode &&
-      Boolean(accountId) &&
-      session.authenticated &&
-      typeof dataSource.getAccountDetail === 'function',
-    retry: false,
-    refetchOnWindowFocus: false,
-  })
-
-  const detail: AccountDetailRecord | AccountRecord | null = isRealMode
-    ? selectedRecord
-    : (detailQuery.data ?? null)
-
-  const isInitialLoading =
-    !isRealMode && Boolean(accountId) && !detail && detailQuery.isPending
-  const showSkeleton = useDelayedLoading(isInitialLoading, 150)
+  }, [isOpen])
 
   const channelRouteDisplay = detail
     ? detail.channel === 'chatgpt'
@@ -277,24 +234,7 @@ export function AccountDetailDrawer({
       : `${formatChannelLabel(detail.channel)}（${formatRouteLineLabel(detail.routeLine)}）`
     : ''
 
-  const showSplitCooldowns =
-    isRealMode ||
-    (detail !== null &&
-      (detail.imageCooldownUntil !== undefined ||
-        detail.uploadCooldownUntil !== undefined))
-
-  const legacyCooldownUntil: string | null =
-    !showSplitCooldowns &&
-    detail !== null &&
-    'cooldownUntil' in detail &&
-    typeof detail.cooldownUntil === 'string' &&
-    detail.cooldownUntil.length > 0
-      ? detail.cooldownUntil
-      : null
-
-  const readOnlyNotice = isRealMode
-    ? (detail?.readOnlyNotice ?? REAL_READ_ONLY_NOTICE)
-    : (detail?.readOnlyNotice ?? DEMO_FALLBACK_READ_ONLY_NOTICE)
+  const readOnlyNotice = detail?.readOnlyNotice ?? READ_ONLY_NOTICE
 
   const handleToggleDisable = async () => {
     if (!detail || actionBusy || typeof dataSource.updateAccount !== 'function') {
@@ -446,7 +386,7 @@ export function AccountDetailDrawer({
         onCloseAutoFocus={(event) => {
           event.preventDefault()
           handledCloseFocusRef.current = true
-          focusSafelyAfterClose(lastOpenedIdRef.current, isRealMode)
+          focusSafelyAfterClose(lastOpenedIdRef.current)
         }}
       >
         <div className="space-y-3 border-b border-[var(--border)] px-5 py-4 pr-12">
@@ -461,11 +401,7 @@ export function AccountDetailDrawer({
                   <AccountStatusBadge status={detail.status} />
                 </>
               ) : (
-                <span>
-                  {!__DEMO_MODE__ || isRealMode
-                    ? '查看脱敏后的账号信息'
-                    : '查看脱敏后的模拟账号只读信息'}
-                </span>
+                <span>查看脱敏后的账号信息</span>
               )}
             </DialogDescription>
           </div>
@@ -481,49 +417,8 @@ export function AccountDetailDrawer({
           )}
         </div>
 
-        <div className="console-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
-          {isInitialLoading ? (
-            showSkeleton ? (
-              <div className="space-y-4" aria-hidden="true">
-                <div className="h-20 rounded-xl console-skeleton" />
-                <div className="space-y-2.5 rounded-xl border border-[var(--border)] p-4">
-                  {Array.from({ length: 6 }).map((_, idx) => (
-                    <div
-                      key={`detail-sk-${idx}`}
-                      className="flex items-center justify-between gap-4"
-                    >
-                      <div className="h-3.5 w-20 rounded console-skeleton" />
-                      <div className="h-3.5 w-40 rounded console-skeleton" />
-                    </div>
-                  ))}
-                </div>
-              </div>
-            ) : (
-              <div className="min-h-[200px]" aria-busy="true" />
-            )
-          ) : !isRealMode && detailQuery.isError && !detail ? (
-            <div
-              role="alert"
-              className="flex flex-col items-start gap-3 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] p-4 text-[var(--foreground)]"
-            >
-              <div className="flex items-center gap-2 font-semibold text-[var(--status-abnormal)]">
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                <span>账号详情读取失败</span>
-              </div>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                {detailQuery.error instanceof Error
-                  ? detailQuery.error.message
-                  : '读取账号详情时发生异常，请重试。'}
-              </p>
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => void detailQuery.refetch()}
-              >
-                重试
-              </Button>
-            </div>
-          ) : detail ? (
+        <div className="console-scroll flex-1 overflow-y-auto px-5 py-4">
+          {detail ? (
             activeTab === 'edit' && canManage ? (
               <AccountEditTab
                 key={detail.id}
@@ -541,47 +436,32 @@ export function AccountDetailDrawer({
                 active={isOpen && activeTab === 'usage'}
               />
             ) : (
-              <>
-                {!isRealMode && detailQuery.isError && (
-                  <div
-                    role="alert"
-                    className="flex items-center justify-between gap-3 rounded-xl border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3.5 py-2.5 text-[12px]"
-                  >
-                    <span className="text-[var(--foreground)]">
-                      详情刷新失败，当前展示为上次缓存数据。
-                    </span>
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      onClick={() => void detailQuery.refetch()}
-                    >
-                      重试
-                    </Button>
-                  </div>
-                )}
-
+              <div className="divide-y divide-[var(--border)]">
                 {effectiveActionFeedback && (
-                  <div
-                    role={
-                      effectiveActionFeedback.tone === 'error'
-                        ? 'alert'
-                        : 'status'
-                    }
-                    className={cn(
-                      'rounded-xl border px-3.5 py-2.5 text-[12px]',
-                      effectiveActionFeedback.tone === 'error' &&
-                        'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] text-[var(--foreground)]',
-                      effectiveActionFeedback.tone === 'warning' &&
-                        'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] text-[var(--foreground)]',
-                      effectiveActionFeedback.tone === 'info' &&
-                        'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/50 text-[var(--foreground)]',
-                    )}
-                  >
-                    {effectiveActionFeedback.message}
+                  <div className="pb-4">
+                    <div
+                      role={
+                        effectiveActionFeedback.tone === 'error'
+                          ? 'alert'
+                          : 'status'
+                      }
+                      className={cn(
+                        'rounded-xl border px-3.5 py-2.5 text-[12px]',
+                        effectiveActionFeedback.tone === 'error' &&
+                          'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] text-[var(--foreground)]',
+                        effectiveActionFeedback.tone === 'warning' &&
+                          'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] text-[var(--foreground)]',
+                        effectiveActionFeedback.tone === 'info' &&
+                          'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/50 text-[var(--foreground)]',
+                      )}
+                    >
+                      {effectiveActionFeedback.message}
+                    </div>
                   </div>
                 )}
 
-                <section className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3.5">
+                {/* 当前状态与诊断说明（平铺无套卡） */}
+                <section className="space-y-1.5 py-4 first:pt-0">
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <span className="text-[12px] font-medium text-[var(--muted-foreground)]">
                       当前状态与诊断说明
@@ -596,19 +476,13 @@ export function AccountDetailDrawer({
                       {detail.statusReason}
                     </p>
                   )}
-                  {legacyCooldownUntil && (
-                    <div className="flex items-center gap-1.5 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-2.5 py-1.5 text-[12px] text-[var(--status-limited)] num-tabular">
-                      <Clock className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                      <span>冷却截止：{legacyCooldownUntil}</span>
-                    </div>
-                  )}
                 </section>
 
-                {/* 行级安全操作区（仅 F2 写能力可用时展示） */}
+                {/* 行级安全操作区（平铺无套卡） */}
                 {canManage && (
                   <section
                     aria-label="单账号快捷运维操作"
-                    className="flex flex-wrap items-center gap-2 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3"
+                    className="flex flex-wrap items-center gap-2 py-3.5"
                   >
                     {typeof dataSource.updateAccount === 'function' && (
                       <Button
@@ -693,8 +567,9 @@ export function AccountDetailDrawer({
                   </section>
                 )}
 
-                <dl className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)] text-[13px]">
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                {/* 脱敏元数据清单（平铺细线分隔，零套卡） */}
+                <dl className="divide-y divide-[var(--border)] py-1 text-[13px]">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       账号标识
                     </dt>
@@ -703,16 +578,16 @@ export function AccountDetailDrawer({
                     </dd>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
-                      {!__DEMO_MODE__ || isRealMode ? '不透明 ID' : '合成 ID'}
+                      不透明 ID
                     </dt>
                     <dd className="font-mono-tech text-[12px] text-[var(--foreground)]">
                       {detail.id}
                     </dd>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       渠道 / 线路
                     </dt>
@@ -721,7 +596,7 @@ export function AccountDetailDrawer({
                     </dd>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       所属分组
                     </dt>
@@ -730,7 +605,7 @@ export function AccountDetailDrawer({
                     </dd>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       额度 / 积分
                     </dt>
@@ -752,7 +627,7 @@ export function AccountDetailDrawer({
                   </div>
 
                   {canManage && (
-                    <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                    <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                       <dt className="text-[12px] text-[var(--muted-foreground)]">
                         出口代理
                       </dt>
@@ -762,80 +637,63 @@ export function AccountDetailDrawer({
                     </div>
                   )}
 
-                  {showSplitCooldowns && (
-                    <>
-                      <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
-                        <dt className="text-[12px] text-[var(--muted-foreground)]">
-                          生图冷却截止
-                        </dt>
-                        <dd
-                          className={cn(
-                            'flex items-center gap-1.5 num-tabular',
-                            detail.imageCooldownUntil
-                              ? 'font-medium text-[var(--status-limited)]'
-                              : 'text-[var(--muted-foreground)]',
-                          )}
-                        >
-                          {detail.imageCooldownUntil && (
-                            <Clock
-                              className="h-3.5 w-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>{detail.imageCooldownUntil ?? '无冷却'}</span>
-                        </dd>
-                      </div>
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                    <dt className="text-[12px] text-[var(--muted-foreground)]">
+                      生图冷却截止
+                    </dt>
+                    <dd
+                      className={cn(
+                        'flex items-center gap-1.5 num-tabular',
+                        detail.imageCooldownUntil
+                          ? 'font-medium text-[var(--status-limited)]'
+                          : 'text-[var(--muted-foreground)]',
+                      )}
+                    >
+                      {detail.imageCooldownUntil && (
+                        <Clock
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{detail.imageCooldownUntil ?? '无冷却'}</span>
+                    </dd>
+                  </div>
 
-                      <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
-                        <dt className="text-[12px] text-[var(--muted-foreground)]">
-                          上传冷却截止
-                        </dt>
-                        <dd
-                          className={cn(
-                            'flex items-center gap-1.5 num-tabular',
-                            detail.uploadCooldownUntil
-                              ? 'font-medium text-[var(--status-limited)]'
-                              : 'text-[var(--muted-foreground)]',
-                          )}
-                        >
-                          {detail.uploadCooldownUntil && (
-                            <Clock
-                              className="h-3.5 w-3.5 shrink-0"
-                              aria-hidden="true"
-                            />
-                          )}
-                          <span>{detail.uploadCooldownUntil ?? '无冷却'}</span>
-                        </dd>
-                      </div>
-                    </>
-                  )}
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                    <dt className="text-[12px] text-[var(--muted-foreground)]">
+                      上传冷却截止
+                    </dt>
+                    <dd
+                      className={cn(
+                        'flex items-center gap-1.5 num-tabular',
+                        detail.uploadCooldownUntil
+                          ? 'font-medium text-[var(--status-limited)]'
+                          : 'text-[var(--muted-foreground)]',
+                      )}
+                    >
+                      {detail.uploadCooldownUntil && (
+                        <Clock
+                          className="h-3.5 w-3.5 shrink-0"
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{detail.uploadCooldownUntil ?? '无冷却'}</span>
+                    </dd>
+                  </div>
 
-                  {!__DEMO_MODE__ || isRealMode ? (
-                    <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
-                      <dt className="text-[12px] text-[var(--muted-foreground)]">
-                        今日已生图
-                      </dt>
-                      <dd className="num-tabular text-[var(--foreground)]">
-                        {detail.dailyImageCount !== null &&
-                        detail.dailyImageCount !== undefined
-                          ? `${detail.dailyImageCount} 张`
-                          : '不可用'}
-                      </dd>
-                    </div>
-                  ) : (
-                    <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
-                      <dt className="text-[12px] text-[var(--muted-foreground)]">
-                        近 24 小时调用
-                      </dt>
-                      <dd className="num-tabular text-[var(--foreground)]">
-                        {detail.recentCalls24h !== undefined
-                          ? `${detail.recentCalls24h} 次`
-                          : '不可用'}
-                      </dd>
-                    </div>
-                  )}
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                    <dt className="text-[12px] text-[var(--muted-foreground)]">
+                      今日已生图
+                    </dt>
+                    <dd className="num-tabular text-[var(--foreground)]">
+                      {detail.dailyImageCount !== null &&
+                      detail.dailyImageCount !== undefined
+                        ? `${detail.dailyImageCount} 张`
+                        : '不可用'}
+                    </dd>
+                  </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       最近核检时间
                     </dt>
@@ -844,17 +702,17 @@ export function AccountDetailDrawer({
                     </dd>
                   </div>
 
-                  <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                  <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       最近使用时间
                     </dt>
                     <dd className="num-tabular text-[var(--foreground)]">
-                      {detail.lastUsedAt ?? (isRealMode ? '不可用' : '暂无记录')}
+                      {detail.lastUsedAt ?? '不可用'}
                     </dd>
                   </div>
 
                   {canManage && detail.notes && (
-                    <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
+                    <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[112px_1fr] sm:gap-3">
                       <dt className="text-[12px] text-[var(--muted-foreground)]">
                         备注
                       </dt>
@@ -866,15 +724,15 @@ export function AccountDetailDrawer({
                 </dl>
 
                 {!canManage && (
-                  <div className="flex items-start gap-2 rounded-xl border border-[var(--border)] bg-[var(--elevated)] px-3.5 py-3 text-[12px] text-[var(--muted-foreground)]">
+                  <p className="flex items-start gap-2 pt-3.5 text-[12px] leading-relaxed text-[var(--muted-foreground)]">
                     <Info
-                      className="mt-0.5 h-4 w-4 shrink-0 text-[var(--primary-text)]"
+                      className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]"
                       aria-hidden="true"
                     />
                     <span>{readOnlyNotice}</span>
-                  </div>
+                  </p>
                 )}
-              </>
+              </div>
             )
           ) : null}
         </div>

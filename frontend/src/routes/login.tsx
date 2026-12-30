@@ -4,36 +4,16 @@ import {
   useNavigate,
   useRouter,
 } from '@tanstack/react-router'
+import {
+  navigateToTrustedDestination,
+  throwTrustedRedirect,
+} from '@/components/layout/consoleRouteNav'
 import { LoginPage } from '@/features/auth/LoginPage'
 import {
   parseLoginSearch,
   resolveTrustedRouterTarget,
   sanitizeRedirectTarget,
-  type TrustedRouterDestination,
 } from '@/lib/routes'
-
-function throwTrustedRedirect(dest: TrustedRouterDestination): never {
-  switch (dest.to) {
-    case '/monitor':
-      throw redirect({ to: '/monitor', replace: true })
-    case '/accounts':
-      throw redirect({
-        to: '/accounts',
-        search: dest.search,
-        replace: true,
-      })
-    case '/keys':
-      throw redirect({
-        to: '/keys',
-        search: dest.search,
-        replace: true,
-      })
-    case '/proxy':
-      throw redirect({ to: '/proxy', replace: true })
-    default:
-      throw redirect({ to: '/', replace: true })
-  }
-}
 
 function LoginRouteComponent() {
   const search = Route.useSearch()
@@ -49,31 +29,7 @@ function LoginRouteComponent() {
       redirectTo={safeTarget}
       onLoginSuccess={(target) => {
         const dest = resolveTrustedRouterTarget(target, router.basepath || '/')
-        switch (dest.to) {
-          case '/monitor':
-            void navigate({ to: '/monitor', replace: true })
-            break
-          case '/accounts':
-            void navigate({
-              to: '/accounts',
-              search: dest.search,
-              replace: true,
-            })
-            break
-          case '/keys':
-            void navigate({
-              to: '/keys',
-              search: dest.search,
-              replace: true,
-            })
-            break
-          case '/proxy':
-            void navigate({ to: '/proxy', replace: true })
-            break
-          default:
-            void navigate({ to: '/', replace: true })
-            break
-        }
+        void navigateToTrustedDestination(navigate, dest, true)
       }}
     />
   )

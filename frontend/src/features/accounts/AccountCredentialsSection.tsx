@@ -244,7 +244,7 @@ function AccountCredentialsInner({
   return (
     <section
       aria-label="当前凭据按需查看与复制"
-      className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3.5"
+      className="space-y-2.5 pb-4"
     >
       <div className="flex items-start justify-between gap-2">
         <div>
@@ -270,7 +270,7 @@ function AccountCredentialsInner({
         </div>
       )}
 
-      <div className="divide-y divide-[var(--border)] rounded-lg border border-[var(--border)] bg-[var(--card)]">
+      <div className="divide-y divide-[var(--border)]">
         {CREDENTIAL_FIELDS.map((field) => {
           const configuredFlag = field.hasFlag(account)
           const loadedRaw = effectiveRevealed?.[field.key]?.trim()
@@ -302,7 +302,7 @@ function AccountCredentialsInner({
           return (
             <div
               key={field.key}
-              className="flex flex-col gap-2 px-3 py-2.5 sm:flex-row sm:items-center sm:justify-between"
+              className="flex flex-col gap-2 py-2.5 first:pt-1 last:pb-0 sm:flex-row sm:items-center sm:justify-between"
             >
               <div className="min-w-0 flex-1 space-y-0.5">
                 <div className="text-[12px] font-medium text-[var(--muted-foreground)]">

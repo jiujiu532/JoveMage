@@ -3,14 +3,15 @@ import path from 'node:path'
 
 /**
  * 核查真实候选构建产物（pnpm run build）的模块与内容隔离性：
- * 1. 确认 index.html 标记为 f1-console-candidate 且不含未替换占位符；
- * 2. 递归扫描全部 JS/HTML/CSS 产物，断言零命中 F0 演示样本、演示密码或模拟预览特征。
+ * 1. 确认 index.html 标记为 jovemage-console 且不含未替换占位符；
+ * 2. 递归扫描全部 JS/HTML/CSS 产物，断言零命中测试夹具或历史演示样本特征。
  *
- * 用法：node scripts/verify-build-isolation.mjs <outDir> [--expect-mode=real|demo]
+ * 用法：node scripts/verify-build-isolation.mjs <outDir> [--expect-mode=real]
  */
 
 const FORBIDDEN_IN_REAL_BUILD = [
   'f0-interactive-demo-non-releasable',
+  'mockConsoleServices',
   'vivify-burst-02',
   'acc-vvfy-02',
   'acc-cgpt-01',
@@ -59,7 +60,7 @@ for (const arg of args) {
 }
 
 if (!outDir) {
-  console.error('用法：node scripts/verify-build-isolation.mjs <outDir> [--expect-mode=real|demo]')
+  console.error('用法：node scripts/verify-build-isolation.mjs <outDir> [--expect-mode=real]')
   process.exit(1)
 }
 
@@ -74,8 +75,8 @@ if (unresolvedPlaceholders) {
 }
 
 if (expectMode === 'real') {
-  if (!indexHtml.includes('content="f1-console-candidate"')) {
-    console.error('[build:check-isolation] FAIL: 真实候选构建 index.html 缺少 f1-console-candidate 标记')
+  if (!indexHtml.includes('content="jovemage-console"')) {
+    console.error('[build:check-isolation] FAIL: 生产构建 index.html 缺少 jovemage-console 标记')
     process.exit(1)
   }
   const files = collectFiles(resolvedDir)
@@ -94,12 +95,6 @@ if (expectMode === 'real') {
     process.exit(1)
   }
   console.log(`[build:check-isolation] OK (real): 已扫描 ${files.length} 个构建文件，零演示模块与样本残留。`)
-} else if (expectMode === 'demo') {
-  if (!indexHtml.includes('content="f0-interactive-demo-non-releasable"')) {
-    console.error('[build:check-isolation] FAIL: 演示构建 index.html 缺少 f0-interactive-demo-non-releasable 标记')
-    process.exit(1)
-  }
-  console.log('[build:check-isolation] OK (demo): 演示样板构建标记核验通过。')
 } else {
   console.error(`[build:check-isolation] FAIL: 未知 expect-mode=${expectMode}`)
   process.exit(1)

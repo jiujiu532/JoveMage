@@ -1,5 +1,5 @@
 import * as React from 'react'
-import { Check, ChevronDown } from 'lucide-react'
+import { Check, ChevronDown, ChevronsUpDown } from 'lucide-react'
 import { Select as SelectPrimitive } from 'radix-ui'
 import { cn } from '@/lib/utils'
 
@@ -7,10 +7,16 @@ export const Select = SelectPrimitive.Root
 export const SelectGroup = SelectPrimitive.Group
 export const SelectValue = SelectPrimitive.Value
 
+export interface SelectTriggerProps
+  extends React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger> {
+  /** 右侧指示图标：默认 chevron 展开旋转 180°，chevrons 用于分页页长等稳态上下双箭头 */
+  icon?: 'chevron' | 'chevrons'
+}
+
 export const SelectTrigger = React.forwardRef<
   React.ComponentRef<typeof SelectPrimitive.Trigger>,
-  React.ComponentPropsWithoutRef<typeof SelectPrimitive.Trigger>
->(({ className, children, ...props }, ref) => (
+  SelectTriggerProps
+>(({ className, children, icon = 'chevron', ...props }, ref) => (
   <SelectPrimitive.Trigger
     ref={ref}
     className={cn(
@@ -23,7 +29,17 @@ export const SelectTrigger = React.forwardRef<
   >
     {children}
     <SelectPrimitive.Icon asChild>
-      <ChevronDown className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] transition-transform duration-150 [[data-state=open]>&]:rotate-180" />
+      {icon === 'chevrons' ? (
+        <ChevronsUpDown
+          className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)]"
+          aria-hidden="true"
+        />
+      ) : (
+        <ChevronDown
+          className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] transition-transform duration-150 [[data-state=open]>&]:rotate-180"
+          aria-hidden="true"
+        />
+      )}
     </SelectPrimitive.Icon>
   </SelectPrimitive.Trigger>
 ))
@@ -40,6 +56,7 @@ export const SelectContent = React.forwardRef<
       sideOffset={6}
       className={cn(
         'z-[70] max-h-72 min-w-[var(--radix-select-trigger-width)] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--popover)] p-1 text-[var(--foreground)] shadow-[var(--shadow-md)]',
+        'origin-[var(--radix-select-content-transform-origin)] data-[state=open]:animate-[dk-pop-in_160ms_var(--dk-ease)_both] data-[state=closed]:animate-[dk-pop-out_120ms_ease-in_both]',
         className,
       )}
       {...props}

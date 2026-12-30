@@ -142,7 +142,6 @@ function createControllableAuth(initialEpoch = 1) {
     sessionEpoch: initialEpoch,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -1796,6 +1795,37 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(
       await screen.findByText('筛选 0 / 渠道 0 / 已选 0'),
     ).toBeInTheDocument()
+
+    // 验证 Row 1 .dk-tb-actions 承接全部业务写入/全局操作与唯一主 CTA「添加账号」，Row 2 仅保留维护簇
+    const actionsCluster = document.querySelector('.dk-tb-actions')
+    const maintCluster = document.querySelector('.dk-toolbar-maint')
+    expect(actionsCluster).not.toBeNull()
+    expect(maintCluster).not.toBeNull()
+    expect(
+      within(actionsCluster as HTMLElement).getByRole('button', {
+        name: '添加账号',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(actionsCluster as HTMLElement).getByRole('button', {
+        name: '批量导入',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(actionsCluster as HTMLElement).getByRole('button', {
+        name: '分组管理',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(actionsCluster as HTMLElement).getByRole('button', {
+        name: '全局操作',
+      }),
+    ).toBeInTheDocument()
+    expect(
+      within(maintCluster as HTMLElement).queryByRole('button', {
+        name: '添加账号',
+      }),
+    ).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '全局操作' }))
     await user.click(

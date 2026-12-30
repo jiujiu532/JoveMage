@@ -480,9 +480,11 @@ export function toAccountSummaryRecord(
     routeLine: detail.routeLine,
     status: detail.status,
     statusSummary: detail.statusSummary,
+    statusReason: detail.statusReason,
     group: detail.group,
     quota: detail.quota,
     lastCheckedAt: detail.lastCheckedAt,
+    lastUsedAt: detail.lastUsedAt,
   }
 }
 

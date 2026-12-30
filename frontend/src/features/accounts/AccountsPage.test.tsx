@@ -24,8 +24,8 @@ import {
   type ConsoleDataSource,
 } from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
-import { createDemoServices } from '@/demo/demoServices'
-import { LONG_CHINESE_GROUP } from '@/demo/dataset'
+import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
+import { LONG_CHINESE_GROUP } from '@/test/fixtures/dataset'
 import {
   readAccountsPageSizePreference,
   readAccountsViewPreference,
@@ -276,8 +276,8 @@ describe('AccountsPage F0 交互样板', () => {
     await screen.findByText('第 21–24 条，共 24 条')
     await user.click(screen.getByRole('button', { name: '上一页' }))
     await screen.findByText('第 1–20 条，共 24 条')
-    await user.click(screen.getByRole('combobox', { name: '切换桌面展示视图' }))
-    await user.click(screen.getByRole('option', { name: '卡片' }))
+    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
+    await user.click(screen.getByRole('radio', { name: '卡片' }))
     expect(within(list).getAllByRole('article')).toHaveLength(20)
     list.scrollTop = 100
     await user.type(screen.getByRole('textbox', { name: '搜索账号' }), 'vvfy{Enter}')
@@ -297,7 +297,7 @@ describe('AccountsPage F0 交互样板', () => {
       await screen.findByText('筛选 2 / 渠道 2 / 已选 0'),
     ).toBeInTheDocument()
     expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
-    expect(window.localStorage.getItem('jm-f0:accounts-view-mode')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBeNull()
     expect(
       document.querySelector('[data-card-density="single"]'),
     ).toBeInTheDocument()
@@ -320,21 +320,22 @@ describe('AccountsPage F0 交互样板', () => {
       '本页已选 2 条（仅作用于当前页，不含渠道或全池）',
     )
 
-    // 核对范围弹窗列出已选合成 ID 并说明写操作属 F2
+    // 核对范围弹窗列出已选不透明 ID 且无 F0 样板/合成账号残留
     await user.click(within(bulkRegion).getByRole('button', { name: '核对范围' }))
     const scopeDialog = await screen.findByRole('dialog')
     expect(scopeDialog).toHaveTextContent('核对本页已选范围（2 条）')
     expect(scopeDialog).toHaveTextContent('acc-vvfy-01')
     expect(scopeDialog).toHaveTextContent('acc-vvfy-02')
-    expect(scopeDialog).toHaveTextContent('F2')
-    await user.click(within(scopeDialog).getByRole('button', { name: '关闭预览' }))
+    expect(scopeDialog).toHaveTextContent('当前数据源仅提供只读范围核对')
+    await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
 
     // 主动切换桌面视图 卡片 -> 表格：保留已选 2 条，且写入隔离前缀
-    await user.click(screen.getByRole('combobox', { name: '切换桌面展示视图' }))
-    await user.click(screen.getByRole('option', { name: '表格' }))
+    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
+    await user.click(screen.getByRole('radio', { name: '表格' }))
+    await user.keyboard('{Escape}')
     expect(screen.getByText('筛选 2 / 渠道 2 / 已选 2')).toBeInTheDocument()
     expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
-    expect(window.localStorage.getItem('jm-f0:accounts-view-mode')).toBe(
+    expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBe(
       'compact',
     )
     expect(readAccountsViewPreference().view).toBe('compact')
@@ -357,7 +358,7 @@ describe('AccountsPage F0 交互样板', () => {
         screen.queryByRole('region', { name: '本页批量选择栏' }),
       ).not.toBeInTheDocument()
     })
-    expect(window.localStorage.getItem('jm-f0:accounts-page-size')).toBe('50')
+    expect(window.localStorage.getItem('jm-console:accounts-page-size')).toBe('50')
 
     // 再次勾选后按 Esc（无浮层打开）清空选择
     await user.click(
@@ -372,11 +373,11 @@ describe('AccountsPage F0 交互样板', () => {
     })
   })
 
-  it('只读详情抽屉不污染历史，Esc 精准回焦原行按钮，原行消失时回焦列表标题', async () => {
+  it('详情抽屉零额外请求且不污染历史，Esc 精准回焦原行按钮，原行消失时回焦可见触发或标题', async () => {
     const user = userEvent.setup()
     const historyLengthBefore = window.history.length
 
-    const { services } = renderAccountsHarness({
+    renderAccountsHarness({
       initialSearch: { channel: 'vivify', page_size: 20 },
     })
 
@@ -390,14 +391,13 @@ describe('AccountsPage F0 交互样板', () => {
     await user.click(detailBtn)
 
     const drawer = await screen.findByRole('dialog')
-    expect(
-      await within(drawer).findByText(/触发 Vivify 窗口限流/),
-    ).toBeInTheDocument()
+    expect(within(drawer).getByText('触发上游限流冷却')).toBeInTheDocument()
     expect(
       within(drawer).getAllByText('acc-vvfy-02').length,
     ).toBeGreaterThanOrEqual(1)
-    expect(within(drawer).getByText(/冷却截止：/)).toBeInTheDocument()
-    expect(within(drawer).getByText(/F0 样板仅展示脱敏只读信息/)).toBeInTheDocument()
+    expect(within(drawer).getByText('不透明 ID')).toBeInTheDocument()
+    expect(within(drawer).getByText('生图冷却截止')).toBeInTheDocument()
+    expect(within(drawer).getByText('上传冷却截止')).toBeInTheDocument()
     expect(window.history.length).toBe(historyLengthBefore)
 
     // 按 Esc 关闭后精准回焦到原行触发按钮
@@ -409,22 +409,14 @@ describe('AccountsPage F0 交互样板', () => {
     expect(list.scrollTop).toBe(64)
     expect(window.history.length).toBe(historyLengthBefore)
 
-    // 详情读取失败时显示行内错误与重试按钮，点击重试后恢复
-    services.demoControls.armFailNext()
+    // 打开首行后模拟本页全部行按钮消失，按 Esc 关闭抽屉 -> 安全回焦至 #console-page-heading
     const firstTrigger = screen.getByRole('button', {
       name: '查看 vivify-studio-01@demo.local 详情',
     })
     await user.click(firstTrigger)
-    const errDrawer = await screen.findByRole('dialog')
-    const errAlert = await within(errDrawer).findByRole('alert')
-    expect(errAlert).toHaveTextContent('账号详情读取失败')
-    await user.click(within(errAlert).getByRole('button', { name: '重试' }))
-    expect(
-      await within(errDrawer).findByText(/最近一次积分探测正常返回/),
-    ).toBeInTheDocument()
-
-    // 模拟原行消失后再按 Esc 关闭抽屉 -> 安全回焦至 #console-page-heading
+    expect(await screen.findByRole('dialog')).toBeInTheDocument()
     firstTrigger.remove()
+    detailBtn.remove()
     await user.keyboard('{Escape}')
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -554,7 +546,7 @@ describe('AccountsPage F0 交互样板', () => {
     expect(
       document.querySelector('[data-card-density="single"]'),
     ).toBeInTheDocument()
-    expect(window.localStorage.getItem('jm-f0:accounts-view-mode')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBeNull()
 
     const queryCallsBeforeSheet = listSpy.mock.calls.length
 
@@ -779,7 +771,6 @@ function createMockRealAuth(): ConsoleAuthService {
     sessionEpoch: 7,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -1068,8 +1059,8 @@ describe('AccountsPage F1 真实只读接入', () => {
     await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
 
     // 切换至卡片视图，核检时间 null 展示「核检 不可用」而非「核检 null」
-    await user.click(screen.getByRole('combobox', { name: '切换桌面展示视图' }))
-    await user.click(screen.getByRole('option', { name: '卡片' }))
+    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
+    await user.click(screen.getByRole('radio', { name: '卡片' }))
     expect(await screen.findByText('核检 不可用')).toBeInTheDocument()
     expect(screen.queryByText(/核检\s*null/)).not.toBeInTheDocument()
   })
@@ -1532,5 +1523,67 @@ describe('AccountsPage F1 真实只读接入', () => {
       expect(cacheSnapshot).not.toContain(secret)
       expect(storageSnapshot).not.toContain(secret)
     }
+  })
+
+  it('DawmUI v4.4: 独立 StatPills 范围胶囊与统一 204px 视图菜单（表格/卡片 + 可选列显隐持久化）', async () => {
+    const user = userEvent.setup()
+    const { container } = renderAccountsHarness({
+      initialSearch: { channel: 'vivify', page_size: 20 },
+    })
+
+    await screen.findByText('筛选 2 / 渠道 2 / 已选 0')
+
+    // Row 2 Left 独立 28px 竖条 StatPills（筛选 / 渠道 / 已选 3 枚分离）
+    const pills = container.querySelectorAll('.dk-stat-pill')
+    expect(pills).toHaveLength(3)
+    expect(pills[0]?.textContent).toBe('筛选2')
+    expect(pills[1]?.textContent).toBe('渠道2')
+    expect(pills[2]?.textContent).toBe('已选0')
+
+    // Row 2 Right 仅维护簇：刷新 + 视图（统一 Popover）
+    const maint = container.querySelector('.dk-toolbar-maint')
+    expect(maint).not.toBeNull()
+    expect(
+      within(maint as HTMLElement).getByRole('button', { name: '刷新账号列表' }),
+    ).toBeInTheDocument()
+    const viewTrigger = within(maint as HTMLElement).getByRole('button', {
+      name: '切换视图与显示列',
+    })
+    expect(viewTrigger).toHaveTextContent('视图 · 表格')
+
+    // 展开统一 204px 视图菜单：验证锁定列与可切换列（分组 / 额度 / 最近核检）
+    await user.click(viewTrigger)
+    const menu = await screen.findByRole('dialog', { name: '展示视图与显示列' })
+    expect(
+      within(menu).getByRole('checkbox', { name: '账号标识' }),
+    ).toBeDisabled()
+    expect(
+      within(menu).getByRole('checkbox', { name: '操作' }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('columnheader', { name: '最近核检' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(menu).getByRole('checkbox', { name: '最近核检' }))
+    expect(
+      screen.queryByRole('columnheader', { name: '最近核检' }),
+    ).not.toBeInTheDocument()
+    expect(
+      window.localStorage.getItem('jm-console:cols:accounts'),
+    ).toContain('"lastCheckedAt":false')
+
+    await user.click(within(menu).getByRole('checkbox', { name: '额度 / 积分' }))
+    expect(
+      screen.queryByRole('columnheader', { name: '额度 / 积分' }),
+    ).not.toBeInTheDocument()
+
+    await user.click(within(menu).getByRole('button', { name: '恢复默认列' }))
+    expect(
+      screen.getByRole('columnheader', { name: '最近核检' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: '额度 / 积分' }),
+    ).toBeInTheDocument()
+    expect(window.localStorage.getItem('jm-console:cols:accounts')).toBeNull()
   })
 })

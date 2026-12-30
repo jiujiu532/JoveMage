@@ -1,16 +1,21 @@
 /**
  * 控制台偏好读写层：
- * - 演示模式写入 `jm-f0:*`，真实候选模式写入 `jm-console:*`，互相隔离且绝不改写原 Vue 控制台的存储键；
- * - 读取时按「当前模式键 → 历史兼容键（只读）」回退，用于验证历史偏好兼容而不破坏原值。
+ * - 统一写入 `jm-console:*` 命名空间，绝不改写原 Vue 控制台的存储键；
+ * - 读取时按「当前前缀键 → 历史兼容键（只读）」回退，用于平滑兼容既有用户偏好而不破坏原值。
  */
 
-const PREVIEW_PREFIX = __DEMO_MODE__ ? 'jm-f0:' : 'jm-console:'
+const PREVIEW_PREFIX = 'jm-console:'
 
 export type ThemeMode = 'dark' | 'light' | 'system'
 export type AccountsViewMode = 'compact' | 'cards'
 export type CardDensity = 'single' | 'double'
 export type AccountsPageSize = 20 | 50 | 100
 export type KeysPageSize = 10 | 20 | 50
+export type SystemLogsPageSize = 20 | 50 | 100 | 200 | 500
+export type RuntimeLogsLimit = 100 | 300 | 500 | 1000 | 2000
+export type ImageTasksPageSize = 20 | 50 | 100
+export type GalleryPageSize = 24 | 48 | 96
+export type PendingVerificationsPageSize = 20 | 50 | 100
 
 export interface ResolvedAccountsViewPref {
   view: AccountsViewMode
@@ -195,4 +200,143 @@ export function writeMonitorRefreshIntervalPreference(secs: number): void {
     'monitor-refresh-interval-secs',
     String(parseMonitorRefreshInterval(secs)),
   )
+}
+
+function parseStrictAllowedNumber<T extends number>(
+  raw: string | number | null | undefined,
+  allowed: readonly T[],
+): T | null {
+  if (typeof raw === 'number') {
+    return Number.isSafeInteger(raw) && allowed.includes(raw as T)
+      ? (raw as T)
+      : null
+  }
+  if (typeof raw === 'string') {
+    if (!/^[1-9]\d*$/.test(raw)) return null
+    const num = Number(raw)
+    return Number.isSafeInteger(num) && allowed.includes(num as T)
+      ? (num as T)
+      : null
+  }
+  return null
+}
+
+// ---------------------------------------------------------------------------
+// F4 独立偏好（系统日志页长 / 运行日志窗口上限 / 图片任务页长 / 图库页长 / 待核验页长）
+// ---------------------------------------------------------------------------
+
+export const ALLOWED_SYSTEM_LOGS_PAGE_SIZES: readonly SystemLogsPageSize[] = [
+  20, 50, 100, 200, 500,
+] as const
+export const DEFAULT_SYSTEM_LOGS_PAGE_SIZE: SystemLogsPageSize = 20
+
+export function parseSystemLogsPageSize(
+  raw: string | number | null | undefined,
+): SystemLogsPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_SYSTEM_LOGS_PAGE_SIZES)
+}
+
+export function readSystemLogsPageSizePreference(): SystemLogsPageSize {
+  return (
+    parseSystemLogsPageSize(readCompatPref('system-log-limit')) ??
+    DEFAULT_SYSTEM_LOGS_PAGE_SIZE
+  )
+}
+
+export function writeSystemLogsPageSizePreference(
+  size: SystemLogsPageSize,
+): void {
+  writePreviewPref('system-log-limit', String(size))
+}
+
+export const ALLOWED_RUNTIME_LOGS_LIMITS: readonly RuntimeLogsLimit[] = [
+  100, 300, 500, 1000, 2000,
+] as const
+export const DEFAULT_RUNTIME_LOGS_LIMIT: RuntimeLogsLimit = 500
+
+export function parseRuntimeLogsLimit(
+  raw: string | number | null | undefined,
+): RuntimeLogsLimit | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_RUNTIME_LOGS_LIMITS)
+}
+
+export function readRuntimeLogsLimitPreference(): RuntimeLogsLimit {
+  return (
+    parseRuntimeLogsLimit(readCompatPref('runtime-log-limit')) ??
+    DEFAULT_RUNTIME_LOGS_LIMIT
+  )
+}
+
+export function writeRuntimeLogsLimitPreference(limit: RuntimeLogsLimit): void {
+  writePreviewPref('runtime-log-limit', String(limit))
+}
+
+export const ALLOWED_IMAGE_TASKS_PAGE_SIZES: readonly ImageTasksPageSize[] = [
+  20, 50, 100,
+] as const
+export const DEFAULT_IMAGE_TASKS_PAGE_SIZE: ImageTasksPageSize = 20
+
+export function parseImageTasksPageSize(
+  raw: string | number | null | undefined,
+): ImageTasksPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_IMAGE_TASKS_PAGE_SIZES)
+}
+
+export function readImageTasksPageSizePreference(): ImageTasksPageSize {
+  return (
+    parseImageTasksPageSize(readCompatPref('image-tasks-page-size')) ??
+    DEFAULT_IMAGE_TASKS_PAGE_SIZE
+  )
+}
+
+export function writeImageTasksPageSizePreference(
+  size: ImageTasksPageSize,
+): void {
+  writePreviewPref('image-tasks-page-size', String(size))
+}
+
+export const ALLOWED_GALLERY_PAGE_SIZES: readonly GalleryPageSize[] = [
+  24, 48, 96,
+] as const
+export const DEFAULT_GALLERY_PAGE_SIZE: GalleryPageSize = 24
+
+export function parseGalleryPageSize(
+  raw: string | number | null | undefined,
+): GalleryPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_GALLERY_PAGE_SIZES)
+}
+
+export function readGalleryPageSizePreference(): GalleryPageSize {
+  return (
+    parseGalleryPageSize(readCompatPref('gallery-page-size')) ??
+    DEFAULT_GALLERY_PAGE_SIZE
+  )
+}
+
+export function writeGalleryPageSizePreference(size: GalleryPageSize): void {
+  writePreviewPref('gallery-page-size', String(size))
+}
+
+export const ALLOWED_PENDING_VERIFICATIONS_PAGE_SIZES: readonly PendingVerificationsPageSize[] =
+  [20, 50, 100] as const
+export const DEFAULT_PENDING_VERIFICATIONS_PAGE_SIZE: PendingVerificationsPageSize = 50
+
+export function parsePendingVerificationsPageSize(
+  raw: string | number | null | undefined,
+): PendingVerificationsPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_PENDING_VERIFICATIONS_PAGE_SIZES)
+}
+
+export function readPendingVerificationsPageSizePreference(): PendingVerificationsPageSize {
+  return (
+    parsePendingVerificationsPageSize(
+      readCompatPref('pending-verifications-page-size'),
+    ) ?? DEFAULT_PENDING_VERIFICATIONS_PAGE_SIZE
+  )
+}
+
+export function writePendingVerificationsPageSizePreference(
+  size: PendingVerificationsPageSize,
+): void {
+  writePreviewPref('pending-verifications-page-size', String(size))
 }

@@ -15,8 +15,7 @@ export interface RealConsoleBootstrapOptions
 
 /**
  * 正式真实管理端服务装配入口：
- * 仅装配同源会话引擎与只读真实数据源，绝不导入任何 `src/demo/*` 模块，
- * 返回的 ConsoleServices 不包含 `demoControls`。
+ * 仅装配同源会话引擎与真实后端数据源，与测试夹具（`src/test/*`）严格编译隔离。
  */
 export function bootstrapRealConsoleServices(
   queryClient: QueryClient,

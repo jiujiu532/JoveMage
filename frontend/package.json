@@ -10,11 +10,8 @@
   },
   "scripts": {
     "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
-    "demo": "vite --mode demo --host 127.0.0.1 --port 5174 --strictPort",
     "build": "vite build",
-    "build:demo": "vite build --mode demo",
     "build:check-isolation": "node scripts/verify-build-isolation.mjs",
-    "preview:demo": "vite preview --mode demo",
     "api:generate": "node scripts/generate-api-types.mjs",
     "api:check": "node scripts/check-api-contract.mjs",
     "typecheck": "tsc --noEmit -p tsconfig.json",

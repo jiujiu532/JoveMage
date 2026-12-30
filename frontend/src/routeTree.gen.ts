@@ -11,11 +11,15 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountsRouteImport } from './routes/accounts'
+import { Route as DebugRouteImport } from './routes/debug'
+import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
+import { Route as LogsRouteImport } from './routes/logs'
 import { Route as MonitorRouteImport } from './routes/monitor'
 import { Route as ProxyRouteImport } from './routes/proxy'
 import { Route as SetupRouteImport } from './routes/setup'
+import { Route as LogsTasksRouteImport } from './routes/logs_.tasks'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -27,6 +31,16 @@ const AccountsRoute = AccountsRouteImport.update({
   path: '/accounts',
   getParentRoute: () => rootRouteImport,
 } as any)
+const DebugRoute = DebugRouteImport.update({
+  id: '/debug',
+  path: '/debug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const GalleryRoute = GalleryRouteImport.update({
+  id: '/gallery',
+  path: '/gallery',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const KeysRoute = KeysRouteImport.update({
   id: '/keys',
   path: '/keys',
@@ -35,6 +49,11 @@ const KeysRoute = KeysRouteImport.update({
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const LogsRoute = LogsRouteImport.update({
+  id: '/logs',
+  path: '/logs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const MonitorRoute = MonitorRouteImport.update({
@@ -52,60 +71,106 @@ const SetupRoute = SetupRouteImport.update({
   path: '/setup',
   getParentRoute: () => rootRouteImport,
 } as any)
+const LogsTasksRoute = LogsTasksRouteImport.update({
+  id: '/logs_/tasks',
+  path: '/logs/tasks',
+  getParentRoute: () => rootRouteImport,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/debug': typeof DebugRoute
+  '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
+  '/logs': typeof LogsRoute
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
+  '/logs/tasks': typeof LogsTasksRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/debug': typeof DebugRoute
+  '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
+  '/logs': typeof LogsRoute
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
+  '/logs/tasks': typeof LogsTasksRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/debug': typeof DebugRoute
+  '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
+  '/logs': typeof LogsRoute
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
+  '/logs_/tasks': typeof LogsTasksRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
-    '/' | '/accounts' | '/keys' | '/login' | '/monitor' | '/proxy' | '/setup'
+    | '/'
+    | '/accounts'
+    | '/debug'
+    | '/gallery'
+    | '/keys'
+    | '/login'
+    | '/logs'
+    | '/monitor'
+    | '/proxy'
+    | '/setup'
+    | '/logs/tasks'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/accounts' | '/keys' | '/login' | '/monitor' | '/proxy' | '/setup'
+  to:
+    | '/'
+    | '/accounts'
+    | '/debug'
+    | '/gallery'
+    | '/keys'
+    | '/login'
+    | '/logs'
+    | '/monitor'
+    | '/proxy'
+    | '/setup'
+    | '/logs/tasks'
   id:
     | '__root__'
     | '/'
     | '/accounts'
+    | '/debug'
+    | '/gallery'
     | '/keys'
     | '/login'
+    | '/logs'
     | '/monitor'
     | '/proxy'
     | '/setup'
+    | '/logs_/tasks'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountsRoute: typeof AccountsRoute
+  DebugRoute: typeof DebugRoute
+  GalleryRoute: typeof GalleryRoute
   KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
+  LogsRoute: typeof LogsRoute
   MonitorRoute: typeof MonitorRoute
   ProxyRoute: typeof ProxyRoute
   SetupRoute: typeof SetupRoute
+  LogsTasksRoute: typeof LogsTasksRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -124,6 +189,20 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/debug': {
+      id: '/debug'
+      path: '/debug'
+      fullPath: '/debug'
+      preLoaderRoute: typeof DebugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/gallery': {
+      id: '/gallery'
+      path: '/gallery'
+      fullPath: '/gallery'
+      preLoaderRoute: typeof GalleryRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/keys': {
       id: '/keys'
       path: '/keys'
@@ -136,6 +215,13 @@ declare module '@tanstack/react-router' {
       path: '/login'
       fullPath: '/login'
       preLoaderRoute: typeof LoginRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/logs': {
+      id: '/logs'
+      path: '/logs'
+      fullPath: '/logs'
+      preLoaderRoute: typeof LogsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/monitor': {
@@ -159,17 +245,28 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof SetupRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/logs_/tasks': {
+      id: '/logs_/tasks'
+      path: '/logs/tasks'
+      fullPath: '/logs/tasks'
+      preLoaderRoute: typeof LogsTasksRouteImport
+      parentRoute: typeof rootRouteImport
+    }
   }
 }
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountsRoute: AccountsRoute,
+  DebugRoute: DebugRoute,
+  GalleryRoute: GalleryRoute,
   KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
+  LogsRoute: LogsRoute,
   MonitorRoute: MonitorRoute,
   ProxyRoute: ProxyRoute,
   SetupRoute: SetupRoute,
+  LogsTasksRoute: LogsTasksRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

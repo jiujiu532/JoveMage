@@ -1,7 +1,7 @@
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { ConsoleServiceError } from '@/contracts/console'
-import { createDemoServices } from '@/demo/demoServices'
+import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { bootstrapRealConsoleServices } from './bootstrap'
 import { createRealAuthRuntime } from './authService'
 import { isAbortError, toConsoleErrorInfo } from './http'
@@ -71,7 +71,6 @@ describe('bootstrapRealConsoleServices isolation', () => {
     expect(services.dataSource.mode).toBe('real')
     expect(services.dataSource.getAccountDetail).toBeUndefined()
     expect('demoControls' in services).toBe(false)
-    expect(services.auth.getSession().isDemoPreview).toBe(false)
   })
 })
 
@@ -2727,13 +2726,13 @@ describe('F3 realDataSource: 代理组、命名配置、聚合运行态与共享
     expect(rt.status.cachedClearanceHosts).toEqual(['chatgpt.com'])
   })
 
-  it('demoServices 仅提供 F3 只读样本，绝不虚构任何密钥或代理写入成功方法', async () => {
+  it('mockConsoleServices 仅提供 F3 只读样本，绝不虚构任何密钥或代理写入成功方法', async () => {
     const bundle = createDemoServices(createQueryClient(), {
       initialAuthenticated: true,
       normalDelayMs: 0,
     })
 
-    expect(bundle.dataSource.mode).toBe('demo')
+    expect(bundle.dataSource.mode).toBe('real')
     const keys = await bundle.dataSource.listApiKeys!()
     expect(keys.items.length).toBeGreaterThanOrEqual(3)
     expect(keys.items.some((k) => k.allowedChannels === null)).toBe(true)
@@ -2754,7 +2753,7 @@ describe('F3 realDataSource: 代理组、命名配置、聚合运行态与共享
     const settings = await bundle.dataSource.getProxySettings!()
     expect(settings.proxy).toBe('group:demo-egress-main')
 
-    // 严禁在演示模式虚构 F3 写成功
+    // 严禁在测试夹具中虚构 F3 写成功
     expect(bundle.dataSource.createApiKey).toBeUndefined()
     expect(bundle.dataSource.updateApiKey).toBeUndefined()
     expect(bundle.dataSource.rotateApiKey).toBeUndefined()
@@ -2764,5 +2763,1234 @@ describe('F3 realDataSource: 代理组、命名配置、聚合运行态与共享
     expect(bundle.dataSource.saveProxyProfile).toBeUndefined()
     expect(bundle.dataSource.deleteProxyProfile).toBeUndefined()
     expect(bundle.dataSource.updateProxySettings).toBeUndefined()
+  })
+})
+
+describe('F4 数据源契约与安全守卫（日志、图片任务、图库、存储运维、实时目录、诊断与待核验）', () => {
+  it('listSystemLogs / deleteSystemLogs / listRuntimeLogs：省略 type=all、区分真实 ID 与缺 ID、脱敏导出体且不虚构 generation', async () => {
+    const requests: Array<{ method: string; url: string; body?: unknown }> = []
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body =
+        typeof init?.body === 'string' && init.body.length > 0
+          ? JSON.parse(init.body)
+          : undefined
+      requests.push({ method, url, body })
+
+      if (url.startsWith('/api/logs?') && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'srv-log-01',
+              time: '2026-12-30T10:00:00+08:00',
+              type: 'call',
+              channel: 'chatgpt',
+              summary: '文生图完成 Bearer secret-leak-001',
+              detail: {
+                endpoint: '/v1/images/generations',
+                model: 'gpt-image-2.6',
+                status: 'success',
+                status_code: 200,
+                duration_ms: 3410,
+                task_id: 'task-real-001',
+                channel: 'chatgpt',
+                channel_id: 'vivify',
+                caller_kind: 'api_key',
+                api_key_id: 'key-a',
+                key_id: 'key-b',
+                access_token: 'SECRET_TOKEN_MUST_STRIP',
+                resolution_token: 'SECRET_RES_TOKEN_MUST_STRIP',
+              },
+            },
+            {
+              // 无服务端真实 id 的记录：不可删除
+              time: '2026-12-30T09:59:00+08:00',
+              type: 'account',
+              summary: '无 ID 历史日志',
+              detail: { status: 'failed' },
+            },
+          ],
+          total: 2,
+          limit: 20,
+          offset: 0,
+          has_more: false,
+          facets_scope: 'sql',
+          stats_scope: 'sql',
+          total_scope: 'sql',
+          facets: {
+            statuses: { success: 1, failed: 1 },
+            endpoints: { '/v1/images/generations': 1 },
+            models: { 'gpt-image-2.6': 1 },
+            accounts: { 'acc-1': 1 },
+          },
+          stats: { total: 2, success: 1, failed: 1, limited: 0, image: 1 },
+        })
+      }
+
+      if (url === '/api/logs/delete' && method === 'POST') {
+        return jsonResponse({
+          removed: 1,
+          generation: 3,
+          current_generation: 3,
+          previous_generation: 2,
+          idempotent: false,
+          degraded: false,
+          snapshot_id: 'snap-1',
+        })
+      }
+
+      if (url.startsWith('/api/runtime-logs') && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'rt-1',
+              time: '2026-12-30T10:01:00+08:00',
+              level: 'warning',
+              source: 'memory',
+              message: 'upstream failed with Bearer rt-secret-xyz',
+            },
+          ],
+          total: 1,
+          limit: 500,
+          offset: 0,
+          sources: { memory: true, files: [] },
+        })
+      }
+
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const logs = await ds.listSystemLogs!({
+      type: 'all',
+      channel: 'chatgpt',
+      status: 'success',
+      limit: 20,
+      offset: 0,
+    })
+
+    // type=all 必须从查询串省略
+    expect(requests[0]?.url).not.toContain('type=')
+    expect(requests[0]?.url).toContain('channel=chatgpt')
+    expect(logs.items).toHaveLength(2)
+    expect(logs.items[0]?.id).toBe('srv-log-01')
+    expect(logs.items[0]?.hasServerId).toBe(true)
+    expect(logs.items[1]?.id).toBeNull()
+    expect(logs.items[1]?.hasServerId).toBe(false)
+    expect(logs.items[1]?.rowKey).toBe('row-1')
+
+    // 冲突证据字段保持独立未合并，敏感字段全部剥离
+    expect(logs.items[0]?.detail.channel).toBe('chatgpt')
+    expect(logs.items[0]?.detail.channelId).toBe('vivify')
+    expect(logs.items[0]?.detail.apiKeyId).toBe('key-a')
+    expect(logs.items[0]?.detail.keyId).toBe('key-b')
+    const serialized = JSON.stringify(logs)
+    expect(serialized).not.toContain('SECRET_TOKEN_MUST_STRIP')
+    expect(serialized).not.toContain('SECRET_RES_TOKEN_MUST_STRIP')
+    expect(serialized).not.toContain('secret-leak-001')
+
+    // 空 ID 数组本地阻断（零请求）
+    await expect(ds.deleteSystemLogs!({ ids: [] })).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'empty_log_ids',
+    })
+    expect(requests.filter((r) => r.url === '/api/logs/delete')).toHaveLength(0)
+
+    // 删除不传 expectedGeneration 时绝不虚构字段
+    const delRes = await ds.deleteSystemLogs!({ ids: ['srv-log-01', 'srv-log-01'] })
+    expect(delRes.removed).toBe(1)
+    expect(delRes.snapshotId).toBe('snap-1')
+    const delReq = requests.find((r) => r.url === '/api/logs/delete')
+    expect(delReq?.body).toEqual({ ids: ['srv-log-01'] })
+
+    const rt = await ds.listRuntimeLogs!({ level: 'warning', limit: 500 })
+    expect(rt.memoryCapacity).toBe(1000)
+    expect(rt.sources).toEqual({ memory: true, files: [] })
+    expect(rt.items[0]?.message).not.toContain('rt-secret-xyz')
+  })
+
+  it('listImageTasks / getImageTaskDetail：拦截非法 taskId、剥离 resolution_token、保留零基稀疏 imageIndex 并拒显错配任务', async () => {
+    let detailMismatch = false
+    let listMode: 'exact' | 'duplicate' | 'case_mismatch' | 'empty' = 'exact'
+    const fetchCalls: string[] = []
+    const makeTaskSummary = (taskId: string) => ({
+      task_id: taskId,
+      created_at: 1798521000,
+      updated_at: 1798521010,
+      operation: 'generate',
+      channel_id: 'chatgpt',
+      line_id: 'codex',
+      model: 'gpt-image-2.6',
+      caller_kind: 'api_key',
+      caller_label: 'key-prod',
+      status: 'pending_verification',
+      requested_count: 1,
+      succeeded_count: 0,
+      elapsed_ms: 4200,
+      generation_state: 'pending_verification',
+      settlement_state: 'not_succeeded',
+      storage_summary: {
+        total: 0,
+        local_available: 0,
+        staging_available: 0,
+        webdav_available: 0,
+        pending_sync: 0,
+        sync_failed: 0,
+        expired: 0,
+        unavailable: 0,
+      },
+      recovery_state: 'manual_required',
+    })
+    const runtime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      fetchCalls.push(url)
+      if (url.startsWith('/api/image-tasks?')) {
+        const items =
+          listMode === 'duplicate'
+            ? [makeTaskSummary('Task.Case-01'), makeTaskSummary('Task.Case-01')]
+            : listMode === 'case_mismatch'
+              ? [makeTaskSummary('task.case-01')]
+              : listMode === 'empty'
+                ? []
+                : [makeTaskSummary('Task.Case-01')]
+        return jsonResponse({
+          items,
+          total: items.length,
+          page: 1,
+          page_size: 20,
+          as_of: '2026-12-30T10:00:00Z',
+        })
+      }
+      if (url === '/api/image-tasks/Task.Case-01') {
+        return jsonResponse({
+          item: {
+            task_id: detailMismatch ? 'WRONG-TASK-999' : 'Task.Case-01',
+            created_at: 1798521000,
+            updated_at: 1798521010,
+            operation: 'generate',
+            channel_id: 'chatgpt',
+            line_id: 'codex',
+            model: 'gpt-image-2.6',
+            caller_kind: 'api_key',
+            caller_label: 'key-prod',
+            status: 'pending_verification',
+            requested_count: 2,
+            succeeded_count: 2,
+            elapsed_ms: 4200,
+            generation_state: 'succeeded',
+            settlement_state: 'settled',
+            storage_summary: {
+              total: 2,
+              local_available: 1,
+              staging_available: 0,
+              webdav_available: 2,
+              pending_sync: 0,
+              sync_failed: 0,
+              expired: 0,
+              unavailable: 0,
+            },
+            recovery_state: 'none',
+            resolution_token: 'SENSITIVE_DETAIL_TOKEN_MUST_BE_STRIPPED',
+          },
+          artifacts: [
+            {
+              image_index: 3,
+              rel: '2026-12-30/img-3.png',
+              url: '/images/2026-12-30/img-3.png',
+              thumbnail_url: '/image-thumbnails/2026-12-30/img-3.png',
+              local_available: false,
+              staging_available: false,
+              webdav_available: true,
+              local_expired: true,
+              remote_expired: false,
+              readable: true,
+              status_code: 'remote_only',
+              webdav_node_id: 'wd-1',
+            },
+            {
+              image_index: 0,
+              rel: '2026-12-30/img-0.png',
+              url: '/images/2026-12-30/img-0.png',
+              thumbnail_url: '/image-thumbnails/2026-12-30/img-0.png',
+              local_available: true,
+              staging_available: false,
+              webdav_available: true,
+              local_expired: false,
+              remote_expired: false,
+              readable: true,
+              status_code: 'available',
+            },
+          ],
+          settlement: {
+            state: 'settled',
+            task_usage_recorded: true,
+            dedup_usage_settled: true,
+            usage_entry_present: true,
+            usage_entry_aggregated_or_pruned: false,
+            settled_count: 2,
+          },
+          recovery: {
+            state: 'none',
+            can_auto_recover: false,
+            external_attempts: 0,
+            max_external_attempts: 0,
+            local_attempts: 0,
+            next_attempt_at: 0,
+            deadline_at: 0,
+          },
+          related_logs: {
+            items: [],
+            truncated: true,
+          },
+          as_of: '2026-12-30T10:00:05Z',
+        })
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+
+    // 非法 taskId 本地阻断零请求
+    for (const badId of ['.', '..', 'a..b', 'bad/id', 'bad id']) {
+      await expect(
+        ds.listImageTasks!({ taskId: badId }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'invalid_task_id' })
+      await expect(ds.getImageTaskDetail!(badId)).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_task_id',
+      })
+    }
+    expect(fetchCalls).toHaveLength(0)
+
+    const list = await ds.listImageTasks!({ taskId: 'Task.Case-01', pageSize: 20 })
+    expect(list.items).toHaveLength(1)
+
+    // 精确 taskId 返回 0 条（未命中）放行空列表
+    listMode = 'empty'
+    const emptyList = await ds.listImageTasks!({
+      taskId: 'Task.Case-01',
+      pageSize: 20,
+    })
+    expect(emptyList.items).toEqual([])
+
+    // 精确 taskId 返回重复目标（2 条相同 taskId）或大小写错配必须直接拒显
+    listMode = 'duplicate'
+    await expect(
+      ds.listImageTasks!({ taskId: 'Task.Case-01', pageSize: 20 }),
+    ).rejects.toMatchObject({ kind: 'server_error', code: 'task_id_mismatch' })
+
+    listMode = 'case_mismatch'
+    await expect(
+      ds.listImageTasks!({ taskId: 'Task.Case-01', pageSize: 20 }),
+    ).rejects.toMatchObject({ kind: 'server_error', code: 'task_id_mismatch' })
+    listMode = 'exact'
+
+    // 详情剥离 resolution_token，保留真实稀疏乱序 imageIndex（3、0）
+    const detail = await ds.getImageTaskDetail!('Task.Case-01')
+    expect(detail.item.taskId).toBe('Task.Case-01')
+    expect('resolutionToken' in detail.item).toBe(false)
+    expect('resolution_token' in detail.item).toBe(false)
+    expect(JSON.stringify(detail)).not.toContain('SENSITIVE_DETAIL_TOKEN')
+    expect(detail.artifacts.map((a) => a.imageIndex)).toEqual([3, 0])
+    expect(detail.relatedLogs.truncated).toBe(true)
+
+    // 响应 task_id 与请求目标不一致必须拒显
+    detailMismatch = true
+    await expect(ds.getImageTaskDetail!('Task.Case-01')).rejects.toMatchObject({
+      kind: 'server_error',
+      code: 'task_id_mismatch',
+    })
+  })
+
+  it('图库与存储运维：强制正 limit、独立只读节点白名单切片、不相交重试守卫、120s 核验/清理与缺失远端保持 null', async () => {
+    const calls: Array<{ method: string; url: string; body?: unknown }> = []
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const body =
+        typeof init?.body === 'string' && init.body.length > 0
+          ? JSON.parse(init.body)
+          : undefined
+      calls.push({ method, url, body })
+
+      if (url.startsWith('/api/images?') && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              rel: '2026-12-30/a.png',
+              path: '2026-12-30/a.png',
+              name: 'a.png',
+              filename: 'a.png',
+              type: 'image',
+              storage: 'local+webdav',
+              created_at: '2026-12-30T10:00:00Z',
+              date: '2026-12-30',
+              mtime: 1798521600,
+              size: 1234,
+              local: true,
+              webdav: false,
+              staging_available: false,
+              expired: false,
+              local_expired: false,
+              remote_expired: false,
+              tags: null,
+              last_sync_error: 'PUT https://admin:secretPass@dav.internal/img 500',
+            },
+          ],
+          groups: [],
+          total: 1,
+          total_size: 1234,
+          counts: { all: 1, image: 1, video: 0, music: 0 },
+          media_type: 'all',
+          limit: 24,
+          offset: 0,
+          has_more: false,
+          page: 1,
+          page_size: 24,
+          page_count: 1,
+          retention_days: 15,
+        })
+      }
+      if (url === '/api/images/tags' && method === 'GET') {
+        return jsonResponse({ tags: ['海报', '审核'] })
+      }
+      if (url === '/api/images/tags' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          tags: [],
+          generation: 2,
+          current_generation: 2,
+          previous_generation: 1,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+      if (url === '/api/images/tags/%E6%B5%B7%E6%8A%A5' && method === 'DELETE') {
+        return jsonResponse({
+          ok: true,
+          removed_from: 3,
+          generation: 3,
+          current_generation: 3,
+          previous_generation: 2,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+      if (url === '/api/images/storage' && method === 'GET') {
+        return jsonResponse({
+          disk_total_mb: 10000,
+          disk_used_mb: 4000,
+          disk_free_mb: 6000,
+          image_count: 12,
+          image_size_mb: 8,
+          image_size_bytes: 8_388_608,
+          catalog_count: 25,
+        })
+      }
+      if (url === '/api/settings' && method === 'GET') {
+        return jsonResponse({
+          generation: 9,
+          config: {
+            proxy: 'group:office',
+            admin_password_hash: 'secret-hash',
+            image_storage: {
+              default_node_id: 'wd-main',
+              nodes: [
+                {
+                  id: 'wd-main',
+                  name: '主节点',
+                  enabled: true,
+                  url: 'https://dav.secret.internal',
+                  username: 'root',
+                  password: 'WEBDAV_PASSWORD_MUST_NOT_LEAK',
+                },
+                {
+                  id: 'wd-off',
+                  name: '冷备节点',
+                  enabled: false,
+                  password: 'ANOTHER_SECRET_PASSWORD',
+                },
+              ],
+            },
+          },
+        })
+      }
+      if (url.startsWith('/api/images/sync/status') && method === 'GET') {
+        return jsonResponse({
+          paused: false,
+          total: 5,
+          pending: 1,
+          running: 0,
+          cleanup_staging: 0,
+          succeeded: 3,
+          failed: 1,
+          paused_node_disabled: 0,
+          active_batch_id: 'batch-1',
+          batch_total: 2,
+          batch_succeeded: 1,
+          batch_failed: 0,
+          batch_pending: 1,
+          recent_errors: [
+            {
+              job_id: 'job-1',
+              rel: '2026-12-30/a.png',
+              node_id: 'wd-main',
+              source_kind: 'local',
+              batch_id: 'batch-1',
+              status: 'failed',
+              attempts: 3,
+              max_attempts: 5,
+              last_error: 'https://u:p@dav.internal/fail',
+              updated_at: 1798521600,
+            },
+          ],
+        })
+      }
+      if (url === '/api/images/sync/history' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          batch_id: 'batch-2',
+          node_id: 'wd-main',
+          scanned: 10,
+          enqueued: 4,
+          skipped_already_synced: 2,
+          skipped_already_queued: 1,
+          skipped_no_local: 1,
+          skipped_unowned: 1,
+          skipped_expired: 1,
+          skipped_other_node: 0,
+        })
+      }
+      if (url === '/api/images/sync/retry' && method === 'POST') {
+        return jsonResponse({ ok: true, retried: 2 })
+      }
+      if (url === '/api/images/reconcile' && method === 'POST') {
+        // 仅返回本地字段，故意省略 staging_* 与 remote_* 以验证保持 null 而非 0
+        return jsonResponse({ ok: true, available: 8, missing: 1 })
+      }
+      if (url === '/api/images/retention/run' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          report: {
+            run_at: '2026-12-30T10:15:00Z',
+            local: {
+              scanned: 10,
+              removed: 2,
+              protected_unsynced: 3,
+              skipped_no_timestamp: 0,
+              errors: 0,
+              freed_bytes: 2048,
+            },
+            remote: {
+              enabled: true,
+              scanned: 5,
+              candidates: 1,
+              removed: 1,
+              skipped_disabled: 0,
+              skipped_no_verified_at: 0,
+              protected_unowned: 0,
+              protected_in_flight: 0,
+              protected_mismatch: 0,
+              errors: 0,
+              freed_bytes: 1024,
+            },
+            thumbnails: {
+              scanned: 10,
+              removed: 2,
+              errors: 0,
+              freed_bytes: 512,
+            },
+          },
+        })
+      }
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+
+    // 禁止 limit=0 或负数全量拉取（零请求）
+    await expect(ds.listGalleryImages!({ limit: 0 })).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_limit',
+    })
+    await expect(ds.listGalleryImages!({ limit: -1 })).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_limit',
+    })
+    expect(calls).toHaveLength(0)
+
+    const gallery = await ds.listGalleryImages!({ limit: 24, offset: 0 })
+    expect(gallery.items[0]?.tags).toEqual([])
+    expect(gallery.items[0]?.lastSyncError).not.toContain('secretPass')
+    expect(gallery.items[0]?.lastSyncError).not.toContain('dav.internal')
+
+    expect((await ds.listGalleryTags!()).tags).toEqual(['海报', '审核'])
+    const clearedTags = await ds.updateGalleryImageTags!({
+      path: '2026-12-30/a.png',
+      tags: [],
+    })
+    expect(clearedTags.tags).toEqual([])
+
+    const delGlobalTag = await ds.deleteGalleryGlobalTag!({ tag: '海报' })
+    expect(delGlobalTag.removedFrom).toBe(3)
+
+    const summary = await ds.getImageStorageSummary!()
+    expect(summary.imageCount).toBe(12)
+    expect(summary.catalogCount).toBe(25)
+
+    // 独立节点切片严格脱敏且不影响代理切片隔离
+    const nodesSnap = await ds.getImageStorageNodes!()
+    expect(nodesSnap).toEqual({
+      defaultNodeId: 'wd-main',
+      nodes: [
+        { id: 'wd-main', name: '主节点', enabled: true },
+        { id: 'wd-off', name: '冷备节点', enabled: false },
+      ],
+      generation: 9,
+    })
+    const serializedNodes = JSON.stringify(nodesSnap)
+    expect(serializedNodes).not.toContain('WEBDAV_PASSWORD_MUST_NOT_LEAK')
+    expect(serializedNodes).not.toContain('dav.secret.internal')
+    expect(serializedNodes).not.toContain('admin_password_hash')
+    expect(serializedNodes).not.toContain('group:office')
+
+    const proxySnap = await ds.getProxySettings!()
+    expect(JSON.stringify(proxySnap)).not.toContain('image_storage')
+    expect(JSON.stringify(proxySnap)).not.toContain('WEBDAV_PASSWORD')
+
+    const syncStatus = await ds.getStorageSyncStatus!({ batchId: 'batch-1' })
+    expect(syncStatus.recentErrors[0]?.lastError).not.toContain('dav.internal')
+
+    const historyRes = await ds.startStorageSyncHistory!({ nodeId: 'wd-main' })
+    expect(historyRes.enqueued).toBe(4)
+    expect(historyRes.skippedAlreadySynced).toBe(2)
+
+    // retryStorageSync 强制不相交意图守卫：空数组必须本地报错零请求
+    const retryCountBefore = calls.filter(
+      (c) => c.url === '/api/images/sync/retry',
+    ).length
+    await expect(
+      ds.retryStorageSync!({ mode: 'jobs', jobIds: ['  ', ''] }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'empty_retry_target' })
+    await expect(
+      ds.retryStorageSync!({ mode: 'rels', rels: [] }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'empty_retry_target' })
+    await expect(
+      ds.retryStorageSync!({
+        mode: 'all',
+        confirmAll: false as unknown as true,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'confirm_all_required' })
+    expect(
+      calls.filter((c) => c.url === '/api/images/sync/retry'),
+    ).toHaveLength(retryCountBefore)
+
+    // 三种合法重试负载验证
+    await ds.retryStorageSync!({ mode: 'jobs', jobIds: ['job-1'] })
+    await ds.retryStorageSync!({ mode: 'rels', rels: ['2026-12-30/a.png'] })
+    await ds.retryStorageSync!({ mode: 'all', confirmAll: true })
+    const retryBodies = calls
+      .filter((c) => c.url === '/api/images/sync/retry')
+      .map((c) => c.body)
+    expect(retryBodies).toEqual([
+      { job_ids: ['job-1'] },
+      { rels: ['2026-12-30/a.png'] },
+      {},
+    ])
+
+    // reconcile 缺失远端/暂存字段必须为 null，绝不伪造 0
+    const reconcile = await ds.reconcileImageStorage!({ verifyRemote: false })
+    expect(reconcile).toEqual({
+      ok: true,
+      available: 8,
+      missing: 1,
+      stagingAvailable: null,
+      stagingMissing: null,
+      remoteScanned: null,
+      remoteVerified: null,
+      remoteMissing: null,
+      remoteMismatch: null,
+      remoteSkippedDisabled: null,
+      remoteErrors: null,
+    })
+
+    const retention = await ds.runImageRetention!()
+    expect(retention.local.protectedUnsynced).toBe(3)
+    expect(retention.remote.removed).toBe(1)
+    expect(retention.thumbnails.removed).toBe(2)
+  })
+
+  it('实时模型目录、单图诊断（JSON 文生图 & 有序多图 FormData 编辑）与待核验精确匹配及裁决守卫', async () => {
+    let pendingMode: 'exact' | 'mismatch' | 'duplicate' | 'case_mismatch' | 'empty' =
+      'exact'
+    const diagCaptures: Array<{
+      isFormData: boolean
+      contentType: string | null
+      idempotencyHeader: string | null
+      jsonBody?: unknown
+      formEntries?: Array<[string, string]>
+    }> = []
+    const resolveCaptures: Array<{ url: string; body: unknown }> = []
+
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init?.headers)
+
+      if (url === '/api/model-catalog' && method === 'GET') {
+        return jsonResponse({
+          object: 'model_catalog',
+          openai_models_endpoint: '/v1/models',
+          source: { image: 'runtime' },
+          lines: [
+            {
+              channel_id: 'chatgpt',
+              line_id: 'codex',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configured_accounts: 2,
+              available_accounts: 1,
+              supports_image: true,
+              supports_edit: true,
+              models: ['gpt-image-2.6'],
+            },
+            {
+              channel_id: 'vivify',
+              line_id: 'vivify',
+              enabled: true,
+              wired: true,
+              status: 'ready',
+              configured_accounts: 1,
+              available_accounts: 1,
+              supports_image: true,
+              supports_edit: false,
+              models: ['vivify-wan-2.7-image'],
+            },
+          ],
+          image_models: ['gpt-image-2.6', 'vivify-wan-2.7-image'],
+          all_models: ['gpt-image-2.6', 'vivify-wan-2.7-image'],
+        })
+      }
+
+      if (url === '/api/diagnostics/images' && method === 'POST') {
+        if (init?.body instanceof FormData) {
+          const entries: Array<[string, string]> = []
+          init.body.forEach((value, key) => {
+            entries.push([
+              key,
+              value instanceof File ? `FILE:${value.name}` : String(value),
+            ])
+          })
+          diagCaptures.push({
+            isFormData: true,
+            contentType: headers.get('Content-Type'),
+            idempotencyHeader: headers.get('Idempotency-Key'),
+            formEntries: entries,
+          })
+          return jsonResponse({
+            task_id: 'diag-edit-001',
+            created: 1798521900,
+            channel_id: 'chatgpt',
+            line_id: 'codex',
+            model: 'gpt-image-2.6',
+            operation: 'edit',
+            elapsed_ms: 8200,
+            replayed: false,
+            saved_rels: ['2026-12-30/edit-01.png'],
+            proxy_source: 'group:office',
+            caller_kind: 'admin_diagnostic',
+            data: [{ url: '/images/2026-12-30/edit-01.png' }],
+          })
+        }
+
+        diagCaptures.push({
+          isFormData: false,
+          contentType: headers.get('Content-Type'),
+          idempotencyHeader: headers.get('Idempotency-Key'),
+          jsonBody: JSON.parse(String(init?.body)),
+        })
+        return jsonResponse({
+          task_id: 'diag-gen-001',
+          created: 1798521800,
+          channel_id: 'vivify',
+          line_id: 'vivify',
+          model: 'vivify-wan-2.7-image',
+          operation: 'generate',
+          elapsed_ms: 3100,
+          replayed: false,
+          saved_rels: ['2026-12-30/gen-01.png'],
+          proxy_source: 'direct',
+          caller_kind: 'admin_diagnostic',
+          data: [{ b64_json: 'iVBORw0KGgo=' }],
+        })
+      }
+
+      if (
+        url.startsWith('/api/diagnostics/pending-verifications') &&
+        method === 'GET'
+      ) {
+        const makePendingItem = (taskId: string, token: string) => ({
+          task_id: taskId,
+          source: 'dedup_fact',
+          caller_kind: 'admin_diagnostic',
+          caller_label: '管理员单图检测',
+          operation: 'generate',
+          channel_id: 'vivify',
+          model: 'vivify-wan-2.7-image',
+          requested_count: 1,
+          outbound_count: 1,
+          succeeded_count: 0,
+          status: 'pending_verification',
+          usage_recorded: false,
+          created_at: 1798521700,
+          updated_at: 1798521720,
+          elapsed_ms: 15000,
+          recovery_state: 'manual_required',
+          resolution_token: token,
+        })
+        const items =
+          pendingMode === 'mismatch'
+            ? [makePendingItem('other-task-999', 'tok-live-memory-01')]
+            : pendingMode === 'duplicate'
+              ? [
+                  makePendingItem('pending-task-01', 'tok-live-memory-01'),
+                  makePendingItem('pending-task-01', 'tok-live-memory-02'),
+                ]
+              : pendingMode === 'case_mismatch'
+                ? [makePendingItem('PENDING-TASK-01', 'tok-live-memory-01')]
+                : pendingMode === 'empty'
+                  ? []
+                  : [makePendingItem('pending-task-01', 'tok-live-memory-01')]
+        return jsonResponse({
+          items,
+          total: items.length,
+          page: 1,
+          page_size: 50,
+          as_of: '2026-12-30T10:20:00Z',
+        })
+      }
+
+      if (
+        url === '/api/diagnostics/pending-verifications/pending-task-01/resolve' &&
+        method === 'POST'
+      ) {
+        resolveCaptures.push({
+          url,
+          body: JSON.parse(String(init?.body)),
+        })
+        return jsonResponse({
+          item: {
+            task_id: 'pending-task-01',
+            source: 'dedup_fact',
+            caller_kind: 'admin_diagnostic',
+            caller_label: '管理员单图检测',
+            operation: 'generate',
+            channel_id: 'vivify',
+            model: 'vivify-wan-2.7-image',
+            requested_count: 1,
+            outbound_count: 1,
+            succeeded_count: 0,
+            status: 'failed',
+            usage_recorded: false,
+            created_at: 1798521700,
+            updated_at: 1798521750,
+            elapsed_ms: 15000,
+            // 即使恶意/异常响应附带 resolution_token 也必须被解析层剥离
+            resolution_token: 'SHOULD_NEVER_SURVIVE_RESOLVE',
+          },
+        })
+      }
+
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const catalog = await ds.getModelCatalog!()
+    expect(catalog.lines).toHaveLength(2)
+    expect(catalog.imageModels).toEqual([
+      'gpt-image-2.6',
+      'vivify-wan-2.7-image',
+    ])
+
+    const ref1 = new File([new Uint8Array([1, 2, 3, 4])], 'first-ref.png', {
+      type: 'image/png',
+    })
+    const ref2 = new File([new Uint8Array([5, 6, 7, 8])], 'second-ref.webp', {
+      type: 'image/webp',
+    })
+    const mask = new File([new Uint8Array([9, 10, 11, 12])], 'alpha-mask.png', {
+      type: 'image/png',
+    })
+
+    // 前置阻断：未确认耗额、n!=1、非 chatgpt 编辑、文生图夹带文件均零请求
+    await expect(
+      ds.runDiagnosticImage!({
+        channelId: 'chatgpt',
+        model: 'gpt-image-2.6',
+        operation: 'generate',
+        prompt: 'test',
+        n: 1,
+        confirmQuotaConsumption: false as unknown as true,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'quota_confirmation_required',
+    })
+    await expect(
+      ds.runDiagnosticImage!({
+        channelId: 'chatgpt',
+        model: 'gpt-image-2.6',
+        operation: 'generate',
+        prompt: 'test',
+        n: 2 as unknown as 1,
+        confirmQuotaConsumption: true,
+      }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'invalid_request' })
+    await expect(
+      ds.runDiagnosticImage!({
+        channelId: 'vivify',
+        model: 'vivify-wan-2.7-image',
+        operation: 'edit',
+        prompt: 'edit vivify',
+        n: 1,
+        confirmQuotaConsumption: true,
+        images: [ref1],
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'unsupported_operation',
+    })
+    await expect(
+      ds.runDiagnosticImage!({
+        channelId: 'chatgpt',
+        model: 'gpt-image-2.6',
+        operation: 'generate',
+        prompt: 'gen with file',
+        n: 1,
+        confirmQuotaConsumption: true,
+        images: [ref1],
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'unsupported_operation',
+    })
+    expect(diagCaptures).toHaveLength(0)
+
+    // 合法文生图：仅发 JSON
+    const genRes = await ds.runDiagnosticImage!({
+      channelId: 'vivify',
+      model: 'vivify-wan-2.7-image',
+      operation: 'generate',
+      prompt: 'a clean test prompt',
+      n: 1,
+      confirmQuotaConsumption: true,
+      responseFormat: 'b64_json',
+      idempotencyKey: 'diag-gen-idem-1',
+    })
+    expect(genRes.taskId).toBe('diag-gen-001')
+    expect(genRes.images[0]?.rel).toBe('2026-12-30/gen-01.png')
+    expect(diagCaptures[0]?.isFormData).toBe(false)
+    expect(diagCaptures[0]?.contentType).toBe('application/json')
+    expect(diagCaptures[0]?.idempotencyHeader).toBe('diag-gen-idem-1')
+
+    // 合法 ChatGPT 编辑：FormData 零手动 Content-Type、按原序重复 append('image') 及可选 mask
+    const editRes = await ds.runDiagnosticImage!({
+      channelId: 'chatgpt',
+      model: 'gpt-image-2.6',
+      operation: 'edit',
+      prompt: 'blend first and second with mask',
+      n: 1,
+      confirmQuotaConsumption: true,
+      images: [ref1, ref2],
+      mask,
+      idempotencyKey: 'diag-edit-idem-2',
+    })
+    expect(editRes.taskId).toBe('diag-edit-001')
+    expect(editRes.lineId).toBe('codex')
+    expect(diagCaptures[1]?.isFormData).toBe(true)
+    expect(diagCaptures[1]?.contentType).toBeNull()
+    expect(diagCaptures[1]?.idempotencyHeader).toBe('diag-edit-idem-2')
+    const imageOrder = (diagCaptures[1]?.formEntries ?? [])
+      .filter(([k]) => k === 'image')
+      .map(([, v]) => v)
+    expect(imageOrder).toEqual(['FILE:first-ref.png', 'FILE:second-ref.webp'])
+    expect(diagCaptures[1]?.formEntries).toContainEqual([
+      'mask',
+      'FILE:alpha-mask.png',
+    ])
+
+    // 待核验列表：非法 taskId 零请求；错配 taskId 拒显
+    await expect(
+      ds.listPendingVerifications!({ taskId: '../bad' }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'invalid_task_id' })
+
+    const pending = await ds.listPendingVerifications!({
+      taskId: 'pending-task-01',
+    })
+    expect(pending.items[0]?.source).toBe('dedup_fact')
+    expect(pending.items[0]?.resolutionToken).toBe('tok-live-memory-01')
+
+    pendingMode = 'empty'
+    expect(
+      (await ds.listPendingVerifications!({ taskId: 'pending-task-01' })).items,
+    ).toEqual([])
+
+    pendingMode = 'mismatch'
+    await expect(
+      ds.listPendingVerifications!({ taskId: 'pending-task-01' }),
+    ).rejects.toMatchObject({ kind: 'server_error', code: 'task_id_mismatch' })
+
+    pendingMode = 'duplicate'
+    await expect(
+      ds.listPendingVerifications!({ taskId: 'pending-task-01' }),
+    ).rejects.toMatchObject({ kind: 'server_error', code: 'task_id_mismatch' })
+
+    pendingMode = 'case_mismatch'
+    await expect(
+      ds.listPendingVerifications!({ taskId: 'pending-task-01' }),
+    ).rejects.toMatchObject({ kind: 'server_error', code: 'task_id_mismatch' })
+    pendingMode = 'exact'
+
+    // 裁决守卫：严禁 confirm_succeeded 与空令牌（零请求）
+    await expect(
+      ds.resolvePendingVerification!({
+        taskId: 'pending-task-01',
+        action: 'confirm_succeeded' as unknown as 'confirm_failed',
+        resolutionToken: 'tok-live-memory-01',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'unsupported_operation',
+    })
+    await expect(
+      ds.resolvePendingVerification!({
+        taskId: 'pending-task-01',
+        action: 'confirm_failed',
+        resolutionToken: '   ',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      code: 'stale_resolution_token',
+    })
+    expect(resolveCaptures).toHaveLength(0)
+
+    const resolved = await ds.resolvePendingVerification!({
+      taskId: 'pending-task-01',
+      action: 'confirm_failed',
+      resolutionToken: 'tok-live-memory-01',
+      reason: '人工确认上游未受理',
+    })
+    expect(resolved.item.taskId).toBe('pending-task-01')
+    expect('resolutionToken' in resolved.item).toBe(false)
+    expect('resolution_token' in resolved.item).toBe(false)
+    expect(JSON.stringify(resolved)).not.toContain('SHOULD_NEVER_SURVIVE_RESOLVE')
+    expect(resolveCaptures[0]?.body).toEqual({
+      action: 'confirm_failed',
+      resolution_token: 'tok-live-memory-01',
+      reason: '人工确认上游未受理',
+    })
+  })
+
+  it('getModelCatalog：空号池返回 all_models: null / image_models: [] / line.models: null 时安全归一化为空数组', async () => {
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === '/api/model-catalog' && method === 'GET') {
+        return jsonResponse({
+          object: 'model_catalog',
+          openai_models_endpoint: '/v1/models',
+          source: { image: 'empty' },
+          image_models: [],
+          all_models: null,
+          lines: [
+            {
+              channel_id: 'chatgpt',
+              line_id: 'web',
+              enabled: true,
+              wired: true,
+              status: 'unconfigured',
+              configured_accounts: 0,
+              available_accounts: 0,
+              supports_image: true,
+              supports_edit: true,
+              models: null,
+            },
+            {
+              channel_id: 'vivify',
+              line_id: 'vivify',
+              enabled: true,
+              wired: true,
+              status: 'unconfigured',
+              configured_accounts: 0,
+              available_accounts: 0,
+              supports_image: true,
+              supports_edit: false,
+              models: ['vivify-wan-2.7-image'],
+            },
+          ],
+        })
+      }
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const catalog = await ds.getModelCatalog!()
+    expect(catalog.source.image).toBe('empty')
+    expect(catalog.imageModels).toEqual([])
+    expect(catalog.allModels).toEqual([])
+    expect(catalog.lines).toHaveLength(2)
+    expect(catalog.lines[0]?.models).toEqual([])
+    expect(catalog.lines[1]?.models).toEqual(['vivify-wan-2.7-image'])
+  })
+
+  it('runDiagnosticImage：数据源闭包级单飞锁拦截并发双调只出站 1 次，结束后释放锁', async () => {
+    let outboundCount = 0
+    let releaseFirst!: () => void
+    let failNext = false
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve
+    })
+
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === '/api/diagnostics/images' && method === 'POST') {
+        outboundCount += 1
+        const seq = outboundCount
+        if (seq === 1) {
+          await firstGate
+        }
+        if (failNext) {
+          return jsonResponse(
+            {
+              detail: {
+                code: 'upstream_error',
+                type: 'server_error',
+                elapsed_ms: 120,
+              },
+            },
+            500,
+          )
+        }
+        return jsonResponse({
+          task_id: `diag-sf-00${seq}`,
+          created: 1798522000 + seq,
+          channel_id: 'vivify',
+          line_id: 'vivify',
+          model: 'vivify-wan-2.7-image',
+          operation: 'generate',
+          elapsed_ms: 210,
+          replayed: false,
+          saved_rels: [`2026-12-30/sf-0${seq}.png`],
+          proxy_source: 'direct',
+          caller_kind: 'admin_diagnostic',
+          data: [{ b64_json: 'iVBORw0KGgo=' }],
+        })
+      }
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const input = {
+      channelId: 'vivify' as const,
+      model: 'vivify-wan-2.7-image',
+      operation: 'generate' as const,
+      prompt: 'single flight lock test',
+      n: 1 as const,
+      confirmQuotaConsumption: true as const,
+    }
+
+    // 首次请求在途时，第二次并发调用必须零出站直接抛出 request_in_progress
+    const firstPromise = ds.runDiagnosticImage!(input)
+    await expect(ds.runDiagnosticImage!(input)).rejects.toMatchObject({
+      kind: 'conflict',
+      code: 'request_in_progress',
+      outcomeUnknown: false,
+    })
+    expect(outboundCount).toBe(1)
+
+    // 放行首次请求完成后，锁已释放，后续调用可正常出站
+    releaseFirst()
+    const firstRes = await firstPromise
+    expect(firstRes.taskId).toBe('diag-sf-001')
+
+    // 失败场景同样在 finally 释放锁
+    failNext = true
+    await expect(ds.runDiagnosticImage!(input)).rejects.toMatchObject({
+      code: 'upstream_error',
+    })
+    expect(outboundCount).toBe(2)
+
+    failNext = false
+    const thirdRes = await ds.runDiagnosticImage!(input)
+    expect(thirdRes.taskId).toBe('diag-sf-003')
+    expect(outboundCount).toBe(3)
+  })
+
+  it('mockConsoleServices 提供 F4 只读样本与合成私图 Blob，并保持全部 F4 写操作为 undefined', async () => {
+    const origCreateObjectURL = URL.createObjectURL
+    const origRevokeObjectURL = URL.revokeObjectURL
+    URL.createObjectURL = vi.fn(() => 'blob:http://localhost/demo-f4-png')
+    URL.revokeObjectURL = vi.fn()
+
+    try {
+      const bundle = createDemoServices(createQueryClient(), {
+        initialAuthenticated: true,
+        normalDelayMs: 0,
+      })
+
+      expect((await bundle.dataSource.listSystemLogs!()).items.length).toBeGreaterThan(0)
+      expect((await bundle.dataSource.listRuntimeLogs!()).memoryCapacity).toBe(1000)
+      expect((await bundle.dataSource.listImageTasks!()).items.length).toBeGreaterThan(0)
+      expect(
+        (await bundle.dataSource.getImageTaskDetail!('demo-task-001')).item.taskId,
+      ).toBe('demo-task-001')
+      expect(
+        (await bundle.dataSource.getImageTaskDetail!('demo-task-pending-002'))
+          .item.taskId,
+      ).toBe('demo-task-pending-002')
+      await expect(
+        bundle.dataSource.getImageTaskDetail!('nonexistent-demo-task'),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        status: 404,
+        code: 'task_not_found',
+        message: '任务不存在或已被清理',
+      })
+      expect(
+        (await bundle.dataSource.listGalleryImages!({ limit: 24 })).items.length,
+      ).toBeGreaterThan(0)
+      expect((await bundle.dataSource.listGalleryTags!()).tags.length).toBeGreaterThan(0)
+      expect((await bundle.dataSource.getImageStorageSummary!()).imageCount).toBe(1)
+      expect((await bundle.dataSource.getImageStorageNodes!()).nodes.length).toBe(2)
+      expect((await bundle.dataSource.getStorageSyncStatus!()).paused).toBe(false)
+      expect((await bundle.dataSource.getModelCatalog!()).lines).toHaveLength(4)
+      expect(
+        (await bundle.dataSource.listPendingVerifications!()).items.length,
+      ).toBeGreaterThan(0)
+
+      const mediaRes = await bundle.dataSource.fetchPrivateMediaBlob!(
+        '/images/2026-12-29/demo-sample-01.png',
+      )
+      expect(mediaRes.contentType).toBe('image/png')
+      expect(mediaRes.size).toBeGreaterThan(0)
+      mediaRes.revoke()
+
+      // 只读测试夹具严禁虚构 F4 写操作成功
+      expect(bundle.dataSource.deleteSystemLogs).toBeUndefined()
+      expect(bundle.dataSource.updateGalleryImageTags).toBeUndefined()
+      expect(bundle.dataSource.deleteGalleryGlobalTag).toBeUndefined()
+      expect(bundle.dataSource.startStorageSyncHistory).toBeUndefined()
+      expect(bundle.dataSource.retryStorageSync).toBeUndefined()
+      expect(bundle.dataSource.reconcileImageStorage).toBeUndefined()
+      expect(bundle.dataSource.runImageRetention).toBeUndefined()
+      expect(bundle.dataSource.runDiagnosticImage).toBeUndefined()
+      expect(bundle.dataSource.resolvePendingVerification).toBeUndefined()
+    } finally {
+      URL.createObjectURL = origCreateObjectURL
+      URL.revokeObjectURL = origRevokeObjectURL
+    }
   })
 })

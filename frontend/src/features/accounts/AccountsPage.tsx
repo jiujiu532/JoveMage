@@ -52,6 +52,11 @@ import {
 import { cn } from '@/lib/utils'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import type { StatPillItem } from '@/components/console/StatPills'
+import {
+  usePersistedColumnVisibility,
+  type TableColumnMenuOption,
+} from '@/components/console/TableColumnMenu'
 import { useTableSelection } from '@/components/console/useTableSelection'
 import { Button } from '@/components/ui/button'
 import {
@@ -102,6 +107,22 @@ const EMPTY_ITEMS: readonly AccountRecord[] = []
 const IMPORT_BATCH_SIZE = 20
 const DELETE_BATCH_SIZE = 50
 
+const ACCOUNTS_DEFAULT_COLUMNS: Record<string, boolean> = {
+  quota: true,
+  group: true,
+  lastCheckedAt: true,
+}
+
+const ACCOUNTS_COLUMN_OPTIONS: readonly TableColumnMenuOption[] = [
+  { id: 'identifier', label: '账号标识', locked: true },
+  { id: 'channelRoute', label: '渠道 / 线路', locked: true },
+  { id: 'status', label: '状态', locked: true },
+  { id: 'quota', label: '额度 / 积分' },
+  { id: 'group', label: '分组' },
+  { id: 'lastCheckedAt', label: '最近核检' },
+  { id: 'actions', label: '操作', locked: true },
+]
+
 type BatchRetryPayload =
   | { kind: 'import'; refresh: boolean; items: AccountCreateItemInput[] }
   | { kind: 'delete'; accountIds: string[] }
@@ -133,13 +154,9 @@ interface ProbeOutcomeDialogState {
 
 function resolveSafeQueryErrorMessage(
   error: unknown,
-  isRealMode: boolean,
   privateKeyword: string,
 ): string {
-  const fallback =
-    !__DEMO_MODE__ || isRealMode
-      ? '未能读取账号列表，请重试。'
-      : '未能读取模拟账号列表，请重试。'
+  const fallback = '未能读取账号列表，请重试。'
   if (!(error instanceof Error)) return fallback
   const message = error.message.trim()
   if (!message) return fallback
@@ -202,26 +219,27 @@ export function AccountsPage({
   const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
-  const isRealMode = dataSource.mode === 'real'
-  const canManage =
-    isRealMode &&
-    Boolean(
-      dataSource.createAccounts ||
-        dataSource.updateAccount ||
-        dataSource.deleteAccounts ||
-        dataSource.batchUpdateAccounts ||
-        dataSource.bindAccountsGroup ||
-        dataSource.clearAccountCooldown ||
-        dataSource.refreshAccounts ||
-        dataSource.probeAccounts ||
-        dataSource.revealAccountCredentials ||
-        dataSource.saveAccountGroup,
-    )
+  const canManage = Boolean(
+    dataSource.createAccounts ||
+      dataSource.updateAccount ||
+      dataSource.deleteAccounts ||
+      dataSource.batchUpdateAccounts ||
+      dataSource.bindAccountsGroup ||
+      dataSource.clearAccountCooldown ||
+      dataSource.refreshAccounts ||
+      dataSource.probeAccounts ||
+      dataSource.revealAccountCredentials ||
+      dataSource.saveAccountGroup,
+  )
 
   const isMobile = useIsMobileViewport()
   const isMidNarrow = useIsMidNarrowViewport()
   const isShortViewport = useMediaQuery('(max-height: 440px)')
   const inlineBulk = !isMobile && isShortViewport
+  const columnVisibility = usePersistedColumnVisibility(
+    'accounts',
+    ACCOUNTS_DEFAULT_COLUMNS,
+  )
 
   // 1. 解析 URL 白名单查询参数并计算有效页长（不覆盖已有页长偏好）
   const channel: AccountChannelFilter = urlSearch.channel ?? 'all'
@@ -471,9 +489,8 @@ export function AccountsPage({
     })
   }, [auth])
 
-  // 真实模式下监听当前列表缓存更新：若已打开详情行在刷新后消失或作用域变化，永久关闭抽屉防后续误重开
+  // 监听当前列表缓存更新：若已打开详情行在刷新后消失或作用域变化，永久关闭抽屉防后续误重开
   useEffect(() => {
-    if (!isRealMode) return
     return queryClient.getQueryCache().subscribe((event) => {
       if (event.type !== 'updated') return
       const latest = queryClient.getQueryData<AccountListResult>(
@@ -493,7 +510,7 @@ export function AccountsPage({
         return { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
       })
     })
-  }, [isRealMode, queryClient])
+  }, [queryClient])
 
   // 协调私有筛选与异步路由切换：当两者同时变化时等待路由落定再一次性发请求，杜绝中间态双发
   const runCoordinatedUrlUpdate = useCallback(
@@ -561,17 +578,15 @@ export function AccountsPage({
   const isRefreshError = Boolean(data) && accountsQuery.isError
   const showInitialSkeleton = useDelayedLoading(isInitialLoading, 150)
 
-  // 真实模式下按当前页已投影记录定位详情；刷新/翻页/筛选导致行离开当前页时立即关闭
+  // 按当前页已投影记录定位详情；刷新/翻页/筛选导致行离开当前页时立即关闭
   const activeDetailId =
-    isRealMode && detailTarget.scopeKey !== selectionScopeKey
-      ? null
-      : detailTarget.id
+    detailTarget.scopeKey !== selectionScopeKey ? null : detailTarget.id
   const selectedDetailRecord = useMemo<AccountRecord | null>(() => {
     if (!activeDetailId) return null
     return items.find((item) => item.id === activeDetailId) ?? null
   }, [activeDetailId, items])
   const effectiveDetailId =
-    isRealMode && activeDetailId !== null && selectedDetailRecord === null
+    activeDetailId !== null && selectedDetailRecord === null
       ? null
       : activeDetailId
 
@@ -886,13 +901,11 @@ export function AccountsPage({
     const result = await accountsQuery.refetch()
     if (!result.data) return
     const presentIds = new Set(result.data.items.map((item) => item.id))
-    if (isRealMode) {
-      setDetailTarget((prev) =>
-        prev.id && !presentIds.has(prev.id)
-          ? { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
-          : prev,
-      )
-    }
+    setDetailTarget((prev) =>
+      prev.id && !presentIds.has(prev.id)
+        ? { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
+        : prev,
+    )
   }
 
   const handleDesktopViewChange = (nextView: AccountsViewMode) => {
@@ -1700,15 +1713,16 @@ export function AccountsPage({
     accountsQuery.error.kind === 'validation'
   const safeErrorMessage = resolveSafeQueryErrorMessage(
     accountsQuery.error,
-    isRealMode,
     committedSearch,
   )
 
   const isSummaryDegraded = Boolean(
     data && (data.summaryDegraded || data.channelTotal === null),
   )
-  const channelTotalDisplay =
-    !data || isSummaryDegraded ? '—' : data.channelTotal
+  const channelTotalDisplay: string | number =
+    !data || isSummaryDegraded || data.channelTotal === null
+      ? '—'
+      : data.channelTotal
 
   const scopePillText = data
     ? `筛选 ${data.filteredTotal} / 渠道 ${channelTotalDisplay} / 已选 ${effectiveSelectedIds.size}`
@@ -1721,6 +1735,59 @@ export function AccountsPage({
   const scopePillTitle = isSummaryDegraded
     ? '渠道汇总暂不可用，不影响当前列表'
     : undefined
+
+  // DawmUI 独立 28px 竖条只读统计胶囊：严守口径隔离（筛选 / 渠道 / 已选各自独立）
+  const statPillItems = useMemo<readonly StatPillItem[]>(() => {
+    if (!data) {
+      if (isInitialError) {
+        return [
+          {
+            id: 'state',
+            label: '状态',
+            value: isValidationError ? '筛选条件未通过校验' : '范围读取失败',
+            tone: 'err',
+          },
+        ]
+      }
+      return [
+        {
+          id: 'loading',
+          label: '范围',
+          value: '加载范围中…',
+          tone: 'neutral',
+        },
+      ]
+    }
+    return [
+      {
+        id: 'filtered',
+        label: '筛选',
+        value: data.filteredTotal,
+        tone: 'primary',
+      },
+      {
+        id: 'channel',
+        label: '渠道',
+        value: channelTotalDisplay,
+        tone: isSummaryDegraded ? 'warn' : 'info',
+        title: scopePillTitle,
+      },
+      {
+        id: 'selected',
+        label: '已选',
+        value: effectiveSelectedIds.size,
+        tone: effectiveSelectedIds.size > 0 ? 'ok' : 'neutral',
+      },
+    ]
+  }, [
+    data,
+    isInitialError,
+    isValidationError,
+    channelTotalDisplay,
+    isSummaryDegraded,
+    scopePillTitle,
+    effectiveSelectedIds.size,
+  ])
 
   const paginationSummaryText = (() => {
     if (!data) {
@@ -1781,9 +1848,14 @@ export function AccountsPage({
         activeSheetFilterCount={activeSheetFilterCount}
         scopePillText={scopePillText}
         scopePillTitle={scopePillTitle}
+        statPillItems={statPillItems}
+        hasLoadedData={Boolean(data)}
         mobileAllChecked={mobileAllChecked}
         mobileSelectDisabled={items.length === 0 || isInitialLoading}
         desktopView={desktopViewPref.view}
+        columnOptions={ACCOUNTS_COLUMN_OPTIONS}
+        columnVisibility={columnVisibility.visible}
+        defaultColumnVisibility={ACCOUNTS_DEFAULT_COLUMNS}
         isFetching={isFetching}
         canManage={canManage}
         selectedCount={selection.selectedCount}
@@ -1804,6 +1876,8 @@ export function AccountsPage({
         onToggleAllPage={handleToggleAllPage}
         onManualRefresh={handleManualRefresh}
         onDesktopViewChange={handleDesktopViewChange}
+        onToggleColumn={columnVisibility.setColumnVisible}
+        onResetColumns={columnVisibility.reset}
         onOpenAddModal={() => setAddModalOpen(true)}
         onOpenImportModal={() => setImportModalOpen(true)}
         onOpenGroupsModal={() => setGroupsModalOpen(true)}
@@ -1921,6 +1995,7 @@ export function AccountsPage({
               isMidNarrow={isMidNarrow}
               isInitialLoading={isInitialLoading}
               showSkeleton={showInitialSkeleton}
+              columnVisibility={columnVisibility.visible}
               onToggleRow={handleToggleRow}
               onToggleAllPage={handleToggleAllPage}
               onOpenDetail={handleOpenDetail}
@@ -1984,7 +2059,6 @@ export function AccountsPage({
       <AccountDetailDrawer
         accountId={effectiveDetailId}
         selectedRecord={selectedDetailRecord}
-        requestRevision={detailTarget.revision}
         availableGroups={availableGroups}
         canManage={canManage}
         isMobile={isMobile}

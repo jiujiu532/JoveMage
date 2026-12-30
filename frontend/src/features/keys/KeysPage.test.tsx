@@ -256,7 +256,6 @@ function createMockAuth(initialEpoch = 1): TestAuthController {
     sessionEpoch: initialEpoch,
     displayName: '管理员',
     version: '1.0.0',
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -290,7 +289,7 @@ function createMockAuth(initialEpoch = 1): TestAuthController {
 
 interface HarnessOptions {
   initialPath?: string
-  mode?: 'real' | 'demo'
+  readOnly?: boolean
   listApiKeys?: (signal?: AbortSignal) => Promise<ApiKeyListSnapshot>
   createApiKey?: (
     input: ApiKeyCreateInput,
@@ -320,7 +319,7 @@ function renderKeysHarness(options: HarnessOptions = {}) {
     },
   })
   const authCtrl = createMockAuth(1)
-  const mode = options.mode ?? 'real'
+  const readOnly = options.readOnly ?? false
 
   let mockGeneration = 5
   let mockItems: ApiKeyRecord[] = SAMPLE_KEYS.map((item) => ({
@@ -459,7 +458,7 @@ function renderKeysHarness(options: HarnessOptions = {}) {
   )
 
   const dataSource: ConsoleDataSource = {
-    mode,
+    mode: 'real',
     getAccountPoolSummary: vi.fn(async () => ({
       snapshotAt: '2026-12-30T00:00:00Z',
       pool: { total: 0, normal: 0, limited: 0, abnormal: 0, disabled: 0 },
@@ -495,7 +494,7 @@ function renderKeysHarness(options: HarnessOptions = {}) {
       snapshotAt: '2026-12-30T00:00:00Z',
     })),
     listApiKeys,
-    ...(mode === 'real'
+    ...(!readOnly
       ? {
           createApiKey,
           updateApiKey,
@@ -701,8 +700,9 @@ describe('KeysPage (F3 W3)', () => {
     expect(harness.router.state.location.href).not.toContain('198.51.100.77')
     await user.click(screen.getByRole('button', { name: '清空搜索关键词' }))
 
-    // 删除第 2 页唯一一条记录 -> 自动回正至第 1 页（replace: true）
-    await user.click(screen.getByRole('button', { name: '删除密钥 批量密钥 11' }))
+    // 删除第 2 页唯一一条记录（经 ⋮ 更多菜单触发）-> 自动回正至第 1 页（replace: true）
+    await user.click(screen.getByRole('button', { name: '更多操作 批量密钥 11' }))
+    await user.click(screen.getByRole('button', { name: '删除密钥' }))
     const dialog = screen.getByRole('dialog')
     expect(
       within(dialog).getByText(/即使新建同名应用密钥，也不会继承原密钥的历史图片/),
@@ -754,8 +754,11 @@ describe('KeysPage (F3 W3)', () => {
     })
 
     await waitFor(() => {
-      expect(screen.getByText('版本 #0')).toBeInTheDocument()
+      expect(screen.getByText('生产画图主网关')).toBeInTheDocument()
+      expect(screen.getByRole('button', { name: '新建密钥' })).toBeEnabled()
     })
+    // 工具栏不渲染噪声版本标签，使用独立 28px 统计胶囊
+    expect(screen.queryByText('版本 #0')).not.toBeInTheDocument()
 
     await user.click(screen.getByRole('button', { name: '新建密钥' }))
     const nameInput = screen.getByLabelText(/密钥名称/)
@@ -1164,8 +1167,9 @@ describe('KeysPage (F3 W3)', () => {
       expect(screen.getByText('生产画图主网关')).toBeInTheDocument()
     })
     await user.click(
-      screen.getByRole('button', { name: '轮换密钥 生产画图主网关' }),
+      screen.getByRole('button', { name: '更多操作 生产画图主网关' }),
     )
+    await user.click(screen.getByRole('button', { name: '轮换密钥' }))
     await user.click(
       screen.getByRole('button', { name: '确认轮换并签发新密钥' }),
     )
@@ -1309,23 +1313,23 @@ describe('KeysPage (F3 W3)', () => {
     })
     expect(screen.getByRole('button', { name: '新建密钥' })).toBeDisabled()
     expect(
-      screen.getByRole('button', { name: '删除密钥 生产画图主网关' }),
+      screen.getByRole('button', { name: '更多操作 生产画图主网关' }),
     ).toBeDisabled()
     noGenHarness.unmount()
 
-    // 3. 演示 / 只读模式 + 移动端卡片流（<=640px 与短屏 <=400px）
+    // 3. 移动端卡片流（<=640px 与短屏 <=400px）且无只读演示横幅
     viewport.setViewport(390, 844)
-    const demoMobile = renderKeysHarness({ mode: 'demo' })
+    const mobileReadOnly = renderKeysHarness({ readOnly: true })
     await waitFor(() => {
-      expect(
-        screen.getByText(/当前数据源仅提供只读展示，创建、编辑、启停、轮换与删除操作已禁用/),
-      ).toBeInTheDocument()
+      expect(document.querySelectorAll('[data-key-card]').length).toBe(3)
     })
+    expect(
+      screen.queryByText(/当前数据源仅提供只读展示/),
+    ).not.toBeInTheDocument()
     expect(document.querySelector('table')).toBeNull()
-    expect(document.querySelectorAll('[data-key-card]').length).toBe(3)
     expect(screen.getByRole('button', { name: '新建密钥' })).toBeDisabled()
 
-    // 点击“查看”打开只读抽屉，无保存按钮
+    // 点击“查看”打开抽屉，无保存按钮
     await user.click(
       screen.getByRole('button', { name: '查看密钥 生产画图主网关' }),
     )
@@ -1333,11 +1337,11 @@ describe('KeysPage (F3 W3)', () => {
     expect(
       screen.queryByRole('button', { name: '保存修改' }),
     ).not.toBeInTheDocument()
-    demoMobile.unmount()
+    mobileReadOnly.unmount()
 
     // 短横屏（667x320，高 <=400px）也切换为卡片流
     viewport.setViewport(667, 320)
-    const shortLandscape = renderKeysHarness({ mode: 'real' })
+    const shortLandscape = renderKeysHarness()
     await waitFor(() => {
       expect(document.querySelectorAll('[data-key-card]').length).toBe(3)
     })
@@ -1379,8 +1383,9 @@ describe('KeysPage (F3 W3)', () => {
 
     // 2. 轮换确认框明确说明旧凭据失效与历史图片/用量归属不变，确认后弹出一次性明文并可在关闭后销毁
     await user.click(
-      screen.getByRole('button', { name: '轮换密钥 生产画图主网关' }),
+      screen.getByRole('button', { name: '更多操作 生产画图主网关' }),
     )
+    await user.click(screen.getByRole('button', { name: '轮换密钥' }))
     const confirmDialog = screen.getByRole('dialog')
     expect(
       within(confirmDialog).getByText(/保留归属（新凭据可读历史原图与缩略图）/),
@@ -1858,5 +1863,147 @@ describe('KeysPage (F3 W3)', () => {
     expect(routeRow?.editedByUser).toBe(true)
     expect(routeRow?.userPendingText).toContain('自动分流')
     expect(routeRow?.userPendingText).toContain('清空线路限制')
+  })
+
+  it('DawmUI v4.4: 四象限工具栏（Row1 新建密钥、Row2 独立 StatPills + 视图列显隐）、操作列 ≤3 图标与去套卡抽屉', async () => {
+    const user = userEvent.setup()
+    const { container } = renderKeysHarness()
+
+    await waitFor(() => {
+      expect(screen.getByText('生产画图主网关')).toBeInTheDocument()
+    })
+
+    // 1. Row 1 Right (.dk-tb-actions) 承接唯一实心主 CTA「新建密钥」，Row 2 Right (.dk-toolbar-maint) 仅维护簇
+    const tbActions = container.querySelector('.dk-tb-actions')
+    const tbMaint = container.querySelector('.dk-toolbar-maint')
+    expect(tbActions).not.toBeNull()
+    expect(tbMaint).not.toBeNull()
+    expect(
+      within(tbActions as HTMLElement).getByRole('button', { name: '新建密钥' }),
+    ).toBeInTheDocument()
+    expect(
+      within(tbMaint as HTMLElement).queryByRole('button', { name: '新建密钥' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(tbMaint as HTMLElement).getByRole('button', { name: '刷新密钥列表' }),
+    ).toBeInTheDocument()
+    expect(
+      within(tbMaint as HTMLElement).getByRole('button', { name: '自定义显示列' }),
+    ).toBeInTheDocument()
+
+    // 2. Row 2 Left 独立 StatPills（共 3 / 启用 2 / 禁用 1），绝不含噪声「版本 #N」
+    const statPills = container.querySelectorAll('.dk-stat-pill')
+    expect(statPills).toHaveLength(3)
+    expect(statPills[0]?.textContent).toBe('共3')
+    expect(statPills[1]?.textContent).toBe('启用2')
+    expect(statPills[2]?.textContent).toBe('禁用1')
+    expect(container.textContent).not.toContain('版本 #5')
+
+    // 3. 操作列每行严格 3 个图标按钮（编辑 + 启停 + 更多操作）
+    const firstRow = container.querySelector('[data-key-row="key-prod-01"]')
+    expect(firstRow).not.toBeNull()
+    const actionCell = firstRow?.lastElementChild as HTMLElement
+    expect(within(actionCell).getAllByRole('button')).toHaveLength(3)
+
+    // 4. 视图（TableColumnMenu）可隐藏/恢复可选列并持久化到 jm-console:cols:keys
+    await user.click(screen.getByRole('button', { name: '自定义显示列' }))
+    const colMenu = await screen.findByRole('dialog', { name: '自定义显示列' })
+    expect(
+      within(colMenu).getByRole('checkbox', { name: '密钥名称 / 前缀' }),
+    ).toBeDisabled()
+    expect(
+      within(colMenu).getByRole('checkbox', { name: '操作' }),
+    ).toBeDisabled()
+
+    await user.click(
+      within(colMenu).getByRole('checkbox', { name: '单钥 IP 限制' }),
+    )
+    expect(
+      screen.queryByRole('columnheader', { name: '单钥 IP 限制' }),
+    ).not.toBeInTheDocument()
+    expect(window.localStorage.getItem('jm-console:cols:keys')).toContain(
+      '"ip":false',
+    )
+
+    await user.click(within(colMenu).getByRole('button', { name: '恢复默认列' }))
+    expect(
+      screen.getByRole('columnheader', { name: '单钥 IP 限制' }),
+    ).toBeInTheDocument()
+    expect(window.localStorage.getItem('jm-console:cols:keys')).toBeNull()
+    await user.keyboard('{Escape}')
+
+    // 5. KeyFormDrawer 去套卡且密钥状态使用 dk-seg-solid
+    await user.click(
+      screen.getByRole('button', { name: '编辑密钥 生产画图主网关' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    const statusSeg = within(drawer).getByRole('group', { name: '密钥启用状态' })
+    expect(statusSeg.className).toContain('dk-seg-solid')
+    expect(drawer.textContent).not.toContain('当前数据源仅提供只读展示')
+  })
+
+  it('T2-W1: 更多操作 Popover 打开删除/轮换确认框无焦点竞争，取消回焦该行更多操作按钮，删除后安全回退', async () => {
+    const user = userEvent.setup()
+    renderKeysHarness()
+
+    await waitFor(() => {
+      expect(screen.getByText('生产画图主网关')).toBeInTheDocument()
+    })
+
+    const moreTriggerProd = document.querySelector<HTMLElement>(
+      '[data-key-more-trigger="key-prod-01"]',
+    )
+    expect(moreTriggerProd).not.toBeNull()
+
+    // 1. 经「更多操作」打开「删除密钥」确认框：焦点留在确认框内（不被 Popover 抢回），点击「取消」精准回焦该行「更多操作」按钮
+    await user.click(moreTriggerProd!)
+    await user.click(screen.getByRole('button', { name: '删除密钥' }))
+    const deleteDialog = await screen.findByRole('dialog')
+    expect(within(deleteDialog).getByText('确认永久删除应用密钥')).toBeInTheDocument()
+    // 等待宏任务，确认 Popover 关闭不会抢走确认框内焦点
+    await new Promise((resolve) => window.setTimeout(resolve, 10))
+    expect(deleteDialog.contains(document.activeElement)).toBe(true)
+
+    await user.click(within(deleteDialog).getByRole('button', { name: '取消' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(moreTriggerProd)
+    })
+    expect(document.activeElement).not.toBe(document.body)
+
+    // 2. 经「更多操作」打开「轮换密钥」确认框并按 Esc 取消：同样精准回焦该行「更多操作」按钮
+    await user.click(moreTriggerProd!)
+    await user.click(screen.getByRole('button', { name: '轮换密钥' }))
+    const rotateDialog = await screen.findByRole('dialog')
+    expect(within(rotateDialog).getByText('确认轮换应用密钥')).toBeInTheDocument()
+    await new Promise((resolve) => window.setTimeout(resolve, 10))
+    expect(rotateDialog.contains(document.activeElement)).toBe(true)
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(moreTriggerProd)
+    })
+    expect(document.activeElement).not.toBe(document.body)
+
+    // 3. 确认永久删除行后原触发按钮被卸载：焦点安全回退至列表页标题（#console-page-heading），绝不落回 body
+    const moreTriggerCodex = document.querySelector<HTMLElement>(
+      '[data-key-more-trigger="key-codex-02"]',
+    )
+    expect(moreTriggerCodex).not.toBeNull()
+    await user.click(moreTriggerCodex!)
+    await user.click(screen.getByRole('button', { name: '删除密钥' }))
+    const confirmDeleteDialog = await screen.findByRole('dialog')
+    await user.click(
+      within(confirmDeleteDialog).getByRole('button', { name: '确认永久删除' }),
+    )
+
+    await waitFor(() => {
+      expect(screen.queryByText('设计协作端')).not.toBeInTheDocument()
+      expect(document.activeElement).toBe(
+        document.getElementById('console-page-heading'),
+      )
+    })
+    expect(document.activeElement).not.toBe(document.body)
   })
 })

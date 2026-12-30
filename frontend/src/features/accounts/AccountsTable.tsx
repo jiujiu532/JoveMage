@@ -7,7 +7,11 @@ import {
 } from '@tanstack/react-table'
 import { Eye } from 'lucide-react'
 import type { AccountQuota, AccountRecord } from '@/contracts/console'
-import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
+import {
+  formatChannelLabel,
+  formatRouteLineLabel,
+  formatUtc8DateTime,
+} from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -19,6 +23,8 @@ export interface AccountsTableProps {
   isMidNarrow: boolean
   isInitialLoading: boolean
   showSkeleton: boolean
+  /** 宽表可选列显隐（quota / group / lastCheckedAt），默认全显 */
+  columnVisibility?: Readonly<Record<string, boolean>>
   onToggleRow: (id: string, checked: boolean, shiftKey: boolean) => void
   onToggleAllPage: (checked: boolean) => void
   onOpenDetail: (id: string) => void
@@ -162,6 +168,21 @@ const ACCOUNT_COLUMNS = [
       </div>
     ),
   }),
+  columnHelper.accessor('lastCheckedAt', {
+    header: '最近核检',
+    cell: ({ row }) => {
+      const value = row.original.lastCheckedAt
+      const display = value ? formatUtc8DateTime(value) : '不可用'
+      return (
+        <span
+          className="text-[12px] text-[var(--muted-foreground)] num-tabular whitespace-nowrap"
+          title={value ?? '不可用'}
+        >
+          {display}
+        </span>
+      )
+    },
+  }),
   columnHelper.display({
     id: 'actions',
     header: '操作',
@@ -191,6 +212,7 @@ export function AccountsTable({
   isMidNarrow,
   isInitialLoading,
   showSkeleton,
+  columnVisibility: userColumnVisibility,
   onToggleRow,
   onToggleAllPage,
   onOpenDetail,
@@ -209,9 +231,12 @@ export function AccountsTable({
 
   const columnVisibility = useMemo(
     () => ({
-      group: !isMidNarrow,
+      quota: userColumnVisibility?.quota !== false,
+      group: !isMidNarrow && userColumnVisibility?.group !== false,
+      lastCheckedAt:
+        !isMidNarrow && userColumnVisibility?.lastCheckedAt !== false,
     }),
-    [isMidNarrow],
+    [isMidNarrow, userColumnVisibility],
   )
 
   const meta: AccountsTableMeta = {

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookmarkPlus, Eye, Plus } from 'lucide-react'
+import { BookmarkPlus, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import type {
   ProxyGroupDeleteResult,
@@ -23,7 +23,7 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
-import { Badge } from '@/components/ui/badge'
+import { StatPills } from '@/components/console/StatPills'
 import { Button } from '@/components/ui/button'
 import { RefreshButton } from '@/components/ui/refresh-button'
 import {
@@ -64,6 +64,10 @@ interface DeleteProfileConfirmState {
   triggerEl: HTMLElement | null
 }
 
+function compactPillValue(value: string, maxLen = 28): string {
+  return value.length > maxLen ? `${value.slice(0, maxLen - 1)}…` : value
+}
+
 function ProxyWorkspace({
   sessionEpoch,
   authenticated,
@@ -74,19 +78,14 @@ function ProxyWorkspace({
   const { auth, dataSource } = useConsoleServices()
   const queryClient = useQueryClient()
 
-  const isDemoMode = dataSource.mode === 'demo'
   const canWriteSettings =
-    !isDemoMode && typeof dataSource.updateProxySettings === 'function'
+    typeof dataSource.updateProxySettings === 'function'
   const canWriteGroups =
-    !isDemoMode &&
     typeof dataSource.saveProxyGroup === 'function' &&
     typeof dataSource.deleteProxyGroup === 'function'
   const canWriteProfiles =
-    !isDemoMode &&
     typeof dataSource.saveProxyProfile === 'function' &&
     typeof dataSource.deleteProxyProfile === 'function'
-  const isReadOnlyMode =
-    isDemoMode || (!canWriteSettings && !canWriteGroups && !canWriteProfiles)
 
   // -------------------------------------------------------------------------
   // 5 路严格分域查询（均按 sessionEpoch 隔离；aggregate 与 runtime 仅作只读展示）
@@ -1169,39 +1168,60 @@ function ProxyWorkspace({
       aria-label="代理管理工作区"
       className="min-w-0 space-y-4"
     >
-      {/* 演示/只读模式提示横幅 */}
-      {isReadOnlyMode && (
-        <div
-          role="status"
-          className="flex items-start gap-2 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)]/55 px-3.5 py-2.5 text-[12.5px] text-[var(--foreground)]"
-        >
-          <Eye
-            className="mt-0.5 size-4 shrink-0 text-[var(--status-info)]"
-            aria-hidden="true"
-          />
-          <span>
-            当前处于只读预览模式，仅可查看出口配置、代理组与命名代理配置，所有保存、新建、编辑、启停与删除操作均已禁用。
-          </span>
-        </div>
-      )}
-
-      {/* 顶部操作与只读摘要条（零虚构测速/自动重试/批量按钮） */}
+      {/* 顶部扁平只读统计胶囊与操作条（无外框，零虚构测速/自动重试/批量按钮） */}
       <div
         aria-label="代理状态摘要与操作栏"
-        className="flex flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 shadow-[var(--shadow-sm)] sm:flex-row sm:flex-wrap sm:items-center sm:justify-between"
+        className="flex flex-wrap items-center justify-between gap-2.5"
       >
-        <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px]">
-          <Badge variant="info" className="max-w-full">
-            <span className="truncate">默认出口：{defaultSummaryLabel}</span>
-          </Badge>
-          <Badge variant="neutral" className="max-w-full">
-            <span className="truncate">备用出口：{fallbackSummaryLabel}</span>
-          </Badge>
-          <Badge variant="normal">
-            代理组 {enabledGroupsCount}/{groups.length} · 节点{' '}
-            {enabledNodesCount}/{totalNodesCount}
-          </Badge>
-        </div>
+        <StatPills
+          ariaLabel="代理状态汇总"
+          items={[
+            {
+              id: 'default-egress',
+              label: '默认出口',
+              value: compactPillValue(defaultSummaryLabel),
+              tone: settingsQuery.isError
+                ? 'err'
+                : settingsQuery.data?.hasProxy
+                  ? 'primary'
+                  : 'neutral',
+              title: `默认出口：${defaultSummaryLabel}`,
+            },
+            {
+              id: 'fallback-egress',
+              label: '备用出口',
+              value: compactPillValue(fallbackSummaryLabel),
+              tone: settingsQuery.isError
+                ? 'err'
+                : settingsQuery.data?.hasFallbackProxy
+                  ? 'info'
+                  : 'neutral',
+              title: `备用出口：${fallbackSummaryLabel}`,
+            },
+            {
+              id: 'proxy-groups',
+              label: '代理组',
+              value: `${enabledGroupsCount}/${groups.length}`,
+              tone: groupsQuery.isError
+                ? 'err'
+                : enabledGroupsCount > 0
+                  ? 'ok'
+                  : 'neutral',
+              title: `已启用代理组 ${enabledGroupsCount} / 共 ${groups.length}`,
+            },
+            {
+              id: 'proxy-nodes',
+              label: '节点',
+              value: `${enabledNodesCount}/${totalNodesCount}`,
+              tone: groupsQuery.isError
+                ? 'err'
+                : enabledNodesCount > 0
+                  ? 'info'
+                  : 'neutral',
+              title: `已启用节点 ${enabledNodesCount} / 共 ${totalNodesCount}`,
+            },
+          ]}
+        />
 
         <div className="flex shrink-0 flex-wrap items-center gap-2">
           <RefreshButton
@@ -1210,10 +1230,9 @@ function ProxyWorkspace({
             onRefresh={refreshAllReadViews}
           />
           <Button
-            variant="secondary"
+            variant="outline"
             size="sm"
             disabled={
-              isReadOnlyMode ||
               !canWriteProfiles ||
               !isValidGeneration(profilesGeneration) ||
               profilesQuery.isError ||
@@ -1228,7 +1247,6 @@ function ProxyWorkspace({
             variant="primary"
             size="sm"
             disabled={
-              isReadOnlyMode ||
               !canWriteGroups ||
               !isValidGeneration(groupsGeneration) ||
               groupsQuery.isError ||
@@ -1256,7 +1274,6 @@ function ProxyWorkspace({
         aggregateError={aggregateQuery.isError}
         runtimeLoading={runtimeQuery.isPending || aggregateQuery.isPending}
         canWrite={canWriteSettings}
-        isDemoMode={isDemoMode}
         sessionEpoch={sessionEpoch}
         onRetryReadSettings={reloadSettingsFresh}
         onSubmitSettings={handleSubmitSettings}
@@ -1273,7 +1290,6 @@ function ProxyWorkspace({
         loading={groupsQuery.isPending}
         error={groupsErrorMessage}
         canWrite={canWriteGroups}
-        isDemoMode={isDemoMode}
         togglingGroupId={togglingGroupId}
         deletingGroupId={deletingGroupId}
         actionLocked={groupActionLocked}
@@ -1292,7 +1308,6 @@ function ProxyWorkspace({
         loading={profilesQuery.isPending}
         error={profilesErrorMessage}
         canWrite={canWriteProfiles}
-        isDemoMode={isDemoMode}
         togglingProfileId={togglingProfileId}
         deletingProfileId={deletingProfileId}
         actionLocked={profileActionLocked}

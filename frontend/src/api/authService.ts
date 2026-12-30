@@ -4,9 +4,15 @@ import {
   type AuthSession,
   type ChangePasswordInput,
   type ConsoleAuthService,
+  type FetchPrivateMediaOptions,
   type LogoutResult,
+  type PrivateMediaBlobResult,
   type SetupSubmitInput,
 } from '@/contracts/console'
+import {
+  clearOpsHandoff,
+  setOpsHandoffSessionEpochReader,
+} from '@/lib/opsHandoff'
 import {
   createAbortError,
   createAdminHttpClient,
@@ -17,6 +23,10 @@ import {
   type AdminHttpResponse,
   type AdminRequestOptions,
 } from './http'
+import {
+  createPrivateMediaClient,
+  revokeAllActivePrivateMediaUrls,
+} from './mediaBinary'
 import {
   parseAuthStatusResponse,
   parseLoginResponse,
@@ -87,6 +97,15 @@ export interface RealAuthRuntime {
       'method' | 'csrfToken' | 'sessionEpoch'
     >,
   ) => Promise<AdminHttpResponse<T>>
+  /**
+   * 供真实数据源共享的受控同源私有媒体二进制读取器：
+   * 复用同源 apiBase、sessionEpoch、fetchImpl 与 401 失效钩子，
+   * 强制校验路径、禁止重定向并验光栅图 MIME，切代自动回收全部 Blob URL。
+   */
+  protectedMediaFetch: (
+    rawUrl: string,
+    options?: FetchPrivateMediaOptions,
+  ) => Promise<PrivateMediaBlobResult>
 }
 
 function waitWithSignal<T>(
@@ -173,6 +192,9 @@ export function createRealAuthRuntime(
   let csrfToken = ''
   let sessionEpoch = 1
   let initSeq = 0
+
+  // 同步注册内存跨页交接会话代次读取器，确保跨页一次性交接与当前管理员会话代次严格绑定
+  setOpsHandoffSessionEpochReader(() => sessionEpoch)
   let unauthorizedHandledEpoch = 0
   let isPasswordChangeInFlight = false
   let deferredUnauthorizedEpoch: number | null = null
@@ -192,7 +214,6 @@ export function createRealAuthRuntime(
     sessionEpoch,
     displayName: '管理员',
     version: null,
-    isDemoPreview: false,
     setup: {
       state: 'unknown',
       database: null,
@@ -239,6 +260,8 @@ export function createRealAuthRuntime(
     inflightInitEpoch = 0
     csrfToken = nextCsrf
     session = buildNextSession(sessionEpoch)
+    clearOpsHandoff()
+    revokeAllActivePrivateMediaUrls()
     void queryClient.cancelQueries()
     queryClient.clear()
     notify()
@@ -281,6 +304,17 @@ export function createRealAuthRuntime(
   const http = createAdminHttpClient({
     ...options,
     getSessionEpoch: () => sessionEpoch,
+    onUnauthorized: handleProtectedUnauthorized,
+  })
+
+  const privateMedia = createPrivateMediaClient({
+    apiBase: http.apiBase,
+    currentOrigin: options?.currentOrigin,
+    fetchImpl: options?.fetchImpl,
+    readTimeoutMs: options?.readTimeoutMs,
+    getSessionEpoch: () => sessionEpoch,
+    isAuthenticated: () =>
+      session.phase === 'authenticated' && session.authenticated,
     onUnauthorized: handleProtectedUnauthorized,
   })
 
@@ -1087,6 +1121,7 @@ export function createRealAuthRuntime(
     protectedRequest,
     protectedPost,
     protectedDelete,
+    protectedMediaFetch: privateMedia.fetchPrivateMediaBlob,
   }
 }
 

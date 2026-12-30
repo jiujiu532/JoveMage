@@ -30,18 +30,15 @@ function createDeferred<T>() {
 }
 
 function createAuthMockServices(options?: {
-  isDemoPreview?: boolean
   sessionNotice?: string | null
   loginImpl?: (password: string, signal?: AbortSignal) => Promise<AuthSession>
 }) {
-  const isDemoPreview = options?.isDemoPreview ?? true
   let session: AuthSession = {
     phase: 'unauthenticated',
     authenticated: false,
     sessionEpoch: 1,
-    displayName: isDemoPreview ? '管理员（模拟预览）' : '管理员',
-    version: isDemoPreview ? __APP_VERSION__ : null,
-    isDemoPreview,
+    displayName: '管理员',
+    version: null,
     setup: {
       state: 'installed',
       database: null,
@@ -58,10 +55,7 @@ function createAuthMockServices(options?: {
 
   const login = vi.fn(
     options?.loginImpl ??
-      (async (password: string) => {
-        if (isDemoPreview && password !== 'demo') {
-          throw new Error('演示密码不正确，请输入公开示例密码 demo 进入。')
-        }
+      (async () => {
         session = {
           ...session,
           phase: 'authenticated',
@@ -97,7 +91,7 @@ function createAuthMockServices(options?: {
   }
 
   const dataSource: ConsoleDataSource = {
-    mode: isDemoPreview ? 'demo' : 'real',
+    mode: 'real',
     getAccountPoolSummary: vi.fn(),
     getChannelCatalog: vi.fn(),
     getOverviewCalls: vi.fn(),
@@ -123,7 +117,7 @@ describe('LoginPage', () => {
     vi.restoreAllMocks()
   })
 
-  it('渲染品牌、模拟预览提示与显隐密码，不包含英文宣传大字', async () => {
+  it('渲染纯净管理员登录品牌与显隐密码，零模拟预览或演示密码提示', async () => {
     const user = userEvent.setup()
     const { services } = createAuthMockServices()
 
@@ -135,15 +129,14 @@ describe('LoginPage', () => {
 
     expect(screen.getByText('JoveMage')).toBeInTheDocument()
     expect(screen.getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
-    expect(screen.getAllByText('模拟预览').length).toBeGreaterThanOrEqual(1)
-    expect(
-      screen.getByText(/模拟预览模式：请输入公开示例密码/),
-    ).toBeInTheDocument()
+    expect(screen.queryByText(/模拟预览/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/演示密码/)).not.toBeInTheDocument()
     expect(screen.queryByText(/FORM FOLLOWS FUNCTION/i)).not.toBeInTheDocument()
 
     const input = screen.getByLabelText('管理员密码')
     expect(input).toHaveAttribute('type', 'password')
     expect(input).toHaveAttribute('autocomplete', 'off')
+    expect(input).toHaveAttribute('placeholder', '请输入管理员密码')
 
     const toggleBtn = screen.getByRole('button', { name: '显示密码' })
     await user.click(toggleBtn)
@@ -167,32 +160,9 @@ describe('LoginPage', () => {
     await user.click(submitBtn)
 
     const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('请输入演示密码')
+    expect(alert).toHaveTextContent('请输入管理员密码')
     expect(login).not.toHaveBeenCalled()
     expect(screen.getByLabelText('管理员密码')).toHaveFocus()
-  })
-
-  it('错误密码提交后展示行内错误、清空输入并立即回焦密码框', async () => {
-    const user = userEvent.setup()
-    const onLoginSuccess = vi.fn()
-    const { services, login } = createAuthMockServices()
-
-    render(
-      <ConsoleServicesProvider value={services}>
-        <LoginPage redirectTo="/" onLoginSuccess={onLoginSuccess} />
-      </ConsoleServicesProvider>,
-    )
-
-    const input = screen.getByLabelText('管理员密码')
-    await user.type(input, 'wrong-pass')
-    await user.click(screen.getByRole('button', { name: '进入控制台' }))
-
-    const alert = await screen.findByRole('alert')
-    expect(alert).toHaveTextContent('演示密码不正确')
-    expect(login).toHaveBeenCalledWith('wrong-pass', expect.any(AbortSignal))
-    expect(onLoginSuccess).not.toHaveBeenCalled()
-    expect(input).toHaveValue('')
-    expect(input).toHaveFocus()
   })
 
   it('连续快速按回车提交仅发起一次 auth.login 调用并显示提交中状态', async () => {
@@ -213,7 +183,7 @@ describe('LoginPage', () => {
     )
 
     const input = screen.getByLabelText('管理员密码')
-    await user.type(input, 'demo')
+    await user.type(input, 'AdminSecretPass1')
 
     // 同一帧连续触发两次表单提交，模拟连按回车
     const form = input.closest('form')!
@@ -243,7 +213,7 @@ describe('LoginPage', () => {
     expect(onLoginSuccess).toHaveBeenCalledTimes(1)
   })
 
-  it('输入 demo 登录成功按白名单清洗回跳地址，且不保存密码至本地存储', async () => {
+  it('登录成功按白名单清洗回跳地址，且绝不保存密码至本地存储', async () => {
     const user = userEvent.setup()
     const onLoginSuccess = vi.fn()
     const { services } = createAuthMockServices()
@@ -258,18 +228,18 @@ describe('LoginPage', () => {
     )
 
     const input = screen.getByLabelText('管理员密码')
-    await user.type(input, 'demo{Enter}')
+    await user.type(input, 'RealAdminSecret99!{Enter}')
 
     await waitFor(() => {
       expect(onLoginSuccess).toHaveBeenCalledWith('/')
     })
 
     // 不向 localStorage 或 sessionStorage 写入密码
-    expect(JSON.stringify(window.localStorage)).not.toContain('demo')
-    expect(JSON.stringify(window.sessionStorage)).not.toContain('demo')
+    expect(JSON.stringify(window.localStorage)).not.toContain('RealAdminSecret99!')
+    expect(JSON.stringify(window.sessionStorage)).not.toContain('RealAdminSecret99!')
   })
 
-  it('登录页顶部支持切换主题', async () => {
+  it('登录页顶部支持切换主题', () => {
     const { services } = createAuthMockServices()
 
     render(
@@ -284,222 +254,219 @@ describe('LoginPage', () => {
       { clientX: 300, clientY: 20 },
     )
     expect(document.documentElement.classList.contains('dark')).toBe(false)
-    expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('light')
+    expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('light')
   })
 
-  describe('真实模式行为（无模拟提示、sessionNotice、429 倒计时、401/403/503 分流）', () => {
-    it('真实模式零模拟预览文字或示例密码提示，展示 sessionNotice 并在提交新登录时清除', async () => {
-      const user = userEvent.setup()
-      const onLoginSuccess = vi.fn()
-      const { services, clearNotice, login } = createAuthMockServices({
-        isDemoPreview: false,
-        sessionNotice: '管理员密码已更新，请使用新密码重新登录',
-      })
-
-      render(
-        <ConsoleServicesProvider value={services}>
-          <LoginPage redirectTo="/" onLoginSuccess={onLoginSuccess} />
-        </ConsoleServicesProvider>,
-      )
-
-      expect(screen.queryByText(/模拟预览/)).not.toBeInTheDocument()
-      expect(screen.queryByText(/demo/i)).not.toBeInTheDocument()
-      expect(screen.getByRole('status')).toHaveTextContent(
-        '管理员密码已更新，请使用新密码重新登录',
-      )
-
-      // 空提交提示「请输入管理员密码」而非演示密码
-      await user.click(screen.getByRole('button', { name: '进入控制台' }))
-      expect(await screen.findByRole('alert')).toHaveTextContent(
-        '请输入管理员密码',
-      )
-      expect(login).not.toHaveBeenCalled()
-
-      // 提交真实密码时清除 sessionNotice 并登录成功
-      await user.type(screen.getByLabelText('管理员密码'), 'RealAdminPass!')
-      await user.click(screen.getByRole('button', { name: '进入控制台' }))
-
-      await waitFor(() => {
-        expect(clearNotice).toHaveBeenCalledTimes(1)
-        expect(onLoginSuccess).toHaveBeenCalledWith('/')
-      })
+  it('展示 sessionNotice 并在提交新登录时清除', async () => {
+    const user = userEvent.setup()
+    const onLoginSuccess = vi.fn()
+    const { services, clearNotice, login } = createAuthMockServices({
+      sessionNotice: '管理员密码已更新，请使用新密码重新登录',
     })
 
-    it('429 限流按 retryAfterSeconds 启动每秒倒计时禁用提交，归零后恢复可提交并保留提示', async () => {
-      vi.useFakeTimers()
-      const { services, login } = createAuthMockServices({
-        isDemoPreview: false,
+    render(
+      <ConsoleServicesProvider value={services}>
+        <LoginPage redirectTo="/" onLoginSuccess={onLoginSuccess} />
+      </ConsoleServicesProvider>,
+    )
+
+    expect(screen.getByRole('status')).toHaveTextContent(
+      '管理员密码已更新，请使用新密码重新登录',
+    )
+
+    await user.click(screen.getByRole('button', { name: '进入控制台' }))
+    expect(await screen.findByRole('alert')).toHaveTextContent('请输入管理员密码')
+    expect(login).not.toHaveBeenCalled()
+
+    await user.type(screen.getByLabelText('管理员密码'), 'RealAdminPass!')
+    await user.click(screen.getByRole('button', { name: '进入控制台' }))
+
+    await waitFor(() => {
+      expect(clearNotice).toHaveBeenCalledTimes(1)
+      expect(onLoginSuccess).toHaveBeenCalledWith('/')
+    })
+  })
+
+  it('429 限流按 retryAfterSeconds 启动每秒倒计时禁用提交，归零后恢复可提交并保留提示', async () => {
+    vi.useFakeTimers()
+    const { services, login } = createAuthMockServices({
+      loginImpl: async () => {
+        throw new ConsoleServiceError({
+          kind: 'rate_limited',
+          status: 429,
+          code: 'rate_limited',
+          message: '登录尝试过于频繁，请在 3 秒后重试',
+          retryAfterSeconds: 3,
+        })
+      },
+    })
+
+    render(
+      <ConsoleServicesProvider value={services}>
+        <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
+      </ConsoleServicesProvider>,
+    )
+
+    const input = screen.getByLabelText('管理员密码')
+    fireEvent.change(input, { target: { value: 'SecretPass1' } })
+    const form = input.closest('form')!
+    await act(async () => {
+      fireEvent.submit(form)
+      await Promise.resolve()
+    })
+
+    expect(login).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getByRole('button', { name: '请在 3 秒后重试' }),
+    ).toBeDisabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('请在 3 秒后重试')
+
+    // 冷却中再次提交被拦截
+    await act(async () => {
+      fireEvent.submit(form)
+      await Promise.resolve()
+    })
+    expect(login).toHaveBeenCalledTimes(1)
+
+    // 推进 1 秒 -> 剩 2 秒
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(
+      screen.getByRole('button', { name: '请在 2 秒后重试' }),
+    ).toBeDisabled()
+
+    // 推进 1 秒 -> 剩 1 秒
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    expect(
+      screen.getByRole('button', { name: '请在 1 秒后重试' }),
+    ).toBeDisabled()
+
+    // 再推进 1 秒 -> 倒计时归零，按钮恢复可提交且保留限流提示
+    await act(async () => {
+      vi.advanceTimersByTime(1000)
+    })
+    const submitBtn = screen.getByRole('button', { name: '进入控制台' })
+    expect(submitBtn).toBeEnabled()
+    expect(screen.getByRole('alert')).toHaveTextContent('登录尝试过于频繁')
+  })
+
+  it('401 invalid_credentials 清空密码并回焦；403/503 与未知异常展示安全提示且卸载中止在途请求', async () => {
+    const user = userEvent.setup()
+
+    // 1. 401 密码错误 -> 清空密码并回焦
+    {
+      const { services } = createAuthMockServices({
         loginImpl: async () => {
           throw new ConsoleServiceError({
-            kind: 'rate_limited',
-            status: 429,
-            code: 'rate_limited',
-            message: '登录尝试过于频繁，请在 3 秒后重试',
-            retryAfterSeconds: 3,
+            kind: 'invalid_credentials',
+            status: 401,
+            code: 'invalid_credentials',
+            message: '管理员密码不正确，请检查后重试',
           })
         },
       })
 
-      render(
+      const view = render(
         <ConsoleServicesProvider value={services}>
           <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
         </ConsoleServicesProvider>,
       )
 
       const input = screen.getByLabelText('管理员密码')
-      fireEvent.change(input, { target: { value: 'SecretPass1' } })
-      const form = input.closest('form')!
-      await act(async () => {
-        fireEvent.submit(form)
-        await Promise.resolve()
-      })
+      await user.type(input, 'WrongAdminPw')
+      await user.click(screen.getByRole('button', { name: '进入控制台' }))
 
-      expect(login).toHaveBeenCalledTimes(1)
-      expect(
-        screen.getByRole('button', { name: '请在 3 秒后重试' }),
-      ).toBeDisabled()
-      expect(screen.getByRole('alert')).toHaveTextContent('请在 3 秒后重试')
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        '管理员密码不正确，请检查后重试',
+      )
+      expect(input).toHaveValue('')
+      expect(input).toHaveFocus()
+      view.unmount()
+    }
 
-      // 冷却中再次提交被拦截
-      await act(async () => {
-        fireEvent.submit(form)
-        await Promise.resolve()
-      })
-      expect(login).toHaveBeenCalledTimes(1)
-
-      // 推进 1 秒 -> 剩 2 秒
-      await act(async () => {
-        vi.advanceTimersByTime(1000)
-      })
-      expect(
-        screen.getByRole('button', { name: '请在 2 秒后重试' }),
-      ).toBeDisabled()
-
-      // 推进 1 秒 -> 剩 1 秒
-      await act(async () => {
-        vi.advanceTimersByTime(1000)
-      })
-      expect(
-        screen.getByRole('button', { name: '请在 1 秒后重试' }),
-      ).toBeDisabled()
-
-      // 再推进 1 秒 -> 倒计时归零，按钮恢复可提交且保留限流提示
-      await act(async () => {
-        vi.advanceTimersByTime(1000)
-      })
-      const submitBtn = screen.getByRole('button', { name: '进入控制台' })
-      expect(submitBtn).toBeEnabled()
-      expect(screen.getByRole('alert')).toHaveTextContent('登录尝试过于频繁')
-    })
-
-    it('401 invalid_credentials 清空密码并回焦；403/503 展示白名单安全提示且卸载中止在途请求', async () => {
-      const user = userEvent.setup()
-
-      // 1. 401 密码错误 -> 清空密码并回焦
-      {
-        const { services } = createAuthMockServices({
-          isDemoPreview: false,
-          loginImpl: async () => {
+    // 2. 403 同源拒绝、503 维护态与非受控未知异常（绝不泄露内部原文）
+    {
+      let attempt = 0
+      const { services } = createAuthMockServices({
+        loginImpl: async () => {
+          attempt += 1
+          if (attempt === 1) {
             throw new ConsoleServiceError({
-              kind: 'invalid_credentials',
-              status: 401,
-              code: 'invalid_credentials',
-              message: '管理员密码不正确，请检查后重试',
+              kind: 'csrf_or_origin',
+              status: 403,
+              code: 'origin_forbidden',
+              message: '同源校验未通过，请通过同源管理控制台页面重试',
             })
-          },
-        })
-
-        const view = render(
-          <ConsoleServicesProvider value={services}>
-            <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
-          </ConsoleServicesProvider>,
-        )
-
-        const input = screen.getByLabelText('管理员密码')
-        await user.type(input, 'WrongAdminPw')
-        await user.click(screen.getByRole('button', { name: '进入控制台' }))
-
-        expect(await screen.findByRole('alert')).toHaveTextContent(
-          '管理员密码不正确，请检查后重试',
-        )
-        expect(input).toHaveValue('')
-        expect(input).toHaveFocus()
-        view.unmount()
-      }
-
-      // 2. 403 同源拒绝与 503 维护态 -> 展示明确中文提示
-      {
-        let attempt = 0
-        const { services } = createAuthMockServices({
-          isDemoPreview: false,
-          loginImpl: async () => {
-            attempt += 1
-            if (attempt === 1) {
-              throw new ConsoleServiceError({
-                kind: 'csrf_or_origin',
-                status: 403,
-                code: 'origin_forbidden',
-                message: '同源校验未通过，请通过同源管理控制台页面重试',
-              })
-            }
+          }
+          if (attempt === 2) {
             throw new ConsoleServiceError({
               kind: 'maintenance',
               status: 503,
               code: 'maintenance_mode',
               message: '系统当前处于维护模式，请稍后重试',
             })
-          },
-        })
+          }
+          throw new Error('RAW_INTERNAL_STACK_SECRET')
+        },
+      })
 
-        const view = render(
-          <ConsoleServicesProvider value={services}>
-            <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
-          </ConsoleServicesProvider>,
-        )
+      const view = render(
+        <ConsoleServicesProvider value={services}>
+          <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
+        </ConsoleServicesProvider>,
+      )
 
-        const input = screen.getByLabelText('管理员密码')
-        await user.type(input, 'ValidPass99')
-        await user.click(screen.getByRole('button', { name: '进入控制台' }))
-        expect(await screen.findByRole('alert')).toHaveTextContent(
-          '同源校验未通过',
-        )
+      const input = screen.getByLabelText('管理员密码')
+      await user.type(input, 'ValidPass99')
+      await user.click(screen.getByRole('button', { name: '进入控制台' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        '同源校验未通过',
+      )
 
-        await user.click(screen.getByRole('button', { name: '进入控制台' }))
-        expect(await screen.findByRole('alert')).toHaveTextContent(
-          '系统当前处于维护模式',
-        )
-        view.unmount()
-      }
+      await user.click(screen.getByRole('button', { name: '进入控制台' }))
+      expect(await screen.findByRole('alert')).toHaveTextContent(
+        '系统当前处于维护模式',
+      )
 
-      // 3. 卸载时中止在途请求
-      {
-        let capturedSignal: AbortSignal | undefined
-        const deferred = createDeferred<AuthSession>()
-        const { services } = createAuthMockServices({
-          isDemoPreview: false,
-          loginImpl: (_password, signal) => {
-            capturedSignal = signal
-            return deferred.promise
-          },
-        })
+      await user.click(screen.getByRole('button', { name: '进入控制台' }))
+      const fallbackAlert = await screen.findByRole('alert')
+      expect(fallbackAlert).toHaveTextContent(
+        '登录请求未能完成，请核对网络与服务状态后重试。',
+      )
+      expect(fallbackAlert).not.toHaveTextContent('RAW_INTERNAL_STACK_SECRET')
+      view.unmount()
+    }
 
-        const view = render(
-          <ConsoleServicesProvider value={services}>
-            <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
-          </ConsoleServicesProvider>,
-        )
+    // 3. 卸载时中止在途请求
+    {
+      let capturedSignal: AbortSignal | undefined
+      const deferred = createDeferred<AuthSession>()
+      const { services } = createAuthMockServices({
+        loginImpl: (_password, signal) => {
+          capturedSignal = signal
+          return deferred.promise
+        },
+      })
 
-        await user.type(screen.getByLabelText('管理员密码'), 'AbortTestPw')
-        await user.click(screen.getByRole('button', { name: '进入控制台' }))
+      const view = render(
+        <ConsoleServicesProvider value={services}>
+          <LoginPage redirectTo="/" onLoginSuccess={vi.fn()} />
+        </ConsoleServicesProvider>,
+      )
 
-        await waitFor(() => {
-          expect(capturedSignal).toBeDefined()
-        })
-        expect(capturedSignal?.aborted).toBe(false)
-        view.unmount()
-        expect(capturedSignal?.aborted).toBe(true)
-      }
-    })
+      await user.type(screen.getByLabelText('管理员密码'), 'AbortTestPw')
+      await user.click(screen.getByRole('button', { name: '进入控制台' }))
+
+      await waitFor(() => {
+        expect(capturedSignal).toBeDefined()
+      })
+      expect(capturedSignal?.aborted).toBe(false)
+      view.unmount()
+      expect(capturedSignal?.aborted).toBe(true)
+    }
   })
 })
 

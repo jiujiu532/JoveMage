@@ -18,6 +18,7 @@ export const REQUIRED_COVERED_PHASES = Object.freeze({
   F1: 18,
   F2: 30,
   F3: 22,
+  F4: 27,
 })
 
 const HTTP_METHODS = new Set([
@@ -31,7 +32,7 @@ const HTTP_METHODS = new Set([
   'trace',
 ])
 
-const ALLOWED_PENDING_PHASES = new Set(['F4', 'F5'])
+const ALLOWED_PENDING_PHASES = new Set(['F5'])
 
 const GENERATED_BANNER = [
   '/**',
@@ -255,7 +256,7 @@ function validateOperationEntry(entry, label, errors, requirePhase) {
   if (requirePhase) {
     if (typeof phase !== 'string' || !ALLOWED_PENDING_PHASES.has(phase)) {
       errors.push(
-        `${label} (${method} ${routePath}) must declare phase in F4|F5, got ${JSON.stringify(phase)}`,
+        `${label} (${method} ${routePath}) must declare phase in F5, got ${JSON.stringify(phase)}`,
       )
       return null
     }
@@ -267,8 +268,8 @@ function validateOperationEntry(entry, label, errors, requirePhase) {
  * 校验 admin.json 与 pending.json 的双向基线完整性：
  * 1. OpenAPI 3.1、纯本地 $ref、全部 HEAD 无响应体；
  * 2. admin.json 与 pending.json 内部无重复、两者零交叠；
- * 3. covered_phases.F1（18）、covered_phases.F2（30）与 covered_phases.F3（22）全部操作必须仍在 admin.json（禁止退回 pending）；
- * 4. pending.json 仅允许 F4/F5，零 F1/F2/F3 残留；
+ * 3. covered_phases.F1（18）、covered_phases.F2（30）、covered_phases.F3（22）与 covered_phases.F4（27）全部操作必须仍在 admin.json（禁止退回 pending）；
+ * 4. pending.json 仅允许 F5，零 F1/F2/F3/F4 残留；
  * 5. admin.json 与 covered_phases 完全一致，且与 pending 并集严格等于基线（63 路径 / 111 操作）。
  */
 export function validateContractDocuments(spec, pending) {
@@ -349,7 +350,7 @@ export function validateContractDocuments(spec, pending) {
     })
   }
 
-  // 1. 禁止 F1 / F2 / F3 已覆盖操作缺失或退回 pending
+  // 1. 禁止 F1 / F2 / F3 / F4 已覆盖操作缺失或退回 pending
   for (const [phaseName, keys] of requiredPhaseKeys.entries()) {
     for (const key of keys) {
       if (!specKeys.has(key)) {

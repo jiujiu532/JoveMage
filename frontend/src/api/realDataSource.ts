@@ -43,6 +43,22 @@ import {
   type ConsoleDataSource,
   type ConsoleTaskCancelResult,
   type ConsoleTaskSnapshot,
+  type DiagnosticImageInput,
+  type DiagnosticImageResult,
+  type FetchPrivateMediaOptions,
+  type GalleryDeleteGlobalTagInput,
+  type GalleryDeleteGlobalTagResult,
+  type GalleryImagesQuery,
+  type GalleryImagesResponse,
+  type GalleryTagsResponse,
+  type GalleryUpdateTagsInput,
+  type GalleryUpdateTagsResult,
+  type ImageStorageNodesSnapshot,
+  type ImageStorageSummary,
+  type ImageTaskDetailResponse,
+  type ImageTasksListResponse,
+  type ImageTasksQuery,
+  type ModelCatalogSnapshot,
   type ModelShareItem,
   type MonitorCallRecord,
   type MonitorRealtimeQuery,
@@ -53,6 +69,9 @@ import {
   type OverviewPoolSnapshot,
   type OverviewStatsRange,
   type OverviewStatsSnapshot,
+  type PendingVerificationsQuery,
+  type PendingVerificationsResponse,
+  type PrivateMediaBlobResult,
   type ProxyAggregateSnapshot,
   type ProxyGroupDeleteResult,
   type ProxyGroupSaveInput,
@@ -67,13 +86,46 @@ import {
   type ProxySettingsUpdateInput,
   type ProxySettingsUpdateResult,
   type ProxyWriteControlInput,
+  type ResolvePendingVerificationInput,
+  type ResolvePendingVerificationResult,
   type RevealedAccountCredentials,
+  type RuntimeLogsQuery,
+  type RuntimeLogsResponse,
+  type StorageReconcileInput,
+  type StorageReconcileResult,
+  type StorageRetentionRunResult,
+  type StorageSyncHistoryInput,
+  type StorageSyncHistoryResult,
+  type StorageSyncRetryInput,
+  type StorageSyncRetryResult,
+  type StorageSyncStatusSnapshot,
+  type SystemLogsDeleteInput,
+  type SystemLogsDeleteResult,
+  type SystemLogsQuery,
+  type SystemLogsResponse,
 } from '@/contracts/console'
+import {
+  DIAGNOSTIC_MAX_EDIT_IMAGES,
+  DIAGNOSTIC_MAX_MULTIPART_BODY_BYTES,
+  DIAGNOSTIC_MAX_OPTION_STRING_BYTES,
+  DIAGNOSTIC_MAX_SINGLE_IMAGE_BYTES,
+  DIAGNOSTIC_MAX_TOTAL_IMAGE_BYTES,
+  estimateDiagnosticMultipartBodyBytes,
+  getUtf8ByteLength,
+  isAllowedDiagnosticImageMime,
+  isDiagnosticChannelEditSupported,
+  validateDiagnosticPrompt,
+} from '@/lib/diagnosticValidation'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { isValidOpsTaskId } from '@/lib/opsHandoff'
 import { parseAccountsPageSize } from '@/lib/preferences'
 import type { AccountChannel, AccountChannelFilter } from '@/lib/routes'
 import type { RealAuthRuntime } from './authService'
-import { createAbortError } from './http'
+import {
+  createAbortError,
+  DIAGNOSTIC_IMAGE_TIMEOUT_MS,
+  STORAGE_LONG_OP_TIMEOUT_MS,
+} from './http'
 import {
   MAX_PROXY_NODE_IMAGE_CONCURRENCY,
   MAX_PROXY_ROTATION_MINUTES,
@@ -98,11 +150,22 @@ import {
   parseApiKeyUpdateResponse,
   parseChannelUsageResponse,
   parseChannelsResponse,
+  parseDiagnosticImageResponse,
+  parseGalleryDeleteGlobalTagResponse,
+  parseGalleryImagesResponse,
+  parseGalleryTagsResponse,
+  parseGalleryUpdateTagsResponse,
+  parseImageStorageNodesSettingsResponse,
+  parseImageStorageSummaryResponse,
+  parseImageTaskDetailResponse,
+  parseImageTasksListResponse,
   parseLogsOverviewResponse,
+  parseModelCatalogResponse,
   parseMonitorRealtimeDetailResponse,
   parseMonitorRealtimeResponse,
   parseOpaqueAccountIdsResponse,
   parseOverviewStatsResponse,
+  parsePendingVerificationsResponse,
   parseProxyAggregateResponse,
   parseProxyGroupDeleteResponse,
   parseProxyGroupsListResponse,
@@ -113,6 +176,15 @@ import {
   parseProxyRuntimeResponse,
   parseProxySettingsResponse,
   parseProxySettingsUpdateResponse,
+  parseResolvePendingVerificationResponse,
+  parseRuntimeLogsResponse,
+  parseStorageReconcileResponse,
+  parseStorageRetentionRunResponse,
+  parseStorageSyncHistoryResponse,
+  parseStorageSyncRetryResponse,
+  parseStorageSyncStatusResponse,
+  parseSystemLogsDeleteResponse,
+  parseSystemLogsResponse,
   parseTaskCancelResponse,
   parseTaskSnapshotResponse,
   parseTasksListResponse,
@@ -834,6 +906,8 @@ export function createRealDataSource(
   options?: RealDataSourceOptions,
 ): ConsoleDataSource {
   const nowMs = options?.nowMs ?? (() => Date.now())
+  // 数据源闭包级单飞锁：防并发双调导致单图诊断重复消耗上游额度
+  let diagnosticImageInFlight = false
 
   async function runSingleProbe(
     sourceType: string | undefined,
@@ -2333,6 +2407,1113 @@ export function createRealDataSource(
           '保存代理出口配置响应格式异常，无法确认是否已生效，请刷新设置核实状态。',
         )
       }
+    },
+
+    // -----------------------------------------------------------------------
+    // F4 系统日志与运行日志（/api/logs、/api/logs/delete、/api/runtime-logs）
+    // -----------------------------------------------------------------------
+
+    listSystemLogs: async (
+      query?: SystemLogsQuery,
+      signal?: AbortSignal,
+    ): Promise<SystemLogsResponse> => {
+      const params: Record<string, string | number> = {}
+      const trimmedType = query?.type?.trim().toLowerCase() ?? ''
+      if (trimmedType && trimmedType !== 'all') {
+        params.type = trimmedType
+      }
+      const trimmedChannel = query?.channel?.trim().toLowerCase() ?? ''
+      if (trimmedChannel && trimmedChannel !== 'all') {
+        params.channel = trimmedChannel
+      }
+      const trimmedStatus = query?.status?.trim().toLowerCase() ?? ''
+      if (trimmedStatus && trimmedStatus !== 'all') {
+        params.status = trimmedStatus
+      }
+      const trimmedEndpoint = query?.endpoint?.trim() ?? ''
+      if (trimmedEndpoint) params.endpoint = trimmedEndpoint
+      const trimmedModel = query?.model?.trim() ?? ''
+      if (trimmedModel) params.model = trimmedModel
+      const trimmedAccount = query?.account?.trim() ?? ''
+      if (trimmedAccount) params.account = trimmedAccount
+      const trimmedConv = query?.conversationId?.trim() ?? ''
+      if (trimmedConv) params.conversation_id = trimmedConv
+      const trimmedSearch = query?.search?.trim() ?? ''
+      if (trimmedSearch) params.search = trimmedSearch
+      const trimmedStart = query?.startDate?.trim() ?? ''
+      if (trimmedStart) params.start_date = trimmedStart
+      const trimmedEnd = query?.endDate?.trim() ?? ''
+      if (trimmedEnd) params.end_date = trimmedEnd
+
+      if (
+        typeof query?.limit === 'number' &&
+        Number.isSafeInteger(query.limit) &&
+        query.limit >= 1
+      ) {
+        params.limit = Math.min(20_000, query.limit)
+      }
+      if (
+        typeof query?.offset === 'number' &&
+        Number.isSafeInteger(query.offset) &&
+        query.offset >= 0
+      ) {
+        params.offset = query.offset
+      }
+
+      const res = await authRuntime.protectedGet('/api/logs', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseSystemLogsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('系统日志列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    deleteSystemLogs: async (
+      input: SystemLogsDeleteInput,
+      signal?: AbortSignal,
+    ): Promise<SystemLogsDeleteResult> => {
+      if (!Array.isArray(input?.ids) || input.ids.length === 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'empty_log_ids',
+          message: '请至少选择一条具备服务端真实 ID 的日志记录后再删除。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const seen = new Set<string>()
+      const cleanIds: string[] = []
+      for (const raw of input.ids) {
+        if (typeof raw !== 'string') continue
+        const trimmed = raw.trim()
+        if (
+          !trimmed ||
+          containsAsciiControlChar(raw) ||
+          looksLikeCredentialString(trimmed)
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_log_id',
+            message: '删除目标包含无效日志 ID，已中止删除。',
+            outcomeUnknown: false,
+          })
+        }
+        if (!seen.has(trimmed)) {
+          seen.add(trimmed)
+          cleanIds.push(trimmed)
+        }
+      }
+      if (cleanIds.length === 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'empty_log_ids',
+          message: '请至少选择一条具备服务端真实 ID 的日志记录后再删除。',
+          outcomeUnknown: false,
+        })
+      }
+
+      // 无 generation 时绝不虚构 expected_generation
+      const body: Record<string, unknown> = { ids: cleanIds }
+      attachWriteMeta(body, input)
+
+      const res = await authRuntime.protectedPost('/api/logs/delete', {
+        body,
+        signal,
+      })
+      try {
+        return parseSystemLogsDeleteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '删除日志响应格式异常，无法确认是否已生效，请刷新日志列表核实。',
+        )
+      }
+    },
+
+    listRuntimeLogs: async (
+      query?: RuntimeLogsQuery,
+      signal?: AbortSignal,
+    ): Promise<RuntimeLogsResponse> => {
+      const params: Record<string, string | number> = {}
+      const trimmedLevel = query?.level?.trim().toLowerCase() ?? ''
+      if (trimmedLevel && trimmedLevel !== 'all') {
+        params.level = trimmedLevel
+      }
+      const trimmedSource = query?.source?.trim() ?? ''
+      if (trimmedSource && trimmedSource.toLowerCase() !== 'all') {
+        params.source = trimmedSource
+      }
+      const trimmedSearch = query?.search?.trim() ?? ''
+      if (trimmedSearch) params.search = trimmedSearch
+      if (
+        typeof query?.limit === 'number' &&
+        Number.isSafeInteger(query.limit) &&
+        query.limit >= 1
+      ) {
+        params.limit = Math.min(2000, query.limit)
+      }
+      if (
+        typeof query?.offset === 'number' &&
+        Number.isSafeInteger(query.offset) &&
+        query.offset >= 0
+      ) {
+        params.offset = query.offset
+      }
+
+      const res = await authRuntime.protectedGet('/api/runtime-logs', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseRuntimeLogsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('运行日志响应格式异常，请稍后重试。')
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // F4 图片任务（/api/image-tasks、/api/image-tasks/{id}）
+    // -----------------------------------------------------------------------
+
+    listImageTasks: async (
+      query?: ImageTasksQuery,
+      signal?: AbortSignal,
+    ): Promise<ImageTasksListResponse> => {
+      const params: Record<string, string | number> = {}
+      const rawTaskId = query?.taskId?.trim() ?? ''
+      if (rawTaskId.length > 0) {
+        if (!isValidOpsTaskId(rawTaskId)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_task_id',
+            message:
+              '任务 ID 格式无效，仅允许 1–128 位字母、数字及 _ . : -，且不能为 . 或包含 ..',
+            outcomeUnknown: false,
+          })
+        }
+        params.task_id = rawTaskId
+      }
+
+      const trimmedChannel = query?.channel?.trim().toLowerCase() ?? ''
+      if (trimmedChannel && trimmedChannel !== 'all') {
+        params.channel = trimmedChannel
+      }
+      const trimmedStatus = query?.status?.trim().toLowerCase() ?? ''
+      if (trimmedStatus && trimmedStatus !== 'all') {
+        params.status = trimmedStatus
+      }
+      const trimmedStart = query?.startDate?.trim() ?? ''
+      if (trimmedStart) params.start_date = trimmedStart
+      const trimmedEnd = query?.endDate?.trim() ?? ''
+      if (trimmedEnd) params.end_date = trimmedEnd
+
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        query?.pageSize === 20 ||
+        query?.pageSize === 50 ||
+        query?.pageSize === 100
+      ) {
+        params.page_size = query.pageSize
+      }
+
+      const res = await authRuntime.protectedGet('/api/image-tasks', {
+        query: params,
+        signal,
+      })
+      let parsed: ImageTasksListResponse
+      try {
+        parsed = parseImageTasksListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图片任务列表响应格式异常，请稍后重试。')
+      }
+
+      // 精确 taskId 查询强制校验唯一性（至多 1 条）与大小写精确匹配，重复或错配立即拒显
+      if (
+        rawTaskId.length > 0 &&
+        (parsed.items.length > 1 ||
+          parsed.items.some((item) => item.taskId !== rawTaskId))
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          code: 'task_id_mismatch',
+          message: '图片任务精确查询返回了重复或不匹配的记录，已拒绝展示。',
+          outcomeUnknown: false,
+        })
+      }
+
+      return parsed
+    },
+
+    getImageTaskDetail: async (
+      taskId: string,
+      signal?: AbortSignal,
+    ): Promise<ImageTaskDetailResponse> => {
+      const cleanTaskId = taskId.trim()
+      if (!isValidOpsTaskId(cleanTaskId)) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_task_id',
+          message:
+            '任务 ID 格式无效，仅允许 1–128 位字母、数字及 _ . : -，且不能为 . 或包含 ..',
+          outcomeUnknown: false,
+        })
+      }
+
+      const res = await authRuntime.protectedGet(
+        `/api/image-tasks/${encodeURIComponent(cleanTaskId)}`,
+        { signal },
+      )
+      let parsed: ImageTaskDetailResponse
+      try {
+        parsed = parseImageTaskDetailResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图片任务详情响应格式异常，请稍后重试。')
+      }
+
+      // 严格核对精确任务 ID（大小写敏感），错配直接拒显
+      if (parsed.item.taskId !== cleanTaskId) {
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          code: 'task_id_mismatch',
+          message: '返回的图片任务 ID 与请求目标不一致，已拒绝展示。',
+          outcomeUnknown: false,
+        })
+      }
+
+      return parsed
+    },
+
+    // -----------------------------------------------------------------------
+    // F4 图库、单图标签与多副本存储运维（/api/images* & /api/settings 节点切片）
+    // -----------------------------------------------------------------------
+
+    listGalleryImages: async (
+      query: GalleryImagesQuery,
+      signal?: AbortSignal,
+    ): Promise<GalleryImagesResponse> => {
+      // 严禁 limit=0 触发服务端全量拉取，强制要求正整数分页上限
+      if (
+        typeof query?.limit !== 'number' ||
+        !Number.isSafeInteger(query.limit) ||
+        query.limit <= 0
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_limit',
+          message: '图库分页查询必须传入正整数 limit，禁止传 0 拉取全量。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const params: Record<string, string | number> = {
+        limit: Math.min(500, query.limit),
+        offset:
+          typeof query.offset === 'number' &&
+          Number.isSafeInteger(query.offset) &&
+          query.offset >= 0
+            ? query.offset
+            : 0,
+      }
+      const trimmedChannel = query.channel?.trim().toLowerCase() ?? ''
+      if (trimmedChannel && trimmedChannel !== 'all') {
+        params.channel = trimmedChannel
+      }
+      const trimmedStart = query.startDate?.trim() ?? ''
+      if (trimmedStart) params.start_date = trimmedStart
+      const trimmedEnd = query.endDate?.trim() ?? ''
+      if (trimmedEnd) params.end_date = trimmedEnd
+      const trimmedSearch = query.search?.trim() ?? ''
+      if (trimmedSearch) params.search = trimmedSearch
+      const trimmedTag = query.tag?.trim() ?? ''
+      if (trimmedTag && trimmedTag.toLowerCase() !== 'all') {
+        params.tag = trimmedTag
+      }
+      if (query.mediaType && query.mediaType !== 'all') {
+        params.media_type = query.mediaType
+      }
+
+      const res = await authRuntime.protectedGet('/api/images', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseGalleryImagesResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图库列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    listGalleryTags: async (
+      signal?: AbortSignal,
+    ): Promise<GalleryTagsResponse> => {
+      const res = await authRuntime.protectedGet('/api/images/tags', { signal })
+      try {
+        return parseGalleryTagsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图库标签列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateGalleryImageTags: async (
+      input: GalleryUpdateTagsInput,
+      signal?: AbortSignal,
+    ): Promise<GalleryUpdateTagsResult> => {
+      const cleanPath = input.path.trim()
+      if (
+        !cleanPath ||
+        cleanPath === '.' ||
+        cleanPath === '..' ||
+        cleanPath.includes('..') ||
+        containsAsciiControlChar(input.path)
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_image_path',
+          message: '缺少有效的图片相对路径（rel），已阻止标签写入。',
+          outcomeUnknown: false,
+        })
+      }
+      if (!Array.isArray(input.tags)) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: 'tags 必须为字符串数组（空数组表示清空标签）。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const cleanTags: string[] = []
+      const seenTags = new Set<string>()
+      for (const rawTag of input.tags) {
+        if (typeof rawTag !== 'string') continue
+        const trimmed = rawTag.trim()
+        if (!trimmed || seenTags.has(trimmed)) continue
+        seenTags.add(trimmed)
+        cleanTags.push(trimmed)
+      }
+
+      const body: Record<string, unknown> = {
+        path: cleanPath,
+        tags: cleanTags,
+      }
+      attachWriteMeta(body, input)
+
+      const res = await authRuntime.protectedPost('/api/images/tags', {
+        body,
+        signal,
+      })
+      try {
+        return parseGalleryUpdateTagsResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存图片标签响应格式异常，无法确认是否已生效，请刷新图库核实。',
+        )
+      }
+    },
+
+    deleteGalleryGlobalTag: async (
+      input: GalleryDeleteGlobalTagInput,
+      signal?: AbortSignal,
+    ): Promise<GalleryDeleteGlobalTagResult> => {
+      const cleanTag = input.tag.trim()
+      if (
+        !cleanTag ||
+        cleanTag === '.' ||
+        cleanTag === '..' ||
+        containsAsciiControlChar(input.tag)
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '待删除的全局标签名不能为空或包含非法字符。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {}
+      attachWriteMeta(body, input)
+      const hasBody = Object.keys(body).length > 0
+
+      const res = await authRuntime.protectedDelete(
+        `/api/images/tags/${encodeURIComponent(cleanTag)}`,
+        {
+          ...(hasBody ? { body } : {}),
+          signal,
+        },
+      )
+      try {
+        return parseGalleryDeleteGlobalTagResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '全局删除标签响应格式异常，无法确认是否已生效，请刷新标签列表核实。',
+        )
+      }
+    },
+
+    getImageStorageSummary: async (
+      signal?: AbortSignal,
+    ): Promise<ImageStorageSummary> => {
+      const res = await authRuntime.protectedGet('/api/images/storage', {
+        signal,
+      })
+      try {
+        return parseImageStorageSummaryResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图库存储统计响应格式异常，请稍后重试。')
+      }
+    },
+
+    getImageStorageNodes: async (
+      signal?: AbortSignal,
+    ): Promise<ImageStorageNodesSnapshot> => {
+      // 独立只读白名单投影 config.image_storage.{default_node_id, nodes:[{id,name,enabled}]}，绝不触碰或放宽代理配置投影
+      const res = await authRuntime.protectedGet('/api/settings', { signal })
+      try {
+        return parseImageStorageNodesSettingsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('存储节点配置切片响应格式异常，请稍后重试。')
+      }
+    },
+
+    getStorageSyncStatus: async (
+      options?: { batchId?: string },
+      signal?: AbortSignal,
+    ): Promise<StorageSyncStatusSnapshot> => {
+      const batchId = options?.batchId?.trim() ?? ''
+      const res = await authRuntime.protectedGet('/api/images/sync/status', {
+        ...(batchId ? { query: { batch_id: batchId } } : {}),
+        signal,
+      })
+      try {
+        return parseStorageSyncStatusResponse(res.data)
+      } catch {
+        throw wrapSchemaError('存储同步队列状态响应格式异常，请稍后重试。')
+      }
+    },
+
+    startStorageSyncHistory: async (
+      input?: StorageSyncHistoryInput,
+      signal?: AbortSignal,
+    ): Promise<StorageSyncHistoryResult> => {
+      const nodeId = input?.nodeId?.trim() ?? ''
+      const body: Record<string, unknown> = nodeId ? { node_id: nodeId } : {}
+      const res = await authRuntime.protectedPost('/api/images/sync/history', {
+        body,
+        signal,
+      })
+      try {
+        return parseStorageSyncHistoryResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '历史补传入队响应格式异常，无法确认是否已入队，请刷新同步状态核实。',
+        )
+      }
+    },
+
+    retryStorageSync: async (
+      input: StorageSyncRetryInput,
+      signal?: AbortSignal,
+    ): Promise<StorageSyncRetryResult> => {
+      let body: Record<string, unknown>
+
+      if (input.mode === 'jobs') {
+        const cleaned = Array.from(
+          new Set(
+            (input.jobIds ?? [])
+              .filter((id): id is string => typeof id === 'string')
+              .map((id) => id.trim())
+              .filter((id) => id.length > 0 && !containsAsciiControlChar(id)),
+          ),
+        )
+        if (cleaned.length === 0) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'empty_retry_target',
+            message:
+              '按作业重试必须提供至少一个有效的 job_id，已阻止意外扩大为全量重试。',
+            outcomeUnknown: false,
+          })
+        }
+        body = { job_ids: cleaned }
+      } else if (input.mode === 'rels') {
+        const cleaned = Array.from(
+          new Set(
+            (input.rels ?? [])
+              .filter((rel): rel is string => typeof rel === 'string')
+              .map((rel) => rel.trim())
+              .filter((rel) => rel.length > 0 && !containsAsciiControlChar(rel)),
+          ),
+        )
+        if (cleaned.length === 0) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'empty_retry_target',
+            message:
+              '按图片重试必须提供至少一个有效的相对路径 rel，已阻止意外扩大为全量重试。',
+            outcomeUnknown: false,
+          })
+        }
+        body = { rels: cleaned }
+      } else if (input.mode === 'all') {
+        if (input.confirmAll !== true) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'confirm_all_required',
+            message: '全量重试失败补传任务必须显式确认（confirmAll=true）。',
+            outcomeUnknown: false,
+          })
+        }
+        body = {}
+      } else {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_retry_mode',
+          message: '不支持的重试模式，已中止提交。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const res = await authRuntime.protectedPost('/api/images/sync/retry', {
+        body,
+        signal,
+      })
+      try {
+        return parseStorageSyncRetryResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '重试补传响应格式异常，无法确认是否已重新入队，请刷新同步状态核实。',
+        )
+      }
+    },
+
+    reconcileImageStorage: async (
+      input: StorageReconcileInput,
+      signal?: AbortSignal,
+    ): Promise<StorageReconcileResult> => {
+      const verifyRemote = input.verifyRemote === true
+      const body: Record<string, unknown> = {
+        verify_remote: verifyRemote,
+      }
+      const trimmedNodeId = input.nodeId?.trim() ?? ''
+      if (verifyRemote && trimmedNodeId) {
+        body.node_id = trimmedNodeId
+      }
+
+      const res = await authRuntime.protectedPost('/api/images/reconcile', {
+        body,
+        timeoutMs: STORAGE_LONG_OP_TIMEOUT_MS,
+        signal,
+      })
+      try {
+        return parseStorageReconcileResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '副本完整性核验响应格式异常，请刷新图库与同步状态核实结果。',
+        )
+      }
+    },
+
+    runImageRetention: async (
+      signal?: AbortSignal,
+    ): Promise<StorageRetentionRunResult> => {
+      const res = await authRuntime.protectedPost('/api/images/retention/run', {
+        body: {},
+        timeoutMs: STORAGE_LONG_OP_TIMEOUT_MS,
+        signal,
+      })
+      try {
+        return parseStorageRetentionRunResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保留期清理响应格式异常，可能已有部分副本被实际清理，请刷新图库与磁盘统计核实，切勿重复执行。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // F4 实时模型目录、单图诊断与待核验条件裁决
+    // -----------------------------------------------------------------------
+
+    getModelCatalog: async (
+      signal?: AbortSignal,
+    ): Promise<ModelCatalogSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/model-catalog', {
+        signal,
+      })
+      try {
+        return parseModelCatalogResponse(res.data)
+      } catch {
+        throw wrapSchemaError('实时图片模型目录响应格式异常，请稍后重试。')
+      }
+    },
+
+    runDiagnosticImage: async (
+      input: DiagnosticImageInput,
+      signal?: AbortSignal,
+    ): Promise<DiagnosticImageResult> => {
+      if (diagnosticImageInFlight) {
+        throw new ConsoleServiceError({
+          kind: 'conflict',
+          code: 'request_in_progress',
+          message: '已有单图诊断请求正在处理中，请等待当前请求结束后再操作。',
+          outcomeUnknown: false,
+        })
+      }
+      diagnosticImageInFlight = true
+
+      try {
+        if (input.confirmQuotaConsumption !== true) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'quota_confirmation_required',
+            message:
+              '管理员单图诊断可能消耗真实上游额度，必须显式勾选确认（confirmQuotaConsumption=true）后才能提交。',
+            outcomeUnknown: false,
+          })
+        }
+        if (input.n !== 1) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_request',
+            message: '管理员单图诊断固定仅允许生成 1 张图片（n=1）。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const channelId = String(input.channelId ?? '')
+          .trim()
+          .toLowerCase()
+        if (
+          channelId !== 'chatgpt' &&
+          channelId !== 'vivify' &&
+          channelId !== 'igly'
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_channel',
+            message: '无效的诊断渠道，仅支持 chatgpt、vivify 或 igly。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const model = String(input.model ?? '').trim()
+        if (!model) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'unknown_model',
+            message: '请选择有效的目标图片模型后再发起诊断。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const operation = String(input.operation ?? '')
+          .trim()
+          .toLowerCase()
+        if (operation !== 'generate' && operation !== 'edit') {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'unsupported_operation',
+            message: '诊断模式仅支持 generate（文生图）或 edit（参考图编辑）。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const promptCheck = validateDiagnosticPrompt(input.prompt)
+        if (!promptCheck.valid) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: promptCheck.issue?.code ?? 'invalid_request',
+            message: promptCheck.issue?.message ?? '提示词未通过校验。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const size = input.size?.trim() ?? ''
+        if (
+          size &&
+          getUtf8ByteLength(size) > DIAGNOSTIC_MAX_OPTION_STRING_BYTES
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `size 参数长度超过上限 ${DIAGNOSTIC_MAX_OPTION_STRING_BYTES} 字节。`,
+            outcomeUnknown: false,
+          })
+        }
+        const quality = input.quality?.trim() ?? ''
+        if (
+          quality &&
+          getUtf8ByteLength(quality) > DIAGNOSTIC_MAX_OPTION_STRING_BYTES
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `quality 参数长度超过上限 ${DIAGNOSTIC_MAX_OPTION_STRING_BYTES} 字节。`,
+            outcomeUnknown: false,
+          })
+        }
+        const responseFormat = input.responseFormat?.trim().toLowerCase() ?? ''
+        if (
+          responseFormat &&
+          responseFormat !== 'b64_json' &&
+          responseFormat !== 'url'
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: 'responseFormat 仅支持 b64_json 或 url。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const idempotencyKey = input.idempotencyKey?.trim() ?? ''
+        if (idempotencyKey && containsAsciiControlChar(idempotencyKey)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_request',
+            message: '幂等键包含非法控制字符，请重试。',
+            outcomeUnknown: false,
+          })
+        }
+
+        const images = input.images ?? []
+        const mask = input.mask ?? null
+
+        let res
+        if (operation === 'generate') {
+          if (images.length > 0 || mask !== null) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'unsupported_operation',
+              message:
+                '文生图模式不接受参考图或蒙版，请移除附件或切换至编辑模式。',
+              outcomeUnknown: false,
+            })
+          }
+
+          const jsonBody: Record<string, unknown> = {
+            channel_id: channelId,
+            model,
+            operation: 'generate',
+            prompt: promptCheck.trimmedPrompt,
+            n: 1,
+            confirm_quota_consumption: true,
+          }
+          if (size) jsonBody.size = size
+          if (quality) jsonBody.quality = quality
+          if (responseFormat) jsonBody.response_format = responseFormat
+          if (idempotencyKey) jsonBody.idempotency_key = idempotencyKey
+
+          res = await authRuntime.protectedPost('/api/diagnostics/images', {
+            body: jsonBody,
+            timeoutMs: DIAGNOSTIC_IMAGE_TIMEOUT_MS,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+            signal,
+          })
+        } else {
+          if (!isDiagnosticChannelEditSupported(channelId)) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'unsupported_operation',
+              message: `渠道 ${channelId} 仅支持文生图（generate），不支持参考图编辑（edit）。`,
+              outcomeUnknown: false,
+            })
+          }
+          if (images.length === 0) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'missing_image',
+              message: '编辑模式至少需要上传 1 张参考图。',
+              outcomeUnknown: false,
+            })
+          }
+          if (images.length > DIAGNOSTIC_MAX_EDIT_IMAGES) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'invalid_image',
+              message: `参考图数量超过上限 ${DIAGNOSTIC_MAX_EDIT_IMAGES} 张。`,
+              outcomeUnknown: false,
+            })
+          }
+
+          let totalBytes = 0
+          for (let idx = 0; idx < images.length; idx += 1) {
+            const file = images[idx]!
+            if (file.size <= 0 || file.size > DIAGNOSTIC_MAX_SINGLE_IMAGE_BYTES) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'invalid_image',
+                message: `参考图 #${idx + 1} 文件为空或超过单文件 10 MiB 上限。`,
+                outcomeUnknown: false,
+              })
+            }
+            if (!isAllowedDiagnosticImageMime(file.type)) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'invalid_image',
+                message: `参考图 #${idx + 1} 格式不受支持，仅允许 PNG、JPEG、GIF 或 WebP。`,
+                outcomeUnknown: false,
+              })
+            }
+            totalBytes += file.size
+          }
+
+          if (mask) {
+            if (mask.size <= 0 || mask.size > DIAGNOSTIC_MAX_SINGLE_IMAGE_BYTES) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'invalid_image',
+                message: '蒙版文件为空或超过单文件 10 MiB 上限。',
+                outcomeUnknown: false,
+              })
+            }
+            if (!isAllowedDiagnosticImageMime(mask.type)) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'invalid_image',
+                message: '蒙版格式不受支持，仅允许 PNG、JPEG、GIF 或 WebP。',
+                outcomeUnknown: false,
+              })
+            }
+            totalBytes += mask.size
+          }
+
+          if (totalBytes > DIAGNOSTIC_MAX_TOTAL_IMAGE_BYTES) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'invalid_image',
+              message: '参考图与蒙版总大小超过 25 MiB 上限。',
+              outcomeUnknown: false,
+            })
+          }
+
+          const estimatedBodyBytes = estimateDiagnosticMultipartBodyBytes({
+            images: images.map((f) => ({
+              name: f.name,
+              size: f.size,
+              type: f.type,
+            })),
+            mask: mask
+              ? { name: mask.name, size: mask.size, type: mask.type }
+              : null,
+            extraFieldBytes:
+              promptCheck.byteLength +
+              getUtf8ByteLength(channelId) +
+              getUtf8ByteLength(model) +
+              getUtf8ByteLength(size) +
+              getUtf8ByteLength(quality) +
+              getUtf8ByteLength(responseFormat) +
+              getUtf8ByteLength(idempotencyKey),
+          })
+          if (estimatedBodyBytes > DIAGNOSTIC_MAX_MULTIPART_BODY_BYTES) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'payload_too_large',
+              message: '估算 multipart 请求体大小超过 36 MiB 上限。',
+              outcomeUnknown: false,
+            })
+          }
+
+          const form = new FormData()
+          form.append('channel_id', channelId)
+          form.append('model', model)
+          form.append('operation', 'edit')
+          form.append('prompt', promptCheck.trimmedPrompt)
+          form.append('n', '1')
+          form.append('confirm_quota_consumption', 'true')
+          if (size) form.append('size', size)
+          if (quality) form.append('quality', quality)
+          if (responseFormat) form.append('response_format', responseFormat)
+          if (idempotencyKey) form.append('idempotency_key', idempotencyKey)
+
+          // 严格按原始数组顺序重复 append('image', file) 保序上传参考图
+          for (const file of images) {
+            form.append('image', file)
+          }
+          if (mask) {
+            form.append('mask', mask)
+          }
+
+          res = await authRuntime.protectedPost('/api/diagnostics/images', {
+            body: form,
+            timeoutMs: DIAGNOSTIC_IMAGE_TIMEOUT_MS,
+            ...(idempotencyKey ? { idempotencyKey } : {}),
+            signal,
+          })
+        }
+
+        try {
+          return parseDiagnosticImageResponse(res.data)
+        } catch {
+          throw wrapWriteSchemaError(
+            '单图诊断返回了非预期的响应格式，无法确认上游是否已完成生成与落盘，请前往图片任务或待核验列表核查，切勿重复提交。',
+          )
+        }
+      } finally {
+        diagnosticImageInFlight = false
+      }
+    },
+
+    listPendingVerifications: async (
+      query?: PendingVerificationsQuery,
+      signal?: AbortSignal,
+    ): Promise<PendingVerificationsResponse> => {
+      const params: Record<string, string | number> = {}
+      const exactTaskId = query?.taskId?.trim() ?? ''
+      if (exactTaskId.length > 0) {
+        if (!isValidOpsTaskId(exactTaskId)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_task_id',
+            message:
+              '任务 ID 格式无效，仅允许 1–128 位字母、数字及 _ . : -，且不能为 . 或包含 ..',
+            outcomeUnknown: false,
+          })
+        }
+        params.task_id = exactTaskId
+      }
+
+      const trimmedChannel = query?.channel?.trim().toLowerCase() ?? ''
+      if (trimmedChannel && trimmedChannel !== 'all') {
+        params.channel = trimmedChannel
+      }
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        query?.pageSize === 20 ||
+        query?.pageSize === 50 ||
+        query?.pageSize === 100
+      ) {
+        params.page_size = query.pageSize
+      }
+
+      const res = await authRuntime.protectedGet(
+        '/api/diagnostics/pending-verifications',
+        {
+          query: params,
+          signal,
+        },
+      )
+
+      let parsed: PendingVerificationsResponse
+      try {
+        parsed = parsePendingVerificationsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('待核验任务列表响应格式异常，请稍后重试。')
+      }
+
+      // 精确 taskId 查询时强制校验唯一性（至多 1 条）且大小写严格一致，重复或错配直接拒显
+      if (
+        exactTaskId.length > 0 &&
+        (parsed.items.length > 1 ||
+          parsed.items.some((item) => item.taskId !== exactTaskId))
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          code: 'task_id_mismatch',
+          message: '待核验查询返回了重复或与目标任务 ID 不匹配的记录，已拒绝展示。',
+          outcomeUnknown: false,
+        })
+      }
+
+      return parsed
+    },
+
+    resolvePendingVerification: async (
+      input: ResolvePendingVerificationInput,
+      signal?: AbortSignal,
+    ): Promise<ResolvePendingVerificationResult> => {
+      // 运行期强守卫：控制台仅允许 confirm_failed 或 allow_retry，严禁 confirm_succeeded 补图
+      const action = input.action as string
+      if (action !== 'confirm_failed' && action !== 'allow_retry') {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'unsupported_operation',
+          message:
+            '控制台人工裁决仅支持 confirm_failed（确认失败）或 allow_retry（允许重试）。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const cleanTaskId = input.taskId.trim()
+      if (!isValidOpsTaskId(cleanTaskId)) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_task_id',
+          message:
+            '任务 ID 格式无效，仅允许 1–128 位字母、数字及 _ . : -，且不能为 . 或包含 ..',
+          outcomeUnknown: false,
+        })
+      }
+
+      const cleanToken = input.resolutionToken.trim()
+      if (!cleanToken) {
+        throw new ConsoleServiceError({
+          kind: 'conflict',
+          code: 'stale_resolution_token',
+          message:
+            '缺少有效核验条件令牌（resolution_token），请刷新待核验列表后重试。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {
+        action,
+        resolution_token: cleanToken,
+      }
+      const cleanReason = input.reason?.trim() ?? ''
+      if (cleanReason) {
+        body.reason = cleanReason
+      }
+
+      const res = await authRuntime.protectedPost(
+        `/api/diagnostics/pending-verifications/${encodeURIComponent(cleanTaskId)}/resolve`,
+        {
+          body,
+          signal,
+        },
+      )
+
+      let parsed: ResolvePendingVerificationResult
+      try {
+        parsed = parseResolvePendingVerificationResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '待核验裁决响应格式异常，无法确认是否已生效，请刷新待核验列表核实当前状态，切勿重复提交。',
+        )
+      }
+
+      if (parsed.item.taskId !== cleanTaskId) {
+        throw wrapWriteSchemaError(
+          '待核验裁决返回的任务 ID 与目标不一致，请刷新待核验列表核实状态，切勿重复提交。',
+        )
+      }
+
+      return parsed
+    },
+
+    // -----------------------------------------------------------------------
+    // F4 受控同源私有媒体二进制读取
+    // -----------------------------------------------------------------------
+
+    fetchPrivateMediaBlob: (
+      rawUrl: string,
+      options?: FetchPrivateMediaOptions,
+    ): Promise<PrivateMediaBlobResult> => {
+      return authRuntime.protectedMediaFetch(rawUrl, options)
     },
   }
 }

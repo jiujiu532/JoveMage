@@ -272,6 +272,14 @@ export function ConfirmActionDialog({
   const handledCloseFocusRef = React.useRef(false)
   const isBusy = submitting || internalSubmitting
 
+  const restoreAndClearReturnFocus = React.useCallback(() => {
+    if (handledCloseFocusRef.current) return
+    handledCloseFocusRef.current = true
+    const target = returnFocusRef.current
+    returnFocusRef.current = null
+    restoreFocusAfterClose(target)
+  }, [])
+
   React.useEffect(() => {
     if (open) {
       wasOpenRef.current = true
@@ -280,12 +288,9 @@ export function ConfirmActionDialog({
     }
     if (wasOpenRef.current) {
       wasOpenRef.current = false
-      if (!handledCloseFocusRef.current) {
-        handledCloseFocusRef.current = true
-        restoreFocusAfterClose(returnFocusRef.current)
-      }
+      restoreAndClearReturnFocus()
     }
-  }, [open])
+  }, [open, restoreAndClearReturnFocus])
 
   const handleOpenChange = (nextOpen: boolean) => {
     if (!nextOpen && isBusy) {
@@ -326,8 +331,7 @@ export function ConfirmActionDialog({
         }}
         onCloseAutoFocus={(event) => {
           event.preventDefault()
-          handledCloseFocusRef.current = true
-          restoreFocusAfterClose(returnFocusRef.current)
+          restoreAndClearReturnFocus()
         }}
         onEscapeKeyDown={(event) => {
           if (isBusy) event.preventDefault()

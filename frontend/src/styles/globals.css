@@ -3,8 +3,12 @@
 
 @custom-variant dark (&:where(.dark, .dark *));
 
-/* DawmUI v4.3 视觉语义令牌：暖棉纸亮色 + 黑曜石石墨暗色，杜绝纯黑白 */
+/* DawmUI v4.4 视觉语义令牌与物理动效曲线：暖棉纸亮色 + 黑曜石石墨暗色，杜绝纯黑白 */
 :root {
+  --dk-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --dk-ease: cubic-bezier(0.22, 1, 0.36, 1);
+  --dk-snap: cubic-bezier(0.2, 0.8, 0.2, 1);
+
   --shell: #eee8dc;
   --canvas: #f5f0e6;
   --card: #faf7f0;
@@ -30,6 +34,8 @@
   --seg-track: #ece5d8;
   --seg-thumb: #faf7f0;
   --seg-thumb-border: rgba(201, 189, 168, 0.78);
+  --seg-hover: rgba(250, 247, 240, 0.56);
+  --dk-knob: #fdfbf7;
 
   --focus-ring: #b85d2e;
 
@@ -101,6 +107,8 @@
   --seg-track: #15171c;
   --seg-thumb: #22252c;
   --seg-thumb-border: rgba(242, 243, 247, 0.14);
+  --seg-hover: rgba(242, 243, 247, 0.055);
+  --dk-knob: #f2f3f7;
 
   --focus-ring: #ea7c47;
 
@@ -252,6 +260,399 @@
   animation: console-shimmer 1.6s ease-in-out infinite;
 }
 
+/* DawmUI 零行号复制日志行：行号仅由 ::before 视觉渲染，划选复制不污染正文 */
+.dk-logline::before {
+  content: attr(data-line);
+  display: inline-block;
+  min-width: 2.5rem;
+  padding-right: 0.75rem;
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+  color: var(--subtle-foreground);
+  user-select: none;
+  flex-shrink: 0;
+}
+
+.dk-logline mark {
+  background-color: var(--primary-soft);
+  color: var(--primary-text);
+  border-radius: 3px;
+  padding: 0 2px;
+}
+
+/* ============================================================================
+   DawmUI v4.4 物理动效原语（侧栏弹簧滑条 / 分段换档 / 04-18 蠕虫开关 / 浮层入场 / 容器分页）
+   ============================================================================ */
+
+/* 侧栏弹簧滑动指示条 */
+.dk-nav-pill {
+  position: absolute;
+  left: 0;
+  top: 0;
+  width: 100%;
+  height: 36px;
+  border-radius: 9px;
+  background: var(--card);
+  border: 1px solid var(--border);
+  box-shadow: var(--shadow-sm);
+  pointer-events: none;
+  z-index: 0;
+  transition:
+    transform 320ms var(--dk-spring),
+    width 200ms var(--dk-snap),
+    opacity 160ms ease;
+}
+
+.dk-nav-pill[data-animate='false'] {
+  transition: none !important;
+}
+
+.dk-nav-pill::before {
+  content: '';
+  position: absolute;
+  left: 0;
+  top: 7px;
+  bottom: 7px;
+  width: 2.5px;
+  border-radius: 999px;
+  background: var(--primary);
+}
+
+[data-collapsed='true'] .dk-nav-pill {
+  width: 36px;
+  height: 36px;
+}
+
+[data-collapsed='true'] .dk-nav-pill::before {
+  display: none;
+}
+
+/* 双模态物理弹簧分段选择器（surface / solid） */
+@keyframes dk-segment-hop {
+  0%,
+  100% {
+    scale: 1 1;
+  }
+  42% {
+    scale: 1.03 0.96;
+  }
+}
+
+.dk-seg {
+  overflow: hidden;
+  overflow: clip;
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 3px;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--seg-track);
+  box-shadow: inset 0 1px 2px rgba(44, 34, 24, 0.05);
+}
+
+.dk-seg-equal {
+  display: inline-grid;
+  grid-auto-flow: column;
+  grid-auto-columns: minmax(0, 1fr);
+  align-items: stretch;
+}
+
+.dk-seg-slider {
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  left: 0;
+  z-index: 0;
+  pointer-events: none;
+  border: 1px solid var(--primary-soft-border);
+  border-radius: 7px;
+  background: var(--seg-thumb);
+  box-shadow:
+    0 2px 6px -1px rgba(44, 34, 24, 0.09),
+    0 1px 2px rgba(44, 34, 24, 0.05);
+  transition:
+    transform 240ms var(--dk-ease),
+    width 220ms var(--dk-ease);
+  will-change: transform, width, scale;
+}
+
+.dark .dk-seg-slider {
+  box-shadow: var(--shadow-sm);
+}
+
+.dk-seg-slider[data-animate='false'] {
+  transition: none !important;
+}
+
+.dk-seg-slider.is-hopping {
+  animation: dk-segment-hop 240ms ease-in-out;
+}
+
+.dk-seg-btn {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  height: 28px;
+  padding: 0 11px;
+  border: 1px solid transparent;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+  transition:
+    color 150ms ease,
+    background-color 150ms ease;
+}
+
+.dk-seg-btn:hover:not(:disabled):not([aria-selected='true']):not([aria-pressed='true']) {
+  color: var(--foreground);
+  background: var(--seg-hover);
+}
+
+.dk-seg-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dk-seg-btn[aria-selected='true'],
+.dk-seg-btn[aria-pressed='true'] {
+  color: var(--primary-text);
+  font-weight: 600;
+}
+
+.dk-seg-btn:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 1px;
+}
+
+/* 镜像粗体宽度占位，500→600 切换时相邻按钮零抖动 */
+.dk-seg-btn .dk-seg-label {
+  display: inline-grid;
+  grid-template-rows: auto 0;
+  align-items: center;
+  justify-items: center;
+}
+
+.dk-seg-btn .dk-seg-label::after {
+  content: attr(data-text);
+  font-weight: 600;
+  height: 0;
+  visibility: hidden;
+  overflow: hidden;
+  user-select: none;
+  pointer-events: none;
+}
+
+.dk-seg:not(.dk-seg-solid) .dk-seg-btn[aria-selected='true'] svg,
+.dk-seg:not(.dk-seg-solid) .dk-seg-btn[aria-pressed='true'] svg {
+  color: var(--primary);
+}
+
+/* SSR / jsdom 无布局尺寸时的静态激活降级 */
+.dk-seg:not([data-ready='true']) .dk-seg-btn[aria-selected='true'],
+.dk-seg:not([data-ready='true']) .dk-seg-btn[aria-pressed='true'] {
+  border-color: var(--primary-soft-border);
+  background: var(--seg-thumb);
+  box-shadow: var(--shadow-sm);
+}
+
+/* solid 变体：对象属性开关（高对比实体滑块） */
+.dk-seg-solid .dk-seg-slider {
+  border-color: transparent;
+  background: var(--primary-solid);
+  box-shadow: var(--shadow-sm);
+}
+
+.dk-seg-solid .dk-seg-btn[aria-selected='true'],
+.dk-seg-solid .dk-seg-btn[aria-pressed='true'] {
+  color: var(--primary-solid-foreground);
+}
+
+.dk-seg-solid:not([data-ready='true']) .dk-seg-btn[aria-selected='true'],
+.dk-seg-solid:not([data-ready='true']) .dk-seg-btn[aria-pressed='true'] {
+  border-color: transparent;
+  background: var(--primary-solid);
+  color: var(--primary-solid-foreground);
+}
+
+.dk-seg-xs {
+  padding: 2.5px;
+  border-radius: 9px;
+  gap: 2px;
+}
+
+.dk-seg-xs .dk-seg-slider {
+  top: 2.5px;
+  bottom: 2.5px;
+  border-radius: 6.5px;
+}
+
+.dk-seg-xs .dk-seg-btn {
+  height: 25px;
+  padding: 0 9px;
+  font-size: 12.5px;
+  border-radius: 6.5px;
+}
+
+/* DawmUI 04-18 真版双边异步蠕虫拉伸开关（md 54×24px / sm 44×22px，原地更新 aria-checked 零 DOM 重建） */
+.dk-stretch-sw {
+  position: relative;
+  display: inline-block;
+  width: 54px;
+  height: 24px;
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 999px;
+  background: var(--elevated);
+  cursor: pointer;
+  flex: 0 0 auto;
+  vertical-align: middle;
+  transition:
+    background-color 340ms ease,
+    border-color 340ms ease,
+    box-shadow 220ms ease;
+}
+
+.dk-stretch-sw[aria-checked='true'] {
+  background: var(--primary);
+  border-color: var(--primary);
+}
+
+.dk-stretch-sw:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+.dk-stretch-sw:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.dk-stretch-knob {
+  position: absolute;
+  top: 2px;
+  bottom: 2px;
+  left: 2px;
+  right: 32px;
+  border-radius: 999px;
+  background: var(--dk-knob);
+  box-shadow: 0 2px 5px rgba(34, 26, 18, 0.24);
+  pointer-events: none;
+}
+
+.dk-stretch-sw[aria-checked='true'] .dk-stretch-knob {
+  left: 32px;
+  right: 2px;
+  transition:
+    right 0.26s cubic-bezier(0.5, 0, 0.2, 1),
+    left 0.54s cubic-bezier(0.34, 1.56, 0.64, 1) 0.11s;
+}
+
+.dk-stretch-sw[aria-checked='false'] .dk-stretch-knob {
+  left: 2px;
+  right: 32px;
+  transition:
+    left 0.26s cubic-bezier(0.5, 0, 0.2, 1),
+    right 0.54s cubic-bezier(0.34, 1.56, 0.64, 1) 0.11s;
+}
+
+/* 紧凑行内变体：44×22px，球径 16×16px，左右留白 2px / 24px */
+.dk-stretch-sw-sm {
+  width: 44px;
+  height: 22px;
+}
+
+.dk-stretch-sw-sm .dk-stretch-knob,
+.dk-stretch-sw-sm[aria-checked='false'] .dk-stretch-knob {
+  left: 2px;
+  right: 24px;
+}
+
+.dk-stretch-sw-sm[aria-checked='true'] .dk-stretch-knob {
+  left: 24px;
+  right: 2px;
+}
+
+.dk-stretch-sw[data-init='true'] .dk-stretch-knob {
+  transition: none !important;
+}
+
+@keyframes dk-sw-pending {
+  0%,
+  100% {
+    box-shadow: 0 0 0 0 color-mix(in srgb, var(--primary) 44%, transparent);
+  }
+  50% {
+    box-shadow: 0 0 0 5px color-mix(in srgb, var(--primary) 0%, transparent);
+  }
+}
+
+.dk-stretch-sw.is-pending {
+  animation: dk-sw-pending 1.05s ease-in-out infinite;
+}
+
+/* Radix Select / Popover 锚点缩放滑入与退场动画 */
+@keyframes dk-pop-in {
+  from {
+    opacity: 0;
+    transform: scale(0.96) translateY(-5px);
+  }
+  to {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+}
+
+@keyframes dk-pop-out {
+  from {
+    opacity: 1;
+    transform: scale(1) translateY(0);
+  }
+  to {
+    opacity: 0;
+    transform: scale(0.96) translateY(-4px);
+  }
+}
+
+/* @container 自适应分页器（<=440px 切紧凑页码，<=280px 隐藏首末页按钮） */
+.dk-cq-pager-stage {
+  container-type: inline-size;
+}
+
+.dk-pager-compact-ind {
+  display: none;
+}
+
+@container (max-width: 440px) {
+  .dk-pager-total {
+    display: none;
+  }
+
+  .dk-pager-numbers {
+    display: none;
+  }
+
+  .dk-pager-compact-ind {
+    display: inline-flex;
+  }
+}
+
+@container (max-width: 280px) {
+  .dk-pager-edge {
+    display: none;
+  }
+}
+
 /* 主题 View Transitions 圆形扩散期间冻结内部 CSS 过渡防拖尾 */
 .theme-transitioning *,
 .theme-transitioning *::before,
@@ -281,6 +682,7 @@
     animation-duration: 0.01ms !important;
     animation-iteration-count: 1 !important;
     transition-duration: 0.01ms !important;
+    transition-delay: 0ms !important;
     scroll-behavior: auto !important;
   }
 

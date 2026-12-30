@@ -1,22 +1,27 @@
 import * as React from 'react'
-import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import type {
   AuthSession,
   ConsoleAuthService,
   ConsoleDataSource,
-  DemoControlHandle,
-  DemoControlState,
-  DemoScenarioMode,
 } from '@/contracts/console'
 import {
   ConsoleServicesProvider,
   type ConsoleServices,
 } from '@/contracts/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { FONT_PRESET_STORAGE_KEY, resetFontPresetForTest } from '@/lib/font'
 import { resetThemeForTest } from '@/lib/theme'
-import { ConsoleShell } from './ConsoleShell'
+import { ConsoleShell, type ConsoleNavPath } from './ConsoleShell'
 
 function createViewportController(initialMaxWidth960: boolean) {
   let matchesDrawer = initialMaxWidth960
@@ -81,20 +86,15 @@ function createViewportController(initialMaxWidth960: boolean) {
 }
 
 function createMockServices(options?: {
-  withDemoControls?: boolean
   withPasswordChange?: boolean
   serverVersion?: string
-}): {
-  services: ConsoleServices
-  demoControls?: DemoControlHandle
-} {
+}): { services: ConsoleServices } {
   const session: AuthSession = {
     phase: 'authenticated',
     authenticated: true,
     sessionEpoch: 1,
-    displayName: options?.withDemoControls === false ? '管理员' : '管理员（模拟预览）',
+    displayName: '管理员',
     version: options?.serverVersion ?? __APP_VERSION__,
-    isDemoPreview: options?.withDemoControls ?? true,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
@@ -115,7 +115,7 @@ function createMockServices(options?: {
   }
 
   const dataSource: ConsoleDataSource = {
-    mode: options?.withDemoControls === false ? 'real' : 'demo',
+    mode: 'real',
     getAccountPoolSummary: vi.fn(),
     getChannelCatalog: vi.fn(),
     getOverviewCalls: vi.fn(),
@@ -123,69 +123,10 @@ function createMockServices(options?: {
     getAccountDetail: vi.fn(),
   }
 
-  if (options?.withDemoControls === false) {
-    return { services: { auth, dataSource } }
-  }
-
-  let controlState: DemoControlState = {
-    mode: 'normal',
-    failNextArmed: false,
-    dropOneOnNextRefresh: false,
-  }
-  const controlListeners = new Set<() => void>()
-  const notify = () => controlListeners.forEach((fn) => fn())
-
-  const demoControls: DemoControlHandle = {
-    getState: () => controlState,
-    subscribe: (listener) => {
-      controlListeners.add(listener)
-      return () => {
-        controlListeners.delete(listener)
-      }
-    },
-    setMode: vi.fn((mode: DemoScenarioMode) => {
-      controlState = {
-        ...controlState,
-        mode,
-        failNextArmed: mode === 'fail-next',
-      }
-      notify()
-    }),
-    armFailNext: vi.fn(() => {
-      controlState = {
-        ...controlState,
-        mode: 'fail-next',
-        failNextArmed: true,
-      }
-      notify()
-    }),
-    armDropOneOnNextRefresh: vi.fn(() => {
-      controlState = {
-        ...controlState,
-        dropOneOnNextRefresh: true,
-      }
-      notify()
-    }),
-    reset: vi.fn(() => {
-      controlState = {
-        mode: 'normal',
-        failNextArmed: false,
-        dropOneOnNextRefresh: false,
-      }
-      notify()
-    }),
-  }
-
-  return {
-    services: { auth, dataSource, demoControls },
-    demoControls,
-  }
+  return { services: { auth, dataSource } }
 }
 
-function renderShell(
-  ui: React.ReactElement,
-  services: ConsoleServices,
-) {
+function renderShell(ui: React.ReactElement, services: ConsoleServices) {
   return render(
     <ConsoleServicesProvider value={services}>
       <TooltipProvider delayDuration={0}>{ui}</TooltipProvider>
@@ -193,12 +134,13 @@ function renderShell(
   )
 }
 
-describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
+describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
   beforeEach(() => {
     window.localStorage.clear()
     document.documentElement.classList.remove('dark', 'theme-transitioning')
     delete document.documentElement.dataset.theme
     resetThemeForTest()
+    resetFontPresetForTest()
     createViewportController(false)
   })
 
@@ -207,7 +149,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     vi.unstubAllGlobals()
   })
 
-  it('桌面端渲染品牌、版本号、五条真实导航（概览/实时监控/账号管理/API 密钥/代理管理）、纯文本页头与面包屑', async () => {
+  it('桌面端渲染品牌、版本号、3 组 8 条导航、纯文本页头与面包屑，且无任何模拟预览入口', async () => {
     const user = userEvent.setup()
     const onNavigate = vi.fn()
     const onLogout = vi.fn()
@@ -226,24 +168,44 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
       services,
     )
 
+    expect(screen.queryByText(/模拟预览/)).not.toBeInTheDocument()
+
     const aside = screen.getByRole('complementary', { name: '主导航' })
     expect(within(aside).getByText('JoveMage')).toBeInTheDocument()
     expect(within(aside).getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
 
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
+    const monitorGroup = within(nav).getByRole('group', { name: '监控' })
+    const resourceGroup = within(nav).getByRole('group', { name: '资源' })
+    const opsGroup = within(nav).getByRole('group', { name: '运维' })
+
+    expect(
+      within(monitorGroup)
+        .getAllByRole('link')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['概览', '实时监控'])
+    expect(
+      within(resourceGroup)
+        .getAllByRole('link')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['账号管理', 'API 密钥', '代理管理'])
+    expect(
+      within(opsGroup)
+        .getAllByRole('link')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['日志管理', '图片管理', '单图检测'])
+
     const links = within(nav).getAllByRole('link')
-    expect(links).toHaveLength(5)
+    expect(links).toHaveLength(8)
     expect(links[0]).toHaveAttribute('aria-current', 'page')
     expect(links[0]).toHaveAttribute('href', '/jovemage/')
-    expect(links[0]).toHaveAccessibleName('概览')
     expect(links[1]).toHaveAttribute('href', '/jovemage/monitor')
-    expect(links[1]).toHaveAccessibleName('实时监控')
     expect(links[2]).toHaveAttribute('href', '/jovemage/accounts')
-    expect(links[2]).toHaveAccessibleName('账号管理')
     expect(links[3]).toHaveAttribute('href', '/jovemage/keys')
-    expect(links[3]).toHaveAccessibleName('API 密钥')
     expect(links[4]).toHaveAttribute('href', '/jovemage/proxy')
-    expect(links[4]).toHaveAccessibleName('代理管理')
+    expect(links[5]).toHaveAttribute('href', '/jovemage/logs')
+    expect(links[6]).toHaveAttribute('href', '/jovemage/gallery')
+    expect(links[7]).toHaveAttribute('href', '/jovemage/debug')
 
     const heading = screen.getByRole('heading', { level: 1, name: '概览' })
     expect(heading).toHaveAttribute('id', 'console-page-heading')
@@ -265,7 +227,18 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     await user.click(links[4]!)
     expect(onNavigate).toHaveBeenCalledWith('/proxy')
 
-    expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()
+    await user.click(links[5]!)
+    expect(onNavigate).toHaveBeenCalledWith('/logs')
+
+    await user.click(links[6]!)
+    expect(onNavigate).toHaveBeenCalledWith('/gallery')
+
+    await user.click(links[7]!)
+    expect(onNavigate).toHaveBeenCalledWith('/debug')
+
+    expect(
+      screen.queryByRole('button', { name: '退出登录' }),
+    ).not.toBeInTheDocument()
     const admin = screen.getByRole('button', { name: '管理员菜单' })
     await user.click(admin)
     const menu = screen.getByRole('dialog', { name: '管理员菜单' })
@@ -275,6 +248,287 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     await user.click(admin)
     await user.click(screen.getByRole('button', { name: '退出登录' }))
     expect(onLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('侧栏 .dk-nav-pill 首帧无飞入（data-animate="false"），路由切换时沿 Y 轴弹簧滑动更新位置', () => {
+    const topByHref: Record<string, number> = {
+      '/': 24,
+      '/monitor': 62,
+      '/accounts': 136,
+      '/keys': 174,
+      '/proxy': 212,
+      '/logs': 286,
+      '/gallery': 324,
+      '/debug': 362,
+    }
+
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'A' && this.hasAttribute('aria-label') ? 36 : 0
+      })
+    const offsetTopSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'A') {
+          const href = this.getAttribute('href') ?? ''
+          return topByHref[href] ?? 0
+        }
+        return 0
+      })
+
+    try {
+      const { services } = createMockServices()
+      const { rerender } = renderShell(
+        <ConsoleShell
+          currentPath="/"
+          pageTitle="概览"
+          onNavigate={vi.fn()}
+          onLogout={vi.fn()}
+        >
+          <div>正文</div>
+        </ConsoleShell>,
+        services,
+      )
+
+      const nav = screen.getByRole('navigation', { name: '控制台导航' })
+      const pill = nav.querySelector<HTMLSpanElement>('.dk-nav-pill')
+      expect(pill).not.toBeNull()
+      // 首帧测量禁飞入
+      expect(pill).toHaveAttribute('data-animate', 'false')
+      expect(pill!.style.transform).toBe('translate3d(0px, 24px, 0px)')
+      expect(pill!.style.height).toBe('36px')
+      expect(pill!.style.opacity).toBe('1')
+      expect(pill!.parentElement).toHaveAttribute('data-ready', 'true')
+
+      // 切换路由到 /keys -> 启用动画并滑到 174px
+      rerender(
+        <ConsoleServicesProvider value={services}>
+          <TooltipProvider delayDuration={0}>
+            <ConsoleShell
+              currentPath="/keys"
+              pageTitle="API 密钥"
+              onNavigate={vi.fn()}
+              onLogout={vi.fn()}
+            >
+              <div>密钥页</div>
+            </ConsoleShell>
+          </TooltipProvider>
+        </ConsoleServicesProvider>,
+      )
+
+      expect(pill).toHaveAttribute('data-animate', 'true')
+      expect(pill!.style.transform).toBe('translate3d(0px, 174px, 0px)')
+
+      // 切换路由到 /logs/tasks -> 滑到「日志管理」对应位置 286px
+      rerender(
+        <ConsoleServicesProvider value={services}>
+          <TooltipProvider delayDuration={0}>
+            <ConsoleShell
+              currentPath="/logs/tasks"
+              pageTitle="日志管理 · 图片任务"
+              onNavigate={vi.fn()}
+              onLogout={vi.fn()}
+            >
+              <div>任务页</div>
+            </ConsoleShell>
+          </TooltipProvider>
+        </ConsoleServicesProvider>,
+      )
+
+      expect(pill).toHaveAttribute('data-animate', 'true')
+      expect(pill!.style.transform).toBe('translate3d(0px, 286px, 0px)')
+    } finally {
+      offsetHeightSpy.mockRestore()
+      offsetTopSpy.mockRestore()
+    }
+  })
+
+  it('顶栏 ⌘K 命令面板支持按钮点击与 Ctrl+K 快捷键打开，过滤并跳转至 /keys 与 /logs/tasks，无匹配时展示静默空态', async () => {
+    const user = userEvent.setup()
+    const onNavigate = vi.fn<(to: ConsoleNavPath) => void>()
+    const { services } = createMockServices()
+
+    renderShell(
+      <ConsoleShell
+        currentPath="/"
+        pageTitle="概览"
+        onNavigate={onNavigate}
+        onLogout={vi.fn()}
+      >
+        <div>工作区</div>
+      </ConsoleShell>,
+      services,
+    )
+
+    // 1. 点击顶栏弹性触发按钮打开命令面板
+    const cmdTrigger = screen.getByRole('button', { name: /搜索页面或命令/ })
+    expect(cmdTrigger).toHaveClass('dk-cmd-trigger')
+    await user.click(cmdTrigger)
+
+    const searchInput = await screen.findByRole('combobox', {
+      name: '搜索页面或命令',
+    })
+    expect(searchInput).toHaveFocus()
+
+    // 过滤到 API 密钥并通过 Enter 跳转至 /keys
+    await user.type(searchInput, 'keys')
+    const keysOption = screen.getByRole('option', { name: /API 密钥/ })
+    expect(keysOption).toHaveAttribute('aria-selected', 'true')
+    await user.keyboard('{Enter}')
+
+    expect(onNavigate).toHaveBeenLastCalledWith('/keys')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+      ).not.toBeInTheDocument()
+    })
+
+    // 2. 全局 Ctrl+K 打开命令面板，搜索「图片任务」跳转至 /logs/tasks
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const searchInput2 = await screen.findByRole('combobox', {
+      name: '搜索页面或命令',
+    })
+    await user.type(searchInput2, '图片任务')
+    await user.click(screen.getByRole('option', { name: /图片任务/ }))
+    expect(onNavigate).toHaveBeenLastCalledWith('/logs/tasks')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+      ).not.toBeInTheDocument()
+    })
+
+    // 3. 无匹配项时显示安静空态，且再次 Ctrl+K 可关闭
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const searchInput3 = await screen.findByRole('combobox', {
+      name: '搜索页面或命令',
+    })
+    await user.type(searchInput3, '不存在的神秘指令xyz')
+    expect(screen.getByText('未找到匹配的页面或命令')).toBeInTheDocument()
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+      ).not.toBeInTheDocument()
+    })
+  })
+
+  it('顶栏 ? 按钮与全局 ? 快捷键打开快捷键帮助弹窗，焦点在输入框内时自动停用', async () => {
+    const user = userEvent.setup()
+    const { services } = createMockServices()
+
+    renderShell(
+      <ConsoleShell
+        currentPath="/"
+        pageTitle="概览"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+      >
+        <input aria-label="测试输入框" type="text" />
+      </ConsoleShell>,
+      services,
+    )
+
+    // 1. 焦点在输入框内按 ? 不应触发弹窗
+    const pageInput = screen.getByLabelText('测试输入框')
+    pageInput.focus()
+    fireEvent.keyDown(pageInput, { key: '?', shiftKey: true })
+    expect(
+      screen.queryByRole('heading', { name: '快捷键与帮助' }),
+    ).not.toBeInTheDocument()
+
+    // 2. 失焦后按 ? 打开帮助弹窗
+    pageInput.blur()
+    fireEvent.keyDown(window, { key: '?', shiftKey: true })
+    expect(
+      await screen.findByRole('heading', { name: '快捷键与帮助' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText('打开或关闭命令面板')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('heading', { name: '快捷键与帮助' }),
+      ).not.toBeInTheDocument()
+    })
+
+    // 3. 点击顶栏 ? 图标按钮同样打开帮助弹窗
+    const helpBtn = screen.getByRole('button', { name: '快捷键与帮助' })
+    await user.click(helpBtn)
+    expect(
+      await screen.findByRole('heading', { name: '快捷键与帮助' }),
+    ).toBeInTheDocument()
+  })
+
+  it('管理员头像菜单提供 3 项外观主题与 4 项排印字体预设，切换「工程严谨」实时写入 data-font 与持久化存储', async () => {
+    const user = userEvent.setup()
+    const { services } = createMockServices({
+      withPasswordChange: true,
+      serverVersion: '1.2.3',
+    })
+
+    renderShell(
+      <ConsoleShell
+        currentPath="/"
+        pageTitle="概览"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+        onPasswordChanged={vi.fn()}
+      >
+        <div>内容</div>
+      </ConsoleShell>,
+      services,
+    )
+
+    expect(screen.getByText('v1.2.3')).toBeInTheDocument()
+
+    const admin = screen.getByRole('button', { name: '管理员菜单' })
+    await user.click(admin)
+    const menu = screen.getByRole('dialog', { name: '管理员菜单' })
+
+    // 3 项外观主题
+    const themeGroup = within(menu).getByRole('group', { name: '外观主题' })
+    expect(
+      within(themeGroup).getByRole('button', { name: '浅色' }),
+    ).toBeInTheDocument()
+    expect(
+      within(themeGroup).getByRole('button', { name: '暗色', pressed: true }),
+    ).toBeInTheDocument()
+    expect(
+      within(themeGroup).getByRole('button', { name: '跟随系统' }),
+    ).toBeInTheDocument()
+
+    // 4 项排印字体，默认激活「亲和几何」
+    const fontGroup = within(menu).getByRole('group', { name: '排印字体' })
+    const friendlyBtn = within(fontGroup).getByRole('button', {
+      name: /亲和几何/,
+      pressed: true,
+    })
+    const technicalBtn = within(fontGroup).getByRole('button', {
+      name: /工程严谨/,
+      pressed: false,
+    })
+    expect(friendlyBtn).toBeInTheDocument()
+    expect(
+      within(fontGroup).getByRole('button', { name: /暖纸中性/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(fontGroup).getByRole('button', { name: /极简精密/ }),
+    ).toBeInTheDocument()
+
+    await user.click(technicalBtn)
+    expect(document.documentElement.dataset.font).toBe('technical')
+    expect(window.localStorage.getItem(FONT_PRESET_STORAGE_KEY)).toBe(
+      'technical',
+    )
+    expect(technicalBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(friendlyBtn).toHaveAttribute('aria-pressed', 'false')
+
+    // 打开改密弹窗
+    const changePwBtn = within(menu).getByRole('button', { name: '修改密码' })
+    await user.click(changePwBtn)
+    expect(
+      await screen.findByRole('heading', { name: '修改管理员密码' }),
+    ).toBeInTheDocument()
   })
 
   it('/keys 继承固定列表桌面滚动并在 <=640px 或高度 <=400px 切单画布，/keys 与 /proxy 激活态正确', () => {
@@ -358,13 +612,67 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
       within(updatedNav).getByRole('link', { name: 'API 密钥' }),
     ).not.toHaveAttribute('aria-current')
     expect(screen.getByRole('main')).toHaveClass('overflow-y-auto')
+
+    // /logs/tasks 高亮「日志管理」且不新增第 9 项导航，桌面端同样启用固定表体滚动
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/logs/tasks"
+            pageTitle="日志管理 · 图片任务"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <section>任务表体和分页</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    const tasksNav = screen.getByRole('navigation', { name: '控制台导航' })
+    expect(within(tasksNav).getAllByRole('link')).toHaveLength(8)
+    expect(
+      within(tasksNav).getByRole('link', { name: '日志管理' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('main')).toHaveClass('overflow-hidden')
+
+    // /gallery 与 /debug 使用自然画布滚动
+    for (const [path, title, navLabel] of [
+      ['/gallery', '图片管理', '图片管理'],
+      ['/debug', '单图检测', '单图检测'],
+    ] as const) {
+      rerender(
+        <ConsoleServicesProvider value={services}>
+          <TooltipProvider delayDuration={0}>
+            <ConsoleShell
+              currentPath={path}
+              pageTitle={title}
+              onNavigate={vi.fn()}
+              onLogout={vi.fn()}
+            >
+              <section>{title}内容</section>
+            </ConsoleShell>
+          </TooltipProvider>
+        </ConsoleServicesProvider>,
+      )
+      expect(
+        within(
+          screen.getByRole('navigation', { name: '控制台导航' }),
+        ).getByRole('link', { name: navLabel }),
+      ).toHaveAttribute('aria-current', 'page')
+      expect(screen.getByRole('main')).toHaveClass('overflow-y-auto')
+    }
   })
 
   it('账号页在 641–960px 抽屉下仍锁定画布，只有手机改回整页滚动', () => {
     const viewport = createViewportController(false)
     const { services } = createMockServices()
     renderShell(
-      <ConsoleShell currentPath="/accounts" pageTitle="账号管理" onNavigate={vi.fn()} onLogout={vi.fn()}>
+      <ConsoleShell
+        currentPath="/accounts"
+        pageTitle="账号管理"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+      >
         <section>表体和分页</section>
       </ConsoleShell>,
       services,
@@ -375,7 +683,13 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     expect(screen.getByRole('heading').parentElement).toHaveClass('shrink-0')
     viewport.setDrawerViewport(true)
     expect(main).toHaveClass('overflow-hidden')
-    expect(parent).toHaveClass('flex', 'flex-col', 'flex-1', 'min-h-0', 'overflow-hidden')
+    expect(parent).toHaveClass(
+      'flex',
+      'flex-col',
+      'flex-1',
+      'min-h-0',
+      'overflow-hidden',
+    )
     viewport.setMobileViewport(true)
     expect(main).toHaveClass('overflow-y-auto')
     expect(parent).not.toHaveClass('overflow-hidden')
@@ -387,14 +701,28 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
   it('概览在内容和视口变化时按 1.6 屏切换滑条，不禁止短页滚动', () => {
     let measure!: () => void
     const observed = new Set<Element>()
-    vi.stubGlobal('ResizeObserver', class {
-      constructor(callback: () => void) { measure = callback }
-      observe(el: Element) { observed.add(el) }
-      disconnect() { observed.clear() }
-    })
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(callback: () => void) {
+          measure = callback
+        }
+        observe(el: Element) {
+          observed.add(el)
+        }
+        disconnect() {
+          observed.clear()
+        }
+      },
+    )
     const { services } = createMockServices()
     const { unmount } = renderShell(
-      <ConsoleShell currentPath="/" pageTitle="概览" onNavigate={vi.fn()} onLogout={vi.fn()}>
+      <ConsoleShell
+        currentPath="/"
+        pageTitle="概览"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+      >
         <section>动态内容</section>
       </ConsoleShell>,
       services,
@@ -420,7 +748,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     expect(observed.size).toBe(0)
   })
 
-  it('侧栏折叠读写隔离偏好键，且切换窄屏不覆盖桌面折叠偏好', async () => {
+  it('侧栏折叠读写隔离偏好键，分组标题折叠为等高细分隔线且切换窄屏不覆盖桌面折叠偏好', async () => {
     const user = userEvent.setup()
     const viewport = createViewportController(false)
     window.localStorage.setItem('sidebar-collapsed', 'true')
@@ -441,34 +769,47 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     // 初始识别历史折叠键且不改写旧键
     const aside = screen.getByRole('complementary', { name: '主导航' })
     expect(aside).toHaveAttribute('data-collapsed', 'true')
-    expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBeNull()
+    expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBeNull()
     expect(window.localStorage.getItem('sidebar-collapsed')).toBe('true')
 
-    // 主动展开：写入隔离键 jm-f0:sidebar-collapsed='false'，保留旧键不动
+    // 折叠态隐藏分组文字标题，保持 36px 方形导航项
     const toggle = screen.getByRole('button', { name: '展开侧栏' })
     const nav = within(aside).getByRole('navigation')
     expect(toggle).toHaveClass('size-9')
-    expect(nav).toHaveClass('gap-0.5', 'py-2')
-    for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('h-9', 'w-9')
+    expect(nav).toHaveClass('py-2')
+    expect(within(nav).queryByText('监控')).not.toBeInTheDocument()
+    for (const link of within(nav).getAllByRole('link')) {
+      expect(link).toHaveClass('h-9', 'w-9')
+    }
+
+    // 主动展开：展示 3 组文字标签并写入隔离键 jm-console:sidebar-collapsed='false'
     await user.click(toggle)
     expect(toggle).toHaveFocus()
     expect(toggle).toHaveClass('size-[30px]')
-    expect(nav).toHaveClass('gap-0.5', 'py-2')
-    for (const link of within(nav).getAllByRole('link')) expect(link).toHaveClass('h-9')
+    expect(within(nav).getByText('监控')).toBeInTheDocument()
+    expect(within(nav).getByText('资源')).toBeInTheDocument()
+    expect(within(nav).getByText('运维')).toBeInTheDocument()
+    for (const link of within(nav).getAllByRole('link')) {
+      expect(link).toHaveClass('h-9')
+    }
     expect(aside).toHaveAttribute('data-collapsed', 'false')
-    expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBe('false')
+    expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBe('false')
     expect(window.localStorage.getItem('sidebar-collapsed')).toBe('true')
 
     // 主动收起：写入 'true'
     await user.click(screen.getByRole('button', { name: '收起侧栏' }))
     expect(aside).toHaveAttribute('data-collapsed', 'true')
-    expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBe('true')
+    expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBe('true')
 
     // 缩至 <=960px 窄屏：隐藏桌面侧栏、出现抽屉触发钮，且绝不改写桌面折叠偏好
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
     viewport.setDrawerViewport(true)
-    expect(screen.queryByRole('complementary', { name: '主导航' })).not.toBeInTheDocument()
-    expect(screen.getByRole('button', { name: '打开导航菜单' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('complementary', { name: '主导航' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: '打开导航菜单' }),
+    ).toBeInTheDocument()
     expect(setItemSpy).not.toHaveBeenCalled()
 
     // 恢复桌面宽度后，保持原折叠态
@@ -476,7 +817,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     expect(
       screen.getByRole('complementary', { name: '主导航' }),
     ).toHaveAttribute('data-collapsed', 'true')
-    expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBe('true')
+    expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBe('true')
   })
 
   it('窄屏（<=960px）导航抽屉支持打开、跳转关闭与 Esc 关闭回焦', async () => {
@@ -527,7 +868,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     })
   })
 
-  it('单键直切明暗传递点击坐标，管理员菜单可跟随系统并回焦', async () => {
+  it('单键直切明暗传递点击坐标，管理员菜单三态外观主题与 Esc 回焦正确', async () => {
     const user = userEvent.setup()
     const { services } = createMockServices()
 
@@ -569,7 +910,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
       })
       fireEvent.click(quickToggle, { clientX: 1120, clientY: 28 })
       expect(document.documentElement.classList.contains('dark')).toBe(false)
-      expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('light')
+      expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('light')
       expect(startViewTransitionMock).toHaveBeenCalledTimes(1)
       await waitFor(() => {
         expect(animateMock).toHaveBeenCalledWith(
@@ -585,21 +926,30 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
         )
       })
 
-      expect(screen.queryByRole('button', { name: '选择主题模式' })).not.toBeInTheDocument()
+      expect(
+        screen.queryByRole('button', { name: '选择主题模式' }),
+      ).not.toBeInTheDocument()
       const admin = screen.getByRole('button', { name: '管理员菜单' })
       await user.click(admin)
-      await user.click(screen.getByRole('button', { name: '跟随系统', pressed: false }))
-      expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('system')
-      await waitFor(() => expect(admin).toHaveFocus())
-      await user.click(admin)
-      expect(screen.getByRole('button', { name: '跟随系统', pressed: true })).toBeInTheDocument()
+      const systemBtn = screen.getByRole('button', {
+        name: '跟随系统',
+        pressed: false,
+      })
+      await user.click(systemBtn)
+      expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('system')
+      expect(systemBtn).toHaveAttribute('aria-pressed', 'true')
       await user.keyboard('{Escape}')
+      await waitFor(() => expect(admin).toHaveFocus())
       // 测试环境不匹配 prefers-color-scheme: light，跟随系统后解析为暗色。
       expect(document.documentElement).toHaveClass('dark')
-      await user.click(screen.getByRole('button', { name: '切换到暖棉纸浅色主题' }))
-      expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('light')
-      await user.click(screen.getByRole('button', { name: '切换到黑曜石暗色主题' }))
-      expect(window.localStorage.getItem('jm-f0:theme-mode')).toBe('dark')
+      await user.click(
+        screen.getByRole('button', { name: '切换到暖棉纸浅色主题' }),
+      )
+      expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('light')
+      await user.click(
+        screen.getByRole('button', { name: '切换到黑曜石暗色主题' }),
+      )
+      expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('dark')
       expect(document.documentElement.classList.contains('dark')).toBe(true)
     } finally {
       document.documentElement.animate = originalAnimate
@@ -607,97 +957,316 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     }
   })
 
-  it('ScenarioMenu 仅在注入 demoControls 时显示，并可控制慢读/失败/缺行与恢复默认', async () => {
-    const user = userEvent.setup()
-
-    // 未提供 demoControls 时完全不渲染
-    const withoutDemo = createMockServices({ withDemoControls: false })
-    const { unmount } = renderShell(
-      <ConsoleShell
-        currentPath="/"
-        pageTitle="概览"
-        onNavigate={vi.fn()}
-        onLogout={vi.fn()}
-      >
-        <div>内容</div>
-      </ConsoleShell>,
-      withoutDemo.services,
-    )
-    expect(screen.queryByText('模拟预览')).not.toBeInTheDocument()
-    unmount()
-
-    // 提供 demoControls 时完整可操作
-    const { services, demoControls } = createMockServices({
-      withDemoControls: true,
-    })
+  it('多 Tab 页面可在吸顶页头右侧 slot（.dk-seg-page）挂载视图切换控件且与标题并排', () => {
+    const { services } = createMockServices()
     renderShell(
       <ConsoleShell
-        currentPath="/"
-        pageTitle="概览"
+        currentPath="/logs"
+        pageTitle="日志管理 · 系统日志"
+        headerRight={
+          <div role="tablist" aria-label="日志视图">
+            <button type="button" role="tab" aria-selected="true">
+              系统日志
+            </button>
+          </div>
+        }
         onNavigate={vi.fn()}
         onLogout={vi.fn()}
       >
-        <div>内容</div>
+        <div>正文</div>
       </ConsoleShell>,
       services,
     )
 
-    const trigger = screen.getByRole('button', { name: /模拟预览场景设置/ })
-    await user.click(trigger)
-
-    expect(screen.getByText(/本地合成数据/)).toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: /慢速读取/ }))
-    expect(demoControls?.setMode).toHaveBeenCalledWith('slow')
-
-    await user.click(screen.getByRole('button', { name: /下一次读取失败/ }))
-    expect(demoControls?.armFailNext).toHaveBeenCalledTimes(1)
-
-    await user.click(screen.getByRole('button', { name: /下次刷新模拟缺行/ }))
-    expect(demoControls?.armDropOneOnNextRefresh).toHaveBeenCalledTimes(1)
-
-    await user.click(screen.getByRole('button', { name: /默认正常/ }))
-    expect(demoControls?.setMode).toHaveBeenCalledWith('normal')
-    expect(trigger).toHaveAccessibleName(/当前状态：下次缺行/)
-
-    await user.click(screen.getByRole('button', { name: '恢复默认' }))
-    expect(demoControls?.reset).toHaveBeenCalledTimes(1)
-    expect(trigger).toHaveAccessibleName(/当前状态：默认正常/)
-    await user.keyboard('{Escape}')
-    await waitFor(() => expect(trigger).toHaveFocus())
+    const heading = screen.getByRole('heading', {
+      level: 1,
+      name: '日志管理 · 系统日志',
+    })
+    const headerRow = heading.closest('.dk-page-header')
+    expect(headerRow).not.toBeNull()
+    expect(
+      within(headerRow as HTMLElement).getByRole('tablist', {
+        name: '日志视图',
+      }),
+    ).toBeInTheDocument()
   })
 
-  it('真实模式管理员菜单展示修改密码入口与服务端版本号，并打开改密对话框', async () => {
+  it('真实浏览器风格 ResizeObserver 触发初始回调时，切换路由与折叠侧栏不会抹杀 .dk-nav-pill 的 data-animate="true"', async () => {
     const user = userEvent.setup()
-    const onPasswordChanged = vi.fn()
-    const { services } = createMockServices({
-      withDemoControls: false,
-      withPasswordChange: true,
-      serverVersion: '1.2.3',
-    })
+    let currentWidth = 204
+    const topByHref: Record<string, number> = {
+      '/': 24,
+      '/keys': 174,
+      '/logs': 286,
+    }
+    const instances: Array<{
+      callback: ResizeObserverCallback
+      targets: Set<Element>
+    }> = []
 
-    renderShell(
+    // 模拟真实浏览器：每次 observe() 立即派发一次初始回调
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        private readonly record: {
+          callback: ResizeObserverCallback
+          targets: Set<Element>
+        }
+        constructor(callback: ResizeObserverCallback) {
+          this.record = { callback, targets: new Set() }
+          instances.push(this.record)
+        }
+        observe(target: Element) {
+          this.record.targets.add(target)
+          this.record.callback(
+            [
+              {
+                target,
+                contentRect: {
+                  width: currentWidth,
+                  height: 36,
+                } as DOMRectReadOnly,
+              } as ResizeObserverEntry,
+            ],
+            this as unknown as ResizeObserver,
+          )
+        }
+        unobserve(target: Element) {
+          this.record.targets.delete(target)
+        }
+        disconnect() {
+          this.record.targets.clear()
+        }
+      },
+    )
+
+    const offsetHeightSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        return this.tagName === 'A' && this.hasAttribute('aria-label') ? 36 : 0
+      })
+    const offsetTopSpy = vi
+      .spyOn(HTMLElement.prototype, 'offsetTop', 'get')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.tagName === 'A') {
+          const href = this.getAttribute('href') ?? ''
+          return topByHref[href] ?? 0
+        }
+        return 0
+      })
+
+    try {
+      const { services } = createMockServices()
+      const { rerender } = renderShell(
+        <ConsoleShell
+          currentPath="/"
+          pageTitle="概览"
+          onNavigate={vi.fn()}
+          onLogout={vi.fn()}
+        >
+          <div>正文</div>
+        </ConsoleShell>,
+        services,
+      )
+
+      const nav = screen.getByRole('navigation', { name: '控制台导航' })
+      const pill = nav.querySelector<HTMLSpanElement>('.dk-nav-pill')!
+      expect(pill).toHaveAttribute('data-animate', 'false')
+
+      const observerCountAfterMount = instances.length
+
+      // 切换路由到 /keys：不得重建 ResizeObserver，且 data-animate 保持 true
+      rerender(
+        <ConsoleServicesProvider value={services}>
+          <TooltipProvider delayDuration={0}>
+            <ConsoleShell
+              currentPath="/keys"
+              pageTitle="API 密钥"
+              onNavigate={vi.fn()}
+              onLogout={vi.fn()}
+            >
+              <div>密钥页</div>
+            </ConsoleShell>
+          </TooltipProvider>
+        </ConsoleServicesProvider>,
+      )
+
+      expect(instances.length).toBe(observerCountAfterMount)
+      expect(pill).toHaveAttribute('data-animate', 'true')
+      expect(pill.style.transform).toBe('translate3d(0px, 174px, 0px)')
+
+      // 折叠侧栏（仅宽度收缩，纵轴未变）：data-animate 仍保持 true
+      await user.click(screen.getByRole('button', { name: '收起侧栏' }))
+      currentWidth = 36
+      const sidebarObserver = instances[0]!
+      const firstTarget = Array.from(sidebarObserver.targets)[0]!
+      act(() => {
+        sidebarObserver.callback(
+          [
+            {
+              target: firstTarget,
+              contentRect: {
+                width: currentWidth,
+                height: 36,
+              } as DOMRectReadOnly,
+            } as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        )
+      })
+      expect(pill).toHaveAttribute('data-animate', 'true')
+
+      // 当纵轴位置真正发生布局变化时，ResizeObserver 无动画贴合到新坐标
+      topByHref['/keys'] = 190
+      act(() => {
+        sidebarObserver.callback(
+          [
+            {
+              target: firstTarget,
+              contentRect: {
+                width: currentWidth,
+                height: 44,
+              } as DOMRectReadOnly,
+            } as ResizeObserverEntry,
+          ],
+          {} as ResizeObserver,
+        )
+      })
+      expect(pill).toHaveAttribute('data-animate', 'false')
+      expect(pill.style.transform).toBe('translate3d(0px, 190px, 0px)')
+    } finally {
+      offsetHeightSpy.mockRestore()
+      offsetTopSpy.mockRestore()
+    }
+  })
+
+  it('全局快捷键防误触发：拦截 Ctrl+Shift+K、已有业务 dialog 不叠加 Ctrl+K、listbox/menu 等浮层打开时不触发 ?，且帮助弹窗仅列真实快捷键', async () => {
+    const user = userEvent.setup()
+    const { services } = createMockServices()
+
+    const { rerender } = renderShell(
       <ConsoleShell
         currentPath="/"
         pageTitle="概览"
         onNavigate={vi.fn()}
         onLogout={vi.fn()}
-        onPasswordChanged={onPasswordChanged}
       >
-        <div>内容</div>
+        <input aria-label="页内输入" type="text" />
       </ConsoleShell>,
       services,
     )
 
-    expect(screen.getByText('v1.2.3')).toBeInTheDocument()
-    expect(screen.queryByText('模拟预览')).not.toBeInTheDocument()
-
-    await user.click(screen.getByRole('button', { name: '管理员菜单' }))
-    const changePwBtn = await screen.findByRole('button', { name: '修改密码' })
-    await user.click(changePwBtn)
-
+    // 1. Ctrl+Shift+K 与 Meta+Shift+K 不误触发命令面板
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true, shiftKey: true })
+    fireEvent.keyDown(window, { key: 'k', metaKey: true, shiftKey: true })
     expect(
-      await screen.findByRole('heading', { name: '修改管理员密码' }),
-    ).toBeInTheDocument()
+      screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+    ).not.toBeInTheDocument()
+
+    // 2. 聚焦输入元素内按 Ctrl+K 不抢占编辑器快捷键
+    const input = screen.getByLabelText('页内输入')
+    input.focus()
+    fireEvent.keyDown(input, { key: 'k', ctrlKey: true })
+    expect(
+      screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+    ).not.toBeInTheDocument()
+    input.blur()
+
+    // 3. 已有业务 role="dialog" 打开时，Ctrl+K 不叠加打开命令面板
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/"
+            pageTitle="概览"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <div role="dialog" aria-label="业务确认弹窗">
+              业务内容
+            </div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    fireEvent.keyDown(window, { key: 'k', metaKey: true })
+    expect(
+      screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+    ).not.toBeInTheDocument()
+
+    // 4. role="listbox" 打开时按 ? 不误触发帮助弹窗
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/"
+            pageTitle="概览"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <div role="listbox" aria-label="下拉选项">
+              选项一
+            </div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    fireEvent.keyDown(window, { key: '?', shiftKey: true })
+    expect(
+      screen.queryByRole('heading', { name: '快捷键与帮助' }),
+    ).not.toBeInTheDocument()
+
+    // 5. 移除外部浮层后按 ? 打开帮助弹窗：核对不含未实现 Alt+↑/↓，含真实灯箱 ←/→
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/"
+            pageTitle="概览"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <div>正常正文</div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    fireEvent.keyDown(window, { key: '?', shiftKey: true })
+    const helpHeading = await screen.findByRole('heading', {
+      name: '快捷键与帮助',
+    })
+    const helpDialog = helpHeading.closest('[role="dialog"]') as HTMLElement
+    expect(helpDialog).not.toHaveTextContent('Alt')
+    expect(helpDialog).toHaveTextContent('← / →')
+    expect(helpDialog).toHaveTextContent('在图片灯箱中切换上一张或下一张图片')
+
+    // 6. 帮助弹窗打开时按 Ctrl+K 关闭帮助并切换为命令面板；候选项具备 tabIndex=-1 且 mousedown 阻止夺焦
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    const searchInput = await screen.findByRole('combobox', {
+      name: '搜索页面或命令',
+    })
+    expect(
+      screen.queryByRole('heading', { name: '快捷键与帮助' }),
+    ).not.toBeInTheDocument()
+    const firstOption = screen.getAllByRole('option')[0]!
+    expect(firstOption).toHaveAttribute('tabindex', '-1')
+    const mouseDownEvent = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    })
+    firstOption.dispatchEvent(mouseDownEvent)
+    expect(mouseDownEvent.defaultPrevented).toBe(true)
+    expect(searchInput).toHaveFocus()
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('combobox', { name: '搜索页面或命令' }),
+      ).not.toBeInTheDocument()
+    })
   })
 })

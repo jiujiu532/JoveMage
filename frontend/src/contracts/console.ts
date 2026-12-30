@@ -68,7 +68,7 @@ export interface AccountRecord {
   uploadCooldownUntil?: string | null
   /** 真实模式今日已生图张数；不可用时为 null（严禁称作近 24 小时调用） */
   dailyImageCount?: number | null
-  /** 仅 F0 演示模式提供模拟近 24 小时调用数；真实模式为 undefined */
+  /** 仅测试夹具可选提供近 24 小时模拟调用数；真实后端返回 undefined */
   recentCalls24h?: number
   verificationRequired?: boolean
   readOnlyNotice?: string
@@ -137,9 +137,9 @@ export interface ChannelCatalogSnapshot {
 }
 
 /**
- * 24h 仅限 F0 演示模式保留滚动分时聚合；
- * 7d 与自选 `{ start, end }` 按自然日聚合，ISO 日期 YYYY-MM-DD 两端均含。
- * 保持与 F0/F1 组件向后兼容；F2 概览统计统一使用其超集 `OverviewStatsRange`。
+ * 历史兼容统计范围类型：
+ * 7d 与自选 `{ start, end }` 按自然日聚合，ISO 日期 YYYY-MM-DD 两端均含；
+ * 24h 保留作兼容取值，概览统计统一使用其超集 `OverviewStatsRange`。
  */
 export type ChartRange = '24h' | '7d' | { start: string; end: string }
 
@@ -737,13 +737,13 @@ export interface CallTrendPoint {
 
 export interface ModelShareItem {
   model: string
-  /** 真实后端 /api/logs 不提供模型所属渠道，绝不从模型名猜测，恒为 undefined；F0 演示提供 */
+  /** 真实后端 /api/logs 不提供模型所属渠道，绝不从模型名猜测，恒为 undefined */
   channel?: AccountChannel
   calls: number
   sharePercent: number
 }
 
-export type OverviewCallsScope = 'sql' | 'window' | 'unavailable' | 'demo'
+export type OverviewCallsScope = 'sql' | 'window' | 'unavailable'
 
 export interface OverviewCallsSnapshot {
   fetchedAt: string
@@ -767,7 +767,7 @@ export interface OverviewCallsSnapshot {
 }
 
 /**
- * F0 兼容汇总快照类型（仅用于向后兼容过渡；F1 页面统一使用拆分的 pool / channels / calls 查询）
+ * 历史兼容汇总快照类型（页面统一使用拆分的 pool / channels / calls / derived stats 查询）
  */
 export interface OverviewSnapshot {
   snapshotAt: string
@@ -860,6 +860,10 @@ export interface ConsoleErrorInfo {
   kind: ConsoleErrorKind
   status?: number
   code?: string | null
+  /** 服务端脱敏错误类型白名单（如 invalid_request_error / server_error / rate_limit_error） */
+  errorType?: string | null
+  /** 服务端记录的实际耗时（毫秒），仅诊断等接口提供 */
+  elapsedMs?: number | null
   message: string
   retryAfterSeconds?: number | null
   /** 网络中断、超时、网关异常或写响应不可解析导致结果未知：写操作严禁自动重放，仅允许只读重检状态 */
@@ -872,6 +876,8 @@ export class ConsoleServiceError extends Error {
   readonly kind: ConsoleErrorKind
   readonly status?: number
   readonly code?: string | null
+  readonly errorType: string | null
+  readonly elapsedMs: number | null
   readonly retryAfterSeconds?: number | null
   readonly outcomeUnknown: boolean
   readonly conflictGeneration: number | null
@@ -882,6 +888,16 @@ export class ConsoleServiceError extends Error {
     this.kind = info.kind
     this.status = info.status
     this.code = info.code ?? null
+    this.errorType =
+      typeof info.errorType === 'string' && info.errorType.trim().length > 0
+        ? info.errorType.trim()
+        : null
+    this.elapsedMs =
+      typeof info.elapsedMs === 'number' &&
+      Number.isFinite(info.elapsedMs) &&
+      info.elapsedMs >= 0
+        ? info.elapsedMs
+        : null
     this.retryAfterSeconds = info.retryAfterSeconds ?? null
     this.outcomeUnknown = Boolean(info.outcomeUnknown)
     this.conflictGeneration = isValidGeneration(info.conflictGeneration)
@@ -1268,6 +1284,809 @@ export interface ProxySettingsUpdateResult {
   degraded: boolean
 }
 
+// ---------------------------------------------------------------------------
+// F4 受控同源私有媒体二进制读取契约（/images/* & /image-thumbnails/*）
+// ---------------------------------------------------------------------------
+
+export type PrivateMediaPriorityKind = 'thumbnail' | 'original'
+
+export interface FetchPrivateMediaOptions {
+  /** 并发优先级通道：thumbnail 默认最大并发 6；original 独立高优通道不被大量缩略图饿死 */
+  kind?: PrivateMediaPriorityKind
+  /** 主 URL 含未编码特殊字符或被拒绝时的受控逻辑路径回落（如由 rel 经 buildPrivateMediaLogicalPathFromRel 构造） */
+  fallbackLogicalPath?: string | null
+  signal?: AbortSignal
+}
+
+export interface PrivateMediaBlobResult {
+  blob: Blob
+  objectUrl: string
+  contentType: string
+  size: number
+  /** 幂等释放当前 Object URL 并从全局活跃集合移除 */
+  revoke: () => void
+}
+
+// ---------------------------------------------------------------------------
+// F4 系统日志与运行日志领域契约（/api/logs、/api/logs/delete、/api/runtime-logs）
+// ---------------------------------------------------------------------------
+
+export type SystemLogsScope = 'sql' | 'window'
+
+export interface SystemLogsQuery {
+  /** 日志类型：call / account / all（传 all 或省略时 API 不传 type 参数） */
+  type?: string
+  channel?: string
+  status?: string
+  endpoint?: string
+  model?: string
+  account?: string
+  conversationId?: string
+  search?: string
+  startDate?: string
+  endDate?: string
+  limit?: number
+  offset?: number
+}
+
+export interface SystemLogDetail {
+  endpoint?: string
+  model?: string
+  status?: string
+  statusCode?: number | null
+  httpStatus?: number | null
+  durationMs?: number | null
+  elapsedMs?: number | null
+  taskId?: string
+  channel?: string
+  channelId?: string
+  callerKind?: string
+  apiKeyId?: string
+  keyId?: string
+  keyName?: string
+  identityId?: string
+  accountId?: string
+  accountEmail?: string
+  conversationId?: string
+  line?: string
+  lineId?: string
+  operation?: string
+  requestId?: string
+  traceId?: string
+  upstreamId?: string
+  proxySource?: string
+  proxyHash?: string
+  egressKey?: string
+  egressLabel?: string
+  proxyGroupId?: string
+  proxyNodeId?: string
+  proxyNodeName?: string
+  imageEgressLimit?: string
+  hasProxy?: boolean | null
+  egressMode?: string
+  stage?: string
+  error?: string
+  errorCode?: string
+  failureCode?: string
+  reason?: string
+  rawUpstreamMessage?: string
+  upstreamMessagePreview?: string
+  upstreamErrorType?: string
+  upstreamRequestId?: string
+  requestText?: string
+  requestTextFull?: string
+  requestTextTruncated?: boolean
+  requestShape?: string
+  startedAt?: string
+  endedAt?: string
+  requestedCount?: number | null
+  succeededCount?: number | null
+  outboundCount?: number | null
+  retryAfterSecs?: number | null
+  recoveredOnStartup?: boolean
+  recoveredVia?: string
+  canResumePoll?: boolean
+  toolInvoked?: boolean | null
+  blocked?: boolean | null
+  urls?: string[]
+  timeline?: Array<Record<string, unknown>>
+  extra?: Record<string, unknown>
+}
+
+export interface SystemLogItem {
+  /** 仅当服务端返回真实非空 id 时有值；缺失为 null，严禁使用前端占位键发起删除 */
+  id: string | null
+  /** 明确标识该行是否具备服务端真实可删 ID */
+  hasServerId: boolean
+  /** 仅用于前端列表渲染的稳定行键（绝不可提交给 /api/logs/delete） */
+  rowKey: string
+  timestamp: string
+  type: string
+  channel: string
+  status: string
+  endpoint: string
+  model: string
+  account: string
+  accountId: string
+  conversationId: string
+  durationMs: number | null
+  summary: string
+  detail: SystemLogDetail
+  /** 仅供当前页脱敏 JSON 导出使用的当前视图内存副本（已剔除敏感凭据与裁决令牌） */
+  rawWireItem: Record<string, unknown>
+}
+
+export interface SystemLogsFacets {
+  statuses: Record<string, number>
+  endpoints: Record<string, number>
+  models: Record<string, number>
+  accounts: Record<string, number>
+}
+
+export interface SystemLogsStats {
+  total: number
+  success: number
+  failed: number
+  limited: number
+  image: number
+}
+
+export interface SystemLogsResponse {
+  items: SystemLogItem[]
+  total: number
+  limit: number
+  offset: number
+  hasMore: boolean
+  facets: SystemLogsFacets
+  stats: SystemLogsStats
+  facetsScope: SystemLogsScope
+  statsScope: SystemLogsScope
+  totalScope: SystemLogsScope
+}
+
+export interface SystemLogsDeleteInput {
+  /** 必须为真实服务端日志 ID 非空数组 */
+  ids: string[]
+  expectedGeneration?: number
+  idempotencyKey?: string
+}
+
+export interface SystemLogsDeleteResult {
+  removed: number
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+  snapshotId?: string
+}
+
+export type RuntimeLogLevel = 'debug' | 'info' | 'warning' | 'error'
+
+export interface RuntimeLogsQuery {
+  level?: RuntimeLogLevel | 'all' | ''
+  source?: string
+  search?: string
+  limit?: number
+  offset?: number
+}
+
+export interface RuntimeLogItem {
+  id: string
+  time: string
+  level: string
+  message: string
+  source: string
+}
+
+export interface RuntimeLogsSources {
+  memory: boolean
+  files: string[]
+}
+
+export interface RuntimeLogsResponse {
+  items: RuntimeLogItem[]
+  total: number
+  limit: number
+  offset: number
+  sources: RuntimeLogsSources
+  /** Go 进程内存环形缓冲区固定上限（1000 条） */
+  memoryCapacity: number
+}
+
+// ---------------------------------------------------------------------------
+// F4 图片任务列表与详情领域契约（/api/image-tasks、/api/image-tasks/{id}）
+// ---------------------------------------------------------------------------
+
+export type ImageTaskStatus =
+  | 'submitting'
+  | 'pending_verification'
+  | 'result_saved'
+  | 'succeeded'
+  | 'failed'
+
+export type ImageTaskSettlementState =
+  | 'settled'
+  | 'pending_settlement'
+  | 'not_succeeded'
+  | 'conflict'
+  | 'unknown'
+
+export interface ImageTasksQuery {
+  channel?: string
+  status?: ImageTaskStatus | 'all' | ''
+  startDate?: string
+  endDate?: string
+  taskId?: string
+  page?: number
+  pageSize?: 20 | 50 | 100
+}
+
+export interface ImageTaskStorageSummary {
+  total: number
+  localAvailable: number
+  stagingAvailable: number
+  webdavAvailable: number
+  pendingSync: number
+  syncFailed: number
+  expired: number
+  unavailable: number
+}
+
+export interface ImageTaskSummaryItem {
+  taskId: string
+  createdAt: number
+  updatedAt: number
+  operation: string
+  channelId: string
+  lineId: string
+  model: string
+  callerKind: string
+  callerLabel: string
+  status: ImageTaskStatus | string
+  requestedCount: number
+  succeededCount: number
+  elapsedMs: number
+  generationState: string
+  settlementState: string
+  storageSummary: ImageTaskStorageSummary
+  recoveryState: string
+  recoveryReasonCode: string
+}
+
+export interface ImageTasksListResponse {
+  items: ImageTaskSummaryItem[]
+  total: number
+  page: number
+  pageSize: 20 | 50 | 100
+  asOf: string
+}
+
+/**
+ * 单个图片任务详情主体（显式不含 resolutionToken，解析层强制剥离，绝不透传至 UI/缓存/交接）。
+ */
+export interface ImageTaskDetailItem extends ImageTaskSummaryItem {
+  accountAlias: string
+  errorCode: string
+  errorHttpStatus: number | null
+}
+
+export interface ImageTaskArtifactItem {
+  /** 真实零基产物序号（含 0，严禁用数组下标代替） */
+  imageIndex: number
+  rel: string
+  url: string
+  thumbnailUrl: string
+  mimeType: string
+  size: number | null
+  width: number | null
+  height: number | null
+  storageMode: string
+  replicaStatus: string
+  readable: boolean
+  statusCode: string
+  /** 兼容 resolveReplicaState 的副本标志（与 localAvailable / webdavAvailable 同源） */
+  local: boolean
+  webdav: boolean
+  localAvailable: boolean
+  webdavAvailable: boolean
+  stagingAvailable: boolean
+  expired: boolean
+  localExpired: boolean
+  remoteExpired: boolean
+  remoteExpiresInSeconds: number | null
+  webdavNodeId: string
+  webdavNodeDisabled: boolean
+  lastSyncError: string
+}
+
+export interface ImageTaskSettlementView {
+  state: ImageTaskSettlementState
+  taskUsageRecorded: boolean
+  dedupUsageSettled: boolean
+  usageEntryPresent: boolean
+  usageEntryAggregatedOrPruned: boolean
+  settledCount: number
+}
+
+export interface ImageTaskRecoveryView {
+  state: string
+  reasonCode: string
+  canAutoRecover: boolean
+  externalAttempts: number
+  maxExternalAttempts: number
+  localAttempts: number
+  nextAttemptAt: number
+  deadlineAt: number
+  source: string
+}
+
+export interface ImageTaskRelatedLogItem {
+  id: string
+  time: string
+  statusCode: number
+  statusBucket: string
+  endpoint: string
+  channelId: string
+  model: string
+  errorCode: string
+  summary: string
+}
+
+export interface ImageTaskRelatedLogsView {
+  items: ImageTaskRelatedLogItem[]
+  truncated: boolean
+}
+
+export interface ImageTaskDetailResponse {
+  item: ImageTaskDetailItem
+  artifacts: ImageTaskArtifactItem[]
+  settlement: ImageTaskSettlementView
+  recovery: ImageTaskRecoveryView
+  relatedLogs: ImageTaskRelatedLogsView
+  asOf: string
+}
+
+// ---------------------------------------------------------------------------
+// F4 图库、单图标签与多副本存储运维领域契约（/api/images* & /api/settings 节点切片）
+// ---------------------------------------------------------------------------
+
+export type GalleryMediaType = 'all' | 'image' | 'video' | 'music'
+
+export type GalleryReplicaStatus =
+  | 'available'
+  | 'missing_local'
+  | 'pending_sync'
+  | 'synced'
+  | 'sync_failed'
+  | 'expired'
+
+export interface GalleryImagesQuery {
+  channel?: string
+  startDate?: string
+  endDate?: string
+  search?: string
+  tag?: string
+  mediaType?: GalleryMediaType
+  /** 必须为正整数（禁止 0 全量拉取），控制台默认 24 / 48 / 96 */
+  limit: number
+  offset?: number
+}
+
+export interface GalleryCounts {
+  all: number
+  image: number
+  video: number
+  music: number
+}
+
+export interface GalleryImageItem {
+  rel: string
+  path: string
+  name: string
+  filename: string
+  type: GalleryMediaType
+  storage: string
+  createdAt: string
+  date: string
+  mtime: number
+  size: number
+  width: number | null
+  height: number | null
+  sha256: string
+  url: string
+  thumbnailUrl: string
+  tags: string[]
+  channelId: string
+  model: string
+  operation: string
+  taskId: string
+  callId: string
+  traceId: string
+  local: boolean
+  webdav: boolean
+  stagingAvailable: boolean
+  expired: boolean
+  localExpired: boolean
+  remoteExpired: boolean
+  expiresInSeconds: number | null
+  remoteExpiresInSeconds: number | null
+  firstVerifiedAt: string
+  webdavNodeId: string
+  webdavNodeDisabled: boolean
+  replicaStatus: GalleryReplicaStatus | string
+  lastSyncError: string
+}
+
+export interface GalleryGroupItem {
+  date: string
+  items: GalleryImageItem[]
+}
+
+export interface GalleryImagesResponse {
+  items: GalleryImageItem[]
+  groups: GalleryGroupItem[]
+  total: number
+  totalSize: number
+  counts: GalleryCounts
+  mediaType: GalleryMediaType
+  limit: number
+  offset: number
+  hasMore: boolean
+  page: number
+  pageSize: number
+  pageCount: number
+  retentionDays: number
+}
+
+export interface GalleryTagsResponse {
+  tags: string[]
+}
+
+export interface GalleryUpdateTagsInput {
+  /** 目标图片真实相对路径 rel */
+  path: string
+  /** 全量替换后的标签集合（空数组 [] 表示清空标签） */
+  tags: string[]
+  expectedGeneration?: number
+  idempotencyKey?: string
+}
+
+export interface GalleryUpdateTagsResult {
+  ok: true
+  tags: string[]
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+  snapshotId?: string
+}
+
+/** 仅数据层与契约层覆覆盖全局删标签，单图编辑 UI 严禁暴露此入口 */
+export interface GalleryDeleteGlobalTagInput {
+  tag: string
+  expectedGeneration?: number
+  idempotencyKey?: string
+}
+
+export interface GalleryDeleteGlobalTagResult {
+  ok: true
+  removedFrom: number
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+  snapshotId?: string
+}
+
+export interface ImageStorageSummary {
+  diskTotalMb: number
+  diskUsedMb: number
+  diskFreeMb: number
+  imageCount: number
+  imageSizeMb: number
+  imageSizeBytes: number
+  /** 可选 SQL 全目录计数（含仅远端 WebDAV 条目），未返回时为 null */
+  catalogCount: number | null
+}
+
+export interface ImageStorageNodeItem {
+  id: string
+  name: string
+  enabled: boolean
+}
+
+/** 独立只读 `/api/settings` 白名单投影（仅含 default_node_id 与 nodes[id/name/enabled]） */
+export interface ImageStorageNodesSnapshot {
+  defaultNodeId: string
+  nodes: ImageStorageNodeItem[]
+  generation: number | null
+}
+
+export interface StorageSyncErrorItem {
+  jobId: string
+  rel: string
+  nodeId: string
+  sourceKind: string
+  batchId: string
+  status: string
+  attempts: number
+  maxAttempts: number
+  lastError: string
+  updatedAt: number
+}
+
+export interface StorageSyncStatusSnapshot {
+  paused: boolean
+  total: number
+  pending: number
+  running: number
+  cleanupStaging: number
+  succeeded: number
+  failed: number
+  pausedNodeDisabled: number
+  activeBatchId: string
+  batchTotal: number
+  batchSucceeded: number
+  batchFailed: number
+  batchPending: number
+  recentErrors: StorageSyncErrorItem[]
+}
+
+export interface StorageSyncHistoryInput {
+  nodeId?: string
+}
+
+export interface StorageSyncHistoryResult {
+  ok: true
+  batchId: string
+  nodeId: string
+  scanned: number
+  enqueued: number
+  skippedAlreadySynced: number
+  skippedAlreadyQueued: number
+  skippedNoLocal: number
+  skippedUnowned: number
+  skippedExpired: number
+  skippedOtherNode: number
+}
+
+/**
+ * 补传失败重试强制不相交判别联合类型：
+ * 杜绝按作业/按图片过滤空数组后静默扩大为全量重试。
+ */
+export type StorageSyncRetryInput =
+  | { mode: 'jobs'; jobIds: string[] }
+  | { mode: 'rels'; rels: string[] }
+  | { mode: 'all'; confirmAll: true }
+
+export interface StorageSyncRetryResult {
+  ok: true
+  retried: number
+}
+
+export interface StorageReconcileInput {
+  verifyRemote: boolean
+  nodeId?: string
+}
+
+/**
+ * 副本核验结果：暂存与远端字段在服务端未返回时保持 null，严禁将缺失字段伪造为 0 通过。
+ */
+export interface StorageReconcileResult {
+  ok: true
+  available: number
+  missing: number
+  stagingAvailable: number | null
+  stagingMissing: number | null
+  remoteScanned: number | null
+  remoteVerified: number | null
+  remoteMissing: number | null
+  remoteMismatch: number | null
+  remoteSkippedDisabled: number | null
+  remoteErrors: number | null
+}
+
+export interface LocalRetentionReport {
+  scanned: number
+  removed: number
+  protectedUnsynced: number
+  skippedNoTimestamp: number
+  errors: number
+  freedBytes: number
+}
+
+export interface RemoteRetentionReport {
+  enabled: boolean
+  scanned: number
+  candidates: number
+  removed: number
+  skippedDisabled: number
+  skippedNoVerifiedAt: number
+  protectedUnowned: number
+  protectedInFlight: number
+  protectedMismatch: number
+  errors: number
+  freedBytes: number
+}
+
+export interface ThumbnailCleanupResult {
+  scanned: number
+  removed: number
+  errors: number
+  freedBytes: number
+}
+
+export interface StorageRetentionRunResult {
+  ok: true
+  runAt: string
+  local: LocalRetentionReport
+  remote: RemoteRetentionReport
+  thumbnails: ThumbnailCleanupResult
+}
+
+// ---------------------------------------------------------------------------
+// F4 实时模型目录、管理员单图诊断与待核验条件裁决契约
+// ---------------------------------------------------------------------------
+
+export type ModelCatalogLineStatus =
+  | 'ready'
+  | 'unconfigured'
+  | 'unavailable'
+  | 'disabled'
+
+export interface ModelCatalogLineItem {
+  channelId: AccountChannel
+  lineId: AccountRouteLine
+  enabled: boolean
+  wired: boolean
+  status: ModelCatalogLineStatus
+  configuredAccounts: number
+  availableAccounts: number
+  supportsImage: boolean
+  supportsEdit: boolean
+  models: string[]
+}
+
+export interface ModelCatalogSnapshot {
+  object: 'model_catalog'
+  openaiModelsEndpoint: '/v1/models'
+  source: {
+    image: 'runtime' | 'empty'
+  }
+  lines: ModelCatalogLineItem[]
+  imageModels: string[]
+  allModels: string[]
+}
+
+export interface DiagnosticImageInput {
+  channelId: AccountChannel
+  model: string
+  operation: 'generate' | 'edit'
+  prompt: string
+  n: 1
+  confirmQuotaConsumption: true
+  size?: string
+  quality?: string
+  responseFormat?: 'b64_json' | 'url'
+  /** 仅 operation === 'edit' 且 channelId === 'chatgpt' 时允许传入（保序 1–16 张） */
+  images?: File[]
+  /** 仅 operation === 'edit' 时可选传入，至多 1 张且尺寸须与首图一致 */
+  mask?: File | null
+  idempotencyKey?: string
+}
+
+export interface DiagnosticImageOutputItem {
+  url?: string
+  b64Json?: string
+  rel?: string
+  revisedPrompt?: string
+}
+
+export interface DiagnosticImageResult {
+  taskId: string
+  created: number
+  channelId: string
+  lineId: string
+  model: string
+  operation: 'generate' | 'edit'
+  elapsedMs: number
+  replayed: boolean
+  savedRels: string[]
+  proxySource: string
+  callerKind: 'admin_diagnostic'
+  images: DiagnosticImageOutputItem[]
+}
+
+export type PendingVerificationSource = 'image_task' | 'dedup_fact'
+
+export interface PendingVerificationsQuery {
+  taskId?: string
+  channel?: string
+  page?: number
+  pageSize?: 20 | 50 | 100
+}
+
+export interface PendingVerificationListItem {
+  taskId: string
+  source: PendingVerificationSource
+  callerKind: string
+  callerLabel: string
+  operation: string
+  channelId: string
+  lineId: string
+  model: string
+  accountAlias: string
+  requestedCount: number
+  outboundCount: number
+  succeededCount: number
+  status: string
+  usageRecorded: boolean
+  errorHttpStatus: number | null
+  errorCode: string
+  errorType: string
+  errorMessage: string
+  createdAt: number
+  updatedAt: number
+  elapsedMs: number
+  recoveryState: string
+  recoveryReasonCode: string
+  /**
+   * 仅在当前待核验列表视图内存中有效：
+   * 严禁展示、复制、导出、持久化或传递至任务详情、URL、history 或跨页交接。
+   */
+  resolutionToken: string
+}
+
+export interface PendingVerificationsResponse {
+  items: PendingVerificationListItem[]
+  total: number
+  page: number
+  pageSize: 20 | 50 | 100
+  asOf: string
+}
+
+/** 控制台人工裁决仅开放 confirm_failed 与 allow_retry，类型层面直接封禁 confirm_succeeded */
+export type PendingVerificationConsoleAction = 'confirm_failed' | 'allow_retry'
+
+export interface ResolvePendingVerificationInput {
+  taskId: string
+  action: PendingVerificationConsoleAction
+  resolutionToken: string
+  reason?: string
+}
+
+/** 裁决成功响应返回无令牌摘要，明确不可用返回的旧状态推断任务仍挂起 */
+export interface ResolvedPendingVerificationSummary {
+  taskId: string
+  source: PendingVerificationSource
+  callerKind: string
+  callerLabel: string
+  operation: string
+  channelId: string
+  lineId: string
+  model: string
+  accountAlias: string
+  requestedCount: number
+  outboundCount: number
+  succeededCount: number
+  status: string
+  usageRecorded: boolean
+  errorHttpStatus: number | null
+  errorCode: string
+  errorType: string
+  errorMessage: string
+  createdAt: number
+  updatedAt: number
+  elapsedMs: number
+}
+
+export interface ResolvePendingVerificationResult {
+  item: ResolvedPendingVerificationSummary
+}
+
 export type AuthBootPhase =
   | 'idle'
   | 'checking'
@@ -1284,7 +2103,6 @@ export interface AuthSession {
   sessionEpoch: number
   displayName: string
   version: string | null
-  isDemoPreview: boolean
   setup: SetupStatusSnapshot
   bootError: ConsoleErrorInfo | null
   uncertainReason: string | null
@@ -1330,8 +2148,8 @@ export interface ConsoleAuthService {
 }
 
 export interface ConsoleDataSource {
-  /** 区分真实后端与 F0 演示模式 */
-  readonly mode: 'real' | 'demo'
+  /** 真实后端数据源标识 */
+  readonly mode: 'real'
   getAccountPoolSummary: (signal?: AbortSignal) => Promise<OverviewPoolSnapshot>
   getChannelCatalog: (signal?: AbortSignal) => Promise<ChannelCatalogSnapshot>
   getOverviewCalls: (
@@ -1342,7 +2160,7 @@ export interface ConsoleDataSource {
     query: AccountListQuery,
     signal?: AbortSignal,
   ) => Promise<AccountListResult>
-  /** 仅 F0 演示模式需要异步详情读取；真实模式直接复用当前页已脱敏投影，零额外请求 */
+  /** 可选异步详情读取（供测试夹具使用）；真实数据源直接复用当前页已脱敏投影，零额外请求 */
   getAccountDetail?: (
     id: string,
     signal?: AbortSignal,
@@ -1489,21 +2307,89 @@ export interface ConsoleDataSource {
     input: ProxySettingsUpdateInput,
     signal?: AbortSignal,
   ) => Promise<ProxySettingsUpdateResult>
-}
 
-export type DemoScenarioMode = 'normal' | 'slow' | 'fail-next'
+  // --- F4 系统日志与运行日志 ---
+  listSystemLogs?: (
+    query?: SystemLogsQuery,
+    signal?: AbortSignal,
+  ) => Promise<SystemLogsResponse>
+  deleteSystemLogs?: (
+    input: SystemLogsDeleteInput,
+    signal?: AbortSignal,
+  ) => Promise<SystemLogsDeleteResult>
+  listRuntimeLogs?: (
+    query?: RuntimeLogsQuery,
+    signal?: AbortSignal,
+  ) => Promise<RuntimeLogsResponse>
 
-export interface DemoControlState {
-  mode: DemoScenarioMode
-  failNextArmed: boolean
-  dropOneOnNextRefresh: boolean
-}
+  // --- F4 图片任务 ---
+  listImageTasks?: (
+    query?: ImageTasksQuery,
+    signal?: AbortSignal,
+  ) => Promise<ImageTasksListResponse>
+  getImageTaskDetail?: (
+    taskId: string,
+    signal?: AbortSignal,
+  ) => Promise<ImageTaskDetailResponse>
 
-export interface DemoControlHandle {
-  getState: () => DemoControlState
-  subscribe: (listener: () => void) => () => void
-  setMode: (mode: DemoScenarioMode) => void
-  armFailNext: () => void
-  armDropOneOnNextRefresh: () => void
-  reset: () => void
+  // --- F4 图库、标签与多副本存储运维 ---
+  listGalleryImages?: (
+    query: GalleryImagesQuery,
+    signal?: AbortSignal,
+  ) => Promise<GalleryImagesResponse>
+  listGalleryTags?: (signal?: AbortSignal) => Promise<GalleryTagsResponse>
+  updateGalleryImageTags?: (
+    input: GalleryUpdateTagsInput,
+    signal?: AbortSignal,
+  ) => Promise<GalleryUpdateTagsResult>
+  deleteGalleryGlobalTag?: (
+    input: GalleryDeleteGlobalTagInput,
+    signal?: AbortSignal,
+  ) => Promise<GalleryDeleteGlobalTagResult>
+  getImageStorageSummary?: (
+    signal?: AbortSignal,
+  ) => Promise<ImageStorageSummary>
+  getImageStorageNodes?: (
+    signal?: AbortSignal,
+  ) => Promise<ImageStorageNodesSnapshot>
+  getStorageSyncStatus?: (
+    options?: { batchId?: string },
+    signal?: AbortSignal,
+  ) => Promise<StorageSyncStatusSnapshot>
+  startStorageSyncHistory?: (
+    input?: StorageSyncHistoryInput,
+    signal?: AbortSignal,
+  ) => Promise<StorageSyncHistoryResult>
+  retryStorageSync?: (
+    input: StorageSyncRetryInput,
+    signal?: AbortSignal,
+  ) => Promise<StorageSyncRetryResult>
+  reconcileImageStorage?: (
+    input: StorageReconcileInput,
+    signal?: AbortSignal,
+  ) => Promise<StorageReconcileResult>
+  runImageRetention?: (
+    signal?: AbortSignal,
+  ) => Promise<StorageRetentionRunResult>
+
+  // --- F4 模型目录、管理员单图诊断与待核验 ---
+  getModelCatalog?: (signal?: AbortSignal) => Promise<ModelCatalogSnapshot>
+  runDiagnosticImage?: (
+    input: DiagnosticImageInput,
+    signal?: AbortSignal,
+  ) => Promise<DiagnosticImageResult>
+  listPendingVerifications?: (
+    query?: PendingVerificationsQuery,
+    signal?: AbortSignal,
+  ) => Promise<PendingVerificationsResponse>
+  resolvePendingVerification?: (
+    input: ResolvePendingVerificationInput,
+    signal?: AbortSignal,
+  ) => Promise<ResolvePendingVerificationResult>
+
+  // --- F4 受控同源私有媒体二进制读取 ---
+  fetchPrivateMediaBlob?: (
+    rawUrl: string,
+    options?: FetchPrivateMediaOptions,
+  ) => Promise<PrivateMediaBlobResult>
 }

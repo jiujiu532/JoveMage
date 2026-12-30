@@ -1,4 +1,10 @@
-import { ChevronLeft, ChevronRight } from 'lucide-react'
+import * as React from 'react'
+import {
+  ChevronLeft,
+  ChevronRight,
+  ChevronsLeft,
+  ChevronsRight,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import {
   Select,
@@ -49,14 +55,19 @@ export interface DataTablePaginationProps {
   ariaLabel?: string
   /** 页码导航区域无障碍名称 */
   navAriaLabel?: string
+  /** 是否贯通内嵌画布左右边距（默认 true，弹窗/子面板内部传 false） */
+  bleed?: boolean
   onPageChange: (nextPage: number) => void
   onPageSizeChange?: (nextPageSize: number) => void
   className?: string
 }
 
 /**
- * DawmUI 扁平细线分页条（F2/F3/F4 列表共享原语）：
- * 不另包外框卡片，以贯通细线与表体呼吸分隔，支持每页 20/50/100 切换、起止序号与键盘操作。
+ * DawmUI v4.4 贯通细线自适应分页条（.dk-pager-bar + .dk-cq-pager-stage）：
+ * - 贯通 1px 顶部分隔线与淡底面，支持 bleed=false 适配弹层与子面板；
+ * - 容器查询 <=440px 自动折叠总条数与页码列为紧凑指示，<=280px 隐藏首末页按钮；
+ * - 容量下拉使用非旋转双箭头（ChevronsUpDown）+ 纯数字紧凑项；
+ * - 总页数 > 10 时按需展示紧凑「跳至 X 页」直达输入。
  */
 export function DataTablePagination({
   page,
@@ -68,6 +79,7 @@ export function DataTablePagination({
   summaryText,
   ariaLabel = '列表分页',
   navAriaLabel = '分页导航',
+  bleed = true,
   onPageChange,
   onPageSizeChange,
   className,
@@ -77,114 +89,224 @@ export function DataTablePagination({
   const totalPages = Math.max(1, Math.ceil(safeTotal / safePageSize))
   const currentPage = Math.min(Math.max(1, Math.trunc(page)), totalPages)
   const pageTokens = buildPageTokens(currentPage, totalPages)
+  const [jumpDraft, setJumpDraft] = React.useState('')
 
-  const computedSummary = (() => {
-    if (summaryText !== undefined) return summaryText
-    if (safeTotal === 0) return '共 0 条'
+  const rangeBounds = (() => {
+    if (safeTotal === 0) return null
     const rangeStart = (currentPage - 1) * safePageSize + 1
     const rawEnd =
       itemCount !== undefined && itemCount > 0
         ? rangeStart + Math.trunc(itemCount) - 1
         : currentPage * safePageSize
     const rangeEnd = Math.min(safeTotal, Math.max(rangeStart, rawEnd))
-    return `显示第 ${rangeStart}–${rangeEnd} 条，共 ${safeTotal} 条`
+    return { rangeStart, rangeEnd }
   })()
+
+  const commitJump = () => {
+    const trimmed = jumpDraft.trim()
+    if (!trimmed) return
+    setJumpDraft('')
+    if (disabled) return
+    if (!/^\d+$/.test(trimmed)) return
+    const parsed = Number(trimmed)
+    if (
+      Number.isSafeInteger(parsed) &&
+      parsed >= 1 &&
+      parsed <= totalPages &&
+      parsed !== currentPage
+    ) {
+      onPageChange(parsed)
+    }
+  }
 
   return (
     <footer
       aria-label={ariaLabel}
       className={cn(
-        'flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] py-3 text-[12.5px] [@media(max-height:480px)]:py-1',
+        'dk-cq-pager-stage shrink-0 border-t border-[var(--border)] bg-[var(--card)]/55 py-2.5 text-[12.5px] [@media(max-height:480px)]:py-1.5',
+        bleed ? '-mx-4 px-4 sm:-mx-6 sm:px-6' : 'w-full',
         className,
       )}
     >
-      <div className="text-[var(--muted-foreground)] num-tabular">
-        {computedSummary}
-      </div>
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-2">
+        <div className="dk-pager-total text-[var(--muted-foreground)] num-tabular">
+          {summaryText !== undefined ? (
+            summaryText
+          ) : rangeBounds === null ? (
+            <>
+              共{' '}
+              <strong className="font-semibold text-[var(--foreground)]">
+                0
+              </strong>{' '}
+              条
+            </>
+          ) : (
+            <>
+              显示第 {rangeBounds.rangeStart}–{rangeBounds.rangeEnd} 条，共{' '}
+              <strong className="font-semibold text-[var(--foreground)]">
+                {safeTotal}
+              </strong>{' '}
+              条
+            </>
+          )}
+        </div>
 
-      <div className="flex flex-wrap items-center gap-2.5">
-        {onPageSizeChange && pageSizes.length > 0 && (
-          <Select
-            value={String(safePageSize)}
-            disabled={disabled}
-            onValueChange={(raw) => {
-              const parsed = Number(raw)
-              if (Number.isSafeInteger(parsed) && parsed > 0) {
-                onPageSizeChange(parsed)
-              }
-            }}
-          >
-            <SelectTrigger
-              aria-label="每页显示条数"
-              className="h-8 w-[108px] px-2.5 text-[12px]"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {pageSizes.map((size) => (
-                <SelectItem key={size} value={String(size)}>
-                  每页 {size} 条
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-        )}
-
-        <nav aria-label={navAriaLabel} className="flex items-center gap-1.5">
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label="上一页"
-            disabled={disabled || currentPage <= 1}
-            onClick={() => onPageChange(currentPage - 1)}
-            className="size-8 bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
-          >
-            <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-
-          {pageTokens.map((token) =>
-            typeof token === 'number' ? (
-              <Button
-                key={token}
-                variant={token === currentPage ? 'primary' : 'outline'}
-                size="sm"
-                aria-label={`第 ${token} 页`}
-                aria-current={token === currentPage ? 'page' : undefined}
+        <div className="ml-auto flex flex-wrap items-center gap-x-3 gap-y-2">
+          {onPageSizeChange && pageSizes.length > 0 && (
+            <div className="inline-flex items-center gap-1.5 text-[12.5px] text-[var(--muted-foreground)]">
+              <span aria-hidden="true">每页</span>
+              <Select
+                value={String(safePageSize)}
                 disabled={disabled}
-                onClick={() => {
-                  if (token !== currentPage) {
-                    onPageChange(token)
+                onValueChange={(raw) => {
+                  const parsed = Number(raw)
+                  if (Number.isSafeInteger(parsed) && parsed > 0) {
+                    onPageSizeChange(parsed)
                   }
                 }}
-                className={cn(
-                  'h-8 min-w-8 px-2 num-tabular shadow-[var(--shadow-sm)]',
-                  token !== currentPage && 'bg-[var(--card)]',
-                )}
               >
-                {token}
-              </Button>
-            ) : (
-              <span
-                key={token}
-                aria-hidden="true"
-                className="px-1 text-[12px] text-[var(--muted-foreground)]"
-              >
-                …
-              </span>
-            ),
+                <SelectTrigger
+                  icon="chevrons"
+                  aria-label="每页显示条数"
+                  className="h-8 min-w-[68px] px-2.5 text-[12.5px] whitespace-nowrap num-tabular"
+                >
+                  <SelectValue>{safePageSize}</SelectValue>
+                </SelectTrigger>
+                <SelectContent className="min-w-[68px]">
+                  {pageSizes.map((size) => (
+                    <SelectItem
+                      key={size}
+                      value={String(size)}
+                      className="whitespace-nowrap num-tabular"
+                    >
+                      <span className="sr-only">每页</span> {size}{' '}
+                      <span className="sr-only">条</span>
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <span aria-hidden="true">条</span>
+            </div>
           )}
 
-          <Button
-            variant="outline"
-            size="sm"
-            aria-label="下一页"
-            disabled={disabled || currentPage >= totalPages}
-            onClick={() => onPageChange(currentPage + 1)}
-            className="size-8 bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+          <nav
+            aria-label={navAriaLabel}
+            className="inline-flex items-center gap-1.5"
           >
-            <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-          </Button>
-        </nav>
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="首页"
+              title="首页"
+              disabled={disabled || currentPage <= 1}
+              onClick={() => onPageChange(1)}
+              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+            >
+              <ChevronsLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="上一页"
+              title="上一页"
+              disabled={disabled || currentPage <= 1}
+              onClick={() => onPageChange(currentPage - 1)}
+              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+            >
+              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+
+            <div className="dk-pager-numbers inline-flex items-center gap-1.5">
+              {pageTokens.map((token) =>
+                typeof token === 'number' ? (
+                  <Button
+                    key={token}
+                    variant={token === currentPage ? 'primary' : 'outline'}
+                    size="sm"
+                    aria-label={`第 ${token} 页`}
+                    aria-current={token === currentPage ? 'page' : undefined}
+                    disabled={disabled}
+                    onClick={() => {
+                      if (token !== currentPage) {
+                        onPageChange(token)
+                      }
+                    }}
+                    className={cn(
+                      'h-8 min-w-8 rounded-lg px-2 num-tabular shadow-[var(--shadow-sm)]',
+                      token !== currentPage && 'bg-[var(--card)]',
+                    )}
+                  >
+                    {token}
+                  </Button>
+                ) : (
+                  <span
+                    key={token}
+                    aria-hidden="true"
+                    className="inline-flex h-8 min-w-6 items-center justify-center text-[12px] text-[var(--muted-foreground)] select-none"
+                  >
+                    …
+                  </span>
+                ),
+              )}
+            </div>
+
+            <span
+              aria-live="polite"
+              className="dk-pager-compact-ind items-center px-1.5 text-[12.5px] font-medium text-[var(--muted-foreground)] num-tabular"
+            >
+              {currentPage}/{totalPages}
+            </span>
+
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="下一页"
+              title="下一页"
+              disabled={disabled || currentPage >= totalPages}
+              onClick={() => onPageChange(currentPage + 1)}
+              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+            >
+              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+
+            <Button
+              variant="outline"
+              size="sm"
+              aria-label="末页"
+              title="末页"
+              disabled={disabled || currentPage >= totalPages}
+              onClick={() => onPageChange(totalPages)}
+              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+            >
+              <ChevronsRight className="h-3.5 w-3.5" aria-hidden="true" />
+            </Button>
+          </nav>
+
+          {totalPages > 10 && (
+            <div className="inline-flex items-center gap-1.5 text-[12px] text-[var(--subtle-foreground)]">
+              <span aria-hidden="true">跳至</span>
+              <input
+                type="text"
+                inputMode="numeric"
+                aria-label="跳转页码"
+                disabled={disabled}
+                value={jumpDraft}
+                onChange={(event) => setJumpDraft(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.nativeEvent.isComposing) return
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    commitJump()
+                  }
+                }}
+                onBlur={commitJump}
+                className="h-7 w-[46px] rounded-[7px] border border-[var(--border)] bg-[var(--card)] px-1.5 text-center text-[12px] text-[var(--foreground)] num-tabular outline-none transition-colors focus:border-[var(--primary)] disabled:cursor-not-allowed disabled:opacity-50"
+              />
+              <span aria-hidden="true">页</span>
+            </div>
+          )}
+        </div>
       </div>
     </footer>
   )

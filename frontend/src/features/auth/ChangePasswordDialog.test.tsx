@@ -34,7 +34,6 @@ function createDialogMockServices(
     sessionEpoch: 2,
     displayName: '管理员',
     version: __APP_VERSION__,
-    isDemoPreview: false,
     setup: { state: 'installed', database: null },
     bootError: null,
     uncertainReason: null,
