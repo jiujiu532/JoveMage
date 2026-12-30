@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +26,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/testkit"
 )
@@ -32,12 +34,13 @@ import (
 const (
 	f1ExpectedAdminPaths      = 63
 	f1ExpectedAdminOperations = 111
-	f1ExpectedCoveredPaths    = 28
-	f1ExpectedCoveredOps      = 48
+	f1ExpectedCoveredPaths    = 38
+	f1ExpectedCoveredOps      = 70
 	f1ExpectedCoveredF1Ops    = 18
 	f1ExpectedCoveredF2Ops    = 30
-	f1ExpectedCoveredHeadOps  = 15
-	f1ExpectedPendingOps      = 63
+	f1ExpectedCoveredF3Ops    = 22
+	f1ExpectedCoveredHeadOps  = 21
+	f1ExpectedPendingOps      = 41
 )
 
 type openAPIOperationKey struct {
@@ -71,7 +74,6 @@ type f1PendingManifest struct {
 }
 
 var f1ValidPendingPhases = map[string]bool{
-	"F3": true,
 	"F4": true,
 	"F5": true,
 }
@@ -105,8 +107,8 @@ var f1OpenAPIPathItemMeta = map[string]bool{
 }
 
 // TestF1OpenAPIAdminRouteParityAndPartition 校验真实 Gin 管理端路由表与 frontend/openapi/{admin,pending}.json
-// 的完整划分一致性（63 路径 / 111 操作，F1 18 + F2 30 = 48 已迁 / 63 待迁，15 个无体 HEAD，
-// 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止 F1/F2 覆盖退回 pending 且 pending 零 F2 残留），
+// 的完整划分一致性（63 路径 / 111 操作，F1 18 + F2 30 + F3 22 = 70 已迁 / 41 待迁，21 个无体 HEAD，
+// 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止 F1/F2/F3 覆盖退回 pending 且 pending 仅允许 F4/F5），
 // 并对校验函数本身执行负向内存变异单测确保每条不变量均可捕获漂移。
 func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	srv := NewServer(Options{})
@@ -217,7 +219,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		pendingDoc["pending"] = append(pendingList, map[string]any{
 			"method": http.MethodGet,
 			"path":   "/api/logs",
-			"phase":  "F3",
+			"phase":  "F4",
 		})
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
@@ -240,7 +242,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		pendingDoc["pending"] = append(pendingList, map[string]any{
 			"method": http.MethodGet,
 			"path":   "/api/channels",
-			"phase":  "F3",
+			"phase":  "F4",
 		})
 		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
 		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
@@ -265,7 +267,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		pendingDoc["pending"] = append(pendingList, map[string]any{
 			"method": http.MethodGet,
 			"path":   "/api/overview/stats",
-			"phase":  "F3",
+			"phase":  "F4",
 		})
 		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
 		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
@@ -273,6 +275,31 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "covered_phases.F2") {
 			t.Fatalf("expected covered_phases.F2 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_f3_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/keys 从 admin.json 静默退回 pending，同时维持并集=111、交集=空，
+		// 验证禁止 F3 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		keysItem := paths["/api/keys"].(map[string]any)
+		delete(keysItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/keys",
+			"phase":  "F4",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.F3") {
+			t.Fatalf("expected covered_phases.F3 regression error, got: %v", err)
 		}
 	})
 
@@ -285,6 +312,18 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
 			t.Fatalf("expected invalid phase error when pending.json contains F2, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/pending_with_f3_phase", func(t *testing.T) {
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+		pendingList := pendingDoc["pending"].([]any)
+		first := pendingList[0].(map[string]any)
+		first["phase"] = "F3"
+
+		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
+			t.Fatalf("expected invalid phase error when pending.json contains F3, got: %v", err)
 		}
 	})
 
@@ -538,7 +577,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 			return fmt.Errorf("pending.json pending[%d] invalid path %q: %w", i, item.Path, err)
 		}
 		if !f1ValidPendingPhases[item.Phase] {
-			return fmt.Errorf("pending.json pending[%d] (%s %s) invalid phase %q, want one of F3/F4/F5", i, item.Method, item.Path, item.Phase)
+			return fmt.Errorf("pending.json pending[%d] (%s %s) invalid phase %q, want one of F4/F5", i, item.Method, item.Path, item.Phase)
 		}
 		key := openAPIOperationKey{Method: item.Method, Path: item.Path}
 		if _, dup := pendingOps[key]; dup {
@@ -553,6 +592,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 	}{
 		{name: "F1", wantCount: f1ExpectedCoveredF1Ops},
 		{name: "F2", wantCount: f1ExpectedCoveredF2Ops},
+		{name: "F3", wantCount: f1ExpectedCoveredF3Ops},
 	}
 	coveredAll := make(map[openAPIOperationKey]struct{}, f1ExpectedCoveredOps)
 	coveredByPhase := make(map[string]map[openAPIOperationKey]struct{}, len(requiredCoveredPhases))
@@ -595,7 +635,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		return fmt.Errorf("admin and pending overlap (%d): %s", len(overlaps), strings.Join(overlaps, ", "))
 	}
 
-	// 2. 防回归校验：covered_phases.F1 与 covered_phases.F2 全部操作均必须存在于 admin.json，禁止退回 pending。
+	// 2. 防回归校验：covered_phases.F1 / F2 / F3 全部操作均必须存在于 admin.json，禁止退回 pending。
 	for _, phaseSpec := range requiredCoveredPhases {
 		var regressed []string
 		for key := range coveredByPhase[phaseSpec.name] {
@@ -651,7 +691,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		}
 	}
 
-	// 5. 校验 F1 + F2 精确基线规模与元数据字段一致。
+	// 5. 校验 F1 + F2 + F3 精确基线规模与元数据字段一致。
 	if len(adminPaths) != f1ExpectedCoveredPaths {
 		return fmt.Errorf("admin.json path count = %d, want %d", len(adminPaths), f1ExpectedCoveredPaths)
 	}
@@ -2653,4 +2693,527 @@ func TestF2OpenAPIWireFormatExtensions(t *testing.T) {
 		assertNumberField(t, legacyPayload, "total", 4)
 		assertStringSliceField(t, legacyPayload, "tokens")
 	})
+}
+
+// ============================================================================
+// Wire-format contract tests for all 22 F3 operations (Keys 7 + Proxy 12 + Settings 3)
+// ============================================================================
+
+// TestF3OpenAPIRealHandlerWireContract 通过隔离 httptest.NewRecorder() + 真实 Server.Handler()
+// 实测 F3 全部 22 个管理端操作（应用密钥 7、代理池 12、共享设置 3）：
+//   - 未认证（401）与外部应用 API Key Bearer（401/403 拒绝）边界；
+//   - 全部 6 个新增 HEAD 操作响应体严格为空（认证 200 / 未认证 401）；
+//   - /api/keys 全生命周期（Cache-Control: no-store、首次明文 key、PATCH/POST 兼容更新、
+//     动态 ID 单段编码防走私、轮换、DELETE 可选 JSON 控制体与 409 冲突）；
+//   - /api/proxy、/api/proxy/runtime、/api/proxy/profiles、/api/proxy/groups
+//     （同快照 generation、密码脱敏 [REDACTED]@、POST upsert、DELETE JSON 控制体与 reference_conflict）；
+//   - /api/settings（GET config+generation、HEAD 空体、POST 结构化 patch+expected_generation+idempotency_key）。
+func TestF3OpenAPIRealHandlerWireContract(t *testing.T) {
+	const (
+		adminPass      = "f3-contract-admin-pass-123"
+		profileSecret  = "f3-profile-secret-pwd-999"
+		groupSecret    = "f3-group-node-secret-888"
+		settingsSecret = "f3-settings-proxy-secret-777"
+		originURL      = "http://127.0.0.1:8000"
+	)
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.json")
+	authKeysPath := filepath.Join(dir, "auth_keys.json")
+	accountsPath := filepath.Join(dir, "accounts.json")
+	usagePath := filepath.Join(dir, "channel_usage.json")
+
+	initialCfg := `{
+		"auth-key": "` + adminPass + `",
+		"proxy": "http://u:` + settingsSecret + `@127.0.0.1:18080",
+		"fallback_proxy": "",
+		"proxy_profiles": [
+			{
+				"id": "init-prof",
+				"name": "Init Profile",
+				"proxy": "socks5://alice:` + profileSecret + `@127.0.0.1:11080",
+				"no_proxy": "localhost",
+				"enabled": true,
+				"notes": "seeded"
+			}
+		],
+		"proxy_groups": [
+			{
+				"id": "init-group",
+				"name": "Init Group",
+				"strategy": "round_robin",
+				"rotation_interval_minutes": 15,
+				"enabled": true,
+				"notes": "seeded-group",
+				"nodes": [
+					{
+						"id": "n1",
+						"name": "Node 1",
+						"url": "http://bob:` + groupSecret + `@127.0.0.1:18081",
+						"enabled": true,
+						"image_concurrency_limit": 30,
+						"notes": "primary"
+					}
+				]
+			}
+		]
+	}`
+	if err := os.WriteFile(cfgPath, []byte(initialCfg), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(authKeysPath, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(accountsPath, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(usagePath, []byte(`[]`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	store, err := config.Load(config.LoadOptions{
+		Path:    cfgPath,
+		Version: "3.1.0-f3contract",
+		Env:     testkit.CleanEnv(nil),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	reader := storage.NewJSONReader(storage.JSONOptions{
+		AccountsPath: accountsPath,
+		AuthKeysPath: authKeysPath,
+		UsagePath:    usagePath,
+	})
+	writer := storage.NewJSONWriter(storage.JSONOptions{
+		AuthKeysPath: authKeysPath,
+	})
+	reg := channels.Default()
+	keysRepo := auth.NewKeyRepository(writer, reader, authKeysPath, reg, store.VerifyAdminPassword)
+	proxyReg := proxy.LoadGroupRegistry(store.Raw())
+
+	h := NewServer(Options{
+		Config:   store,
+		Logger:   observability.NewLogger(nil),
+		Storage:  reader,
+		Channels: reg,
+		Proxy:    proxyReg,
+		Keys:     keysRepo,
+	}).Handler()
+
+	cookie, csrf, _ := performF1AdminLogin(t, h, adminPass, "10.77.0.1:43001")
+
+	adminReq := func(method, target, body string) *httptest.ResponseRecorder {
+		var bodyReader io.Reader
+		if body != "" {
+			bodyReader = strings.NewReader(body)
+		}
+		req := httptest.NewRequest(method, originURL+target, bodyReader)
+		req.Host = "127.0.0.1:8000"
+		req.AddCookie(cookie)
+		if method == http.MethodPost || method == http.MethodPatch || method == http.MethodDelete || method == http.MethodPut {
+			req.Header.Set("Origin", originURL)
+			req.Header.Set(auth.CSRFHeaderName, csrf)
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		return rec
+	}
+
+	// 1. 先创建一把真实应用 API Key，用于验证外部 API Key Bearer 绝不能访问任何管理端 F3 路由。
+	createRec := adminReq(http.MethodPost, "/api/keys", `{
+		"name": "f3-wire-key",
+		"enabled": true,
+		"allowed_channels": ["chatgpt"],
+		"allowed_routes": ["web"],
+		"ip_allow": ["203.0.113.10"],
+		"ip_deny": ["198.51.100.0/24"],
+		"expected_generation": 0,
+		"idempotency_key": "idem-f3-create-1"
+	}`)
+	assertStatusAndJSONContentType(t, createRec, http.StatusOK)
+	assertHeaderEquals(t, createRec, "Cache-Control", "no-store")
+	createBody := decodeJSONObject(t, createRec)
+	rawKey := assertNonEmptyStringField(t, createBody, "key")
+	if !strings.HasPrefix(rawKey, "sk-") {
+		t.Fatalf("created key = %q, want sk-... prefix", rawKey)
+	}
+	assertNumberField(t, createBody, "generation", 1)
+	assertNumberField(t, createBody, "current_generation", 1)
+	assertNumberField(t, createBody, "previous_generation", 0)
+	assertBoolField(t, createBody, "idempotent", false)
+	assertBoolField(t, createBody, "degraded", false)
+	createdItem := assertObjectField(t, createBody, "item")
+	keyID := assertNonEmptyStringField(t, createdItem, "id")
+	assertStringField(t, createdItem, "name", "f3-wire-key")
+	assertBoolField(t, createdItem, "enabled", true)
+	assertNonEmptyStringField(t, createdItem, "key_prefix")
+	assertObjectField(t, createdItem, "usage_summary")
+	if len(assertArrayField(t, createBody, "items")) != 1 {
+		t.Fatalf("POST /api/keys items len = %d, want 1", len(assertArrayField(t, createBody, "items")))
+	}
+
+	// 同幂等键重放 POST /api/keys 必须返回 409 secret_replay_unavailable + Cache-Control: no-store。
+	replayCreateRec := adminReq(http.MethodPost, "/api/keys", `{
+		"name": "f3-wire-key",
+		"enabled": true,
+		"allowed_channels": ["chatgpt"],
+		"allowed_routes": ["web"],
+		"ip_allow": ["203.0.113.10"],
+		"ip_deny": ["198.51.100.0/24"],
+		"expected_generation": 0,
+		"idempotency_key": "idem-f3-create-1"
+	}`)
+	assertDetailError(t, replayCreateRec, http.StatusConflict, "secret_replay_unavailable")
+	assertHeaderEquals(t, replayCreateRec, "Cache-Control", "no-store")
+	if strings.Contains(replayCreateRec.Body.String(), rawKey) {
+		t.Fatalf("secret_replay_unavailable response must not leak raw key")
+	}
+
+	// 2. 校验全部 6 个 F3 GET/HEAD 路径的未认证 401、应用 API Key Bearer 拒绝（401/403）与认证后 HEAD 空体 200。
+	f3ReadPaths := []string{
+		"/api/keys",
+		"/api/proxy",
+		"/api/proxy/profiles",
+		"/api/proxy/groups",
+		"/api/proxy/runtime",
+		"/api/settings",
+	}
+	for _, p := range f3ReadPaths {
+		assertUnauthenticatedGetAndHead(t, h, p)
+
+		// 应用 API Key Bearer 绝不可访问管理端 GET/HEAD。
+		for _, method := range []string{http.MethodGet, http.MethodHead} {
+			apiKeyReq := httptest.NewRequest(method, originURL+p, nil)
+			apiKeyReq.Host = "127.0.0.1:8000"
+			apiKeyReq.Header.Set("Authorization", "Bearer "+rawKey)
+			apiKeyRec := httptest.NewRecorder()
+			h.ServeHTTP(apiKeyRec, apiKeyReq)
+			if apiKeyRec.Code != http.StatusUnauthorized && apiKeyRec.Code != http.StatusForbidden {
+				t.Fatalf("API Key Bearer %s %s = %d, want 401 or 403; body=%s", method, p, apiKeyRec.Code, apiKeyRec.Body.String())
+			}
+			if method == http.MethodHead && apiKeyRec.Body.Len() != 0 {
+				t.Fatalf("API Key Bearer HEAD %s must be empty, got %q", p, apiKeyRec.Body.String())
+			}
+		}
+
+		// 管理员会话 HEAD 必须返回 200 且响应体严格为 0 字节。
+		headRec := adminReq(http.MethodHead, p, "")
+		assertHeadEmpty(t, headRec, http.StatusOK)
+	}
+
+	// API Key Bearer 同样不得调用管理端写接口（POST/PATCH/DELETE）。
+	for _, tc := range []struct {
+		method string
+		path   string
+		body   string
+	}{
+		{http.MethodPost, "/api/keys", `{"name":"forbidden"}`},
+		{http.MethodPatch, "/api/keys/" + url.PathEscape(keyID), `{"name":"forbidden"}`},
+		{http.MethodPost, "/api/keys/" + url.PathEscape(keyID) + "/rotate", `{}`},
+		{http.MethodDelete, "/api/keys/" + url.PathEscape(keyID), `{}`},
+		{http.MethodPost, "/api/proxy/profiles", `{"id":"x","proxy":"http://127.0.0.1:8080"}`},
+		{http.MethodPost, "/api/proxy/groups", `{"id":"x","nodes":[]}`},
+		{http.MethodPost, "/api/settings", `{"patch":{"fallback_proxy":""}}`},
+	} {
+		req := httptest.NewRequest(tc.method, originURL+tc.path, strings.NewReader(tc.body))
+		req.Host = "127.0.0.1:8000"
+		req.Header.Set("Origin", originURL)
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Authorization", "Bearer "+rawKey)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized && rec.Code != http.StatusForbidden {
+			t.Fatalf("API Key Bearer %s %s = %d, want 401 or 403; body=%s", tc.method, tc.path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. /api/keys 完整线格式：GET、PATCH & 兼容 POST、动态 ID 编码防走私、POST rotate、DELETE JSON 控制体。
+	keysGetRec := adminReq(http.MethodGet, "/api/keys", "")
+	assertStatusAndJSONContentType(t, keysGetRec, http.StatusOK)
+	keysGetBody := decodeJSONObject(t, keysGetRec)
+	assertNumberField(t, keysGetBody, "generation", 1)
+	if len(assertArrayField(t, keysGetBody, "items")) != 1 {
+		t.Fatalf("GET /api/keys items len = %d, want 1", len(assertArrayField(t, keysGetBody, "items")))
+	}
+	if strings.Contains(keysGetRec.Body.String(), rawKey) {
+		t.Fatalf("GET /api/keys must not expose raw key plaintext")
+	}
+
+	// PATCH /api/keys/{id} 局部更新
+	patchRec := adminReq(http.MethodPatch, "/api/keys/"+url.PathEscape(keyID), `{
+		"name": "f3-wire-key-patched",
+		"allowed_routes": ["codex"],
+		"ip_allow": [],
+		"expected_generation": 1,
+		"idempotency_key": "idem-f3-patch-1"
+	}`)
+	assertStatusAndJSONContentType(t, patchRec, http.StatusOK)
+	patchBody := decodeJSONObject(t, patchRec)
+	assertNumberField(t, patchBody, "generation", 2)
+	assertNumberField(t, patchBody, "current_generation", 2)
+	assertNumberField(t, patchBody, "previous_generation", 1)
+	assertBoolField(t, patchBody, "idempotent", false)
+	assertBoolField(t, patchBody, "degraded", false)
+	patchedItem := assertObjectField(t, patchBody, "item")
+	assertStringField(t, patchedItem, "name", "f3-wire-key-patched")
+	assertKeyAbsent(t, patchBody, "key")
+
+	// 兼容 POST /api/keys/{id} 局部更新
+	postUpdateRec := adminReq(http.MethodPost, "/api/keys/"+url.PathEscape(keyID), `{
+		"enabled": false,
+		"expected_generation": 2,
+		"idempotency_key": "idem-f3-post-update-1"
+	}`)
+	assertStatusAndJSONContentType(t, postUpdateRec, http.StatusOK)
+	postUpdateBody := decodeJSONObject(t, postUpdateRec)
+	assertNumberField(t, postUpdateBody, "generation", 3)
+	assertBoolField(t, assertObjectField(t, postUpdateBody, "item"), "enabled", false)
+
+	// 动态 ID 含 %2F 防跨子路由走私：POST /api/keys/<id>%2Frotate 必须按单段 ID 命中更新返回 404，绝不触发轮换！
+	smugglePath := "/api/keys/" + url.PathEscape(keyID+"/rotate")
+	smuggleReq := httptest.NewRequest(http.MethodPost, originURL+smugglePath, strings.NewReader(`{"name":"smuggle-attempt"}`))
+	smuggleReq.Host = "127.0.0.1:8000"
+	smuggleReq.Header.Set("Origin", originURL)
+	smuggleReq.Header.Set(auth.CSRFHeaderName, csrf)
+	smuggleReq.Header.Set("Content-Type", "application/json")
+	smuggleReq.AddCookie(cookie)
+	smuggleRec := httptest.NewRecorder()
+	h.ServeHTTP(smuggleRec, smuggleReq)
+	assertDetailError(t, smuggleRec, http.StatusNotFound, "not_found")
+
+	// POST /api/keys/{id}/rotate 返回 Cache-Control: no-store 与一次性新明文 key；同幂等键重放 409 secret_replay_unavailable。
+	rotateRec := adminReq(http.MethodPost, "/api/keys/"+url.PathEscape(keyID)+"/rotate", `{
+		"expected_generation": 3,
+		"idempotency_key": "idem-f3-rotate-1"
+	}`)
+	assertStatusAndJSONContentType(t, rotateRec, http.StatusOK)
+	assertHeaderEquals(t, rotateRec, "Cache-Control", "no-store")
+	rotateBody := decodeJSONObject(t, rotateRec)
+	rotatedKey := assertNonEmptyStringField(t, rotateBody, "key")
+	if rotatedKey == rawKey {
+		t.Fatalf("rotated key must differ from original key")
+	}
+	assertNumberField(t, rotateBody, "generation", 4)
+	assertNumberField(t, rotateBody, "current_generation", 4)
+	assertNumberField(t, rotateBody, "previous_generation", 3)
+	assertStringField(t, assertObjectField(t, rotateBody, "item"), "id", keyID)
+
+	replayRotateRec := adminReq(http.MethodPost, "/api/keys/"+url.PathEscape(keyID)+"/rotate", `{
+		"expected_generation": 3,
+		"idempotency_key": "idem-f3-rotate-1"
+	}`)
+	assertDetailError(t, replayRotateRec, http.StatusConflict, "secret_replay_unavailable")
+	assertHeaderEquals(t, replayRotateRec, "Cache-Control", "no-store")
+
+	// DELETE /api/keys/{id} 支持可选 JSON 控制体：错版本 409，正确版本 200 返回 deleted + items。
+	badDelKeyRec := adminReq(http.MethodDelete, "/api/keys/"+url.PathEscape(keyID), `{"expected_generation":1}`)
+	assertDetailError(t, badDelKeyRec, http.StatusConflict, "generation_conflict")
+
+	delKeyRec := adminReq(http.MethodDelete, "/api/keys/"+url.PathEscape(keyID), `{
+		"expected_generation": 4,
+		"idempotency_key": "idem-f3-del-key-1"
+	}`)
+	assertStatusAndJSONContentType(t, delKeyRec, http.StatusOK)
+	delKeyBody := decodeJSONObject(t, delKeyRec)
+	assertStringField(t, delKeyBody, "deleted", keyID)
+	assertNumberField(t, delKeyBody, "generation", 5)
+	assertNumberField(t, delKeyBody, "current_generation", 5)
+	assertNumberField(t, delKeyBody, "previous_generation", 4)
+	assertBoolField(t, delKeyBody, "idempotent", false)
+	assertBoolField(t, delKeyBody, "degraded", false)
+	if len(assertArrayField(t, delKeyBody, "items")) != 0 {
+		t.Fatalf("DELETE /api/keys/{id} remaining items = %d, want 0", len(assertArrayField(t, delKeyBody, "items")))
+	}
+
+	// 4. /api/proxy 与 /api/proxy/runtime 只读脱敏投影线格式验证。
+	proxyAggRec := adminReq(http.MethodGet, "/api/proxy", "")
+	assertStatusAndJSONContentType(t, proxyAggRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "GET /api/proxy", proxyAggRec.Body.String(), profileSecret, groupSecret, settingsSecret)
+	proxyAggBody := decodeJSONObject(t, proxyAggRec)
+	assertArrayField(t, proxyAggBody, "groups")
+	assertArrayField(t, proxyAggBody, "named_profiles")
+	assertArrayField(t, proxyAggBody, "account_groups")
+	assertStringField(t, proxyAggBody, "default_ref", "http://[REDACTED]@127.0.0.1:18080")
+	assertStringField(t, proxyAggBody, "fallback_ref", "")
+	assertObjectField(t, proxyAggBody, "runtime")
+
+	proxyRtRec := adminReq(http.MethodGet, "/api/proxy/runtime", "")
+	assertStatusAndJSONContentType(t, proxyRtRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "GET /api/proxy/runtime", proxyRtRec.Body.String(), profileSecret, groupSecret, settingsSecret)
+	proxyRtBody := decodeJSONObject(t, proxyRtRec)
+	assertObjectField(t, proxyRtBody, "runtime")
+	rtStatus := assertObjectField(t, proxyRtBody, "status")
+	assertNonEmptyStringField(t, rtStatus, "egress_mode")
+	assertNonEmptyStringField(t, rtStatus, "proxy_source")
+	assertArrayField(t, rtStatus, "cached_clearance_hosts")
+
+	// 5. /api/proxy/profiles GET(generation + masked) / POST / DELETE(JSON control body)。
+	profListRec := adminReq(http.MethodGet, "/api/proxy/profiles", "")
+	assertStatusAndJSONContentType(t, profListRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "GET /api/proxy/profiles", profListRec.Body.String(), profileSecret)
+	profListBody := decodeJSONObject(t, profListRec)
+	assertNumberField(t, profListBody, "generation", 0)
+	profItems := assertArrayField(t, profListBody, "profiles")
+	if len(profItems) != 1 || profItems[0].(map[string]any)["proxy"] != "socks5://[REDACTED]@127.0.0.1:11080" {
+		t.Fatalf("GET /api/proxy/profiles unexpected masked item: %#v", profItems)
+	}
+
+	const newProfSecret = "f3-new-profile-pw-555"
+	profPostRec := adminReq(http.MethodPost, "/api/proxy/profiles", `{
+		"id": "branch-prof",
+		"name": "Branch Profile",
+		"proxy": "http://u:`+newProfSecret+`@127.0.0.1:19090",
+		"no_proxy": "127.0.0.1",
+		"enabled": true,
+		"notes": "temp",
+		"create_only": true,
+		"expected_generation": 0,
+		"idempotency_key": "idem-f3-prof-1"
+	}`)
+	assertStatusAndJSONContentType(t, profPostRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "POST /api/proxy/profiles", profPostRec.Body.String(), profileSecret, newProfSecret)
+	profPostBody := decodeJSONObject(t, profPostRec)
+	assertNumberField(t, profPostBody, "generation", 1)
+	assertNumberField(t, profPostBody, "previous_generation", 0)
+	assertBoolField(t, profPostBody, "idempotent", false)
+	assertBoolField(t, profPostBody, "degraded", false)
+	assertStringField(t, assertObjectField(t, profPostBody, "profile"), "proxy", "http://[REDACTED]@127.0.0.1:19090")
+	assertArrayField(t, profPostBody, "profiles")
+	assertArrayField(t, profPostBody, "groups")
+
+	// DELETE /api/proxy/profiles/{profile_id} 带 JSON 控制体（先测版本冲突 409，再正常删除 200）。
+	badDelProfRec := adminReq(http.MethodDelete, "/api/proxy/profiles/branch-prof", `{"expected_generation":0}`)
+	assertDetailError(t, badDelProfRec, http.StatusConflict, "generation_conflict")
+
+	delProfRec := adminReq(http.MethodDelete, "/api/proxy/profiles/branch-prof", `{
+		"expected_generation": 1,
+		"idempotency_key": "idem-f3-del-prof-1"
+	}`)
+	assertStatusAndJSONContentType(t, delProfRec, http.StatusOK)
+	delProfBody := decodeJSONObject(t, delProfRec)
+	assertStringField(t, delProfBody, "deleted", "branch-prof")
+	assertNumberField(t, delProfBody, "generation", 2)
+	assertNumberField(t, delProfBody, "previous_generation", 1)
+	assertArrayField(t, delProfBody, "profiles")
+	assertArrayField(t, delProfBody, "groups")
+
+	// 6. /api/proxy/groups GET(generation + masked) / POST / DELETE(JSON control body + reference_conflict)。
+	grpListRec := adminReq(http.MethodGet, "/api/proxy/groups", "")
+	assertStatusAndJSONContentType(t, grpListRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "GET /api/proxy/groups", grpListRec.Body.String(), groupSecret)
+	grpListBody := decodeJSONObject(t, grpListRec)
+	assertNumberField(t, grpListBody, "generation", 2)
+	grpItems := assertArrayField(t, grpListBody, "groups")
+	if len(grpItems) != 1 {
+		t.Fatalf("GET /api/proxy/groups len = %d, want 1", len(grpItems))
+	}
+
+	const newNodeSecret = "f3-new-node-pw-666"
+	grpPostRec := adminReq(http.MethodPost, "/api/proxy/groups", `{
+		"id": "west-pool",
+		"name": "West Pool",
+		"strategy": "time_window",
+		"rotation_interval_minutes": 20,
+		"enabled": true,
+		"notes": "west",
+		"create_only": true,
+		"expected_generation": 2,
+		"idempotency_key": "idem-f3-grp-1",
+		"nodes": [
+			{
+				"id": "w1",
+				"name": "West 1",
+				"url": "socks5://wuser:`+newNodeSecret+`@127.0.0.1:19100",
+				"enabled": true,
+				"image_concurrency_limit": 0,
+				"notes": "unlimited"
+			}
+		]
+	}`)
+	assertStatusAndJSONContentType(t, grpPostRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "POST /api/proxy/groups", grpPostRec.Body.String(), groupSecret, newNodeSecret)
+	grpPostBody := decodeJSONObject(t, grpPostRec)
+	assertNumberField(t, grpPostBody, "generation", 3)
+	assertNumberField(t, grpPostBody, "previous_generation", 2)
+	assertBoolField(t, grpPostBody, "idempotent", false)
+	assertBoolField(t, grpPostBody, "degraded", false)
+	createdGrp := assertObjectField(t, grpPostBody, "group")
+	assertStringField(t, createdGrp, "id", "west-pool")
+	assertStringField(t, createdGrp, "strategy", "time_window")
+	createdNodes := assertArrayField(t, createdGrp, "nodes")
+	if len(createdNodes) != 1 ||
+		createdNodes[0].(map[string]any)["url"] != "socks5h://[REDACTED]@127.0.0.1:19100" ||
+		createdNodes[0].(map[string]any)["image_concurrency_limit"] != float64(0) {
+		t.Fatalf("POST /api/proxy/groups unexpected nodes: %#v", createdNodes)
+	}
+
+	// 7. /api/settings GET / POST（把 default/fallback 绑定到 west-pool，验证 reference_conflict 与 settings 独立 generation）。
+	settingsGetRec := adminReq(http.MethodGet, "/api/settings", "")
+	assertStatusAndJSONContentType(t, settingsGetRec, http.StatusOK)
+	testkit.AssertNoSecrets(t, "GET /api/settings", settingsGetRec.Body.String(), settingsSecret)
+	settingsGetBody := decodeJSONObject(t, settingsGetRec)
+	assertNumberField(t, settingsGetBody, "generation", 0)
+	settingsCfg := assertObjectField(t, settingsGetBody, "config")
+	assertStringField(t, settingsCfg, "proxy", "http://[REDACTED]@127.0.0.1:18080")
+	assertStringField(t, settingsCfg, "fallback_proxy", "")
+	assertObjectField(t, settingsCfg, "proxy_runtime")
+
+	settingsPostRec := adminReq(http.MethodPost, "/api/settings", `{
+		"patch": {
+			"proxy": "direct",
+			"fallback_proxy": "group:west-pool"
+		},
+		"expected_generation": 0,
+		"idempotency_key": "idem-f3-settings-1"
+	}`)
+	assertStatusAndJSONContentType(t, settingsPostRec, http.StatusOK)
+	settingsPostBody := decodeJSONObject(t, settingsPostRec)
+	assertNumberField(t, settingsPostBody, "generation", 1)
+	assertNumberField(t, settingsPostBody, "previous_generation", 0)
+	assertStringField(t, settingsPostBody, "apply_mode", config.ApplyModeHot)
+	assertBoolField(t, settingsPostBody, "idempotent", false)
+	assertBoolField(t, settingsPostBody, "degraded", false)
+	updatedSettingsCfg := assertObjectField(t, settingsPostBody, "config")
+	assertStringField(t, updatedSettingsCfg, "proxy", "direct")
+	assertStringField(t, updatedSettingsCfg, "fallback_proxy", "group:west-pool")
+
+	// settings 错版本返回 409 generation_conflict。
+	badSettingsPostRec := adminReq(http.MethodPost, "/api/settings", `{
+		"patch": {"fallback_proxy": ""},
+		"expected_generation": 0
+	}`)
+	assertDetailError(t, badSettingsPostRec, http.StatusConflict, "generation_conflict")
+
+	// west-pool 正被 fallback_proxy 引用，DELETE /api/proxy/groups/west-pool 必须返回 409 reference_conflict！
+	refConflictRec := adminReq(http.MethodDelete, "/api/proxy/groups/west-pool", `{
+		"expected_generation": 3,
+		"idempotency_key": "idem-f3-del-grp-ref"
+	}`)
+	assertDetailError(t, refConflictRec, http.StatusConflict, "reference_conflict")
+
+	// 解除 fallback_proxy 引用（settings generation 1 -> 2），再删除 west-pool（proxy generation 3 -> 4）。
+	clearRefRec := adminReq(http.MethodPost, "/api/settings", `{
+		"patch": {"fallback_proxy": ""},
+		"expected_generation": 1,
+		"idempotency_key": "idem-f3-settings-2"
+	}`)
+	assertStatusAndJSONContentType(t, clearRefRec, http.StatusOK)
+	assertNumberField(t, decodeJSONObject(t, clearRefRec), "generation", 2)
+
+	delGrpRec := adminReq(http.MethodDelete, "/api/proxy/groups/west-pool", `{
+		"expected_generation": 3,
+		"idempotency_key": "idem-f3-del-grp-ok"
+	}`)
+	assertStatusAndJSONContentType(t, delGrpRec, http.StatusOK)
+	delGrpBody := decodeJSONObject(t, delGrpRec)
+	assertStringField(t, delGrpBody, "deleted", "west-pool")
+	assertNumberField(t, delGrpBody, "generation", 4)
+	assertNumberField(t, delGrpBody, "previous_generation", 3)
+	assertBoolField(t, delGrpBody, "idempotent", false)
+	assertBoolField(t, delGrpBody, "degraded", false)
+	assertArrayField(t, delGrpBody, "profiles")
+	assertArrayField(t, delGrpBody, "groups")
 }

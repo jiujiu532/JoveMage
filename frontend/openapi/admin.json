@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "JoveMage Admin Console API (F1 + F2 Slice)",
+    "title": "JoveMage Admin Console API (F1 + F2 + F3 Slice)",
     "version": "1.0.0",
-    "summary": "F1 + F2 管理端入口、会话、概览历史统计、实时监控、账号与分组管理、通用任务及用量契约切片（28 条规范路径、48 个操作，零外部引用）",
+    "summary": "F1 + F2 + F3 管理端入口、会话、概览历史统计、实时监控、账号与分组管理、通用任务、用量、应用密钥、代理池及共享设置契约切片（38 条规范路径、70 个操作，零外部引用）",
     "description": "严格对齐现行 Go Gin 管理端实现（internal/httpapi）。所有 HEAD 操作均不声明响应正文；/api/* 后端允许单个可选尾斜杠别名，本规范仅记录无尾斜杠规范路径。"
   },
   "tags": [
@@ -34,6 +34,18 @@
     {
       "name": "Usage",
       "description": "内存用量流水、渠道用量查询、追加与保留期日聚合"
+    },
+    {
+      "name": "Keys",
+      "description": "无角色独立应用 API 密钥生命周期、授权范围、单密钥 IP 名单、轮换与累计用量"
+    },
+    {
+      "name": "Proxy",
+      "description": "代理注册表脱敏聚合、运行态投影、命名代理配置与代理组/节点整组维护"
+    },
+    {
+      "name": "Settings",
+      "description": "管理端共享配置读写契约（F3 覆盖默认/备用代理与运行态代理切片，F5 扩展其余配置项）"
     }
   ],
   "paths": {
@@ -3293,6 +3305,1512 @@
           }
         }
       }
+    },
+    "/api/keys": {
+      "get": {
+        "operationId": "getApiKeys",
+        "tags": ["Keys"],
+        "summary": "获取全部脱敏应用 API 密钥列表、每把密钥累计调用用量与密钥域 generation",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "应用 API 密钥全量列表与当前密钥域 generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeysListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥或累计用量读取失败（api_keys_read_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiKeys",
+        "tags": ["Keys"],
+        "summary": "探测应用 API 密钥列表接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "500": {
+            "$ref": "#/components/responses/HeadInternalServerError"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiKeys",
+        "tags": ["Keys"],
+        "summary": "签发新应用 API 密钥（完整明文 key 仅在本次首次成功响应中返回一次，全响应禁止缓存）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "签发成功，返回一次性顶层明文 key、新建密钥公开投影、全量列表与版本元信息",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeySecretWriteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求格式错误、包含禁止字段 role、重名或渠道/线路/IP 规则校验失败（invalid_request / validation_error）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号冲突、幂等键冲突或一次性明文不可重放（generation_conflict / idempotency_conflict / secret_replay_unavailable）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥写入失败（api_keys_write_failed）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、持久化状态不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/keys/{id}": {
+      "patch": {
+        "operationId": "patchApiKeyById",
+        "tags": ["Keys"],
+        "summary": "按稳定 ID 局部更新应用 API 密钥名称、启停状态、渠道/线路授权与单密钥 IP 名单",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/APIKeyIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功，返回目标密钥公开投影、全量列表与版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体为空、无改动字段、包含禁止字段 role/key 或业务字段校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标应用密钥不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥更新失败（api_keys_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiKeyById",
+        "tags": ["Keys"],
+        "summary": "兼容 POST 别名：按稳定 ID 局部更新应用 API 密钥（与 PATCH /api/keys/{id} 完全同义）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/APIKeyIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新成功，返回目标密钥公开投影、全量列表与版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体为空、无改动字段、包含禁止字段 role/key 或业务字段校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标应用密钥不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥更新失败（api_keys_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteApiKeyById",
+        "tags": ["Keys"],
+        "summary": "删除指定应用 API 密钥（可选 JSON 控制体传入 expected_generation 与 idempotency_key）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/APIKeyIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyControlMetaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "删除成功，返回被删密钥 ID、剩余密钥列表与版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeyDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "控制请求体格式无效（invalid_request）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标应用密钥不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥删除失败（api_keys_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/keys/{id}/rotate": {
+      "post": {
+        "operationId": "postApiKeyRotate",
+        "tags": ["Keys"],
+        "summary": "轮换应用 API 密钥凭据（保留稳定 ID、权限、历史图片归属与累计用量；新明文仅返回一次且全响应禁止缓存）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/APIKeyIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/APIKeyControlMetaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "轮换成功，返回一次性新明文 key、更新后密钥投影、全量列表与版本元信息",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/APIKeySecretWriteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "控制请求体格式无效（invalid_request）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标应用密钥不存在（not_found）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号冲突、幂等键冲突或一次性明文不可重放（generation_conflict / idempotency_conflict / secret_replay_unavailable）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "应用密钥轮换失败（api_keys_write_failed）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/proxy": {
+      "get": {
+        "operationId": "getApiProxy",
+        "tags": ["Proxy"],
+        "summary": "获取代理注册表只读脱敏聚合快照（零明文凭据，不可直接作为编辑写基线）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "代理注册表脱敏聚合快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyRegistrySnapshotResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiProxy",
+        "tags": ["Proxy"],
+        "summary": "探测代理聚合快照接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/proxy/profiles": {
+      "get": {
+        "operationId": "getApiProxyProfiles",
+        "tags": ["Proxy"],
+        "summary": "获取脱敏命名代理配置列表与同快照 proxy 域 generation（配置未装配时省略 generation）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "脱敏命名代理配置列表与可选同快照 generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyProfilesListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiProxyProfiles",
+        "tags": ["Proxy"],
+        "summary": "探测命名代理配置列表接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiProxyProfiles",
+        "tags": ["Proxy"],
+        "summary": "创建或更新命名代理配置（支持 create_only、expected_generation、idempotency_key 与遮罩凭据保留）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyProfileUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "命名代理配置写入成功，返回脱敏后的对象、全量列表与 proxy 域版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyProfileUpsertResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体无效、重名 create_only、缺 ID 或遮罩 URL 改址校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "代理配置写入失败（proxy_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、写未启用、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / proxy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/proxy/profiles/{profile_id}": {
+      "delete": {
+        "operationId": "deleteApiProxyProfile",
+        "tags": ["Proxy"],
+        "summary": "删除指定命名代理配置（受引用保护，支持可选 JSON 控制体传入 expected_generation 与 idempotency_key）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProxyProfileIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyControlMetaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "删除成功，返回被删 profile ID、剩余脱敏列表与 proxy 域版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "控制请求体格式无效或 ID 非法（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标命名代理配置不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "对象仍被引用、版本号冲突或幂等键冲突（reference_conflict / generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "代理配置删除失败（proxy_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、写未启用、引用读取失败、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / accounts_read_failed / account_groups_read_failed / proxy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/proxy/groups": {
+      "get": {
+        "operationId": "getApiProxyGroups",
+        "tags": ["Proxy"],
+        "summary": "获取脱敏代理组列表（含节点并发配置）与同快照 proxy 域 generation（配置未装配时省略 generation）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "脱敏代理组列表与可选同快照 generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyGroupsListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiProxyGroups",
+        "tags": ["Proxy"],
+        "summary": "探测代理组列表接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiProxyGroups",
+        "tags": ["Proxy"],
+        "summary": "创建或整组更新代理组及组内节点（支持 create_only、节点并发 0..10000、expected_generation、idempotency_key 与遮罩凭据保留）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyGroupUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "代理组写入成功，返回脱敏后的代理组对象、全量列表与 proxy 域版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyGroupUpsertResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体无效、重名 create_only、缺 ID 或节点遮罩改址校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "代理组写入失败（proxy_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、写未启用、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / proxy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/proxy/groups/{group_id}": {
+      "delete": {
+        "operationId": "deleteApiProxyGroup",
+        "tags": ["Proxy"],
+        "summary": "删除指定代理组（受账号/账号组/默认与备用出口/运行态引用保护，支持可选 JSON 控制体传入 expected_generation 与 idempotency_key）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/ProxyGroupIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyControlMetaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "删除成功，返回被删 group ID、剩余脱敏列表与 proxy 域版本元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "控制请求体格式无效或 ID 非法（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标代理组不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "代理组仍被引用、版本号冲突或幂等键冲突（reference_conflict / generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "代理组删除失败（proxy_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、写未启用、引用读取失败、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / accounts_read_failed / account_groups_read_failed / proxy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/proxy/runtime": {
+      "get": {
+        "operationId": "getApiProxyRuntime",
+        "tags": ["Proxy"],
+        "summary": "获取脱敏代理运行配置与默认出口只读解析状态（不触发外部网络探测）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "脱敏运行配置与当前解析状态",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyRuntimeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiProxyRuntime",
+        "tags": ["Proxy"],
+        "summary": "探测代理运行状态接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/settings": {
+      "get": {
+        "operationId": "getApiSettings",
+        "tags": ["Settings", "Proxy"],
+        "summary": "获取脱敏管理端配置投影与同快照 settings 域 generation（F3 覆盖默认/备用代理与运行态代理字段，F5 扩展其余配置项）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "脱敏公开配置投影与 settings 域 generation",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSettingsGetResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、访问控制策略读取不可用或请求已取消（setup_required / maintenance_mode / access_policy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiSettings",
+        "tags": ["Settings", "Proxy"],
+        "summary": "探测管理端配置接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiSettings",
+        "tags": ["Settings", "Proxy"],
+        "summary": "增量更新管理端配置白名单字段（推荐结构化 {patch, expected_generation, idempotency_key} DTO；F3 用于独立保存默认/备用代理）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AdminSettingsUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "配置更新成功，返回脱敏公开配置投影、settings 域版本元信息与应用模式",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AdminSettingsUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体格式无效、patch 非对象、已删除渠道拒绝或字段校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号冲突、幂等键冲突或存储节点引用锁定（generation_conflict / idempotency_conflict / node_in_use）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "配置写入失败（settings_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、配置不可用、节点/策略检查失败或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / settings_unavailable / node_reference_check_failed / access_policy_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -3376,6 +4894,9 @@
             "$ref": "#/components/headers/CacheControlNoStore"
           }
         }
+      },
+      "HeadInternalServerError": {
+        "description": "HEAD 服务端内部读取错误（无响应体）"
       },
       "HeadServiceUnavailable": {
         "description": "HEAD 服务暂不可用（无响应体）"
@@ -3826,6 +5347,36 @@
           "type": "integer",
           "minimum": 0,
           "default": 0
+        }
+      },
+      "APIKeyIdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私）",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "ProxyProfileIdPathParam": {
+        "name": "profile_id",
+        "in": "path",
+        "required": true,
+        "description": "命名代理配置稳定 ID（动态路径单段 URL 编码）",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "ProxyGroupIdPathParam": {
+        "name": "group_id",
+        "in": "path",
+        "required": true,
+        "description": "代理分组稳定 ID（动态路径单段 URL 编码）",
+        "schema": {
+          "type": "string",
+          "minLength": 1
         }
       }
     },
@@ -7081,6 +8632,1316 @@
           },
           "snapshot_id": {
             "type": "string"
+          }
+        }
+      },
+      "APIKeyRouteLine": {
+        "type": "string",
+        "enum": ["web", "codex"]
+      },
+      "APIKeyUsageSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["total_calls", "success_calls", "failed_calls"],
+        "properties": {
+          "total_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_calls": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_calls": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "APIKeyPublicItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "单把无角色独立应用 API 密钥的脱敏公开投影（永不含明文 key、key_hash 或历史 role 字段）",
+        "required": [
+          "id",
+          "name",
+          "key_prefix",
+          "enabled",
+          "allowed_channels",
+          "allowed_routes",
+          "ip_allow",
+          "ip_deny",
+          "created_at",
+          "rotated_at",
+          "last_used_at",
+          "usage_summary"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "key_prefix": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "allowed_channels": {
+            "type": ["array", "null"],
+            "description": "允许渠道三态：null 表示全部保留渠道；非空数组表示限定渠道；空数组 [] 表示历史授权渠道均已下线（零可用保留渠道）",
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_routes": {
+            "type": ["array", "null"],
+            "description": "可选 ChatGPT 执行线路白名单（web / codex）；null 表示不限线路自动分流",
+            "items": {
+              "$ref": "#/components/schemas/APIKeyRouteLine"
+            }
+          },
+          "ip_allow": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "ip_deny": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "created_at": {
+            "type": "string"
+          },
+          "rotated_at": {
+            "type": ["string", "null"]
+          },
+          "last_used_at": {
+            "type": ["string", "null"]
+          },
+          "usage_summary": {
+            "$ref": "#/components/schemas/APIKeyUsageSummary"
+          }
+        }
+      },
+      "APIKeysListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "generation"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/APIKeyPublicItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "APIKeyCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "创建无角色独立应用 API 密钥请求体（禁止提交 role 字段）",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "是否启用（缺省时服务端默认 true）"
+          },
+          "allowed_channels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_routes": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/APIKeyRouteLine"
+            }
+          },
+          "ip_allow": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "ip_deny": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "APIKeyUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "局部更新应用 API 密钥请求体（PATCH /api/keys/{id} 与兼容 POST /api/keys/{id} 共用；至少提交一项改动字段，禁止提交 role 或自定义 key）",
+        "properties": {
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "allowed_channels": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "allowed_routes": {
+            "type": ["array", "null"],
+            "items": {
+              "$ref": "#/components/schemas/APIKeyRouteLine"
+            }
+          },
+          "ip_allow": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "ip_deny": {
+            "type": ["array", "null"],
+            "items": {
+              "type": "string"
+            }
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "APIKeyControlMetaRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "应用 API 密钥轮换与删除的可选 JSON 控制体",
+        "properties": {
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "APIKeySecretWriteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "minLength": 1,
+            "description": "完整应用 API 密钥明文（仅首次签发/轮换成功返回一次，绝不缓存或重放）"
+          },
+          "item": {
+            "$ref": "#/components/schemas/APIKeyPublicItem"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/APIKeyPublicItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "APIKeyUpdateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/APIKeyPublicItem"
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/APIKeyPublicItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "APIKeyDeleteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deleted",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "string",
+            "minLength": 1
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/APIKeyPublicItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProxyGroupStrategy": {
+        "type": "string",
+        "enum": ["request_random", "round_robin", "time_window"]
+      },
+      "ProxyEgressMode": {
+        "type": "string",
+        "enum": ["direct", "single_proxy"]
+      },
+      "ProxyClearanceMode": {
+        "type": "string",
+        "enum": ["none", "manual", "flaresolverr"]
+      },
+      "ProxyPublicClearanceSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "mode",
+          "has_cf_cookies",
+          "has_cf_clearance",
+          "has_user_agent",
+          "has_flaresolverr_url",
+          "refresh_interval",
+          "timeout_sec"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ProxyClearanceMode"
+          },
+          "has_cf_cookies": {
+            "type": "boolean"
+          },
+          "has_cf_clearance": {
+            "type": "boolean"
+          },
+          "has_user_agent": {
+            "type": "boolean"
+          },
+          "has_flaresolverr_url": {
+            "type": "boolean"
+          },
+          "refresh_interval": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ProxyPublicRuntimeSettings": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "egress_mode",
+          "has_proxy",
+          "masked_proxy_url",
+          "has_resource_proxy",
+          "masked_resource_proxy_url",
+          "skip_ssl_verify",
+          "reset_session_status_codes",
+          "clearance"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "egress_mode": {
+            "$ref": "#/components/schemas/ProxyEgressMode"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "masked_proxy_url": {
+            "type": "string"
+          },
+          "has_resource_proxy": {
+            "type": "boolean"
+          },
+          "masked_resource_proxy_url": {
+            "type": "string"
+          },
+          "skip_ssl_verify": {
+            "type": "boolean"
+          },
+          "reset_session_status_codes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            }
+          },
+          "clearance": {
+            "$ref": "#/components/schemas/ProxyPublicClearanceSettings"
+          }
+        }
+      },
+      "ProxyPublicRuntimeStatus": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "enabled",
+          "egress_mode",
+          "proxy_source",
+          "egress_key",
+          "egress_label",
+          "image_concurrency_limit",
+          "has_proxy",
+          "skip_ssl_verify",
+          "clearance_enabled",
+          "clearance_mode",
+          "has_clearance_bundle",
+          "cached_clearance_hosts"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "egress_mode": {
+            "type": "string"
+          },
+          "proxy_source": {
+            "type": "string"
+          },
+          "egress_key": {
+            "type": "string"
+          },
+          "egress_label": {
+            "type": "string"
+          },
+          "image_concurrency_limit": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "skip_ssl_verify": {
+            "type": "boolean"
+          },
+          "clearance_enabled": {
+            "type": "boolean"
+          },
+          "clearance_mode": {
+            "$ref": "#/components/schemas/ProxyClearanceMode"
+          },
+          "has_clearance_bundle": {
+            "type": "boolean"
+          },
+          "cached_clearance_hosts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "ProxyRuntimeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["runtime", "status"],
+        "properties": {
+          "runtime": {
+            "$ref": "#/components/schemas/ProxyPublicRuntimeSettings"
+          },
+          "status": {
+            "$ref": "#/components/schemas/ProxyPublicRuntimeStatus"
+          }
+        }
+      },
+      "ProxyPublicNode": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "has_url",
+          "masked_url",
+          "image_concurrency_limit"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_url": {
+            "type": "boolean"
+          },
+          "masked_url": {
+            "type": "string"
+          },
+          "image_concurrency_limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "last_latency_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "fail_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "last_error": {
+            "type": "string"
+          },
+          "last_checked_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "last_error_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "cooldown_until": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ProxyPublicGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "name",
+          "enabled",
+          "strategy",
+          "rotation_interval_minutes",
+          "nodes"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/ProxyGroupStrategy"
+          },
+          "rotation_interval_minutes": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "notes": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyPublicNode"
+            }
+          }
+        }
+      },
+      "ProxyPublicNamedProfile": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "enabled", "has_proxy", "masked_url"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "masked_url": {
+            "type": "string"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyPublicAccountGroup": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "enabled", "has_proxy", "masked_proxy"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "masked_proxy": {
+            "type": "string"
+          },
+          "proxy_group_id": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyRegistrySnapshotResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "groups",
+          "named_profiles",
+          "account_groups",
+          "default_ref",
+          "fallback_ref",
+          "runtime"
+        ],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyPublicGroup"
+            }
+          },
+          "named_profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyPublicNamedProfile"
+            }
+          },
+          "account_groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyPublicAccountGroup"
+            }
+          },
+          "default_ref": {
+            "type": "string"
+          },
+          "fallback_ref": {
+            "type": "string"
+          },
+          "runtime": {
+            "$ref": "#/components/schemas/ProxyPublicRuntimeSettings"
+          }
+        }
+      },
+      "ProxyProfileEditItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "proxy": {
+            "type": "string",
+            "description": "脱敏后的代理 URL（含凭据时 userinfo 统一掩码为 [REDACTED]@）"
+          },
+          "no_proxy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyProfilesListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["profiles"],
+        "properties": {
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyProfileEditItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "同快照 proxy 域乐观并发版本（初始 0 合法；配置存储不可用时省略）"
+          }
+        }
+      },
+      "ProxyGroupNodeEditItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["id"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string",
+            "description": "脱敏后的节点代理 URL（含凭据时 userinfo 统一掩码为 [REDACTED]@）"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "image_concurrency_limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "image_concurrency": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "历史兼容并发字段（仅用于旧配置读取回落）"
+          },
+          "max_image_concurrency": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000,
+            "description": "历史兼容并发字段（仅用于旧配置读取回落）"
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyGroupEditItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "required": ["id", "nodes"],
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "name": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/ProxyGroupStrategy"
+          },
+          "rotation_interval_minutes": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupNodeEditItem"
+            }
+          }
+        }
+      },
+      "ProxyGroupsListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["groups"],
+        "properties": {
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupEditItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "同快照 proxy 域乐观并发版本（初始 0 合法；配置存储不可用时省略）"
+          }
+        }
+      },
+      "ProxyProfileUpsertRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "proxy": {
+            "type": "string"
+          },
+          "no_proxy": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "是否启用（缺省时服务端默认 true）"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "create_only": {
+            "type": "boolean",
+            "description": "仅创建模式：true 时目标 ID 已存在则返回 400（缺省时服务端默认 false）"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyGroupNodeInput": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "url": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "是否启用（缺省时服务端默认 true）"
+          },
+          "image_concurrency_limit": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 10000
+          },
+          "notes": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyGroupUpsertRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "strategy": {
+            "$ref": "#/components/schemas/ProxyGroupStrategy"
+          },
+          "rotation_interval_minutes": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1440
+          },
+          "enabled": {
+            "type": "boolean",
+            "description": "是否启用（缺省时服务端默认 true）"
+          },
+          "notes": {
+            "type": "string"
+          },
+          "nodes": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupNodeInput"
+            }
+          },
+          "create_only": {
+            "type": "boolean",
+            "description": "仅创建模式：true 时目标 ID 已存在则返回 400（缺省时服务端默认 false）"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyControlMetaRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "代理配置与代理组删除操作的可选 JSON 控制体",
+        "properties": {
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "ProxyProfileUpsertResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "profiles",
+          "groups",
+          "generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "profile": {
+            "$ref": "#/components/schemas/ProxyProfileEditItem"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyProfileEditItem"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupEditItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProxyGroupUpsertResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "profiles",
+          "groups",
+          "generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/ProxyGroupEditItem"
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyProfileEditItem"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupEditItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ProxyDeleteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deleted",
+          "profiles",
+          "groups",
+          "generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "string",
+            "minLength": 1
+          },
+          "profiles": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyProfileEditItem"
+            }
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProxyGroupEditItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "SettingsApplyMode": {
+        "type": "string",
+        "enum": ["hot", "restart_required", "rolled_back", "degraded"]
+      },
+      "AdminSettingsProxyRuntimeClearance": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "mode": {
+            "$ref": "#/components/schemas/ProxyClearanceMode"
+          },
+          "cf_cookies": {
+            "type": "string"
+          },
+          "cf_clearance": {
+            "type": "string"
+          },
+          "has_cf_cookies": {
+            "type": "boolean"
+          },
+          "has_cf_clearance": {
+            "type": "boolean"
+          },
+          "user_agent": {
+            "type": "string"
+          },
+          "browser": {
+            "type": "string"
+          },
+          "flaresolverr_url": {
+            "type": "string"
+          },
+          "timeout_sec": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "refresh_interval": {
+            "type": "integer",
+            "minimum": 60
+          },
+          "warm_up_on_start": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AdminSettingsProxyRuntime": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "egress_mode": {
+            "$ref": "#/components/schemas/ProxyEgressMode"
+          },
+          "proxy_url": {
+            "type": "string",
+            "description": "脱敏后的运行时代理 URL（含凭据时 userinfo 掩码为 [REDACTED]@）"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "resource_proxy_url": {
+            "type": "string",
+            "description": "脱敏后的资源拉取代理 URL（含凭据时 userinfo 掩码为 [REDACTED]@）"
+          },
+          "has_resource_proxy": {
+            "type": "boolean"
+          },
+          "skip_ssl_verify": {
+            "type": "boolean"
+          },
+          "reset_session_status_codes": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 100,
+              "maximum": 599
+            }
+          },
+          "clearance": {
+            "$ref": "#/components/schemas/AdminSettingsProxyRuntimeClearance"
+          }
+        }
+      },
+      "AdminSettingsBasic": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "proxy": {
+            "type": "string"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "base_url": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminSettingsConfig": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "管理端共享配置公开脱敏投影（F3 显式覆盖代理字段 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余配置项）",
+        "properties": {
+          "proxy": {
+            "type": "string",
+            "description": "默认出口配置（空串 / direct / group:<id> / profile:<id> / 脱敏代理 URL）"
+          },
+          "has_proxy": {
+            "type": "boolean"
+          },
+          "fallback_proxy": {
+            "type": "string",
+            "description": "备用出口配置（空串表示关闭，与显式 direct 含义不同）"
+          },
+          "has_fallback_proxy": {
+            "type": "boolean"
+          },
+          "proxy_runtime": {
+            "$ref": "#/components/schemas/AdminSettingsProxyRuntime"
+          },
+          "basic": {
+            "$ref": "#/components/schemas/AdminSettingsBasic"
+          }
+        }
+      },
+      "AdminSettingsGetResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["config", "generation"],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/AdminSettingsConfig"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AdminSettingsPatch": {
+        "type": "object",
+        "additionalProperties": true,
+        "description": "配置增量补丁对象（F3 显式覆盖 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余白名单键）",
+        "properties": {
+          "proxy": {
+            "type": "string"
+          },
+          "fallback_proxy": {
+            "type": "string"
+          },
+          "proxy_runtime": {
+            "$ref": "#/components/schemas/AdminSettingsProxyRuntime"
+          }
+        }
+      },
+      "AdminSettingsUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["patch"],
+        "description": "管理端配置增量更新结构化 DTO（含 patch 与可选 expected_generation / idempotency_key；服务端亦兼容旧版无 patch 包装的平铺 POST，但不解析控制元信息）",
+        "properties": {
+          "patch": {
+            "$ref": "#/components/schemas/AdminSettingsPatch"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AdminSettingsUpdateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "config",
+          "generation",
+          "previous_generation",
+          "apply_mode",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "config": {
+            "$ref": "#/components/schemas/AdminSettingsConfig"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "apply_mode": {
+            "$ref": "#/components/schemas/SettingsApplyMode"
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
           }
         }
       }

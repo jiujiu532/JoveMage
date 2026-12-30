@@ -5,6 +5,7 @@ import type {
   AccountStatusFilter,
 } from '@/lib/routes'
 import type { AccountsPageSize } from '@/lib/preferences'
+import { isValidGeneration } from '@/lib/ipPolicyValidation'
 
 export type AccountRouteLine = 'web' | 'codex' | 'vivify' | 'igly'
 
@@ -861,8 +862,10 @@ export interface ConsoleErrorInfo {
   code?: string | null
   message: string
   retryAfterSeconds?: number | null
-  /** 网络中断或超时导致结果未知：写操作严禁自动重放，仅允许只读重检状态 */
+  /** 网络中断、超时、网关异常或写响应不可解析导致结果未知：写操作严禁自动重放，仅允许只读重检状态 */
   outcomeUnknown?: boolean
+  /** 409 版本冲突或一次性明文重放冲突时由服务端返回的安全非负整数版本号（绝不透传原始文本） */
+  conflictGeneration?: number | null
 }
 
 export class ConsoleServiceError extends Error {
@@ -871,6 +874,7 @@ export class ConsoleServiceError extends Error {
   readonly code?: string | null
   readonly retryAfterSeconds?: number | null
   readonly outcomeUnknown: boolean
+  readonly conflictGeneration: number | null
 
   constructor(info: ConsoleErrorInfo, options?: ErrorOptions) {
     super(info.message, options)
@@ -880,7 +884,388 @@ export class ConsoleServiceError extends Error {
     this.code = info.code ?? null
     this.retryAfterSeconds = info.retryAfterSeconds ?? null
     this.outcomeUnknown = Boolean(info.outcomeUnknown)
+    this.conflictGeneration = isValidGeneration(info.conflictGeneration)
+      ? info.conflictGeneration
+      : null
   }
+}
+
+// ---------------------------------------------------------------------------
+// F3 应用 API 密钥管理领域契约（/api/keys*）
+// ---------------------------------------------------------------------------
+
+export type ApiKeyRouteId = 'web' | 'codex'
+
+export interface ApiKeyUsageSummary {
+  totalCalls: number
+  successCalls: number
+  failedCalls: number
+}
+
+export interface ApiKeyRecord {
+  id: string
+  name: string
+  keyPrefix: string
+  enabled: boolean
+  /**
+   * 允许渠道三态（严禁混淆）：
+   * - `null`：全部保留渠道；
+   * - 非空数组：限定指定渠道集合；
+   * - `[]`：历史零可用授权（绝不归一为 null）。
+   */
+  allowedChannels: string[] | null
+  /** 可选 ChatGPT 执行线路白名单（`null` 表示不限线路自动分流） */
+  allowedRoutes: ApiKeyRouteId[] | null
+  ipAllow: string[]
+  ipDeny: string[]
+  createdAt: string
+  rotatedAt: string | null
+  lastUsedAt: string | null
+  usageSummary: ApiKeyUsageSummary
+}
+
+export interface ApiKeyListSnapshot {
+  items: ApiKeyRecord[]
+  /** 密钥域乐观并发版本（0 合法） */
+  generation: number | null
+}
+
+export interface ApiKeyWriteControlInput {
+  /** 冻结的密钥域乐观并发版本（0 合法；缺失或非法由前端本地阻断） */
+  expectedGeneration: number
+  idempotencyKey?: string
+}
+
+export interface ApiKeyCreateInput extends ApiKeyWriteControlInput {
+  name?: string
+  enabled?: boolean
+  allowedChannels?: string[] | null
+  allowedRoutes?: ApiKeyRouteId[] | null
+  ipAllow?: string[]
+  ipDeny?: string[]
+}
+
+export interface ApiKeyUpdateInput extends ApiKeyWriteControlInput {
+  name?: string
+  enabled?: boolean
+  allowedChannels?: string[] | null
+  allowedRoutes?: ApiKeyRouteId[] | null
+  ipAllow?: string[]
+  ipDeny?: string[]
+}
+
+export interface ApiKeyMutationResult {
+  item: ApiKeyRecord | null
+  items: ApiKeyRecord[]
+  /** 仅首次签发或轮换成功且响应携带非空顶层 key 时有值；绝不进 Query 缓存或持久化存储 */
+  key: string | null
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface ApiKeyDeleteResult {
+  deleted: string
+  items: ApiKeyRecord[]
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+// ---------------------------------------------------------------------------
+// F3 代理池与出口配置管理领域契约（/api/proxy* & /api/settings 代理切片）
+// ---------------------------------------------------------------------------
+
+export type ProxyGroupStrategy =
+  | 'request_random'
+  | 'round_robin'
+  | 'time_window'
+
+export type ProxyEgressMode = 'direct' | 'single_proxy'
+
+export type ProxyClearanceMode = 'none' | 'manual' | 'flaresolverr'
+
+export type SettingsApplyMode =
+  | 'hot'
+  | 'restart_required'
+  | 'rolled_back'
+  | 'degraded'
+
+export interface ProxyNodeRecord {
+  id: string
+  name: string
+  /** 脱敏后的代理 URL（含凭据时由后端掩码为 [REDACTED]@），绝不存放原始密码 */
+  url: string
+  enabled: boolean
+  /** 节点生图并发上限：0 表示不限，1..10000（历史缺失字段读取默认 30） */
+  imageConcurrencyLimit: number
+  notes: string
+}
+
+export interface ProxyNodeInput {
+  id?: string
+  name?: string
+  url: string
+  enabled: boolean
+  /** 节点生图并发上限：0 表示不限，1..10000（新建显式传 30） */
+  imageConcurrencyLimit: number
+  notes?: string
+}
+
+export interface ProxyGroupRecord {
+  id: string
+  name: string
+  strategy: ProxyGroupStrategy
+  rotationIntervalMinutes: number
+  enabled: boolean
+  notes: string
+  nodes: ProxyNodeRecord[]
+}
+
+export interface ProxyGroupsListSnapshot {
+  groups: ProxyGroupRecord[]
+  /** 同快照 proxy 域乐观并发版本（0 合法；配置未装配时服务端省略 -> null） */
+  generation: number | null
+}
+
+export interface ProxyProfileRecord {
+  id: string
+  name: string
+  /** 脱敏后的代理 URL（对应服务端 proxy 字段，含凭据时由后端掩码为 [REDACTED]@） */
+  proxy: string
+  noProxy: string
+  enabled: boolean
+  notes: string
+}
+
+export interface ProxyProfilesListSnapshot {
+  profiles: ProxyProfileRecord[]
+  /** 同快照 proxy 域乐观并发版本（0 合法；配置未装配时服务端省略 -> null） */
+  generation: number | null
+}
+
+export interface ProxyWriteControlInput {
+  /** 冻结的对应域乐观并发版本（proxy 域与 settings 域严格独立；0 合法） */
+  expectedGeneration: number
+  idempotencyKey?: string
+}
+
+export interface ProxyGroupSaveInput extends ProxyWriteControlInput {
+  id?: string
+  name: string
+  strategy: ProxyGroupStrategy
+  rotationIntervalMinutes: number
+  enabled: boolean
+  notes: string
+  nodes: ProxyNodeInput[]
+  createOnly?: boolean
+}
+
+export interface ProxyGroupSaveResult {
+  group: ProxyGroupRecord | null
+  groups: ProxyGroupRecord[]
+  profiles: ProxyProfileRecord[]
+  generation: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface ProxyGroupDeleteResult {
+  deleted: string
+  groups: ProxyGroupRecord[]
+  profiles: ProxyProfileRecord[]
+  generation: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface ProxyProfileSaveInput extends ProxyWriteControlInput {
+  id?: string
+  name: string
+  proxy: string
+  noProxy?: string
+  enabled: boolean
+  notes?: string
+  createOnly?: boolean
+}
+
+export interface ProxyProfileSaveResult {
+  profile: ProxyProfileRecord | null
+  profiles: ProxyProfileRecord[]
+  groups: ProxyGroupRecord[]
+  generation: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface ProxyProfileDeleteResult {
+  deleted: string
+  profiles: ProxyProfileRecord[]
+  groups: ProxyGroupRecord[]
+  generation: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface ProxyPublicClearanceSettings {
+  enabled: boolean
+  mode: ProxyClearanceMode
+  hasCfClearance: boolean
+  hasCfCookies: boolean
+  hasFlaresolverrUrl: boolean
+  hasUserAgent: boolean
+  refreshInterval: number
+  timeoutSec: number
+}
+
+export interface ProxyPublicRuntimeConfig {
+  enabled: boolean
+  egressMode: ProxyEgressMode
+  hasProxy: boolean
+  maskedProxyUrl: string
+  hasResourceProxy: boolean
+  maskedResourceProxyUrl: string
+  skipSslVerify: boolean
+  resetSessionStatusCodes: number[]
+  clearance: ProxyPublicClearanceSettings
+}
+
+export interface ProxyPublicNodeHealth {
+  id: string
+  name: string
+  enabled: boolean
+  hasUrl: boolean
+  maskedUrl: string
+  imageConcurrencyLimit: number
+  lastLatencyMs: number | null
+  failCount: number
+  lastError: string | null
+  lastCheckedAt: string | null
+  lastErrorAt: string | null
+  cooldownUntil: string | null
+}
+
+export interface ProxyPublicGroupView {
+  id: string
+  name: string
+  enabled: boolean
+  strategy: ProxyGroupStrategy
+  rotationIntervalMinutes: number
+  notes: string
+  nodes: ProxyPublicNodeHealth[]
+}
+
+export interface ProxyPublicNamedProfileView {
+  id: string
+  name: string
+  enabled: boolean
+  hasProxy: boolean
+  maskedUrl: string
+  notes: string
+}
+
+export interface ProxyPublicAccountGroupView {
+  id: string
+  enabled: boolean
+  hasProxy: boolean
+  maskedProxy: string
+  proxyGroupId: string
+}
+
+export interface ProxyAggregateSnapshot {
+  defaultRef: string
+  fallbackRef: string
+  hasDefaultProxy: boolean
+  hasFallbackProxy: boolean
+  groups: ProxyPublicGroupView[]
+  namedProfiles: ProxyPublicNamedProfileView[]
+  accountGroups: ProxyPublicAccountGroupView[]
+  runtime: ProxyPublicRuntimeConfig
+}
+
+export interface ProxyRuntimeStatusView {
+  enabled: boolean
+  egressMode: string
+  egressKey: string
+  egressLabel: string
+  proxySource: string
+  hasProxy: boolean
+  imageConcurrencyLimit: number
+  skipSslVerify: boolean
+  clearanceEnabled: boolean
+  clearanceMode: ProxyClearanceMode
+  hasClearanceBundle: boolean
+  cachedClearanceHosts: string[]
+}
+
+export interface ProxyRuntimeSnapshot {
+  runtime: ProxyPublicRuntimeConfig
+  status: ProxyRuntimeStatusView
+}
+
+export interface ProxySettingsRuntimeClearanceSlice {
+  enabled: boolean
+  mode: ProxyClearanceMode
+  hasCfClearance: boolean
+  hasCfCookies: boolean
+  refreshInterval: number | null
+  timeoutSec: number | null
+  warmUpOnStart: boolean
+}
+
+export interface ProxySettingsRuntimeSlice {
+  enabled: boolean
+  egressMode: ProxyEgressMode
+  hasProxy: boolean
+  /** 脱敏后的运行时代理 URL，绝不含明文口令 */
+  proxyUrl: string
+  hasResourceProxy: boolean
+  /** 脱敏后的资源拉取代理 URL，绝不含明文口令 */
+  resourceProxyUrl: string
+  skipSslVerify: boolean
+  resetSessionStatusCodes: number[]
+  clearance: ProxySettingsRuntimeClearanceSlice | null
+}
+
+export interface ProxySettingsSnapshot {
+  /** 默认出口配置（空串表示未设置，与显式 'direct' 含义不同） */
+  proxy: string
+  /** 备用出口配置（空串表示关闭，与显式 'direct' 含义不同） */
+  fallbackProxy: string
+  hasProxy: boolean
+  hasFallbackProxy: boolean
+  /** 仅用于展示提示：顶层 proxy 为空时旧 basic.proxy 脱敏值（绝不含明文口令） */
+  legacyBasicProxy: string
+  proxyRuntime: ProxySettingsRuntimeSlice | null
+  /** settings 域乐观并发版本（与 proxy 域版本严格独立；0 合法） */
+  generation: number | null
+}
+
+export interface ProxySettingsUpdateInput extends ProxyWriteControlInput {
+  proxy?: string
+  fallbackProxy?: string
+}
+
+export interface ProxySettingsUpdateResult {
+  proxy: string
+  fallbackProxy: string
+  hasProxy: boolean
+  hasFallbackProxy: boolean
+  legacyBasicProxy: string
+  proxyRuntime: ProxySettingsRuntimeSlice | null
+  generation: number
+  previousGeneration: number
+  applyMode: SettingsApplyMode
+  idempotent: boolean
+  degraded: boolean
 }
 
 export type AuthBootPhase =
@@ -1051,6 +1436,59 @@ export interface ConsoleDataSource {
     taskId: string,
     signal?: AbortSignal,
   ) => Promise<ConsoleTaskCancelResult>
+
+  // --- F3 应用 API 密钥管理 ---
+  listApiKeys?: (signal?: AbortSignal) => Promise<ApiKeyListSnapshot>
+  createApiKey?: (
+    input: ApiKeyCreateInput,
+    signal?: AbortSignal,
+  ) => Promise<ApiKeyMutationResult>
+  updateApiKey?: (
+    id: string,
+    input: ApiKeyUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<ApiKeyMutationResult>
+  rotateApiKey?: (
+    id: string,
+    input: ApiKeyWriteControlInput,
+    signal?: AbortSignal,
+  ) => Promise<ApiKeyMutationResult>
+  deleteApiKey?: (
+    id: string,
+    input: ApiKeyWriteControlInput,
+    signal?: AbortSignal,
+  ) => Promise<ApiKeyDeleteResult>
+
+  // --- F3 代理池与出口配置管理 ---
+  getProxyAggregate?: (signal?: AbortSignal) => Promise<ProxyAggregateSnapshot>
+  getProxyRuntime?: (signal?: AbortSignal) => Promise<ProxyRuntimeSnapshot>
+  listProxyGroups?: (signal?: AbortSignal) => Promise<ProxyGroupsListSnapshot>
+  saveProxyGroup?: (
+    input: ProxyGroupSaveInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyGroupSaveResult>
+  deleteProxyGroup?: (
+    groupId: string,
+    input: ProxyWriteControlInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyGroupDeleteResult>
+  listProxyProfiles?: (
+    signal?: AbortSignal,
+  ) => Promise<ProxyProfilesListSnapshot>
+  saveProxyProfile?: (
+    input: ProxyProfileSaveInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyProfileSaveResult>
+  deleteProxyProfile?: (
+    profileId: string,
+    input: ProxyWriteControlInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyProfileDeleteResult>
+  getProxySettings?: (signal?: AbortSignal) => Promise<ProxySettingsSnapshot>
+  updateProxySettings?: (
+    input: ProxySettingsUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxySettingsUpdateResult>
 }
 
 export type DemoScenarioMode = 'normal' | 'slow' | 'fail-next'

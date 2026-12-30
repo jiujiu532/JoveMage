@@ -167,6 +167,34 @@ func (s *Store) ProxyGroups() []map[string]any {
 	return rawProxyList(s.loadRaw()["proxy_groups"])
 }
 
+// ProxyProfilesWithGeneration 在同一个 writeMu 临界区内按 mtime 重载最新 raw，
+// 返回深拷贝后的 proxy_profiles 不可变列表副本与同一快照的 proxy 域 generation，
+// 避免列表与 generation 分属两次锁导致的错位。
+// 当 s == nil 时返回空切片、0、false（绝不伪造合法初始版本 0）。
+func (s *Store) ProxyProfilesWithGeneration() ([]map[string]any, uint64, bool) {
+	if s == nil {
+		return []map[string]any{}, 0, false
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.reloadIfChangedLocked()
+	return cloneProxyList(s.loadRaw()["proxy_profiles"]), s.proxyGen, true
+}
+
+// ProxyGroupsWithGeneration 在同一个 writeMu 临界区内按 mtime 重载最新 raw，
+// 返回深拷贝后的 proxy_groups 不可变列表副本与同一快照的 proxy 域 generation，
+// 避免列表与 generation 分属两次锁导致的错位。
+// 当 s == nil 时返回空切片、0、false（绝不伪造合法初始版本 0）。
+func (s *Store) ProxyGroupsWithGeneration() ([]map[string]any, uint64, bool) {
+	if s == nil {
+		return []map[string]any{}, 0, false
+	}
+	s.writeMu.Lock()
+	defer s.writeMu.Unlock()
+	s.reloadIfChangedLocked()
+	return cloneProxyList(s.loadRaw()["proxy_groups"]), s.proxyGen, true
+}
+
 // proxyUpsertLocked 在写锁内执行 upsert（profile/group 共用）。
 func (s *Store) proxyUpsertLocked(ctx context.Context, item map[string]any, createOnly bool, kind, fp string, meta ProxyWriteMeta, actor string) (ProxyUpdateResult, error) {
 	if err := s.unavailableErrorLocked(); err != nil {
@@ -523,6 +551,19 @@ func rawProxyList(value any) []map[string]any {
 	for _, item := range items {
 		if object, ok := item.(map[string]any); ok && object != nil {
 			out = append(out, object)
+		}
+	}
+	return out
+}
+
+// cloneProxyList 将 raw config 的 list 值归一化并深拷贝为非 nil 不可变切片，
+// 保证返回副本与内部 raw 快照完全隔离。
+func cloneProxyList(value any) []map[string]any {
+	items := rawProxyList(value)
+	out := make([]map[string]any, 0, len(items))
+	for _, item := range items {
+		if cloned := cloneMap(item); cloned != nil {
+			out = append(out, cloned)
 		}
 	}
 	return out

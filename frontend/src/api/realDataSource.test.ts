@@ -1,9 +1,10 @@
 import { QueryClient } from '@tanstack/react-query'
 import { describe, expect, it, vi } from 'vitest'
 import { ConsoleServiceError } from '@/contracts/console'
+import { createDemoServices } from '@/demo/demoServices'
 import { bootstrapRealConsoleServices } from './bootstrap'
 import { createRealAuthRuntime } from './authService'
-import { isAbortError } from './http'
+import { isAbortError, toConsoleErrorInfo } from './http'
 import {
   OVERVIEW_TREND_UNAVAILABLE_REASON,
   UNGROUPED_ACCOUNT_GROUP_ID,
@@ -17,6 +18,13 @@ function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
     status,
     headers: new Headers({ 'Content-Type': 'application/json' }),
+  })
+}
+
+function textResponse(body: string, status = 200): Response {
+  return new Response(body, {
+    status,
+    headers: new Headers({ 'Content-Type': 'text/html; charset=utf-8' }),
   })
 }
 
@@ -1432,5 +1440,1329 @@ describe('F2 realDataSource: zero_quota_count、显式计量分类、派生统�
     expect(errText).not.toContain('cfVal888')
     expect(errText).toContain('http://[REDACTED]@10.0.0.2:8080')
     expect(errText).toContain('[REDACTED]')
+  })
+})
+
+describe('F3 realDataSource: 应用 API 密钥生命周期、三态授权、冲突版本与写入结果未知分类', () => {
+  it('listApiKeys 严格保留 allowed_channels 三态（null / 子集 / 历史 []）、generation=0 及白名单剥离敏感字段', async () => {
+    let omitGeneration = false
+    const runtime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      if (url === '/api/keys') {
+        const body: Record<string, unknown> = {
+          items: [
+            {
+              id: 'key-all-01',
+              name: '全渠道密钥',
+              key_prefix: 'sk-...a1b2',
+              key_hash: 'sha256:should-never-leak-hash-001',
+              role: 'admin',
+              secret_extra: 'raw-secret-extra-001',
+              enabled: true,
+              allowed_channels: null,
+              allowed_routes: null,
+              ip_allow: ['198.51.100.0/24'],
+              ip_deny: [],
+              created_at: '2026-12-01T00:00:00Z',
+              rotated_at: null,
+              last_used_at: '2026-12-29T08:00:00Z',
+              usage_summary: {
+                total_calls: 120,
+                success_calls: 115,
+                failed_calls: 5,
+              },
+            },
+            {
+              id: 'key-subset-02',
+              name: '限定渠道密钥',
+              key_prefix: 'sk-...c3d4',
+              enabled: true,
+              allowed_channels: ['ChatGPT', 'vivify', 'chatgpt'],
+              allowed_routes: ['codex', 'codex'],
+              ip_allow: [],
+              ip_deny: ['203.0.113.9'],
+              created_at: '2026-12-10T00:00:00Z',
+              rotated_at: '2026-12-20T00:00:00Z',
+              last_used_at: null,
+              usage_summary: {
+                total_calls: 30,
+                success_calls: 28,
+                failed_calls: 2,
+              },
+            },
+            {
+              id: 'key-zero-03',
+              name: '历史零授权密钥',
+              key_prefix: 'sk-...e5f6',
+              enabled: false,
+              allowed_channels: [],
+              allowed_routes: [],
+              ip_allow: [],
+              ip_deny: [],
+              created_at: '2026-11-01T00:00:00Z',
+              rotated_at: null,
+              last_used_at: null,
+              usage_summary: {
+                total_calls: 0,
+                success_calls: 0,
+                failed_calls: 0,
+              },
+            },
+          ],
+        }
+        if (!omitGeneration) {
+          body.generation = 0
+        }
+        return jsonResponse(body)
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const snap0 = await ds.listApiKeys!()
+    expect(snap0.generation).toBe(0)
+    expect(snap0.items).toHaveLength(3)
+    expect(snap0.items[0]?.allowedChannels).toBeNull()
+    expect(snap0.items[0]?.allowedRoutes).toBeNull()
+    expect(snap0.items[0]?.usageSummary).toEqual({
+      totalCalls: 120,
+      successCalls: 115,
+      failedCalls: 5,
+    })
+    expect(snap0.items[1]?.allowedChannels).toEqual(['chatgpt', 'vivify'])
+    expect(snap0.items[1]?.allowedRoutes).toEqual(['codex'])
+    // 历史零授权 [] 严禁归一为 null
+    expect(snap0.items[2]?.allowedChannels).toEqual([])
+    expect(snap0.items[2]?.allowedChannels).not.toBeNull()
+    expect(snap0.items[2]?.allowedRoutes).toBeNull()
+
+    const serialized = JSON.stringify(snap0)
+    expect(serialized).not.toContain('should-never-leak-hash-001')
+    expect(serialized).not.toContain('key_hash')
+    expect(serialized).not.toContain('raw-secret-extra-001')
+    expect(serialized).not.toContain('"role"')
+
+    omitGeneration = true
+    const snapNoGen = await ds.listApiKeys!()
+    expect(snapNoGen.generation).toBeNull()
+  })
+
+  it('createApiKey / updateApiKey / rotateApiKey / deleteApiKey 严格校验版本、局部 PATCH、单段编码、缺 key 返回 null 与本地阻断', async () => {
+    const captured: Array<{
+      method: string
+      url: string
+      csrf: string | null
+      body: unknown
+    }> = []
+    let createMode: 'with-key' | 'missing-key' = 'with-key'
+
+    const baseKeyItem = {
+      id: 'key/special?a=1',
+      name: '网关密钥 A',
+      key_prefix: 'sk-...9988',
+      enabled: true,
+      allowed_channels: ['chatgpt'],
+      allowed_routes: ['web'],
+      ip_allow: ['198.51.100.1'],
+      ip_deny: [],
+      created_at: '2026-12-29T01:00:00Z',
+      rotated_at: null,
+      last_used_at: null,
+    }
+
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init?.headers)
+      const parsedBody =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      captured.push({
+        method,
+        url,
+        csrf: headers.get('X-CSRF-Token'),
+        body: parsedBody,
+      })
+
+      if (url === '/api/keys' && method === 'POST') {
+        return jsonResponse({
+          ...(createMode === 'with-key'
+            ? { key: '  sk-synthetic-once-only-secret-001  ' }
+            : {}),
+          item: { ...baseKeyItem, usage_summary: undefined },
+          items: [
+            {
+              ...baseKeyItem,
+              usage_summary: {
+                total_calls: 0,
+                success_calls: 0,
+                failed_calls: 0,
+              },
+            },
+          ],
+          generation: 1,
+          current_generation: 1,
+          previous_generation: 0,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (url === '/api/keys/key%2Fspecial%3Fa%3D1' && method === 'PATCH') {
+        return jsonResponse({
+          item: {
+            ...baseKeyItem,
+            ip_allow: [],
+            usage_summary: {
+              total_calls: 3,
+              success_calls: 3,
+              failed_calls: 0,
+            },
+          },
+          items: [
+            {
+              ...baseKeyItem,
+              ip_allow: [],
+              usage_summary: {
+                total_calls: 3,
+                success_calls: 3,
+                failed_calls: 0,
+              },
+            },
+          ],
+          generation: 2,
+          current_generation: 2,
+          previous_generation: 1,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (
+        url === '/api/keys/key%2Fspecial%3Fa%3D1/rotate' &&
+        method === 'POST'
+      ) {
+        return jsonResponse({
+          key: 'sk-synthetic-rotated-secret-002',
+          item: {
+            ...baseKeyItem,
+            key_prefix: 'sk-...7766',
+            rotated_at: '2026-12-29T05:00:00Z',
+          },
+          items: [
+            {
+              ...baseKeyItem,
+              key_prefix: 'sk-...7766',
+              rotated_at: '2026-12-29T05:00:00Z',
+            },
+          ],
+          generation: 3,
+          current_generation: 3,
+          previous_generation: 2,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (url === '/api/keys/key%2Fspecial%3Fa%3D1' && method === 'DELETE') {
+        return jsonResponse({
+          deleted: 'key/special?a=1',
+          items: [],
+          generation: 4,
+          current_generation: 4,
+          previous_generation: 3,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+
+    // 1. 非法 expectedGeneration / 创建传 [] / 空 PATCH / 空 ID 全部本地阻断（0 出站）
+    for (const badGen of [
+      Number.NaN,
+      -1,
+      1.5,
+      undefined as unknown as number,
+    ]) {
+      await expect(
+        ds.createApiKey!({
+          name: 'test',
+          expectedGeneration: badGen,
+        }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_expected_generation',
+      })
+    }
+    await expect(
+      ds.createApiKey!({
+        name: 'empty-channels',
+        allowedChannels: [],
+        expectedGeneration: 0,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'validation_error',
+    })
+    await expect(
+      ds.updateApiKey!('key-1', {
+        allowedChannels: [],
+        expectedGeneration: 1,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'validation_error',
+      message: '不允许以空渠道数组保存；请选择至少一个渠道或显式设为全部渠道',
+      outcomeUnknown: false,
+    })
+    await expect(
+      ds.updateApiKey!('key-1', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'validation_error',
+    })
+    await expect(
+      ds.deleteApiKey!('   ', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_key_id',
+    })
+    for (const invalidId of ['.', '..', ' . ', ' .. ', 'key\x00id', 'key\nid', '\tkey-1', 'key\x1fid', 'key\x7fid']) {
+      await expect(
+        ds.updateApiKey!(invalidId, { name: 'new', expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_key_id',
+        outcomeUnknown: false,
+      })
+      await expect(
+        ds.rotateApiKey!(invalidId, { expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_key_id',
+        outcomeUnknown: false,
+      })
+      await expect(
+        ds.deleteApiKey!(invalidId, { expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_key_id',
+        outcomeUnknown: false,
+      })
+      await expect(
+        ds.deleteProxyGroup!(invalidId, { expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_proxy_id',
+        outcomeUnknown: false,
+      })
+      await expect(
+        ds.deleteProxyProfile!(invalidId, { expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'invalid_proxy_id',
+        outcomeUnknown: false,
+      })
+    }
+    expect(captured).toHaveLength(0)
+
+    // 2. 创建密钥（expected_generation: 0 合法）返回一次性顶层明文 key，降级缺 usage_summary 回退全 0
+    const created = await ds.createApiKey!({
+      name: '网关密钥 A',
+      allowedChannels: ['chatgpt'],
+      allowedRoutes: ['web'],
+      ipAllow: ['198.51.100.1'],
+      expectedGeneration: 0,
+      idempotencyKey: 'idem-create-1',
+    })
+    expect(created.key).toBe('sk-synthetic-once-only-secret-001')
+    expect(created.generation).toBe(1)
+    expect(created.item?.usageSummary).toEqual({
+      totalCalls: 0,
+      successCalls: 0,
+      failedCalls: 0,
+    })
+    expect(captured[0]).toEqual({
+      method: 'POST',
+      url: '/api/keys',
+      csrf: 'test-csrf-token',
+      body: {
+        name: '网关密钥 A',
+        allowed_channels: ['chatgpt'],
+        allowed_routes: ['web'],
+        ip_allow: ['198.51.100.1'],
+        expected_generation: 0,
+        idempotency_key: 'idem-create-1',
+      },
+    })
+
+    // 3. 创建响应缺失 key 时明确返回 key: null，绝不假造成功明文
+    createMode = 'missing-key'
+    const createdNoKey = await ds.createApiKey!({
+      name: '缺密返回',
+      expectedGeneration: 0,
+    })
+    expect(createdNoKey.key).toBeNull()
+
+    // 4. 局部 PATCH：仅发送显式提供的字段（含清空 ip_allow: []），未触碰字段绝不出现在请求体；ID 单段编码
+    const updated = await ds.updateApiKey!('key/special?a=1', {
+      ipAllow: [],
+      expectedGeneration: 1,
+    })
+    expect(updated.key).toBeNull()
+    expect(updated.generation).toBe(2)
+    expect(captured[2]).toEqual({
+      method: 'PATCH',
+      url: '/api/keys/key%2Fspecial%3Fa%3D1',
+      csrf: 'test-csrf-token',
+      body: {
+        ip_allow: [],
+        expected_generation: 1,
+      },
+    })
+    const patchBody = captured[2]!.body as Record<string, unknown>
+    expect('name' in patchBody).toBe(false)
+    expect('enabled' in patchBody).toBe(false)
+    expect('allowed_channels' in patchBody).toBe(false)
+    expect('allowed_routes' in patchBody).toBe(false)
+    expect('ip_deny' in patchBody).toBe(false)
+
+    // 5. 轮换密钥（单段编码 + 控制体）
+    const rotated = await ds.rotateApiKey!('key/special?a=1', {
+      expectedGeneration: 2,
+      idempotencyKey: 'idem-rot-1',
+    })
+    expect(rotated.key).toBe('sk-synthetic-rotated-secret-002')
+    expect(rotated.item?.keyPrefix).toBe('sk-...7766')
+    expect(captured[3]).toEqual({
+      method: 'POST',
+      url: '/api/keys/key%2Fspecial%3Fa%3D1/rotate',
+      csrf: 'test-csrf-token',
+      body: {
+        expected_generation: 2,
+        idempotency_key: 'idem-rot-1',
+      },
+    })
+
+    // 6. DELETE 附带 JSON 控制体 + 单段编码
+    const deleted = await ds.deleteApiKey!('key/special?a=1', {
+      expectedGeneration: 3,
+      idempotencyKey: 'idem-del-1',
+    })
+    expect(deleted.deleted).toBe('key/special?a=1')
+    expect(deleted.items).toEqual([])
+    expect(captured[4]).toEqual({
+      method: 'DELETE',
+      url: '/api/keys/key%2Fspecial%3Fa%3D1',
+      csrf: 'test-csrf-token',
+      body: {
+        expected_generation: 3,
+        idempotency_key: 'idem-del-1',
+      },
+    })
+  })
+
+  it('精确分类三类 409（含 conflictGeneration）、非 JSON 2xx / 502 / 504 写结果未知，以及显式 JSON 业务 500/503 非未知拒绝', async () => {
+    let nextResponse: Response = jsonResponse({})
+    const runtime = await createAuthenticatedRuntime(async () => nextResponse)
+    const ds = createRealDataSource(runtime)
+
+    // 1. 409 generation_conflict 提取安全整数 conflictGeneration（含 0）且文案通用、不透传服务端原文
+    nextResponse = jsonResponse(
+      {
+        detail: {
+          code: 'generation_conflict',
+          error: 'RAW SECRET: expected 1 got 7 on /etc/config.json',
+          generation: 7,
+          current_generation: 7,
+        },
+      },
+      409,
+    )
+    let conflictErr: unknown
+    try {
+      await ds.updateApiKey!('key-1', { name: '新名', expectedGeneration: 1 })
+    } catch (err) {
+      conflictErr = err
+    }
+    expect(conflictErr).toBeInstanceOf(ConsoleServiceError)
+    const ce = conflictErr as ConsoleServiceError
+    expect(ce.kind).toBe('conflict')
+    expect(ce.status).toBe(409)
+    expect(ce.code).toBe('generation_conflict')
+    expect(ce.conflictGeneration).toBe(7)
+    expect(ce.outcomeUnknown).toBe(false)
+    expect(ce.message).toContain('数据已被其他操作更新（版本冲突）')
+    expect(ce.message).not.toContain('RAW SECRET')
+    expect(ce.message).not.toContain('/etc/config.json')
+    expect(toConsoleErrorInfo(ce).conflictGeneration).toBe(7)
+
+    // 2. 409 idempotency_conflict
+    nextResponse = jsonResponse(
+      {
+        detail: {
+          code: 'idempotency_conflict',
+          error: 'idem mismatch',
+        },
+      },
+      409,
+    )
+    await expect(
+      ds.createApiKey!({
+        name: 'k1',
+        expectedGeneration: 1,
+        idempotencyKey: 'dup-key',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      status: 409,
+      code: 'idempotency_conflict',
+      conflictGeneration: null,
+      outcomeUnknown: false,
+    })
+
+    // 3. 409 secret_replay_unavailable 独立语义与 conflictGeneration
+    nextResponse = jsonResponse(
+      {
+        detail: {
+          code: 'secret_replay_unavailable',
+          error: 'raw internal replay detail',
+          current_generation: 0,
+        },
+      },
+      409,
+    )
+    await expect(
+      ds.rotateApiKey!('key-1', {
+        expectedGeneration: 0,
+        idempotencyKey: 'idem-replay',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      status: 409,
+      code: 'secret_replay_unavailable',
+      conflictGeneration: 0,
+      outcomeUnknown: false,
+    })
+
+    // 4. 写请求返回非 JSON 2xx（如网关返回 HTML 200）-> outcomeUnknown=true (invalid_write_response)
+    nextResponse = textResponse('<html><body>ok proxy page</body></html>', 200)
+    await expect(
+      ds.createApiKey!({ name: 'k2', expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'network_unknown',
+      status: 200,
+      code: 'invalid_write_response',
+      outcomeUnknown: true,
+    })
+
+    // 5. 写请求返回 502 / 504 / 非 JSON 500 / 空体 500 & 503 / 无错误码 JSON 500 & 503 -> outcomeUnknown=true
+    for (const [status, res] of [
+      [502, textResponse('<html>502 Bad Gateway</html>', 502)],
+      [504, textResponse('<html>504 Gateway Timeout</html>', 504)],
+      [500, textResponse('<html>500 Internal Proxy Error</html>', 500)],
+      [500, new Response('', { status: 500 })],
+      [503, new Response('   ', { status: 503 })],
+      [500, jsonResponse({ detail: { error: 'uncoded failure' } }, 500)],
+      [503, jsonResponse({}, 503)],
+    ] as const) {
+      nextResponse = res
+      await expect(
+        ds.deleteApiKey!('key-1', { expectedGeneration: 1 }),
+      ).rejects.toMatchObject({
+        status,
+        outcomeUnknown: true,
+      })
+    }
+
+    // 6. 写请求返回显式 JSON 503 maintenance_mode / 500 api_keys_write_failed -> outcomeUnknown=false
+    nextResponse = jsonResponse(
+      { detail: { code: 'maintenance_mode', error: 'restoring' } },
+      503,
+    )
+    await expect(
+      ds.deleteApiKey!('key-1', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'maintenance',
+      status: 503,
+      code: 'maintenance_mode',
+      outcomeUnknown: false,
+    })
+
+    nextResponse = jsonResponse(
+      { detail: { code: 'api_keys_write_failed', error: 'disk error' } },
+      500,
+    )
+    await expect(
+      ds.createApiKey!({ name: 'k3', expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'server_error',
+      status: 500,
+      code: 'api_keys_write_failed',
+      outcomeUnknown: false,
+    })
+
+    // 7. 写请求返回合法 JSON 200 但结构畸形（缺少 items/generation 或非安全整数 generation）-> outcomeUnknown=true
+    nextResponse = jsonResponse({ unexpected: true }, 200)
+    await expect(
+      ds.rotateApiKey!('key-1', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'network_unknown',
+      code: 'invalid_write_response',
+      outcomeUnknown: true,
+    })
+
+    nextResponse = jsonResponse({ items: [], generation: Number.MAX_SAFE_INTEGER + 1 }, 200)
+    await expect(ds.listApiKeys!()).rejects.toMatchObject({
+      kind: 'server_error',
+      code: 'invalid_response',
+      outcomeUnknown: false,
+    })
+  })
+})
+
+describe('F3 realDataSource: 代理组、命名配置、聚合运行态与共享设置代理切片', () => {
+  it('listProxyGroups & listProxyProfiles 保留 generation=0 与省略->null，兼容三类历史并发字段并保护遮罩 URL', async () => {
+    let omitGen = false
+    const runtime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      if (url === '/api/proxy/groups') {
+        return jsonResponse({
+          ...(omitGen ? {} : { generation: 0 }),
+          groups: [
+            {
+              id: 'grp-1',
+              name: '主力组',
+              strategy: 'round_robin',
+              rotation_interval_minutes: 10,
+              enabled: true,
+              notes: '生产出口',
+              unknown_extra: 'should-be-dropped',
+              nodes: [
+                {
+                  id: 'n-explicit-zero',
+                  name: '不限并发节点',
+                  url: 'http://[REDACTED]@node-a.example.test:8080',
+                  enabled: true,
+                  image_concurrency_limit: 0,
+                },
+                {
+                  id: 'n-legacy-1',
+                  name: '旧字段 image_concurrency',
+                  url: 'http://node-b.example.test:8080',
+                  enabled: true,
+                  image_concurrency: 15,
+                },
+                {
+                  id: 'n-legacy-2',
+                  name: '旧字段 max_image_concurrency',
+                  url: 'socks5://rawUser:RawSecretPwd@node-c.example.test:1080',
+                  enabled: false,
+                  max_image_concurrency: 25,
+                },
+                {
+                  id: 'n-default-30',
+                  name: '缺省并发回退 30',
+                  url: 'http://node-d.example.test:8080',
+                  enabled: true,
+                },
+              ],
+            },
+          ],
+        })
+      }
+      if (url === '/api/proxy/profiles') {
+        return jsonResponse({
+          ...(omitGen ? {} : { generation: 0 }),
+          profiles: [
+            {
+              id: 'prof-1',
+              name: '历史配置',
+              proxy: 'http://[REDACTED]@legacy.example.test:3128',
+              no_proxy: 'localhost',
+              enabled: true,
+              notes: '兼容旧配置',
+            },
+          ],
+        })
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const groupsSnap = await ds.listProxyGroups!()
+    expect(groupsSnap.generation).toBe(0)
+    expect(groupsSnap.groups).toHaveLength(1)
+    const nodes = groupsSnap.groups[0]!.nodes
+    expect(nodes.map((n) => n.imageConcurrencyLimit)).toEqual([0, 15, 25, 30])
+    expect(nodes[0]?.url).toBe('http://[REDACTED]@node-a.example.test:8080')
+    // 若服务端意外泄漏明文口令，前端投影仍强制脱敏
+    expect(nodes[2]?.url).toBe('[REDACTED]')
+    expect(JSON.stringify(groupsSnap)).not.toContain('RawSecretPwd')
+    expect(JSON.stringify(groupsSnap)).not.toContain('should-be-dropped')
+
+    const profilesSnap = await ds.listProxyProfiles!()
+    expect(profilesSnap.generation).toBe(0)
+    expect(profilesSnap.profiles[0]).toEqual({
+      id: 'prof-1',
+      name: '历史配置',
+      proxy: 'http://[REDACTED]@legacy.example.test:3128',
+      noProxy: 'localhost',
+      enabled: true,
+      notes: '兼容旧配置',
+    })
+
+    omitGen = true
+    expect((await ds.listProxyGroups!()).generation).toBeNull()
+    expect((await ds.listProxyProfiles!()).generation).toBeNull()
+  })
+
+  it('saveProxyGroup / deleteProxyGroup / saveProxyProfile / deleteProxyProfile 校验并发边界、create_only、DELETE 控制体与 409/404/503 错误', async () => {
+    const calls: Array<{
+      method: string
+      url: string
+      csrf: string | null
+      body: unknown
+    }> = []
+    let deleteGroupMode: 'ok' | 'ref_conflict' | 'not_found' | 'check_failed' =
+      'ok'
+
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init?.headers)
+      const body =
+        typeof init?.body === 'string' ? JSON.parse(init.body) : undefined
+      calls.push({ method, url, csrf: headers.get('X-CSRF-Token'), body })
+
+      if (url === '/api/proxy/groups' && method === 'POST') {
+        return jsonResponse({
+          group: {
+            id: 'grp-new',
+            name: '新建组',
+            strategy: 'time_window',
+            rotation_interval_minutes: 30,
+            enabled: true,
+            notes: '说明',
+            nodes: [
+              {
+                id: 'n1',
+                name: '默认 30',
+                url: 'http://[REDACTED]@p1.example.test:8080',
+                enabled: true,
+                image_concurrency_limit: 30,
+                notes: '',
+              },
+              {
+                id: 'n2',
+                name: '不限 0',
+                url: 'http://p2.example.test:8080',
+                enabled: true,
+                image_concurrency_limit: 0,
+                notes: '',
+              },
+              {
+                id: 'n3',
+                name: '上限 10000',
+                url: 'http://p3.example.test:8080',
+                enabled: true,
+                image_concurrency_limit: 10000,
+                notes: '',
+              },
+            ],
+          },
+          groups: [],
+          profiles: [],
+          generation: 1,
+          previous_generation: 0,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (url === '/api/proxy/groups/grp%2Fslash' && method === 'DELETE') {
+        if (deleteGroupMode === 'ref_conflict') {
+          return jsonResponse(
+            {
+              detail: {
+                code: 'reference_conflict',
+                error: 'still referenced by account group',
+              },
+            },
+            409,
+          )
+        }
+        if (deleteGroupMode === 'not_found') {
+          return jsonResponse(
+            { detail: { code: 'not_found', error: 'missing' } },
+            404,
+          )
+        }
+        if (deleteGroupMode === 'check_failed') {
+          return jsonResponse(
+            {
+              detail: {
+                code: 'accounts_read_failed',
+                error: 'db unreachable',
+              },
+            },
+            503,
+          )
+        }
+        return jsonResponse({
+          deleted: 'grp/slash',
+          groups: [],
+          profiles: [],
+          generation: 2,
+          previous_generation: 1,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (url === '/api/proxy/profiles' && method === 'POST') {
+        return jsonResponse({
+          profile: {
+            id: 'prof-new',
+            name: '命名出口',
+            proxy: 'http://[REDACTED]@p.example.test:8080',
+            no_proxy: '',
+            enabled: true,
+            notes: '',
+          },
+          profiles: [],
+          groups: [],
+          generation: 3,
+          previous_generation: 2,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      if (url === '/api/proxy/profiles/prof-1' && method === 'DELETE') {
+        return jsonResponse({
+          deleted: 'prof-1',
+          profiles: [],
+          groups: [],
+          generation: 4,
+          previous_generation: 3,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+
+    // 本地校验阻断非法并发与非法 generation（0 出站）
+    for (const badLimit of [-1, 10001, 1.5, Number.NaN]) {
+      await expect(
+        ds.saveProxyGroup!({
+          name: 'bad',
+          strategy: 'request_random',
+          rotationIntervalMinutes: 0,
+          enabled: true,
+          notes: '',
+          expectedGeneration: 0,
+          nodes: [
+            {
+              name: 'n',
+              url: 'http://p.example.test:8080',
+              enabled: true,
+              imageConcurrencyLimit: badLimit,
+            },
+          ],
+        }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'validation_error' })
+    }
+    await expect(
+      ds.saveProxyGroup!({
+        name: 'missing-gen',
+        strategy: 'request_random',
+        rotationIntervalMinutes: 0,
+        enabled: true,
+        notes: '',
+        expectedGeneration: undefined as unknown as number,
+        nodes: [],
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_expected_generation',
+    })
+    expect(calls).toHaveLength(0)
+
+    // 正常保存代理组：create_only=true，并发 30 / 0（显式保留）/ 10000，遮罩 URL 原样回传
+    const savedGroup = await ds.saveProxyGroup!({
+      id: 'grp-new',
+      name: '新建组',
+      strategy: 'time_window',
+      rotationIntervalMinutes: 30,
+      enabled: true,
+      notes: '说明',
+      createOnly: true,
+      expectedGeneration: 0,
+      idempotencyKey: 'idem-grp-1',
+      nodes: [
+        {
+          id: 'n1',
+          name: '默认 30',
+          url: 'http://[REDACTED]@p1.example.test:8080',
+          enabled: true,
+          imageConcurrencyLimit: 30,
+        },
+        {
+          id: 'n2',
+          name: '不限 0',
+          url: 'http://p2.example.test:8080',
+          enabled: true,
+          imageConcurrencyLimit: 0,
+        },
+        {
+          id: 'n3',
+          name: '上限 10000',
+          url: 'http://p3.example.test:8080',
+          enabled: true,
+          imageConcurrencyLimit: 10000,
+        },
+      ],
+    })
+    expect(savedGroup.generation).toBe(1)
+    expect(savedGroup.group?.nodes.map((n) => n.imageConcurrencyLimit)).toEqual([
+      30, 0, 10000,
+    ])
+    expect(calls[0]?.csrf).toBe('test-csrf-token')
+    expect(calls[0]?.body).toEqual({
+      id: 'grp-new',
+      name: '新建组',
+      strategy: 'time_window',
+      rotation_interval_minutes: 30,
+      enabled: true,
+      notes: '说明',
+      create_only: true,
+      expected_generation: 0,
+      idempotency_key: 'idem-grp-1',
+      nodes: [
+        {
+          id: 'n1',
+          name: '默认 30',
+          url: 'http://[REDACTED]@p1.example.test:8080',
+          enabled: true,
+          image_concurrency_limit: 30,
+          notes: '',
+        },
+        {
+          id: 'n2',
+          name: '不限 0',
+          url: 'http://p2.example.test:8080',
+          enabled: true,
+          image_concurrency_limit: 0,
+          notes: '',
+        },
+        {
+          id: 'n3',
+          name: '上限 10000',
+          url: 'http://p3.example.test:8080',
+          enabled: true,
+          image_concurrency_limit: 10000,
+          notes: '',
+        },
+      ],
+    })
+
+    // 删除代理组：409 reference_conflict / 404 not_found / 503 引用检查失败 / 200 成功
+    deleteGroupMode = 'ref_conflict'
+    await expect(
+      ds.deleteProxyGroup!('grp/slash', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      status: 409,
+      code: 'reference_conflict',
+      outcomeUnknown: false,
+    })
+
+    deleteGroupMode = 'not_found'
+    await expect(
+      ds.deleteProxyGroup!('grp/slash', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      status: 404,
+      code: 'not_found',
+      outcomeUnknown: false,
+    })
+
+    deleteGroupMode = 'check_failed'
+    await expect(
+      ds.deleteProxyGroup!('grp/slash', { expectedGeneration: 1 }),
+    ).rejects.toMatchObject({
+      kind: 'unavailable',
+      status: 503,
+      code: 'accounts_read_failed',
+      outcomeUnknown: false,
+    })
+
+    deleteGroupMode = 'ok'
+    const delGroupRes = await ds.deleteProxyGroup!('grp/slash', {
+      expectedGeneration: 1,
+      idempotencyKey: 'idem-del-grp',
+    })
+    expect(delGroupRes.deleted).toBe('grp/slash')
+    expect(calls[calls.length - 1]).toEqual({
+      method: 'DELETE',
+      url: '/api/proxy/groups/grp%2Fslash',
+      csrf: 'test-csrf-token',
+      body: {
+        expected_generation: 1,
+        idempotency_key: 'idem-del-grp',
+      },
+    })
+
+    // 保存与删除命名代理配置
+    const savedProfile = await ds.saveProxyProfile!({
+      name: '命名出口',
+      proxy: 'http://[REDACTED]@p.example.test:8080',
+      enabled: true,
+      createOnly: true,
+      expectedGeneration: 2,
+    })
+    expect(savedProfile.profile?.id).toBe('prof-new')
+
+    const delProfileRes = await ds.deleteProxyProfile!('prof-1', {
+      expectedGeneration: 3,
+    })
+    expect(delProfileRes.deleted).toBe('prof-1')
+  })
+
+  it('getProxySettings 严格白名单剔除所有 F5 非代理与凭据字段，updateProxySettings 仅发送显式变更字段', async () => {
+    const postBodies: unknown[] = []
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      if (url === '/api/settings' && method === 'GET') {
+        return jsonResponse({
+          generation: 5,
+          config: {
+            proxy: 'group:office',
+            fallback_proxy: '',
+            has_proxy: true,
+            has_fallback_proxy: false,
+            basic: {
+              base_url: 'https://internal.secret.example',
+              proxy: 'http://[REDACTED]@basic.example.test:8080',
+            },
+            proxy_runtime: {
+              enabled: true,
+              egress_mode: 'single_proxy',
+              has_proxy: true,
+              proxy_url: 'http://[REDACTED]@rt.example.test:8080',
+              has_resource_proxy: false,
+              resource_proxy_url: '',
+              skip_ssl_verify: false,
+              reset_session_status_codes: [403],
+              clearance: {
+                enabled: true,
+                mode: 'manual',
+                has_cf_clearance: true,
+                has_cf_cookies: false,
+                cf_clearance: 'SECRET_CF_CLEARANCE_MUST_DROP',
+                cf_cookies: 'SECRET_CF_COOKIES_MUST_DROP',
+                flaresolverr_url: 'http://internal-flaresolverr:8191',
+                user_agent: 'CustomSecretUA/1.0',
+                refresh_interval: 300,
+                timeout_sec: 45,
+                warm_up_on_start: true,
+              },
+            },
+            // F5 非代理字段必须被彻底剔除
+            admin_password_hash: 'pbkdf2$secret-hash',
+            image_storage: {
+              nodes: [{ id: 'wd1', password: 'webdav-secret-password' }],
+            },
+            ip_access: { allow: ['10.0.0.0/8'], deny: [] },
+            trusted_proxies: ['127.0.0.1'],
+            chatgpt: { image_model_name: 'gpt-image-2.6' },
+          },
+        })
+      }
+      if (url === '/api/settings' && method === 'POST') {
+        postBodies.push(JSON.parse(String(init?.body)))
+        return jsonResponse({
+          generation: 6,
+          previous_generation: 5,
+          apply_mode: 'hot',
+          idempotent: false,
+          degraded: false,
+          config: {
+            proxy: 'group:office',
+            fallback_proxy: 'direct',
+            has_proxy: true,
+            has_fallback_proxy: true,
+            image_storage: { secret: 'must-not-appear' },
+          },
+        })
+      }
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const settings = await ds.getProxySettings!()
+    expect(settings).toEqual({
+      proxy: 'group:office',
+      fallbackProxy: '',
+      hasProxy: true,
+      hasFallbackProxy: false,
+      legacyBasicProxy: 'http://[REDACTED]@basic.example.test:8080',
+      proxyRuntime: {
+        enabled: true,
+        egressMode: 'single_proxy',
+        hasProxy: true,
+        proxyUrl: 'http://[REDACTED]@rt.example.test:8080',
+        hasResourceProxy: false,
+        resourceProxyUrl: '',
+        skipSslVerify: false,
+        resetSessionStatusCodes: [403],
+        clearance: {
+          enabled: true,
+          mode: 'manual',
+          hasCfClearance: true,
+          hasCfCookies: false,
+          refreshInterval: 300,
+          timeoutSec: 45,
+          warmUpOnStart: true,
+        },
+      },
+      generation: 5,
+    })
+
+    const serializedSettings = JSON.stringify(settings)
+    for (const forbidden of [
+      'admin_password_hash',
+      'pbkdf2$secret-hash',
+      'webdav-secret-password',
+      'image_storage',
+      'ip_access',
+      'trusted_proxies',
+      'chatgpt',
+      'internal.secret.example',
+      'SECRET_CF_CLEARANCE_MUST_DROP',
+      'SECRET_CF_COOKIES_MUST_DROP',
+      'internal-flaresolverr',
+      'CustomSecretUA',
+    ]) {
+      expect(serializedSettings).not.toContain(forbidden)
+    }
+
+    // 空改动与包含 [REDACTED]@ 遮罩占位符的局部修改均在数据源边界本地拦截（0 出站）
+    await expect(
+      ds.updateProxySettings!({ expectedGeneration: 5 }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'validation_error' })
+    await expect(
+      ds.updateProxySettings!({
+        proxy: 'http://[REDACTED]@127.0.0.1:8080',
+        expectedGeneration: 5,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'masked_value_requires_full_replacement',
+      message: '已遮罩的代理地址不支持局部修改，请保留原值或输入完整新地址',
+      outcomeUnknown: false,
+    })
+    await expect(
+      ds.updateProxySettings!({
+        fallbackProxy: 'socks5://[REDACTED]@10.0.0.9:1080',
+        expectedGeneration: 5,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'masked_value_requires_full_replacement',
+      message: '已遮罩的代理地址不支持局部修改，请保留原值或输入完整新地址',
+      outcomeUnknown: false,
+    })
+    expect(postBodies).toHaveLength(0)
+
+    // 仅更新备用出口：patch 绝不能包含 proxy，防止覆盖未改默认出口
+    const updated = await ds.updateProxySettings!({
+      fallbackProxy: 'direct',
+      expectedGeneration: 5,
+      idempotencyKey: 'idem-set-1',
+    })
+    expect(postBodies).toEqual([
+      {
+        patch: { fallback_proxy: 'direct' },
+        expected_generation: 5,
+        idempotency_key: 'idem-set-1',
+      },
+    ])
+    expect(updated.proxy).toBe('group:office')
+    expect(updated.fallbackProxy).toBe('direct')
+    expect(updated.generation).toBe(6)
+    expect(updated.previousGeneration).toBe(5)
+    expect(updated.applyMode).toBe('hot')
+    expect(JSON.stringify(updated)).not.toContain('must-not-appear')
+  })
+
+  it('getProxyAggregate & getProxyRuntime 白名单投影运行态、脱敏节点错误并归零 Go 零值时间戳', async () => {
+    const runtime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      if (url === '/api/proxy') {
+        return jsonResponse({
+          default_ref: 'group:office',
+          fallback_ref: '',
+          groups: [
+            {
+              id: 'office',
+              name: '办公出口组',
+              enabled: true,
+              strategy: 'round_robin',
+              rotation_interval_minutes: 0,
+              nodes: [
+                {
+                  id: 'n1',
+                  name: '节点 1',
+                  enabled: true,
+                  has_url: true,
+                  masked_url: 'http://[REDACTED]@p1.example.test:8080',
+                  image_concurrency_limit: 30,
+                  last_latency_ms: 95,
+                  fail_count: 1,
+                  last_error:
+                    'dial http://u:LeakPwd99@p1.example.test:8080 timeout',
+                  last_checked_at: '2026-12-29T08:00:00Z',
+                  last_error_at: '0001-01-01T00:00:00Z',
+                  cooldown_until: '0001-01-01T00:00:00Z',
+                },
+              ],
+            },
+          ],
+          named_profiles: [],
+          account_groups: [
+            {
+              id: 'ag-1',
+              enabled: true,
+              has_proxy: true,
+              masked_proxy: 'group:office',
+              proxy_group_id: 'office',
+            },
+          ],
+          runtime: {
+            enabled: false,
+            egress_mode: 'direct',
+            has_proxy: false,
+            masked_proxy_url: '',
+            has_resource_proxy: false,
+            masked_resource_proxy_url: '',
+            skip_ssl_verify: false,
+            reset_session_status_codes: [403],
+            clearance: {
+              enabled: false,
+              mode: 'none',
+              has_cf_clearance: false,
+              has_cf_cookies: false,
+              has_flaresolverr_url: false,
+              has_user_agent: false,
+              refresh_interval: 0,
+              timeout_sec: 30,
+            },
+          },
+        })
+      }
+      if (url === '/api/proxy/runtime') {
+        return jsonResponse({
+          runtime: {
+            enabled: true,
+            egress_mode: 'single_proxy',
+            has_proxy: true,
+            masked_proxy_url: 'http://[REDACTED]@rt.example.test:8080',
+            has_resource_proxy: false,
+            masked_resource_proxy_url: '',
+            skip_ssl_verify: false,
+            reset_session_status_codes: [403],
+            clearance: {
+              enabled: false,
+              mode: 'none',
+              has_cf_clearance: false,
+              has_cf_cookies: false,
+              has_flaresolverr_url: false,
+              has_user_agent: false,
+              refresh_interval: 0,
+              timeout_sec: 30,
+            },
+          },
+          status: {
+            enabled: true,
+            egress_mode: 'single_proxy',
+            egress_key: 'group:office',
+            egress_label: '办公出口组',
+            proxy_source: 'default',
+            has_proxy: true,
+            image_concurrency_limit: 30,
+            skip_ssl_verify: false,
+            clearance_enabled: false,
+            clearance_mode: 'none',
+            has_clearance_bundle: false,
+            cached_clearance_hosts: ['chatgpt.com'],
+          },
+        })
+      }
+      throw new Error(`unexpected ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+    const agg = await ds.getProxyAggregate!()
+    expect(agg.defaultRef).toBe('group:office')
+    expect(agg.hasDefaultProxy).toBe(true)
+    expect(agg.hasFallbackProxy).toBe(false)
+    const node = agg.groups[0]!.nodes[0]!
+    expect(node.lastError).not.toContain('LeakPwd99')
+    expect(node.lastError).toContain('http://[REDACTED]@p1.example.test:8080')
+    expect(node.lastCheckedAt).toBe('2026-12-29T08:00:00.000Z')
+    expect(node.lastErrorAt).toBeNull()
+    expect(node.cooldownUntil).toBeNull()
+
+    const rt = await ds.getProxyRuntime!()
+    expect(rt.status.egressKey).toBe('group:office')
+    expect(rt.status.cachedClearanceHosts).toEqual(['chatgpt.com'])
+  })
+
+  it('demoServices 仅提供 F3 只读样本，绝不虚构任何密钥或代理写入成功方法', async () => {
+    const bundle = createDemoServices(createQueryClient(), {
+      initialAuthenticated: true,
+      normalDelayMs: 0,
+    })
+
+    expect(bundle.dataSource.mode).toBe('demo')
+    const keys = await bundle.dataSource.listApiKeys!()
+    expect(keys.items.length).toBeGreaterThanOrEqual(3)
+    expect(keys.items.some((k) => k.allowedChannels === null)).toBe(true)
+    expect(
+      keys.items.some(
+        (k) => Array.isArray(k.allowedChannels) && k.allowedChannels.length === 0,
+      ),
+    ).toBe(true)
+
+    const groups = await bundle.dataSource.listProxyGroups!()
+    expect(groups.groups.length).toBeGreaterThan(0)
+    const profiles = await bundle.dataSource.listProxyProfiles!()
+    expect(profiles.profiles.length).toBeGreaterThan(0)
+    const agg = await bundle.dataSource.getProxyAggregate!()
+    expect(agg.hasDefaultProxy).toBe(true)
+    const rt = await bundle.dataSource.getProxyRuntime!()
+    expect(rt.status.proxySource).toBeTruthy()
+    const settings = await bundle.dataSource.getProxySettings!()
+    expect(settings.proxy).toBe('group:demo-egress-main')
+
+    // 严禁在演示模式虚构 F3 写成功
+    expect(bundle.dataSource.createApiKey).toBeUndefined()
+    expect(bundle.dataSource.updateApiKey).toBeUndefined()
+    expect(bundle.dataSource.rotateApiKey).toBeUndefined()
+    expect(bundle.dataSource.deleteApiKey).toBeUndefined()
+    expect(bundle.dataSource.saveProxyGroup).toBeUndefined()
+    expect(bundle.dataSource.deleteProxyGroup).toBeUndefined()
+    expect(bundle.dataSource.saveProxyProfile).toBeUndefined()
+    expect(bundle.dataSource.deleteProxyProfile).toBeUndefined()
+    expect(bundle.dataSource.updateProxySettings).toBeUndefined()
   })
 })

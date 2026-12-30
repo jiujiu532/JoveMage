@@ -90,11 +90,30 @@ afterEach(() => {
   }
 })
 
-describe('OpenAPI 3.1 contract metadata & HEAD invariants (28 paths / 48 ops)', () => {
-  it('declares all 28 canonical paths, 48 covered operations (F1=18, F2=30), 15 body-less HEAD operations, and 63 pending operations (F3/F4/F5 only)', () => {
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (38 paths / 70 ops)', () => {
+  it('declares all 38 canonical paths, 70 covered operations (F1=18, F2=30, F3=22), 21 body-less HEAD operations, and 41 pending operations (F4/F5 only)', () => {
     const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
       openapi: string
-      paths: Record<string, Record<string, { responses?: Record<string, unknown> }>>
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            requestBody?: {
+              required?: boolean
+              content?: Record<string, { schema?: { $ref?: string } }>
+            }
+            responses?: Record<
+              string,
+              {
+                $ref?: string
+                headers?: Record<string, { $ref?: string }>
+                content?: Record<string, { schema?: { $ref?: string } }>
+              }
+            >
+          }
+        >
+      >
       components: {
         responses: Record<string, Record<string, unknown>>
         schemas: Record<string, Record<string, unknown>>
@@ -109,21 +128,25 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (28 paths / 48 ops)', 
       covered_phases: {
         F1: Array<{ method: string; path: string }>
         F2: Array<{ method: string; path: string }>
+        F3: Array<{ method: string; path: string }>
       }
       pending: Array<{ method: string; path: string; phase: string }>
     }
 
     expect(spec.openapi).toBe('3.1.0')
-    expect(Object.keys(spec.paths)).toHaveLength(28)
+    expect(Object.keys(spec.paths)).toHaveLength(38)
     expect(pending.schema_version).toBe(1)
     expect(pending.baseline_admin_paths).toBe(63)
     expect(pending.baseline_admin_operations).toBe(111)
-    expect(pending.covered_operations_count).toBe(48)
-    expect(pending.pending_operations_count).toBe(63)
+    expect(pending.covered_operations_count).toBe(70)
+    expect(pending.pending_operations_count).toBe(41)
     expect(pending.covered_phases.F1).toHaveLength(18)
     expect(pending.covered_phases.F2).toHaveLength(30)
-    expect(pending.pending).toHaveLength(63)
-    expect(pending.pending.every((item) => ['F3', 'F4', 'F5'].includes(item.phase))).toBe(true)
+    expect(pending.covered_phases.F3).toHaveLength(22)
+    expect(pending.pending).toHaveLength(41)
+    expect(pending.pending.every((item) => ['F4', 'F5'].includes(item.phase))).toBe(true)
+    expect(pending.pending.filter((item) => item.phase === 'F4')).toHaveLength(25)
+    expect(pending.pending.filter((item) => item.phase === 'F5')).toHaveLength(16)
 
     // 核对 F2 关键扩展字段已写入 OpenAPI Schema
     const poolSummaryProps = spec.components.schemas.AccountPoolSummaryResponse?.properties as Record<string, unknown>
@@ -137,6 +160,115 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (28 paths / 48 ops)', 
     expect(spec.components.schemas).toHaveProperty('OverviewStatsResponse')
     expect(spec.components.schemas).toHaveProperty('MonitorRealtimeResponse')
     expect(spec.components.schemas).toHaveProperty('AccountIdsOpaqueResponse')
+
+    // 核对 F3 关键 Schema 属性与约束：应用密钥、代理列表同快照 generation、代理运行态与共享设置代理切片
+    const apiKeyItemProps = spec.components.schemas.APIKeyPublicItem?.properties as Record<string, unknown>
+    for (const prop of [
+      'id',
+      'name',
+      'key_prefix',
+      'enabled',
+      'allowed_channels',
+      'allowed_routes',
+      'ip_allow',
+      'ip_deny',
+      'created_at',
+      'rotated_at',
+      'last_used_at',
+      'usage_summary',
+    ]) {
+      expect(apiKeyItemProps).toHaveProperty(prop)
+    }
+    const apiKeySecretRespProps = spec.components.schemas.APIKeySecretWriteResponse?.properties as Record<string, unknown>
+    for (const prop of [
+      'key',
+      'item',
+      'items',
+      'generation',
+      'current_generation',
+      'previous_generation',
+      'idempotent',
+      'degraded',
+    ]) {
+      expect(apiKeySecretRespProps).toHaveProperty(prop)
+    }
+
+    // 签发与轮换端点全部响应均声明 Cache-Control: no-store
+    for (const secretPath of ['/api/keys', '/api/keys/{id}/rotate']) {
+      const postOp = spec.paths[secretPath]?.post
+      expect(postOp).toBeDefined()
+      for (const resp of Object.values(postOp?.responses ?? {})) {
+        expect(resp.headers?.['Cache-Control']?.$ref).toBe(
+          '#/components/headers/CacheControlNoStore',
+        )
+      }
+      expect(postOp?.responses).toHaveProperty('409')
+    }
+
+    // PATCH 与兼容 POST /api/keys/{id} 共用更新请求与响应 Schema
+    expect(
+      spec.paths['/api/keys/{id}']?.patch?.requestBody?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/APIKeyUpdateRequest')
+    expect(
+      spec.paths['/api/keys/{id}']?.post?.requestBody?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/APIKeyUpdateRequest')
+    expect(
+      spec.paths['/api/keys/{id}']?.patch?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/APIKeyUpdateResponse')
+    expect(
+      spec.paths['/api/keys/{id}']?.post?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/APIKeyUpdateResponse')
+
+    // 三个 F3 DELETE 端点显式声明可选 JSON 控制请求体（expected_generation / idempotency_key）
+    for (const [delPath, expectedRef] of [
+      ['/api/keys/{id}', '#/components/schemas/APIKeyControlMetaRequest'],
+      ['/api/proxy/profiles/{profile_id}', '#/components/schemas/ProxyControlMetaRequest'],
+      ['/api/proxy/groups/{group_id}', '#/components/schemas/ProxyControlMetaRequest'],
+    ] as const) {
+      const delOp = spec.paths[delPath]?.delete
+      expect(delOp?.requestBody?.required).toBe(false)
+      expect(delOp?.requestBody?.content?.['application/json']?.schema?.$ref).toBe(
+        expectedRef,
+      )
+    }
+
+    // 代理编辑列表声明可选同快照 generation；代理聚合与运行态结构完整
+    const proxyProfilesProps = spec.components.schemas.ProxyProfilesListResponse?.properties as Record<string, unknown>
+    const proxyGroupsProps = spec.components.schemas.ProxyGroupsListResponse?.properties as Record<string, unknown>
+    expect(proxyProfilesProps).toHaveProperty('profiles')
+    expect(proxyProfilesProps).toHaveProperty('generation')
+    expect(spec.components.schemas.ProxyProfilesListResponse?.required).toEqual(['profiles'])
+    expect(proxyGroupsProps).toHaveProperty('groups')
+    expect(proxyGroupsProps).toHaveProperty('generation')
+    expect(spec.components.schemas.ProxyGroupsListResponse?.required).toEqual(['groups'])
+
+    const proxyRuntimeProps = spec.components.schemas.ProxyRuntimeResponse?.properties as Record<string, unknown>
+    expect(proxyRuntimeProps).toHaveProperty('runtime')
+    expect(proxyRuntimeProps).toHaveProperty('status')
+    expect(spec.components.schemas).toHaveProperty('ProxyRegistrySnapshotResponse')
+
+    // 共享 /api/settings 契约声明代理字段且允许 F5 扩展
+    const settingsCfgSchema = spec.components.schemas.AdminSettingsConfig
+    const settingsPatchSchema = spec.components.schemas.AdminSettingsPatch
+    const settingsCfgProps = settingsCfgSchema?.properties as Record<string, unknown>
+    const settingsPatchProps = settingsPatchSchema?.properties as Record<string, unknown>
+    expect(settingsCfgSchema?.additionalProperties).toBe(true)
+    expect(settingsPatchSchema?.additionalProperties).toBe(true)
+    for (const prop of ['proxy', 'fallback_proxy', 'proxy_runtime']) {
+      expect(settingsCfgProps).toHaveProperty(prop)
+      expect(settingsPatchProps).toHaveProperty(prop)
+    }
+    const settingsUpdateRespProps = spec.components.schemas.AdminSettingsUpdateResponse?.properties as Record<string, unknown>
+    for (const prop of [
+      'config',
+      'generation',
+      'previous_generation',
+      'apply_mode',
+      'idempotent',
+      'degraded',
+    ]) {
+      expect(settingsUpdateRespProps).toHaveProperty(prop)
+    }
 
     const headPaths: string[] = []
     for (const [routePath, item] of Object.entries(spec.paths)) {
@@ -165,10 +297,16 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (28 paths / 48 ops)', 
       '/api/accounts/summary',
       '/api/channel-usage',
       '/api/channels',
+      '/api/keys',
       '/api/logs',
       '/api/monitor/realtime',
       '/api/monitor/realtime/{call_id}',
       '/api/overview/stats',
+      '/api/proxy',
+      '/api/proxy/groups',
+      '/api/proxy/profiles',
+      '/api/proxy/runtime',
+      '/api/settings',
       '/api/tasks',
       '/api/tasks/{id}',
       '/api/usage',
@@ -928,7 +1066,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F3' })
+    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F4' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)
@@ -952,7 +1090,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/account-groups',
-      phase: 'F3',
+      phase: 'F4',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -978,7 +1116,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/overview/stats',
-      phase: 'F3',
+      phase: 'F4',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -986,6 +1124,32 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
     expect(res.stderr).toContain('Covered F2 operation missing from admin.json (regression forbidden)')
+  })
+
+  it('fails non-zero when a covered F3 operation regresses back to pending.json', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/keys']?.get
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'GET',
+      path: '/api/keys',
+      phase: 'F4',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('Covered F3 operation missing from admin.json (regression forbidden)')
   })
 
   it('fails non-zero when pending.json still contains a disallowed F2 phase entry', () => {
@@ -998,7 +1162,20 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
-    expect(res.stderr).toContain('must declare phase in F3|F4|F5')
+    expect(res.stderr).toContain('must declare phase in F4|F5')
+  })
+
+  it('fails non-zero when pending.json still contains a disallowed F3 phase entry', () => {
+    const copy = createTempContractCopy()
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    pending.pending[0]!.phase = 'F3'
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('must declare phase in F4|F5')
   })
 
   it('fails non-zero when a HEAD operation declares response content', () => {

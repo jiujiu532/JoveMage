@@ -8,6 +8,7 @@ import {
   LogOut,
   Menu,
   Monitor,
+  Network,
   PanelLeftClose,
   PanelLeftOpen,
   UserRound,
@@ -37,7 +38,12 @@ import { cn } from '@/lib/utils'
 import { ScenarioMenu } from './ScenarioMenu'
 import { ThemeControl } from './ThemeControl'
 
-export type ConsoleNavPath = '/' | '/monitor' | '/accounts'
+export type ConsoleNavPath =
+  | '/'
+  | '/monitor'
+  | '/accounts'
+  | '/keys'
+  | '/proxy'
 
 export interface ConsoleShellProps {
   currentPath: ConsoleNavPath
@@ -53,6 +59,8 @@ const NAV_ITEMS = [
   { to: '/', label: '概览', icon: LayoutDashboard },
   { to: '/monitor', label: '实时监控', icon: Activity },
   { to: '/accounts', label: '账号管理', icon: Users },
+  { to: '/keys', label: 'API 密钥', icon: KeyRound },
+  { to: '/proxy', label: '代理管理', icon: Network },
 ] as const
 
 function defaultResolveHref(to: ConsoleNavPath): string {
@@ -179,7 +187,8 @@ function PageCanvas({
   children,
 }: Pick<ConsoleShellProps, 'currentPath' | 'pageTitle' | 'children'>) {
   const mobile = useIsMobileViewport()
-  const fixedList = currentPath === '/accounts' && !mobile
+  const fixedList =
+    (currentPath === '/accounts' || currentPath === '/keys') && !mobile
   const canvasRef = React.useRef<HTMLElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const [longPage, setLongPage] = React.useState(false)

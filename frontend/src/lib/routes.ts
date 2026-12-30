@@ -1,8 +1,12 @@
 import { z } from 'zod'
 import {
+  DEFAULT_KEYS_PAGE_SIZE,
   parseAccountsPageSize,
+  parseKeysPageSize,
   readAccountsPageSizePreference,
+  readKeysPageSizePreference,
   type AccountsPageSize,
+  type KeysPageSize,
 } from './preferences'
 import {
   isReservedBackendPath,
@@ -25,7 +29,31 @@ export const ACCOUNT_STATUSES = [
 export type AccountEffectiveStatus = (typeof ACCOUNT_STATUSES)[number]
 export type AccountStatusFilter = AccountEffectiveStatus | 'all'
 
-/** F2 阶段实际注册的 5 条前端路由（在 F1 基础上纳入 /monitor，不注册未迁空壳路由）。 */
+export const KEYS_STATUSES = ['enabled', 'disabled'] as const
+export type KeysStatus = (typeof KEYS_STATUSES)[number]
+export type KeysStatusFilter = KeysStatus | 'all'
+
+/** F3 阶段实际注册的 7 条前端路由（在 F2 基础上纳入 /keys、/proxy，不注册未迁空壳路由）。 */
+export const F3_CONSOLE_ROUTES = [
+  '/setup',
+  '/login',
+  '/',
+  '/monitor',
+  '/accounts',
+  '/keys',
+  '/proxy',
+] as const
+export type F3ConsoleRoutePath = (typeof F3_CONSOLE_ROUTES)[number]
+export type F3RouteName =
+  | 'setup'
+  | 'login'
+  | 'overview'
+  | 'monitor'
+  | 'accounts'
+  | 'keys'
+  | 'proxy'
+
+/** 保留 F1/F2 导出别名，避免既有回归测试断链。 */
 export const F2_CONSOLE_ROUTES = [
   '/setup',
   '/login',
@@ -33,20 +61,14 @@ export const F2_CONSOLE_ROUTES = [
   '/monitor',
   '/accounts',
 ] as const
-export type F2ConsoleRoutePath = (typeof F2_CONSOLE_ROUTES)[number]
-export type F2RouteName =
-  | 'setup'
-  | 'login'
-  | 'overview'
-  | 'monitor'
-  | 'accounts'
+export type F2ConsoleRoutePath = F3ConsoleRoutePath
+export type F2RouteName = F3RouteName
 
-/** 保留 F1 导出别名，避免既有回归测试断链。 */
 export const F1_CONSOLE_ROUTES = ['/setup', '/login', '/', '/accounts'] as const
-export type F1ConsoleRoutePath = F2ConsoleRoutePath
-export type F1RouteName = F2RouteName
+export type F1ConsoleRoutePath = F3ConsoleRoutePath
+export type F1RouteName = F3RouteName
 
-export type MigrationPhase = 'F2' | 'F3' | 'F4' | 'F5'
+export type MigrationPhase = 'F4' | 'F5'
 
 export interface UnmigratedConsoleRouteMeta {
   readonly phase: MigrationPhase
@@ -55,12 +77,10 @@ export interface UnmigratedConsoleRouteMeta {
 }
 
 /**
- * 尚未迁移的 17 条旧控制台路由与责任阶段映射表（与 F2 5 条合计覆盖旧版 22 路）。
+ * 尚未迁移的 15 条旧控制台路由与责任阶段映射表（与 F3 7 条合计覆盖旧版 22 路）。
  * 仅用于审计追踪与分阶段迁移规划，严禁注册为空壳页面；访问或回跳时一律安全落回 `/`。
  */
 export const UNMIGRATED_CONSOLE_ROUTES = {
-  '/keys': { phase: 'F3', title: 'API 密钥', fallback: '/' },
-  '/proxy': { phase: 'F3', title: '代理管理', fallback: '/' },
   '/logs': { phase: 'F4', title: '日志管理', fallback: '/' },
   '/logs/tasks': { phase: 'F4', title: '日志管理 · 图片任务', fallback: '/' },
   '/gallery': { phase: 'F4', title: '图片管理', fallback: '/' },
@@ -140,6 +160,12 @@ const ACCOUNTS_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
   'page',
   'page_size',
 ])
+const KEYS_STATUS_SET: ReadonlySet<string> = new Set(KEYS_STATUSES)
+const KEYS_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'status',
+  'page',
+  'page_size',
+])
 const ALLOWED_TSR_HISTORY_STATE_KEYS: ReadonlySet<string> = new Set([
   '__TSR_index',
   'key',
@@ -151,6 +177,12 @@ export interface AccountsUrlSearch {
   status?: AccountEffectiveStatus
   page?: number
   page_size?: AccountsPageSize
+}
+
+export interface KeysUrlSearch {
+  status?: KeysStatus
+  page?: number
+  page_size?: KeysPageSize
 }
 
 /**
@@ -213,6 +245,17 @@ function parseStrictAccountsPageSize(
   if (typeof raw === 'string') {
     if (!POSITIVE_INT_RE.test(raw)) return undefined
     return parseAccountsPageSize(raw) ?? undefined
+  }
+  return undefined
+}
+
+function parseStrictKeysPageSize(raw: unknown): KeysPageSize | undefined {
+  if (typeof raw === 'number') {
+    return parseKeysPageSize(raw) ?? undefined
+  }
+  if (typeof raw === 'string') {
+    if (!POSITIVE_INT_RE.test(raw)) return undefined
+    return parseKeysPageSize(raw) ?? undefined
   }
   return undefined
 }
@@ -301,6 +344,93 @@ export function buildAccountsSearch(params: {
   if (params.channel && params.channel !== 'all') {
     out.channel = params.channel
   }
+  if (params.status && params.status !== 'all') {
+    out.status = params.status
+  }
+  if (params.page && params.page > 1) {
+    out.page = params.page
+  }
+  if (params.pageSize) {
+    out.page_size = params.pageSize
+  }
+  return out
+}
+
+export const keysSearchSchema = z
+  .object({
+    status: z.enum(KEYS_STATUSES).optional().catch(undefined),
+    page: z
+      .union([z.string(), z.number()])
+      .optional()
+      .transform((val) => {
+        const parsed = parseStrictPositiveInt(val)
+        return parsed && parsed > 1 ? parsed : undefined
+      })
+      .catch(undefined),
+    page_size: z
+      .union([z.string(), z.number()])
+      .optional()
+      .transform((val) => parseStrictKeysPageSize(val))
+      .catch(undefined),
+  })
+  .strip()
+  .transform((data) => {
+    const effectivePageSize = data.page_size ?? DEFAULT_KEYS_PAGE_SIZE
+    const safePage =
+      data.page !== undefined && isSafePageForSize(data.page, effectivePageSize)
+        ? data.page
+        : undefined
+    return {
+      status: data.status,
+      page: safePage,
+      page_size: data.page_size,
+    }
+  })
+
+export function parseKeysSearch(
+  raw: Record<string, unknown>,
+): KeysUrlSearch {
+  const parsed = keysSearchSchema.safeParse(raw)
+  if (!parsed.success) return {}
+  const result: KeysUrlSearch = {}
+  if (parsed.data.status) result.status = parsed.data.status
+  if (parsed.data.page && parsed.data.page > 1) result.page = parsed.data.page
+  if (parsed.data.page_size) result.page_size = parsed.data.page_size
+  return result
+}
+
+/**
+ * 依据兼容基线规范化首次进入 `/keys` 时的 URL 查询：
+ * - 裸 `/keys`（无 status/page/page_size）：使用已保存页长偏好（默认 10）；
+ * - 携带筛选或页码的分享链接（未显式传 page_size）：补默认 10，绝不改写页长偏好；
+ * - 返回是否需要通过 replace 规范化当前历史项，避免多出一层后退记录。
+ */
+export function resolveNormalizedKeysSearch(
+  current: KeysUrlSearch,
+): { normalized: KeysUrlSearch; needsReplace: boolean } {
+  if (current.page_size !== undefined) {
+    return { normalized: current, needsReplace: false }
+  }
+  const hasExplicitParams =
+    current.status !== undefined || current.page !== undefined
+  const fallbackSize: KeysPageSize = hasExplicitParams
+    ? DEFAULT_KEYS_PAGE_SIZE
+    : readKeysPageSizePreference()
+  return {
+    normalized: {
+      ...current,
+      page_size: fallbackSize,
+    },
+    needsReplace: true,
+  }
+}
+
+export function buildKeysSearch(params: {
+  status?: KeysStatusFilter
+  page?: number
+  pageSize?: KeysPageSize
+}): KeysUrlSearch {
+  const out: KeysUrlSearch = {}
   if (params.status && params.status !== 'all') {
     out.status = params.status
   }
@@ -489,10 +619,106 @@ function serializeAccountsSearchQuery(
   return out
 }
 
+interface ParsedKeysQueryMeta {
+  readonly search: KeysUrlSearch
+  readonly hasAnyManagedListParam: boolean
+  readonly hasExplicitPageSize: boolean
+  /** 原始参数仅含合法但规范化省略的默认列表参数（如 `?page=1`、`?status=all`），用于保留非裸列表语义 */
+  readonly hasValidOmittedListParam: boolean
+  readonly hadNormalizedOrDropped: boolean
+}
+
+function parseKeysRawQuery(raw: RawQueryRecord): ParsedKeysQueryMeta {
+  const rawKeys = Object.keys(raw)
+  let hadNormalizedOrDropped = rawKeys.some(
+    (key) => !KEYS_MANAGED_QUERY_KEYS.has(key),
+  )
+  const hasAnyManagedListParam = rawKeys.some((key) =>
+    KEYS_MANAGED_QUERY_KEYS.has(key),
+  )
+  let hasValidOmittedListParam = false
+
+  // 1. 先解析 page_size（重复键一律丢弃）
+  const pageSizeEntry = readSingleQueryParam(raw, 'page_size')
+  let pageSize: KeysPageSize | undefined
+  let hasExplicitPageSize = false
+  if (pageSizeEntry.present) {
+    const parsed = !pageSizeEntry.duplicate
+      ? parseStrictKeysPageSize(pageSizeEntry.value)
+      : undefined
+    if (parsed !== undefined) {
+      pageSize = parsed
+      hasExplicitPageSize = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 2. 基于最终页长校验 page（拒绝重复键、非正整数及 int32 偏移溢出）
+  const pageEntry = readSingleQueryParam(raw, 'page')
+  let page: number | undefined
+  if (pageEntry.present) {
+    const parsed = !pageEntry.duplicate
+      ? parseStrictPositiveInt(pageEntry.value)
+      : undefined
+    const effectiveSize = pageSize ?? DEFAULT_KEYS_PAGE_SIZE
+    if (parsed !== undefined && isSafePageForSize(parsed, effectiveSize)) {
+      if (parsed === 1) {
+        hasValidOmittedListParam = true
+        hadNormalizedOrDropped = true
+      } else {
+        page = parsed
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 3. 解析 status（重复键一律丢弃，all 视为合法默认项）
+  const statusEntry = readSingleQueryParam(raw, 'status')
+  let status: KeysStatus | undefined
+  if (statusEntry.present) {
+    if (!statusEntry.duplicate && statusEntry.value === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (
+      !statusEntry.duplicate &&
+      KEYS_STATUS_SET.has(statusEntry.value)
+    ) {
+      status = statusEntry.value as KeysStatus
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const search: KeysUrlSearch = {}
+  if (status) search.status = status
+  if (page) search.page = page
+  if (pageSize) search.page_size = pageSize
+
+  return {
+    search,
+    hasAnyManagedListParam,
+    hasExplicitPageSize,
+    hasValidOmittedListParam,
+    hadNormalizedOrDropped,
+  }
+}
+
+function serializeKeysSearchQuery(
+  search: KeysUrlSearch,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (search.status) out.status = search.status
+  if (search.page && search.page > 1) out.page = String(search.page)
+  if (search.page_size) out.page_size = String(search.page_size)
+  return out
+}
+
 export interface SafeTargetResult {
   readonly valid: boolean
-  readonly name: F2RouteName
-  readonly path: F2ConsoleRoutePath
+  readonly name: F3RouteName
+  readonly path: F3ConsoleRoutePath
   readonly query: Record<string, string>
   readonly fullPath: string
   /** 原始输入存在被规范化、剥离或重定向的差异（如未迁旧路由、重复/多余/敏感参数、尾斜杠） */
@@ -510,6 +736,8 @@ export interface SafeTargetOptions {
   redirectBasePath?: string | null
   /** 若为 true，且命中 `/accounts` 无显式 `page_size` 时按裸列表偏好或默认 20 补齐 */
   normalizeAccountsPageSize?: boolean
+  /** 若为 true，且命中 `/keys` 无显式 `page_size` 时按裸列表偏好或默认 10 补齐；缺省沿用 `normalizeAccountsPageSize` */
+  normalizeKeysPageSize?: boolean
   /** 内部递归保护，阻止 `/login?redirect=/login?...` 嵌套 */
   depth?: number
 }
@@ -725,6 +953,65 @@ export function safeTarget(
     }
   }
 
+  if (lookupPath === '/keys') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const parsed = parseKeysRawQuery(rawQuery)
+    const nextSearch: KeysUrlSearch = { ...parsed.search }
+
+    const hasRemainingFilterOrPage =
+      nextSearch.status !== undefined || nextSearch.page !== undefined
+    const shouldNormalizeKeysPageSize =
+      options?.normalizeKeysPageSize ?? options?.normalizeAccountsPageSize ?? false
+
+    if (nextSearch.page_size === undefined) {
+      if (shouldNormalizeKeysPageSize) {
+        // 首次直达已登录列表：存在任意受管列表参数时采用默认 10，真正裸列表读本地偏好
+        nextSearch.page_size = parsed.hasAnyManagedListParam
+          ? DEFAULT_KEYS_PAGE_SIZE
+          : readKeysPageSizePreference()
+      } else if (parsed.hasValidOmittedListParam && !hasRemainingFilterOrPage) {
+        // 显式仅带 `?page=1` 或 `?status=all` 等默认列表参数的分享链：补 `page_size=10` 保留非裸列表语义
+        nextSearch.page_size = DEFAULT_KEYS_PAGE_SIZE
+      }
+    }
+
+    const sanitizedQuery = serializeKeysSearchQuery(nextSearch)
+    const fullPath = buildFullPath('/keys', sanitizedQuery)
+    const queryNormalized =
+      parsed.hadNormalizedOrDropped ||
+      rawSearch !== stringifyCanonicalQuery(sanitizedQuery)
+
+    return {
+      valid: true,
+      name: 'keys',
+      path: '/keys',
+      query: sanitizedQuery,
+      fullPath,
+      normalized:
+        strippedBaseOnce ||
+        trailingNormalized ||
+        queryNormalized ||
+        fullPath !== raw,
+    }
+  }
+
+  if (lookupPath === '/proxy') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const hasQuery = Object.keys(rawQuery).length > 0
+    return {
+      valid: true,
+      name: 'proxy',
+      path: '/proxy',
+      query: {},
+      fullPath: '/proxy',
+      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+    }
+  }
+
   const unmigrated = getUnmigratedRouteMeta(lookupPath)
   if (unmigrated) {
     return {
@@ -738,8 +1025,9 @@ export function safeTarget(
 
 /**
  * 登录安全回跳白名单：
- * 仅允许受控内部业务路由 `/`、`/monitor` 与 `/accounts`（含白名单查询参数），剥离所有敏感、重复与未知参数，
- * 拒绝 `/setup`、`/login`、后端保留命名空间、未迁旧路由、外部链接、协议相对路径、点段穿越、编码分隔符与重复基址前缀。
+ * 仅允许受控内部业务路由 `/`、`/monitor`、`/accounts`、`/keys`（含白名单查询参数）与 `/proxy`（零查询参数），
+ * 剥离所有敏感、重复与未知参数，拒绝 `/setup`、`/login`、后端保留命名空间、未迁旧路由、外部链接、
+ * 协议相对路径、点段穿越、编码分隔符与重复基址前缀。
  */
 export function sanitizeRedirectTarget(
   raw: string | null | undefined,
@@ -751,15 +1039,77 @@ export function sanitizeRedirectTarget(
   }).fullPath
 }
 
+export type TrustedRouterDestination =
+  | { readonly to: '/' }
+  | { readonly to: '/monitor' }
+  | { readonly to: '/accounts'; readonly search: AccountsUrlSearch }
+  | { readonly to: '/keys'; readonly search: KeysUrlSearch }
+  | { readonly to: '/proxy' }
+
+/**
+ * 集中式可信路由目标解析器：
+ * 将任意原始回跳字符串经 `sanitizeRedirectTarget` 与白名单查询解析为强类型路由目标，
+ * 供根路由启动重试、登录页回跳与各路由统一复用，杜绝重复 `new URL(...)` 分支。
+ */
+export function resolveTrustedRouterTarget(
+  rawTarget: string | null | undefined,
+  basePath = getRouterBasePath(),
+): TrustedRouterDestination {
+  const safe = sanitizeRedirectTarget(rawTarget, basePath)
+  const resolved = safeTarget(safe, {
+    allowPublicRoutes: false,
+    basePath: null,
+  })
+  if (resolved.path === '/monitor') {
+    return { to: '/monitor' }
+  }
+  if (resolved.path === '/accounts') {
+    return {
+      to: '/accounts',
+      search: parseAccountsSearch(resolved.query),
+    }
+  }
+  if (resolved.path === '/keys') {
+    return {
+      to: '/keys',
+      search: parseKeysSearch(resolved.query),
+    }
+  }
+  if (resolved.path === '/proxy') {
+    return { to: '/proxy' }
+  }
+  return { to: '/' }
+}
+
+/**
+ * 控制台主导航点击目标转换器：将侧栏路径统一映射为强类型导航目标（列表页携带空 search 触发默认偏好补齐）。
+ */
+export function resolveConsoleNavDestination(
+  to: TrustedRouterDestination['to'],
+): TrustedRouterDestination {
+  switch (to) {
+    case '/monitor':
+      return { to: '/monitor' }
+    case '/accounts':
+      return { to: '/accounts', search: {} }
+    case '/keys':
+      return { to: '/keys', search: {} }
+    case '/proxy':
+      return { to: '/proxy' }
+    default:
+      return { to: '/' }
+  }
+}
+
 /**
  * 解析根入口旧 Hash 书签（`#/...`），仅解析 hash 内部路径与查询，绝不合并外层 query。
- * 支持 `/setup`、`/login`、`/`、`/monitor`、`/accounts`；未迁旧路由与非法路径安全落回 `/`。
+ * 支持 `/setup`、`/login`、`/`、`/monitor`、`/accounts`、`/keys`、`/proxy`；未迁旧路由与非法路径安全落回 `/`。
  */
 export function parseLegacyHashTarget(
   rawHash: string,
   options?: Pick<
     SafeTargetOptions,
-    'redirectBasePath' | 'normalizeAccountsPageSize'
+    'redirectBasePath' | 'normalizeAccountsPageSize' | 'normalizeKeysPageSize'
   >,
 ): SafeTargetResult | null {
   if (!rawHash.startsWith('#/')) return null
@@ -774,6 +1124,7 @@ export function parseLegacyHashTarget(
     basePath: null,
     redirectBasePath: options?.redirectBasePath,
     normalizeAccountsPageSize: options?.normalizeAccountsPageSize,
+    normalizeKeysPageSize: options?.normalizeKeysPageSize,
   })
 }
 
@@ -874,6 +1225,7 @@ export interface InitialLocationInput {
   historyState: unknown
   mountBase?: string | null
   normalizeAccountsPageSize?: boolean
+  normalizeKeysPageSize?: boolean
 }
 
 export interface InitialSanitizedLocationResult {
@@ -891,7 +1243,8 @@ export interface InitialSanitizedLocationResult {
  * 1. 先按可信 `mountBase` 剥离单次挂载前缀；
  * 2. 仅在应用根入口（`/` 或 `/index.html`）识别 `#/...` 旧 Hash 书签，绝不合并外层 query，
  *    绝不允许 `#/...` 覆盖有效 History 路径；
- * 3. 普通无害锚点 `#section-1` 仅在非公共已迁页（`/`、`/accounts`）保留，`/setup`、`/login` 与回落页一律剥离 hash；
+ * 3. 普通无害锚点 `#section-1` 仅在非公共已迁页（`/`、`/monitor`、`/accounts`、`/keys`、`/proxy`）保留，
+ *    `/setup`、`/login` 与回落页一律剥离 hash；
  * 4. 清洗 `history.state`，绝不复制原始目标字符串到 `history.state`。
  */
 export function computeInitialSanitizedLocation(
@@ -918,6 +1271,7 @@ export function computeInitialSanitizedLocation(
       parseLegacyHashTarget(rawHash, {
         redirectBasePath: mountBase,
         normalizeAccountsPageSize: input.normalizeAccountsPageSize,
+        normalizeKeysPageSize: input.normalizeKeysPageSize,
       }) ?? FALLBACK_OVERVIEW
   } else if (!stripped.matched) {
     target = FALLBACK_OVERVIEW
@@ -930,9 +1284,10 @@ export function computeInitialSanitizedLocation(
       basePath: null,
       redirectBasePath: mountBase,
       normalizeAccountsPageSize: input.normalizeAccountsPageSize,
+      normalizeKeysPageSize: input.normalizeKeysPageSize,
     })
 
-    // 仅非公共已迁页（`/`、`/accounts`）允许保留无害普通锚点；`/setup`、`/login` 与回落页严禁保留任何 hash
+    // 仅非公共已迁页（`/`、`/monitor`、`/accounts`、`/keys`、`/proxy`）允许保留无害普通锚点；`/setup`、`/login` 与回落页严禁保留任何 hash
     if (
       target.valid &&
       target.name !== 'login' &&
@@ -969,6 +1324,8 @@ export function computeInitialSanitizedLocation(
 export interface SanitizeBrowserLocationOptions {
   /** 是否允许在首次进入裸 `/accounts` 时按本地偏好补齐 `page_size`（默认 false） */
   normalizeAccountsPageSize?: boolean
+  /** 是否允许在首次进入裸 `/keys` 时按本地偏好补齐 `page_size`（缺省沿用 `normalizeAccountsPageSize`） */
+  normalizeKeysPageSize?: boolean
   /** 测试隔离用自定义 window 对象 */
   targetWindow?: Pick<Window, 'location' | 'history'>
 }
@@ -993,6 +1350,7 @@ export function sanitizeBrowserLocationBeforeRouter(
     historyState: win.history.state,
     mountBase,
     normalizeAccountsPageSize: options?.normalizeAccountsPageSize,
+    normalizeKeysPageSize: options?.normalizeKeysPageSize,
   })
 
   if (result.needsReplace) {
@@ -1006,16 +1364,21 @@ export function sanitizeBrowserLocationBeforeRouter(
  * 在路由器挂载前或导航落定后，对给定相对 href 执行白名单路径与查询清洗：
  * - 拒绝非相对路径、外链协议、`//`、控制字符、点段穿越与双前缀；
  * - 支持根入口 `#/...` 旧 Hash 迁移；
- * - `/setup`：剥离全部 query 与 hash；
+ * - `/setup`、`/monitor`、`/proxy`：剥离全部 query（`/setup` 同时剥离 hash）；
  * - `/login`：仅保留经 `sanitizeRedirectTarget` 清洗的非根 `redirect`，剥离其余参数与 hash；
  * - `/accounts`：仅保留 `channel`、`status`、`page`(>1)、`page_size`，丢弃重复歧义与敏感参数，
  *   保留 `?page=1` 分享链的非裸列表语义（补 `page_size=20` 而不读本地偏好）；
+ * - `/keys`：仅保留 `status`、`page`(>1)、`page_size`(10|20|50)，丢弃重复歧义与敏感/私有搜索参数，
+ *   保留 `?page=1` / `?status=all` 分享链的非裸列表语义（补 `page_size=10` 而不读本地偏好）；
  * - 未知或未迁旧路由：安全规范为挂载基址下的 `/`。
  */
 export function sanitizeLocationHref(
   rawHref: string,
   basePath = getRouterBasePath(),
-  options?: { normalizeAccountsPageSize?: boolean },
+  options?: {
+    normalizeAccountsPageSize?: boolean
+    normalizeKeysPageSize?: boolean
+  },
 ): string {
   const mountBase = normalizeMountBase(basePath)
   const raw = String(rawHref ?? '')
@@ -1043,5 +1406,6 @@ export function sanitizeLocationHref(
     historyState: null,
     mountBase,
     normalizeAccountsPageSize: options?.normalizeAccountsPageSize,
+    normalizeKeysPageSize: options?.normalizeKeysPageSize,
   }).targetUrl
 }

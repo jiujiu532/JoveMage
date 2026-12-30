@@ -250,6 +250,61 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/keys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取全部脱敏应用 API 密钥列表、每把密钥累计调用用量与密钥域 generation */
+        get: operations["getApiKeys"];
+        put?: never;
+        /** 签发新应用 API 密钥（完整明文 key 仅在本次首次成功响应中返回一次，全响应禁止缓存） */
+        post: operations["postApiKeys"];
+        delete?: never;
+        options?: never;
+        /** 探测应用 API 密钥列表接口响应头（无响应体） */
+        head: operations["headApiKeys"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/keys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 兼容 POST 别名：按稳定 ID 局部更新应用 API 密钥（与 PATCH /api/keys/{id} 完全同义） */
+        post: operations["postApiKeyById"];
+        /** 删除指定应用 API 密钥（可选 JSON 控制体传入 expected_generation 与 idempotency_key） */
+        delete: operations["deleteApiKeyById"];
+        options?: never;
+        head?: never;
+        /** 按稳定 ID 局部更新应用 API 密钥名称、启停状态、渠道/线路授权与单密钥 IP 名单 */
+        patch: operations["patchApiKeyById"];
+        trace?: never;
+    };
+    "/api/keys/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 轮换应用 API 密钥凭据（保留稳定 ID、权限、历史图片归属与累计用量；新明文仅返回一次且全响应禁止缓存） */
+        post: operations["postApiKeyRotate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/logs": {
         parameters: {
             query?: never;
@@ -319,6 +374,133 @@ export interface paths {
         options?: never;
         /** 探测历史调用聚合统计接口响应头（无响应体） */
         head: operations["headApiOverviewStats"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取代理注册表只读脱敏聚合快照（零明文凭据，不可直接作为编辑写基线） */
+        get: operations["getApiProxy"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测代理聚合快照接口响应头（无响应体） */
+        head: operations["headApiProxy"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取脱敏代理组列表（含节点并发配置）与同快照 proxy 域 generation（配置未装配时省略 generation） */
+        get: operations["getApiProxyGroups"];
+        put?: never;
+        /** 创建或整组更新代理组及组内节点（支持 create_only、节点并发 0..10000、expected_generation、idempotency_key 与遮罩凭据保留） */
+        post: operations["postApiProxyGroups"];
+        delete?: never;
+        options?: never;
+        /** 探测代理组列表接口响应头（无响应体） */
+        head: operations["headApiProxyGroups"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy/groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定代理组（受账号/账号组/默认与备用出口/运行态引用保护，支持可选 JSON 控制体传入 expected_generation 与 idempotency_key） */
+        delete: operations["deleteApiProxyGroup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy/profiles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取脱敏命名代理配置列表与同快照 proxy 域 generation（配置未装配时省略 generation） */
+        get: operations["getApiProxyProfiles"];
+        put?: never;
+        /** 创建或更新命名代理配置（支持 create_only、expected_generation、idempotency_key 与遮罩凭据保留） */
+        post: operations["postApiProxyProfiles"];
+        delete?: never;
+        options?: never;
+        /** 探测命名代理配置列表接口响应头（无响应体） */
+        head: operations["headApiProxyProfiles"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy/profiles/{profile_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定命名代理配置（受引用保护，支持可选 JSON 控制体传入 expected_generation 与 idempotency_key） */
+        delete: operations["deleteApiProxyProfile"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/proxy/runtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取脱敏代理运行配置与默认出口只读解析状态（不触发外部网络探测） */
+        get: operations["getApiProxyRuntime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测代理运行状态接口响应头（无响应体） */
+        head: operations["headApiProxyRuntime"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取脱敏管理端配置投影与同快照 settings 域 generation（F3 覆盖默认/备用代理与运行态代理字段，F5 扩展其余配置项） */
+        get: operations["getApiSettings"];
+        put?: never;
+        /** 增量更新管理端配置白名单字段（推荐结构化 {patch, expected_generation, idempotency_key} DTO；F3 用于独立保存默认/备用代理） */
+        post: operations["postApiSettings"];
+        delete?: never;
+        options?: never;
+        /** 探测管理端配置接口响应头（无响应体） */
+        head: operations["headApiSettings"];
         patch?: never;
         trace?: never;
     };
@@ -861,6 +1043,168 @@ export interface components {
             current_password: string;
             new_password: string;
         };
+        AdminSettingsBasic: {
+            base_url?: string;
+            has_proxy?: boolean;
+            proxy?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description 管理端共享配置公开脱敏投影（F3 显式覆盖代理字段 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余配置项） */
+        AdminSettingsConfig: {
+            basic?: components["schemas"]["AdminSettingsBasic"];
+            /** @description 备用出口配置（空串表示关闭，与显式 direct 含义不同） */
+            fallback_proxy?: string;
+            has_fallback_proxy?: boolean;
+            has_proxy?: boolean;
+            /** @description 默认出口配置（空串 / direct / group:<id> / profile:<id> / 脱敏代理 URL） */
+            proxy?: string;
+            proxy_runtime?: components["schemas"]["AdminSettingsProxyRuntime"];
+        } & {
+            [key: string]: unknown;
+        };
+        AdminSettingsGetResponse: {
+            config: components["schemas"]["AdminSettingsConfig"];
+            generation: number;
+        };
+        /** @description 配置增量补丁对象（F3 显式覆盖 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余白名单键） */
+        AdminSettingsPatch: {
+            fallback_proxy?: string;
+            proxy?: string;
+            proxy_runtime?: components["schemas"]["AdminSettingsProxyRuntime"];
+        } & {
+            [key: string]: unknown;
+        };
+        AdminSettingsProxyRuntime: {
+            clearance?: components["schemas"]["AdminSettingsProxyRuntimeClearance"];
+            egress_mode?: components["schemas"]["ProxyEgressMode"];
+            enabled?: boolean;
+            has_proxy?: boolean;
+            has_resource_proxy?: boolean;
+            /** @description 脱敏后的运行时代理 URL（含凭据时 userinfo 掩码为 [REDACTED]@） */
+            proxy_url?: string;
+            reset_session_status_codes?: number[];
+            /** @description 脱敏后的资源拉取代理 URL（含凭据时 userinfo 掩码为 [REDACTED]@） */
+            resource_proxy_url?: string;
+            skip_ssl_verify?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        AdminSettingsProxyRuntimeClearance: {
+            browser?: string;
+            cf_clearance?: string;
+            cf_cookies?: string;
+            enabled?: boolean;
+            flaresolverr_url?: string;
+            has_cf_clearance?: boolean;
+            has_cf_cookies?: boolean;
+            mode?: components["schemas"]["ProxyClearanceMode"];
+            refresh_interval?: number;
+            timeout_sec?: number;
+            user_agent?: string;
+            warm_up_on_start?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description 管理端配置增量更新结构化 DTO（含 patch 与可选 expected_generation / idempotency_key；服务端亦兼容旧版无 patch 包装的平铺 POST，但不解析控制元信息） */
+        AdminSettingsUpdateRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+            patch: components["schemas"]["AdminSettingsPatch"];
+        };
+        AdminSettingsUpdateResponse: {
+            apply_mode: components["schemas"]["SettingsApplyMode"];
+            config: components["schemas"]["AdminSettingsConfig"];
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            previous_generation: number;
+        };
+        /** @description 应用 API 密钥轮换与删除的可选 JSON 控制体 */
+        APIKeyControlMetaRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+        };
+        /** @description 创建无角色独立应用 API 密钥请求体（禁止提交 role 字段） */
+        APIKeyCreateRequest: {
+            allowed_channels?: string[] | null;
+            allowed_routes?: components["schemas"]["APIKeyRouteLine"][] | null;
+            /** @description 是否启用（缺省时服务端默认 true） */
+            enabled?: boolean;
+            expected_generation?: number;
+            idempotency_key?: string;
+            ip_allow?: string[] | null;
+            ip_deny?: string[] | null;
+            name?: string;
+        };
+        APIKeyDeleteResponse: {
+            current_generation: number;
+            degraded: boolean;
+            deleted: string;
+            generation: number;
+            idempotent: boolean;
+            items: components["schemas"]["APIKeyPublicItem"][];
+            previous_generation: number;
+        };
+        /** @description 单把无角色独立应用 API 密钥的脱敏公开投影（永不含明文 key、key_hash 或历史 role 字段） */
+        APIKeyPublicItem: {
+            /** @description 允许渠道三态：null 表示全部保留渠道；非空数组表示限定渠道；空数组 [] 表示历史授权渠道均已下线（零可用保留渠道） */
+            allowed_channels: string[] | null;
+            /** @description 可选 ChatGPT 执行线路白名单（web / codex）；null 表示不限线路自动分流 */
+            allowed_routes: components["schemas"]["APIKeyRouteLine"][] | null;
+            created_at: string;
+            enabled: boolean;
+            id: string;
+            ip_allow: string[];
+            ip_deny: string[];
+            key_prefix: string;
+            last_used_at: string | null;
+            name: string;
+            rotated_at: string | null;
+            usage_summary: components["schemas"]["APIKeyUsageSummary"];
+        };
+        /** @enum {string} */
+        APIKeyRouteLine: "web" | "codex";
+        APIKeySecretWriteResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            item: components["schemas"]["APIKeyPublicItem"];
+            items: components["schemas"]["APIKeyPublicItem"][];
+            /** @description 完整应用 API 密钥明文（仅首次签发/轮换成功返回一次，绝不缓存或重放） */
+            key?: string;
+            previous_generation: number;
+        };
+        APIKeysListResponse: {
+            generation: number;
+            items: components["schemas"]["APIKeyPublicItem"][];
+        };
+        /** @description 局部更新应用 API 密钥请求体（PATCH /api/keys/{id} 与兼容 POST /api/keys/{id} 共用；至少提交一项改动字段，禁止提交 role 或自定义 key） */
+        APIKeyUpdateRequest: {
+            allowed_channels?: string[] | null;
+            allowed_routes?: components["schemas"]["APIKeyRouteLine"][] | null;
+            enabled?: boolean;
+            expected_generation?: number;
+            idempotency_key?: string;
+            ip_allow?: string[] | null;
+            ip_deny?: string[] | null;
+            name?: string;
+        };
+        APIKeyUpdateResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            item: components["schemas"]["APIKeyPublicItem"];
+            items: components["schemas"]["APIKeyPublicItem"][];
+            previous_generation: number;
+        };
+        APIKeyUsageSummary: {
+            failed_calls: number;
+            success_calls: number;
+            total_calls: number;
+        };
         AuthStatusAuthenticated: {
             /** @constant */
             authenticated: true;
@@ -1201,6 +1545,217 @@ export interface components {
             unnamed_channel_calls_total: number;
             unnamed_model_calls_total: number;
         };
+        /** @enum {string} */
+        ProxyClearanceMode: "none" | "manual" | "flaresolverr";
+        /** @description 代理配置与代理组删除操作的可选 JSON 控制体 */
+        ProxyControlMetaRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+        };
+        ProxyDeleteResponse: {
+            degraded: boolean;
+            deleted: string;
+            generation: number;
+            groups: components["schemas"]["ProxyGroupEditItem"][];
+            idempotent: boolean;
+            previous_generation: number;
+            profiles: components["schemas"]["ProxyProfileEditItem"][];
+        };
+        /** @enum {string} */
+        ProxyEgressMode: "direct" | "single_proxy";
+        ProxyGroupEditItem: {
+            enabled?: boolean;
+            id: string;
+            name?: string;
+            nodes: components["schemas"]["ProxyGroupNodeEditItem"][];
+            notes?: string;
+            rotation_interval_minutes?: number;
+            strategy?: components["schemas"]["ProxyGroupStrategy"];
+        } & {
+            [key: string]: unknown;
+        };
+        ProxyGroupNodeEditItem: {
+            enabled?: boolean;
+            id: string;
+            /** @description 历史兼容并发字段（仅用于旧配置读取回落） */
+            image_concurrency?: number;
+            image_concurrency_limit?: number;
+            /** @description 历史兼容并发字段（仅用于旧配置读取回落） */
+            max_image_concurrency?: number;
+            name?: string;
+            notes?: string;
+            /** @description 脱敏后的节点代理 URL（含凭据时 userinfo 统一掩码为 [REDACTED]@） */
+            url?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        ProxyGroupNodeInput: {
+            /** @description 是否启用（缺省时服务端默认 true） */
+            enabled?: boolean;
+            id?: string;
+            image_concurrency_limit?: number;
+            name?: string;
+            notes?: string;
+            url?: string;
+        };
+        ProxyGroupsListResponse: {
+            /** @description 同快照 proxy 域乐观并发版本（初始 0 合法；配置存储不可用时省略） */
+            generation?: number;
+            groups: components["schemas"]["ProxyGroupEditItem"][];
+        };
+        /** @enum {string} */
+        ProxyGroupStrategy: "request_random" | "round_robin" | "time_window";
+        ProxyGroupUpsertRequest: {
+            /** @description 仅创建模式：true 时目标 ID 已存在则返回 400（缺省时服务端默认 false） */
+            create_only?: boolean;
+            /** @description 是否启用（缺省时服务端默认 true） */
+            enabled?: boolean;
+            expected_generation?: number;
+            id?: string;
+            idempotency_key?: string;
+            name?: string;
+            nodes?: components["schemas"]["ProxyGroupNodeInput"][];
+            notes?: string;
+            rotation_interval_minutes?: number;
+            strategy?: components["schemas"]["ProxyGroupStrategy"];
+        };
+        ProxyGroupUpsertResponse: {
+            degraded: boolean;
+            generation: number;
+            group?: components["schemas"]["ProxyGroupEditItem"];
+            groups: components["schemas"]["ProxyGroupEditItem"][];
+            idempotent: boolean;
+            previous_generation: number;
+            profiles: components["schemas"]["ProxyProfileEditItem"][];
+        };
+        ProxyProfileEditItem: {
+            enabled?: boolean;
+            id: string;
+            name?: string;
+            no_proxy?: string;
+            notes?: string;
+            /** @description 脱敏后的代理 URL（含凭据时 userinfo 统一掩码为 [REDACTED]@） */
+            proxy?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        ProxyProfilesListResponse: {
+            /** @description 同快照 proxy 域乐观并发版本（初始 0 合法；配置存储不可用时省略） */
+            generation?: number;
+            profiles: components["schemas"]["ProxyProfileEditItem"][];
+        };
+        ProxyProfileUpsertRequest: {
+            /** @description 仅创建模式：true 时目标 ID 已存在则返回 400（缺省时服务端默认 false） */
+            create_only?: boolean;
+            /** @description 是否启用（缺省时服务端默认 true） */
+            enabled?: boolean;
+            expected_generation?: number;
+            id?: string;
+            idempotency_key?: string;
+            name?: string;
+            no_proxy?: string;
+            notes?: string;
+            proxy?: string;
+        };
+        ProxyProfileUpsertResponse: {
+            degraded: boolean;
+            generation: number;
+            groups: components["schemas"]["ProxyGroupEditItem"][];
+            idempotent: boolean;
+            previous_generation: number;
+            profile?: components["schemas"]["ProxyProfileEditItem"];
+            profiles: components["schemas"]["ProxyProfileEditItem"][];
+        };
+        ProxyPublicAccountGroup: {
+            enabled: boolean;
+            has_proxy: boolean;
+            id: string;
+            masked_proxy: string;
+            proxy_group_id?: string;
+        };
+        ProxyPublicClearanceSettings: {
+            enabled: boolean;
+            has_cf_clearance: boolean;
+            has_cf_cookies: boolean;
+            has_flaresolverr_url: boolean;
+            has_user_agent: boolean;
+            mode: components["schemas"]["ProxyClearanceMode"];
+            refresh_interval: number;
+            timeout_sec: number;
+        };
+        ProxyPublicGroup: {
+            enabled: boolean;
+            id: string;
+            name: string;
+            nodes: components["schemas"]["ProxyPublicNode"][];
+            notes?: string;
+            rotation_interval_minutes: number;
+            strategy: components["schemas"]["ProxyGroupStrategy"];
+        };
+        ProxyPublicNamedProfile: {
+            enabled: boolean;
+            has_proxy: boolean;
+            id: string;
+            masked_url: string;
+            name: string;
+            notes?: string;
+        };
+        ProxyPublicNode: {
+            /** Format: date-time */
+            cooldown_until?: string;
+            enabled: boolean;
+            fail_count?: number;
+            has_url: boolean;
+            id: string;
+            image_concurrency_limit: number;
+            /** Format: date-time */
+            last_checked_at?: string;
+            last_error?: string;
+            /** Format: date-time */
+            last_error_at?: string;
+            last_latency_ms?: number;
+            masked_url: string;
+            name: string;
+        };
+        ProxyPublicRuntimeSettings: {
+            clearance: components["schemas"]["ProxyPublicClearanceSettings"];
+            egress_mode: components["schemas"]["ProxyEgressMode"];
+            enabled: boolean;
+            has_proxy: boolean;
+            has_resource_proxy: boolean;
+            masked_proxy_url: string;
+            masked_resource_proxy_url: string;
+            reset_session_status_codes: number[];
+            skip_ssl_verify: boolean;
+        };
+        ProxyPublicRuntimeStatus: {
+            cached_clearance_hosts: string[];
+            clearance_enabled: boolean;
+            clearance_mode: components["schemas"]["ProxyClearanceMode"];
+            egress_key: string;
+            egress_label: string;
+            egress_mode: string;
+            enabled: boolean;
+            has_clearance_bundle: boolean;
+            has_proxy: boolean;
+            image_concurrency_limit: number;
+            proxy_source: string;
+            skip_ssl_verify: boolean;
+        };
+        ProxyRegistrySnapshotResponse: {
+            account_groups: components["schemas"]["ProxyPublicAccountGroup"][];
+            default_ref: string;
+            fallback_ref: string;
+            groups: components["schemas"]["ProxyPublicGroup"][];
+            named_profiles: components["schemas"]["ProxyPublicNamedProfile"][];
+            runtime: components["schemas"]["ProxyPublicRuntimeSettings"];
+        };
+        ProxyRuntimeResponse: {
+            runtime: components["schemas"]["ProxyPublicRuntimeSettings"];
+            status: components["schemas"]["ProxyPublicRuntimeStatus"];
+        };
+        /** @enum {string} */
+        SettingsApplyMode: "hot" | "restart_required" | "rolled_back" | "degraded";
         /** @description 结构化数据库连接输入（严禁传入原始 DSN 或自定义 SQLite 路径） */
         SetupDatabaseInput: {
             backend?: components["schemas"]["DatabaseBackend"];
@@ -1398,6 +1953,13 @@ export interface components {
             };
             content?: never;
         };
+        /** @description HEAD 服务端内部读取错误（无响应体） */
+        HeadInternalServerError: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
         /** @description HEAD 目标资源不存在或已离开实时窗口（无响应体） */
         HeadNotFound: {
             headers: {
@@ -1482,6 +2044,8 @@ export interface components {
         AccountsStatusModeParam: "effective" | "stored";
         /** @description 按状态筛选（all / normal / limited / abnormal / disabled 或对应中文标签） */
         AccountsStatusParam: string;
+        /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
+        APIKeyIdPathParam: string;
         /** @description 按账号标识筛选 */
         LogsAccountParam: string;
         /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
@@ -1530,6 +2094,10 @@ export interface components {
         OverviewStatsRangeParam: "24h";
         /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期） */
         OverviewStatsStartDateParam: string;
+        /** @description 代理分组稳定 ID（动态路径单段 URL 编码） */
+        ProxyGroupIdPathParam: string;
+        /** @description 命名代理配置稳定 ID（动态路径单段 URL 编码） */
+        ProxyProfileIdPathParam: string;
         /** @description 任务唯一 ID */
         TaskIdPathParam: string;
         /** @description 按非敏感投影账号标识筛选 */
@@ -2933,6 +3501,521 @@ export interface operations {
             503: components["responses"]["HeadServiceUnavailable"];
         };
     };
+    getApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 应用 API 密钥全量列表与当前密钥域 generation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeysListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥或累计用量读取失败（api_keys_read_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APIKeyCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 签发成功，返回一次性顶层明文 key、新建密钥公开投影、全量列表与版本元信息 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeySecretWriteResponse"];
+                };
+            };
+            /** @description 请求格式错误、包含禁止字段 role、重名或渠道/线路/IP 规则校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或一次性明文不可重放（generation_conflict / idempotency_conflict / secret_replay_unavailable） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥写入失败（api_keys_write_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、持久化状态不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            500: components["responses"]["HeadInternalServerError"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiKeyById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
+                id: components["parameters"]["APIKeyIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APIKeyUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新成功，返回目标密钥公开投影、全量列表与版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeyUpdateResponse"];
+                };
+            };
+            /** @description 请求体为空、无改动字段、包含禁止字段 role/key 或业务字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标应用密钥不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥更新失败（api_keys_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    deleteApiKeyById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
+                id: components["parameters"]["APIKeyIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["APIKeyControlMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 删除成功，返回被删密钥 ID、剩余密钥列表与版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeyDeleteResponse"];
+                };
+            };
+            /** @description 控制请求体格式无效（invalid_request） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标应用密钥不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥删除失败（api_keys_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    patchApiKeyById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
+                id: components["parameters"]["APIKeyIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["APIKeyUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新成功，返回目标密钥公开投影、全量列表与版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeyUpdateResponse"];
+                };
+            };
+            /** @description 请求体为空、无改动字段、包含禁止字段 role/key 或业务字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标应用密钥不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥更新失败（api_keys_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiKeyRotate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
+                id: components["parameters"]["APIKeyIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["APIKeyControlMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 轮换成功，返回一次性新明文 key、更新后密钥投影、全量列表与版本元信息 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["APIKeySecretWriteResponse"];
+                };
+            };
+            /** @description 控制请求体格式无效（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标应用密钥不存在（not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或一次性明文不可重放（generation_conflict / idempotency_conflict / secret_replay_unavailable） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 应用密钥轮换失败（api_keys_write_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、持久化不可确认或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / api_keys_unavailable / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
     getApiLogs: {
         parameters: {
             query?: {
@@ -3284,6 +4367,680 @@ export interface operations {
             400: components["responses"]["HeadBadRequestNoStore"];
             401: components["responses"]["HeadUnauthorizedNoStore"];
             503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiProxy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 代理注册表脱敏聚合快照 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyRegistrySnapshotResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiProxy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiProxyGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 脱敏代理组列表与可选同快照 generation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyGroupsListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiProxyGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyGroupUpsertRequest"];
+            };
+        };
+        responses: {
+            /** @description 代理组写入成功，返回脱敏后的代理组对象、全量列表与 proxy 域版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyGroupUpsertResponse"];
+                };
+            };
+            /** @description 请求体无效、重名 create_only、缺 ID 或节点遮罩改址校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 代理组写入失败（proxy_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、写未启用、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / proxy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiProxyGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    deleteApiProxyGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 代理分组稳定 ID（动态路径单段 URL 编码） */
+                group_id: components["parameters"]["ProxyGroupIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProxyControlMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 删除成功，返回被删 group ID、剩余脱敏列表与 proxy 域版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyDeleteResponse"];
+                };
+            };
+            /** @description 控制请求体格式无效或 ID 非法（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标代理组不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 代理组仍被引用、版本号冲突或幂等键冲突（reference_conflict / generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 代理组删除失败（proxy_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、写未启用、引用读取失败、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / accounts_read_failed / account_groups_read_failed / proxy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiProxyProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 脱敏命名代理配置列表与可选同快照 generation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyProfilesListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiProxyProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyProfileUpsertRequest"];
+            };
+        };
+        responses: {
+            /** @description 命名代理配置写入成功，返回脱敏后的对象、全量列表与 proxy 域版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyProfileUpsertResponse"];
+                };
+            };
+            /** @description 请求体无效、重名 create_only、缺 ID 或遮罩 URL 改址校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 代理配置写入失败（proxy_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、写未启用、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / proxy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiProxyProfiles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    deleteApiProxyProfile: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 命名代理配置稳定 ID（动态路径单段 URL 编码） */
+                profile_id: components["parameters"]["ProxyProfileIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ProxyControlMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 删除成功，返回被删 profile ID、剩余脱敏列表与 proxy 域版本元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyDeleteResponse"];
+                };
+            };
+            /** @description 控制请求体格式无效或 ID 非法（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标命名代理配置不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 对象仍被引用、版本号冲突或幂等键冲突（reference_conflict / generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 代理配置删除失败（proxy_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、写未启用、引用读取失败、配置不可用或请求已取消（setup_required / maintenance_mode / write_not_enabled / accounts_read_failed / account_groups_read_failed / proxy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiProxyRuntime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 脱敏运行配置与当前解析状态 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyRuntimeResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiProxyRuntime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 脱敏公开配置投影与 settings 域 generation */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSettingsGetResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、访问控制策略读取不可用或请求已取消（setup_required / maintenance_mode / access_policy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AdminSettingsUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 配置更新成功，返回脱敏公开配置投影、settings 域版本元信息与应用模式 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminSettingsUpdateResponse"];
+                };
+            };
+            /** @description 请求体格式无效、patch 非对象、已删除渠道拒绝或字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突、幂等键冲突或存储节点引用锁定（generation_conflict / idempotency_conflict / node_in_use） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 配置写入失败（settings_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、配置不可用、节点/策略检查失败或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / settings_unavailable / node_reference_check_failed / access_policy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
         };
     };
     getApiTasks: {

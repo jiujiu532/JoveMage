@@ -5,6 +5,7 @@ import {
   type RouterHistory,
 } from '@tanstack/react-router'
 import type { ConsoleServices } from '@/contracts/context'
+import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
   computeInitialSanitizedLocation,
   getRouterBasePath,
@@ -72,7 +73,7 @@ export function createConsoleRouter(
     },
   })
 
-  // 注册同代次受保护请求 401 单次合流跳转回调：仅携带经白名单清洗的受控业务目标
+  // 注册同代次受保护请求 401 单次合流跳转回调：仅携带经白名单清洗的受控业务目标，并强制绕过未保存草稿守卫
   services.auth.setUnauthorizedRedirectHandler?.(() => {
     const loc = router.state.location
     const pathname = loc.pathname.replace(/\/+$/, '') || '/'
@@ -81,11 +82,13 @@ export function createConsoleRouter(
     }
     const rawTarget = `${pathname}${loc.searchStr || ''}`
     const safeTarget = sanitizeRedirectTarget(rawTarget, basepath)
-    void router.navigate({
-      to: '/login',
-      search: safeTarget === '/' ? {} : { redirect: safeTarget },
-      replace: true,
-    })
+    void runWithForcedNavigationBypass(() =>
+      router.navigate({
+        to: '/login',
+        search: safeTarget === '/' ? {} : { redirect: safeTarget },
+        replace: true,
+      }),
+    )
   })
 
   // 导航完成后兜底校验地址栏无非白名单敏感参数残留

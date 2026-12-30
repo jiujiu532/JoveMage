@@ -19,7 +19,12 @@ import {
 } from '@/features/auth/AuthGateViews'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useTheme } from '@/hooks/useTheme'
-import { parseAccountsSearch, sanitizeRedirectTarget } from '@/lib/routes'
+import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
+import {
+  resolveTrustedRouterTarget,
+  sanitizeRedirectTarget,
+  type TrustedRouterDestination,
+} from '@/lib/routes'
 
 export interface ConsoleRouterContext {
   auth: ConsoleAuthService
@@ -31,6 +36,8 @@ const KNOWN_CONSOLE_PATHS = new Set([
   '/',
   '/monitor',
   '/accounts',
+  '/keys',
+  '/proxy',
   '/login',
   '/setup',
 ])
@@ -50,6 +57,28 @@ function RootLayout() {
   const [retryingBoot, setRetryingBoot] = useState(false)
   const [recheckingSession, setRecheckingSession] = useState(false)
 
+  const navigateToTrustedDestination = async (
+    dest: TrustedRouterDestination,
+    replace: boolean,
+  ) => {
+    switch (dest.to) {
+      case '/monitor':
+        await navigate({ to: '/monitor', replace })
+        return
+      case '/accounts':
+        await navigate({ to: '/accounts', search: dest.search, replace })
+        return
+      case '/keys':
+        await navigate({ to: '/keys', search: dest.search, replace })
+        return
+      case '/proxy':
+        await navigate({ to: '/proxy', replace })
+        return
+      default:
+        await navigate({ to: '/', replace })
+    }
+  }
+
   // 运行期若检测到实例进入首装态/中断态或未认证滞留在受保护路径，兜底收敛路由防白屏
   useEffect(() => {
     if (isRouteTransitioning || retryingBoot || recheckingSession) return
@@ -58,7 +87,9 @@ function RootLayout() {
         session.phase === 'setup_interrupted') &&
       pathname !== '/setup'
     ) {
-      void navigate({ to: '/setup', replace: true })
+      void runWithForcedNavigationBypass(() =>
+        navigate({ to: '/setup', replace: true }),
+      )
       return
     }
     if (
@@ -66,7 +97,9 @@ function RootLayout() {
       pathname !== '/login' &&
       pathname !== '/setup'
     ) {
-      void navigate({ to: '/login', search: {}, replace: true })
+      void runWithForcedNavigationBypass(() =>
+        navigate({ to: '/login', search: {}, replace: true }),
+      )
     }
   }, [
     session.phase,
@@ -90,48 +123,34 @@ function RootLayout() {
         next.phase === 'setup_required' ||
         next.phase === 'setup_interrupted'
       ) {
-        await navigate({ to: '/setup', replace: true })
+        await runWithForcedNavigationBypass(() =>
+          navigate({ to: '/setup', replace: true }),
+        )
       } else if (
         next.phase === 'unauthenticated' &&
         initialPathname !== '/login'
       ) {
         const rawTarget = `${initialPathname}${initialSearchStr}`
         const safeTarget = sanitizeRedirectTarget(rawTarget, basePath)
-        await navigate({
-          to: '/login',
-          search: safeTarget === '/' ? {} : { redirect: safeTarget },
-          replace: true,
-        })
+        await runWithForcedNavigationBypass(() =>
+          navigate({
+            to: '/login',
+            search: safeTarget === '/' ? {} : { redirect: safeTarget },
+            replace: true,
+          }),
+        )
       } else if (
         next.phase === 'authenticated' &&
         (initialPathname === '/login' || initialPathname === '/setup')
       ) {
         if (initialPathname === '/login') {
           const searchParams = new URLSearchParams(initialSearchStr)
-          const safeTarget = sanitizeRedirectTarget(
+          const dest = resolveTrustedRouterTarget(
             searchParams.get('redirect'),
             basePath,
           )
-          const parsed = new URL(safeTarget, 'http://localhost.invalid')
-          if (parsed.pathname === '/monitor') {
-            await navigate({
-              to: '/monitor',
-              replace: true,
-            })
-            return
-          }
-          if (parsed.pathname === '/accounts') {
-            const raw: Record<string, unknown> = {}
-            parsed.searchParams.forEach((value, key) => {
-              if (!(key in raw)) raw[key] = value
-            })
-            await navigate({
-              to: '/accounts',
-              search: parseAccountsSearch(raw),
-              replace: true,
-            })
-            return
-          }
+          await navigateToTrustedDestination(dest, true)
+          return
         }
         await navigate({ to: '/', replace: true })
       }
@@ -149,9 +168,13 @@ function RootLayout() {
         next.phase === 'setup_required' ||
         next.phase === 'setup_interrupted'
       ) {
-        await navigate({ to: '/setup', replace: true })
+        await runWithForcedNavigationBypass(() =>
+          navigate({ to: '/setup', replace: true }),
+        )
       } else if (next.phase === 'unauthenticated') {
-        await navigate({ to: '/login', search: {}, replace: true })
+        await runWithForcedNavigationBypass(() =>
+          navigate({ to: '/login', search: {}, replace: true }),
+        )
       }
     } finally {
       setRecheckingSession(false)

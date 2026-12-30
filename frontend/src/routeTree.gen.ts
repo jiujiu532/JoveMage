@@ -11,8 +11,10 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountsRouteImport } from './routes/accounts'
+import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as MonitorRouteImport } from './routes/monitor'
+import { Route as ProxyRouteImport } from './routes/proxy'
 import { Route as SetupRouteImport } from './routes/setup'
 
 const IndexRoute = IndexRouteImport.update({
@@ -25,6 +27,11 @@ const AccountsRoute = AccountsRouteImport.update({
   path: '/accounts',
   getParentRoute: () => rootRouteImport,
 } as any)
+const KeysRoute = KeysRouteImport.update({
+  id: '/keys',
+  path: '/keys',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const LoginRoute = LoginRouteImport.update({
   id: '/login',
   path: '/login',
@@ -33,6 +40,11 @@ const LoginRoute = LoginRouteImport.update({
 const MonitorRoute = MonitorRouteImport.update({
   id: '/monitor',
   path: '/monitor',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const ProxyRoute = ProxyRouteImport.update({
+  id: '/proxy',
+  path: '/proxy',
   getParentRoute: () => rootRouteImport,
 } as any)
 const SetupRoute = SetupRouteImport.update({
@@ -44,38 +56,55 @@ const SetupRoute = SetupRouteImport.update({
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/monitor': typeof MonitorRoute
+  '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/monitor': typeof MonitorRoute
+  '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/monitor': typeof MonitorRoute
+  '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
-  fullPaths: '/' | '/accounts' | '/login' | '/monitor' | '/setup'
+  fullPaths:
+    '/' | '/accounts' | '/keys' | '/login' | '/monitor' | '/proxy' | '/setup'
   fileRoutesByTo: FileRoutesByTo
-  to: '/' | '/accounts' | '/login' | '/monitor' | '/setup'
-  id: '__root__' | '/' | '/accounts' | '/login' | '/monitor' | '/setup'
+  to: '/' | '/accounts' | '/keys' | '/login' | '/monitor' | '/proxy' | '/setup'
+  id:
+    | '__root__'
+    | '/'
+    | '/accounts'
+    | '/keys'
+    | '/login'
+    | '/monitor'
+    | '/proxy'
+    | '/setup'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountsRoute: typeof AccountsRoute
+  KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
   MonitorRoute: typeof MonitorRoute
+  ProxyRoute: typeof ProxyRoute
   SetupRoute: typeof SetupRoute
 }
 
@@ -95,6 +124,13 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/keys': {
+      id: '/keys'
+      path: '/keys'
+      fullPath: '/keys'
+      preLoaderRoute: typeof KeysRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/login': {
       id: '/login'
       path: '/login'
@@ -107,6 +143,13 @@ declare module '@tanstack/react-router' {
       path: '/monitor'
       fullPath: '/monitor'
       preLoaderRoute: typeof MonitorRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/proxy': {
+      id: '/proxy'
+      path: '/proxy'
+      fullPath: '/proxy'
+      preLoaderRoute: typeof ProxyRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/setup': {
@@ -122,8 +165,10 @@ declare module '@tanstack/react-router' {
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountsRoute: AccountsRoute,
+  KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
   MonitorRoute: MonitorRoute,
+  ProxyRoute: ProxyRoute,
   SetupRoute: SetupRoute,
 }
 export const routeTree = rootRouteImport

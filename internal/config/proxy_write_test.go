@@ -3,7 +3,10 @@ package config
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
+	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jiujiu532/jovemage/internal/proxy"
@@ -353,4 +356,350 @@ func TestProxyProfilesGroupsReadRaw(t *testing.T) {
 	if groups := pathless.ProxyGroups(); len(groups) != 0 {
 		t.Fatalf("pathless ProxyGroups = %#v", groups)
 	}
+}
+
+func TestProxyListsWithGenerationNilInitialImmutabilityAndReload(t *testing.T) {
+	// nil Store 绝不伪造版本 0，返回非 nil 空切片与 ok == false。
+	var nilStore *Store
+	if profiles, gen, ok := nilStore.ProxyProfilesWithGeneration(); ok || gen != 0 || profiles == nil || len(profiles) != 0 {
+		t.Fatalf("nil ProxyProfilesWithGeneration = (%#v, %d, %v), want ([], 0, false)", profiles, gen, ok)
+	}
+	if groups, gen, ok := nilStore.ProxyGroupsWithGeneration(); ok || gen != 0 || groups == nil || len(groups) != 0 {
+		t.Fatalf("nil ProxyGroupsWithGeneration = (%#v, %d, %v), want ([], 0, false)", groups, gen, ok)
+	}
+
+	// 初始版本 0 合法返回 ok == true 且列表为非 nil 空切片。
+	emptyStore, _ := newFileStore(t, `{"auth-key":"k"}`)
+	if profiles, gen, ok := emptyStore.ProxyProfilesWithGeneration(); !ok || gen != 0 || profiles == nil || len(profiles) != 0 {
+		t.Fatalf("empty ProxyProfilesWithGeneration = (%#v, %d, %v), want ([], 0, true)", profiles, gen, ok)
+	}
+	if groups, gen, ok := emptyStore.ProxyGroupsWithGeneration(); !ok || gen != 0 || groups == nil || len(groups) != 0 {
+		t.Fatalf("empty ProxyGroupsWithGeneration = (%#v, %d, %v), want ([], 0, true)", groups, gen, ok)
+	}
+
+	// 返回副本必须深拷贝且不可影响 Store 内部快照。
+	store, path := newFileStore(t, `{"auth-key":"k","proxy_profiles":[{"id":"office","name":"Office","proxy":"http://alice:pw@10.0.0.8:8080","enabled":true}],"proxy_groups":[{"id":"east","name":"East","strategy":"request_random","enabled":true,"nodes":[{"id":"n1","name":"n1","url":"http://bob:pw@10.0.0.9:8080","enabled":true}]}]}`)
+	profiles, pGen, pOK := store.ProxyProfilesWithGeneration()
+	if !pOK || pGen != 0 || len(profiles) != 1 {
+		t.Fatalf("initial profiles = (%#v, %d, %v)", profiles, pGen, pOK)
+	}
+	profiles[0]["proxy"] = "http://tampered:9999"
+
+	groups, gGen, gOK := store.ProxyGroupsWithGeneration()
+	if !gOK || gGen != 0 || len(groups) != 1 {
+		t.Fatalf("initial groups = (%#v, %d, %v)", groups, gGen, gOK)
+	}
+	groups[0]["name"] = "Tampered"
+	if nodes, ok := groups[0]["nodes"].([]any); ok && len(nodes) == 1 {
+		if nodeMap, ok := nodes[0].(map[string]any); ok {
+			nodeMap["url"] = "http://tampered-node:9999"
+		}
+	}
+
+	// 再次读取必须仍保持原值。
+	profilesAgain, _, _ := store.ProxyProfilesWithGeneration()
+	if cleanString(profilesAgain[0]["proxy"]) != "http://alice:pw@10.0.0.8:8080" {
+		t.Fatalf("store profile mutated through returned slice: %#v", profilesAgain[0])
+	}
+	groupsAgain, _, _ := store.ProxyGroupsWithGeneration()
+	if cleanString(groupsAgain[0]["name"]) != "East" {
+		t.Fatalf("store group name mutated through returned slice: %#v", groupsAgain[0])
+	}
+	nodesAgain := rawProxyList(groupsAgain[0]["nodes"])
+	if len(nodesAgain) != 1 || cleanString(nodesAgain[0]["url"]) != "http://bob:pw@10.0.0.9:8080" {
+		t.Fatalf("store group node mutated through returned slice: %#v", nodesAgain)
+	}
+
+	// 同锁按 mtime 重载外部磁盘变更。
+	if err := os.WriteFile(path, []byte(`{"auth-key":"k","proxy_profiles":[{"id":"ext-p","name":"ExtP","proxy":"http://ext:8080","enabled":true}],"proxy_groups":[{"id":"ext-g","name":"ExtG","strategy":"round_robin","enabled":true,"nodes":[]}]}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	store.writeMu.Lock()
+	store.loadedMtimeNs = 0
+	store.writeMu.Unlock()
+
+	reloadedProfiles, rpGen, rpOK := store.ProxyProfilesWithGeneration()
+	if !rpOK || rpGen != 0 || len(reloadedProfiles) != 1 || cleanString(reloadedProfiles[0]["id"]) != "ext-p" {
+		t.Fatalf("reloaded profiles = (%#v, %d, %v)", reloadedProfiles, rpGen, rpOK)
+	}
+	reloadedGroups, rgGen, rgOK := store.ProxyGroupsWithGeneration()
+	if !rgOK || rgGen != 0 || len(reloadedGroups) != 1 || cleanString(reloadedGroups[0]["id"]) != "ext-g" {
+		t.Fatalf("reloaded groups = (%#v, %d, %v)", reloadedGroups, rgGen, rgOK)
+	}
+}
+
+func TestProxyWithGenerationConcurrentUpsertSnapshotConsistency(t *testing.T) {
+	t.Run("profiles_insert_and_in_place_update", func(t *testing.T) {
+		store, _ := newFileStore(t, `{"auth-key":"k"}`)
+		const totalWrites = 12
+
+		var (
+			stop   atomic.Bool
+			reads  atomic.Int64
+			errMu  sync.Mutex
+			readEr error
+			wg     sync.WaitGroup
+		)
+		recordErr := func(err error) {
+			errMu.Lock()
+			if readEr == nil {
+				readEr = err
+			}
+			errMu.Unlock()
+		}
+
+		// 并发读取方：验证任意时刻列表长度、对象 ID 与 generation 完全同快照一致。
+		for r := 0; r < 4; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var prevGen uint64
+				for !stop.Load() {
+					items, gen, ok := store.ProxyProfilesWithGeneration()
+					reads.Add(1)
+					if !ok {
+						recordErr(errors.New("ProxyProfilesWithGeneration returned ok=false on non-nil store"))
+						return
+					}
+					if gen < prevGen {
+						recordErr(fmt.Errorf("generation regressed: %d < %d", gen, prevGen))
+						return
+					}
+					prevGen = gen
+					if uint64(len(items)) != gen {
+						recordErr(fmt.Errorf("profile snapshot mismatch: len=%d generation=%d", len(items), gen))
+						return
+					}
+					seen := make(map[string]bool, len(items))
+					for _, item := range items {
+						seen[cleanString(item["id"])] = true
+					}
+					for k := uint64(1); k <= gen; k++ {
+						wantID := fmt.Sprintf("p-%02d", k)
+						if !seen[wantID] {
+							recordErr(fmt.Errorf("generation=%d missing expected profile %s (got %d items)", gen, wantID, len(items)))
+							return
+						}
+					}
+				}
+			}()
+		}
+
+		for i := 1; i <= totalWrites; i++ {
+			res, err := store.UpsertProxyProfile(context.Background(), proxy.ProfileInput{
+				ID:      fmt.Sprintf("p-%02d", i),
+				Name:    fmt.Sprintf("Profile %02d", i),
+				Proxy:   fmt.Sprintf("http://u:pw@10.0.0.%d:8080", i),
+				Enabled: true,
+			}, ProxyWriteMeta{}, "admin")
+			if err != nil {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("UpsertProxyProfile %d: %v", i, err)
+			}
+			if res.Generation != uint64(i) {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("UpsertProxyProfile %d generation = %d, want %d", i, res.Generation, i)
+			}
+		}
+		stop.Store(true)
+		wg.Wait()
+
+		if readEr != nil {
+			t.Fatal(readEr)
+		}
+		if reads.Load() == 0 {
+			t.Fatal("expected concurrent reader goroutines to execute at least one snapshot read")
+		}
+	})
+
+	t.Run("groups_in_place_update_and_insert", func(t *testing.T) {
+		store, _ := newFileStore(t, `{"auth-key":"k","proxy_groups":[{"id":"east","name":"East","strategy":"request_random","enabled":true,"notes":"rev-0","nodes":[{"id":"n0","name":"n0","url":"http://n0:8080","enabled":true}]}]}`)
+		const totalUpdates = 12
+
+		var (
+			stop   atomic.Bool
+			reads  atomic.Int64
+			errMu  sync.Mutex
+			readEr error
+			wg     sync.WaitGroup
+		)
+		recordErr := func(err error) {
+			errMu.Lock()
+			if readEr == nil {
+				readEr = err
+			}
+			errMu.Unlock()
+		}
+
+		// 同 ID 就地更新时：长度始终为 1，但 notes="rev-k" 必须与 generation=k 严格同快照一致，
+		// 彻底杜绝旧内容配新版本或新内容配旧版本。
+		for r := 0; r < 4; r++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				var prevGen uint64
+				for !stop.Load() {
+					groups, gen, ok := store.ProxyGroupsWithGeneration()
+					reads.Add(1)
+					if !ok {
+						recordErr(errors.New("ProxyGroupsWithGeneration returned ok=false on non-nil store"))
+						return
+					}
+					if gen < prevGen {
+						recordErr(fmt.Errorf("generation regressed: %d < %d", gen, prevGen))
+						return
+					}
+					prevGen = gen
+					if len(groups) != 1 {
+						recordErr(fmt.Errorf("groups len = %d, want 1", len(groups)))
+						return
+					}
+					wantNotes := fmt.Sprintf("rev-%d", gen)
+					if gotNotes := cleanString(groups[0]["notes"]); gotNotes != wantNotes {
+						recordErr(fmt.Errorf("group snapshot mismatch: notes=%q generation=%d (want %q)", gotNotes, gen, wantNotes))
+						return
+					}
+				}
+			}()
+		}
+
+		for i := 1; i <= totalUpdates; i++ {
+			res, err := store.UpsertProxyGroup(context.Background(), proxy.GroupInput{
+				ID:       "east",
+				Name:     "East",
+				Strategy: "round_robin",
+				Enabled:  true,
+				Notes:    fmt.Sprintf("rev-%d", i),
+				Nodes: []proxy.NodeInput{
+					{ID: fmt.Sprintf("n%d", i), URL: fmt.Sprintf("http://node-%d:8080", i), Enabled: true, ImageConcurrencyLimit: 30},
+				},
+			}, ProxyWriteMeta{}, "admin")
+			if err != nil {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("UpsertProxyGroup %d: %v", i, err)
+			}
+			if res.Generation != uint64(i) {
+				stop.Store(true)
+				wg.Wait()
+				t.Fatalf("UpsertProxyGroup %d generation = %d, want %d", i, res.Generation, i)
+			}
+		}
+		stop.Store(true)
+		wg.Wait()
+
+		if readEr != nil {
+			t.Fatal(readEr)
+		}
+		if reads.Load() == 0 {
+			t.Fatal("expected concurrent reader goroutines to execute at least one snapshot read")
+		}
+	})
+
+	t.Run("mixed_concurrent_profile_and_group_writers", func(t *testing.T) {
+		store, _ := newFileStore(t, `{"auth-key":"k"}`)
+		const perKind = 6
+
+		var (
+			stop   atomic.Bool
+			errMu  sync.Mutex
+			readEr error
+			rwg    sync.WaitGroup
+			wwg    sync.WaitGroup
+		)
+		recordErr := func(err error) {
+			errMu.Lock()
+			if readEr == nil {
+				readEr = err
+			}
+			errMu.Unlock()
+		}
+
+		for r := 0; r < 2; r++ {
+			rwg.Add(2)
+			go func() {
+				defer rwg.Done()
+				var prevGen uint64
+				var prevLen int
+				for !stop.Load() {
+					items, gen, ok := store.ProxyProfilesWithGeneration()
+					if !ok {
+						recordErr(errors.New("profiles ok=false"))
+						return
+					}
+					if gen < prevGen || len(items) < prevLen {
+						recordErr(fmt.Errorf("profiles regressed: (%d,%d) < (%d,%d)", len(items), gen, prevLen, prevGen))
+						return
+					}
+					if uint64(len(items)) > gen || (len(items) > prevLen && gen-prevGen < uint64(len(items)-prevLen)) {
+						recordErr(fmt.Errorf("profiles observed newer items without generation advance: len %d->%d gen %d->%d", prevLen, len(items), prevGen, gen))
+						return
+					}
+					prevGen, prevLen = gen, len(items)
+				}
+			}()
+			go func() {
+				defer rwg.Done()
+				var prevGen uint64
+				var prevLen int
+				for !stop.Load() {
+					items, gen, ok := store.ProxyGroupsWithGeneration()
+					if !ok {
+						recordErr(errors.New("groups ok=false"))
+						return
+					}
+					if gen < prevGen || len(items) < prevLen {
+						recordErr(fmt.Errorf("groups regressed: (%d,%d) < (%d,%d)", len(items), gen, prevLen, prevGen))
+						return
+					}
+					if uint64(len(items)) > gen || (len(items) > prevLen && gen-prevGen < uint64(len(items)-prevLen)) {
+						recordErr(fmt.Errorf("groups observed newer items without generation advance: len %d->%d gen %d->%d", prevLen, len(items), prevGen, gen))
+						return
+					}
+					prevGen, prevLen = gen, len(items)
+				}
+			}()
+		}
+
+		wwg.Add(2)
+		go func() {
+			defer wwg.Done()
+			for i := 1; i <= perKind; i++ {
+				if _, err := store.UpsertProxyProfile(context.Background(), proxy.ProfileInput{
+					ID: fmt.Sprintf("mp-%02d", i), Proxy: fmt.Sprintf("http://p-%d:8080", i), Enabled: true,
+				}, ProxyWriteMeta{}, "admin"); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+		go func() {
+			defer wwg.Done()
+			for i := 1; i <= perKind; i++ {
+				if _, err := store.UpsertProxyGroup(context.Background(), proxy.GroupInput{
+					ID: fmt.Sprintf("mg-%02d", i), Strategy: "request_random", Enabled: true,
+					Nodes: []proxy.NodeInput{{ID: "n1", URL: fmt.Sprintf("http://g-%d:8080", i), Enabled: true}},
+				}, ProxyWriteMeta{}, "admin"); err != nil {
+					recordErr(err)
+					return
+				}
+			}
+		}()
+
+		wwg.Wait()
+		stop.Store(true)
+		rwg.Wait()
+		if readEr != nil {
+			t.Fatal(readEr)
+		}
+
+		profiles, pGen, pOK := store.ProxyProfilesWithGeneration()
+		groups, gGen, gOK := store.ProxyGroupsWithGeneration()
+		if !pOK || !gOK || len(profiles) != perKind || len(groups) != perKind || pGen != 2*perKind || gGen != 2*perKind {
+			t.Fatalf("final snapshot mismatch: profiles=(len=%d,gen=%d,ok=%v) groups=(len=%d,gen=%d,ok=%v)",
+				len(profiles), pGen, pOK, len(groups), gGen, gOK)
+		}
+	})
 }

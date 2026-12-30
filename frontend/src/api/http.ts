@@ -45,6 +45,7 @@ export function toConsoleErrorInfo(err: unknown): ConsoleErrorInfo {
       message: err.message,
       retryAfterSeconds: err.retryAfterSeconds ?? null,
       outcomeUnknown: err.outcomeUnknown,
+      conflictGeneration: err.conflictGeneration ?? null,
     }
   }
   return {
@@ -53,6 +54,7 @@ export function toConsoleErrorInfo(err: unknown): ConsoleErrorInfo {
     message: '请求未能完成，请稍后重试。',
     retryAfterSeconds: null,
     outcomeUnknown: false,
+    conflictGeneration: null,
   }
 }
 
@@ -300,17 +302,42 @@ export function createAdminHttpClient(
         options.onUnauthorized(requestEpoch)
       }
 
+      // 写请求遭遇 502/504 网关异常、非 JSON 5xx、空体 5xx 或无明确业务错误码的 5xx 时，
+      // 无法判定服务端是否已落盘，必须标为结果未知；
+      // 显式 JSON 4xx/500/503 业务拒绝（如 maintenance_mode / setup_required / api_keys_write_failed / proxy_write_failed / reference_check_failed）保持 outcomeUnknown=false。
+      const isEmptyBody = rawText.trim().length === 0
+      const writeOutcomeUnknown =
+        isWrite &&
+        (response.status === 502 ||
+          response.status === 504 ||
+          (response.status >= 500 &&
+            (jsonParseFailed || isEmptyBody || safeErr.code === null)))
+
       throw new ConsoleServiceError({
         kind: safeErr.kind,
         status: safeErr.status,
         code: safeErr.code,
-        message: safeErr.message,
+        message:
+          writeOutcomeUnknown && safeErr.code === null
+            ? '网关或服务端响应异常，无法确认本次写操作是否已生效，请先刷新核查状态，切勿直接重发。'
+            : safeErr.message,
         retryAfterSeconds: safeErr.retryAfterSeconds,
-        outcomeUnknown: false,
+        outcomeUnknown: writeOutcomeUnknown,
+        conflictGeneration: safeErr.conflictGeneration,
       })
     }
 
     if (jsonParseFailed) {
+      if (isWrite) {
+        throw new ConsoleServiceError({
+          kind: 'network_unknown',
+          status: response.status,
+          code: 'invalid_write_response',
+          message:
+            '服务端返回了非预期的响应格式，无法确认本次写操作是否已生效，请先刷新核查当前状态，切勿直接重发。',
+          outcomeUnknown: true,
+        })
+      }
       throw new ConsoleServiceError({
         kind: 'server_error',
         status: response.status,

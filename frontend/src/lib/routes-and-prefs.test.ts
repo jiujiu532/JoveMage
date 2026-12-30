@@ -1,33 +1,45 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  ALLOWED_KEYS_PAGE_SIZES,
+  DEFAULT_KEYS_PAGE_SIZE,
   DEFAULT_MONITOR_REFRESH_INTERVAL_SECS,
   MAX_MONITOR_REFRESH_INTERVAL_SECS,
   MIN_MONITOR_REFRESH_INTERVAL_SECS,
   parseAccountsViewPreference,
+  parseKeysPageSize,
   parseMonitorRefreshInterval,
   readAccountsPageSizePreference,
   readAccountsViewPreference,
+  readKeysPageSizePreference,
   readMonitorRefreshIntervalPreference,
   readSidebarCollapsedPreference,
   readThemePreference,
+  writeAccountsPageSizePreference,
+  writeKeysPageSizePreference,
   writeMonitorRefreshIntervalPreference,
   writeThemePreference,
 } from './preferences'
 import {
   F1_CONSOLE_ROUTES,
   F2_CONSOLE_ROUTES,
+  F3_CONSOLE_ROUTES,
   MAX_INT32,
   UNMIGRATED_CONSOLE_ROUTES,
   buildAccountsSearch,
+  buildKeysSearch,
   computeInitialSanitizedLocation,
   getRouterBasePath,
   getUnmigratedRouteMeta,
   isSafeHashAnchor,
   isSafePageForSize,
   parseAccountsSearch,
+  parseKeysSearch,
   parseLegacyHashTarget,
   parseLoginSearch,
+  resolveConsoleNavDestination,
   resolveNormalizedAccountsSearch,
+  resolveNormalizedKeysSearch,
+  resolveTrustedRouterTarget,
   safeTarget,
   sanitizeBrowserLocationBeforeRouter,
   sanitizeHistoryState,
@@ -736,7 +748,7 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     window.history.replaceState(null, '', '/')
   })
 
-  it('UNMIGRATED_CONSOLE_ROUTES 完整保留剩余 17 条 F3/F4/F5 未迁旧路由归属，并将 /monitor 纳入 F2 已迁路由支持直达与旧 Hash 迁移', () => {
+  it('UNMIGRATED_CONSOLE_ROUTES 完整保留剩余 15 条 F4/F5 未迁旧路由归属，并将 /monitor、/keys、/proxy 纳入 F3 已迁路由支持直达与旧 Hash 迁移', () => {
     expect(F2_CONSOLE_ROUTES).toEqual([
       '/setup',
       '/login',
@@ -744,10 +756,17 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
       '/monitor',
       '/accounts',
     ])
+    expect(F3_CONSOLE_ROUTES).toEqual([
+      '/setup',
+      '/login',
+      '/',
+      '/monitor',
+      '/accounts',
+      '/keys',
+      '/proxy',
+    ])
 
-    const expectedPhases: Record<string, 'F3' | 'F4' | 'F5'> = {
-      '/keys': 'F3',
-      '/proxy': 'F3',
+    const expectedPhases: Record<string, 'F4' | 'F5'> = {
       '/logs': 'F4',
       '/logs/tasks': 'F4',
       '/gallery': 'F4',
@@ -766,15 +785,17 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     }
 
     const unmigratedPaths = Object.keys(UNMIGRATED_CONSOLE_ROUTES)
-    // F2 5 条 + 未迁 17 条 = 旧控制台全部 22 条，互斥无交叠
-    expect(unmigratedPaths).toHaveLength(17)
-    expect(F2_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
-    for (const f2Path of F2_CONSOLE_ROUTES) {
-      expect(unmigratedPaths).not.toContain(f2Path)
+    // F3 7 条 + 未迁 15 条 = 旧控制台全部 22 条，互斥无交叠
+    expect(unmigratedPaths).toHaveLength(15)
+    expect(F3_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
+    for (const f3Path of F3_CONSOLE_ROUTES) {
+      expect(unmigratedPaths).not.toContain(f3Path)
     }
 
-    // /monitor 不再属于未迁路由，双基址直达、登录回跳与旧 /#/monitor 均放行且剥离敏感/重复查询键
+    // /monitor、/keys、/proxy 不再属于未迁路由
     expect(getUnmigratedRouteMeta('/monitor')).toBeNull()
+    expect(getUnmigratedRouteMeta('/keys')).toBeNull()
+    expect(getUnmigratedRouteMeta('/proxy')).toBeNull()
     expect(sanitizeRedirectTarget('/monitor')).toBe('/monitor')
     expect(sanitizeRedirectTarget('/monitor/?token=secret&a=1&a=2')).toBe(
       '/monitor',
@@ -949,5 +970,338 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     expect(window.localStorage.getItem('jm-f0:accounts-view-mode')).toBeNull()
     expect(window.localStorage.getItem('jm-f0:theme-mode')).toBeNull()
     expect(window.localStorage.getItem('jm-f0:sidebar-collapsed')).toBeNull()
+  })
+})
+
+describe('F3 /keys 与 /proxy 路由、密钥页长偏好及集中目标解析器', () => {
+  beforeEach(() => {
+    window.localStorage.clear()
+  })
+
+  it('keys-page-size 严格支持 10/20/50、只读兼容旧键且与 accounts-page-size 彻底隔离', () => {
+    expect(ALLOWED_KEYS_PAGE_SIZES).toEqual([10, 20, 50])
+    expect(DEFAULT_KEYS_PAGE_SIZE).toBe(10)
+
+    // 严格数字与字符串解析
+    expect(parseKeysPageSize(10)).toBe(10)
+    expect(parseKeysPageSize(20)).toBe(20)
+    expect(parseKeysPageSize(50)).toBe(50)
+    expect(parseKeysPageSize('10')).toBe(10)
+    expect(parseKeysPageSize('20')).toBe(20)
+    expect(parseKeysPageSize('50')).toBe(50)
+    for (const invalid of [
+      null,
+      undefined,
+      '',
+      ' 10 ',
+      '010',
+      '10.0',
+      '1e1',
+      0,
+      15,
+      25,
+      100,
+      '100',
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+    ]) {
+      expect(
+        parseKeysPageSize(invalid as string | number | null | undefined),
+        `应拒绝非法页长: ${String(invalid)}`,
+      ).toBeNull()
+    }
+
+    // 缺省默认 10，不受 accounts-page-size 影响
+    window.localStorage.setItem('accounts-page-size', '100')
+    writeAccountsPageSizePreference(50)
+    expect(readKeysPageSizePreference()).toBe(10)
+
+    // 只读兼容旧 Vue 键 keys-page-size，不写隔离键
+    window.localStorage.setItem('keys-page-size', '20')
+    expect(readKeysPageSizePreference()).toBe(20)
+    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+
+    // 旧键非法时安全回退 10
+    window.localStorage.setItem('keys-page-size', '100')
+    expect(readKeysPageSizePreference()).toBe(10)
+
+    // 写入仅落入隔离前缀键 jm-f0:keys-page-size，不改旧 keys-page-size 或 accounts-page-size
+    window.localStorage.setItem('keys-page-size', '20')
+    writeKeysPageSizePreference(50)
+    expect(readKeysPageSizePreference()).toBe(50)
+    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBe('50')
+    expect(window.localStorage.getItem('keys-page-size')).toBe('20')
+    expect(window.localStorage.getItem('jm-f0:accounts-page-size')).toBe('50')
+    expect(window.localStorage.getItem('accounts-page-size')).toBe('100')
+  })
+
+  it('/keys 查询编解码严格白名单化，剥离 search/q/key/token/secret 与重复参数，并保留 ?page=1 / ?status=all 非裸语义', () => {
+    window.localStorage.setItem('keys-page-size', '50')
+
+    // 1. 裸 /keys 读偏好 50；带筛选或页码的分享链补默认 10 且不改偏好
+    const bare = resolveNormalizedKeysSearch(parseKeysSearch({}))
+    expect(bare).toEqual({ normalized: { page_size: 50 }, needsReplace: true })
+
+    const filtered = resolveNormalizedKeysSearch(
+      parseKeysSearch({ status: 'disabled', search: 'secret', q: 'sk-abc' }),
+    )
+    expect(filtered).toEqual({
+      normalized: { status: 'disabled', page_size: 10 },
+      needsReplace: true,
+    })
+
+    const paged = resolveNormalizedKeysSearch(parseKeysSearch({ page: '2' }))
+    expect(paged).toEqual({
+      normalized: { page: 2, page_size: 10 },
+      needsReplace: true,
+    })
+
+    const explicitSize = resolveNormalizedKeysSearch(
+      parseKeysSearch({ status: 'enabled', page: 3, page_size: 20 }),
+    )
+    expect(explicitSize).toEqual({
+      normalized: { status: 'enabled', page: 3, page_size: 20 },
+      needsReplace: false,
+    })
+    expect(readKeysPageSizePreference()).toBe(50)
+    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+
+    // 2. buildKeysSearch 省略默认值
+    expect(
+      buildKeysSearch({ status: 'all', page: 1, pageSize: 20 }),
+    ).toEqual({ page_size: 20 })
+    expect(
+      buildKeysSearch({ status: 'enabled', page: 2, pageSize: 50 }),
+    ).toEqual({ status: 'enabled', page: 2, page_size: 50 })
+
+    // 3. 剥离私有/敏感参数、非法值、前导零、重复参数与 int32 溢出页码
+    expect(
+      sanitizeRedirectTarget(
+        '/keys?status=enabled&page=2&page_size=20&search=prod&q=sk-live&key=sk-123&token=abc&secret=xyz',
+      ),
+    ).toBe('/keys?status=enabled&page=2&page_size=20')
+
+    expect(
+      sanitizeRedirectTarget('/keys?status=enabled&status=disabled'),
+    ).toBe('/keys')
+    expect(sanitizeRedirectTarget('/keys?page=2&page=3')).toBe('/keys')
+    expect(sanitizeRedirectTarget('/keys?page_size=10&page_size=20')).toBe(
+      '/keys',
+    )
+    expect(
+      sanitizeRedirectTarget('/keys?page_size=100&status=unknown&page=02'),
+    ).toBe('/keys')
+
+    const maxPageFor50 = Math.floor(MAX_INT32 / 50)
+    expect(
+      parseKeysSearch({ page: String(maxPageFor50), page_size: '50' }),
+    ).toEqual({ page: maxPageFor50, page_size: 50 })
+    expect(
+      parseKeysSearch({ page: String(maxPageFor50 + 1), page_size: '50' }),
+    ).toEqual({ page_size: 50 })
+    expect(
+      sanitizeRedirectTarget(`/keys?page=${maxPageFor50 + 1}&page_size=50`),
+    ).toBe('/keys?page_size=50')
+    expect(
+      parseKeysSearch({
+        status: ['enabled', 'disabled'],
+        page: ['2', '3'],
+        page_size: ['10', '20'],
+      }),
+    ).toEqual({})
+
+    // 4. 显式 ?page=1 与 ?status=all 分享链保留非裸列表语义（固定补 page_size=10，不读偏好 50）
+    expect(sanitizeRedirectTarget('/keys?page=1')).toBe('/keys?page_size=10')
+    expect(sanitizeRedirectTarget('/keys?status=all')).toBe(
+      '/keys?page_size=10',
+    )
+    expect(
+      computeInitialSanitizedLocation({
+        pathname: '/keys',
+        search: '?page=1&search=leak',
+        hash: '',
+        historyState: null,
+        mountBase: '/',
+      }).targetUrl,
+    ).toBe('/keys?page_size=10')
+    expect(
+      sanitizeLocationHref('/keys?status=all', '/', {
+        normalizeKeysPageSize: true,
+      }),
+    ).toBe('/keys?page_size=10')
+    expect(
+      sanitizeLocationHref('/keys', '/', { normalizeKeysPageSize: true }),
+    ).toBe('/keys?page_size=50')
+    expect(window.localStorage.getItem('keys-page-size')).toBe('50')
+    expect(window.localStorage.getItem('jm-f0:keys-page-size')).toBeNull()
+  })
+
+  it('/proxy 严格剥离全部查询参数，并验证双基址、旧 Hash 与无害锚点', () => {
+    expect(
+      sanitizeRedirectTarget(
+        '/proxy?config=1&node=n1&url=http://user:pass@1.2.3.4:8080&search=hk&q=1&token=abc',
+      ),
+    ).toBe('/proxy')
+    expect(sanitizeRedirectTarget('/proxy/')).toBe('/proxy')
+    expect(
+      sanitizeRedirectTarget('/jovemage/proxy?node=1&secret=1', '/jovemage'),
+    ).toBe('/proxy')
+    expect(
+      sanitizeRedirectTarget('/jovemage/jovemage/proxy', '/jovemage'),
+    ).toBe('/')
+    expect(
+      sanitizeRedirectTarget(
+        '/jovemage/keys?status=disabled&page=2&search=leak',
+        '/jovemage',
+      ),
+    ).toBe('/keys?status=disabled&page=2')
+    expect(
+      sanitizeRedirectTarget('/jovemage/jovemage/keys?status=enabled', '/jovemage'),
+    ).toBe('/')
+
+    for (const mountBase of ['/', '/jovemage/']) {
+      const prefix = mountBase === '/' ? '' : '/jovemage'
+
+      // 1. /keys 直达 + 安全锚点 + 剥离敏感查询
+      const directKeys = computeInitialSanitizedLocation({
+        pathname: `${prefix}/keys`,
+        search: '?status=enabled&page=2&page_size=20&key=sk-secret&search=foo',
+        hash: '#keys-section',
+        historyState: null,
+        mountBase,
+      })
+      expect(directKeys.target.valid).toBe(true)
+      expect(directKeys.target.name).toBe('keys')
+      expect(directKeys.target.path).toBe('/keys')
+      expect(directKeys.targetUrl).toBe(
+        `${prefix}/keys?status=enabled&page=2&page_size=20#keys-section`,
+      )
+      expect(JSON.stringify(directKeys)).not.toContain('sk-secret')
+
+      // 2. /proxy 直达 + 安全锚点 + 剥离全部查询
+      const directProxy = computeInitialSanitizedLocation({
+        pathname: `${prefix}/proxy`,
+        search: '?group=g1&url=http://u:p@host:8080&search=x',
+        hash: '#proxy-groups',
+        historyState: null,
+        mountBase,
+      })
+      expect(directProxy.target.valid).toBe(true)
+      expect(directProxy.target.name).toBe('proxy')
+      expect(directProxy.target.path).toBe('/proxy')
+      expect(directProxy.targetUrl).toBe(`${prefix}/proxy#proxy-groups`)
+      expect(JSON.stringify(directProxy)).not.toContain('host:8080')
+
+      // 3. 危险 hash 片段在 /keys 和 /proxy 上被剥离
+      for (const path of ['/keys', '/proxy']) {
+        const dirtyHash = computeInitialSanitizedLocation({
+          pathname: `${prefix}${path}`,
+          search: '',
+          hash: '#token=LEAK',
+          historyState: null,
+          mountBase,
+        })
+        expect(dirtyHash.needsReplace).toBe(true)
+        expect(dirtyHash.targetUrl).toBe(`${prefix}${path}`)
+      }
+
+      // 4. 旧 Hash 书签 #/keys?... 与 #/proxy?... 忽略外层 query
+      const legacyKeys = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?outer=OUTER_LEAK&status=disabled',
+        hash: '#/keys?status=enabled&page=3&search=INNER_LEAK',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyKeys.migratedFromLegacyHash).toBe(true)
+      expect(legacyKeys.target.valid).toBe(true)
+      expect(legacyKeys.target.name).toBe('keys')
+      expect(legacyKeys.targetUrl).toBe(`${prefix}/keys?status=enabled&page=3`)
+      expect(JSON.stringify(legacyKeys)).not.toContain('LEAK')
+
+      const legacyProxy = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?outer=OUTER_LEAK',
+        hash: '#/proxy?node=1&secret=INNER_LEAK',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyProxy.migratedFromLegacyHash).toBe(true)
+      expect(legacyProxy.target.valid).toBe(true)
+      expect(legacyProxy.target.name).toBe('proxy')
+      expect(legacyProxy.targetUrl).toBe(`${prefix}/proxy`)
+      expect(JSON.stringify(legacyProxy)).not.toContain('LEAK')
+    }
+  })
+
+  it('resolveTrustedRouterTarget 与 resolveConsoleNavDestination 统一解析五类可信目标并阻断非法回跳', () => {
+    expect(resolveTrustedRouterTarget('/')).toEqual({ to: '/' })
+    expect(resolveTrustedRouterTarget(null)).toEqual({ to: '/' })
+    expect(resolveTrustedRouterTarget(undefined)).toEqual({ to: '/' })
+    expect(resolveTrustedRouterTarget('/monitor?foo=bar')).toEqual({
+      to: '/monitor',
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/accounts?channel=vivify&status=limited&page=2&page_size=50&q=secret',
+      ),
+    ).toEqual({
+      to: '/accounts',
+      search: {
+        channel: 'vivify',
+        status: 'limited',
+        page: 2,
+        page_size: 50,
+      },
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/keys?status=enabled&page=2&page_size=20&search=secret&key=sk-123',
+      ),
+    ).toEqual({
+      to: '/keys',
+      search: { status: 'enabled', page: 2, page_size: 20 },
+    })
+    expect(resolveTrustedRouterTarget('/keys?page=1')).toEqual({
+      to: '/keys',
+      search: { page_size: 10 },
+    })
+    expect(
+      resolveTrustedRouterTarget('/jovemage/keys?status=disabled', '/jovemage'),
+    ).toEqual({
+      to: '/keys',
+      search: { status: 'disabled' },
+    })
+    expect(
+      resolveTrustedRouterTarget(
+        '/jovemage/proxy?node=1&secret=abc',
+        '/jovemage',
+      ),
+    ).toEqual({ to: '/proxy' })
+
+    // 公共页、外链、双前缀与未迁路由统一落回 '/'
+    for (const bad of [
+      '/login?redirect=/keys',
+      '/setup',
+      'https://evil.example/keys',
+      '/settings/basic',
+      '/api/keys',
+      '/jovemage/jovemage/keys',
+    ]) {
+      expect(resolveTrustedRouterTarget(bad, '/jovemage')).toEqual({ to: '/' })
+    }
+
+    // 导航目标映射
+    expect(resolveConsoleNavDestination('/')).toEqual({ to: '/' })
+    expect(resolveConsoleNavDestination('/monitor')).toEqual({ to: '/monitor' })
+    expect(resolveConsoleNavDestination('/accounts')).toEqual({
+      to: '/accounts',
+      search: {},
+    })
+    expect(resolveConsoleNavDestination('/keys')).toEqual({
+      to: '/keys',
+      search: {},
+    })
+    expect(resolveConsoleNavDestination('/proxy')).toEqual({ to: '/proxy' })
   })
 })

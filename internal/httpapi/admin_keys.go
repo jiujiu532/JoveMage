@@ -107,6 +107,7 @@ func (s *Server) handleAPIKeysList(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIKeysCreate 处理 POST /api/keys：创建新应用密钥，完整明文 key 仅在本次响应返回一次。
 func (s *Server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	identity, ok := s.requireAdmin(w, r)
 	if !ok {
 		return
@@ -162,6 +163,7 @@ func (s *Server) handleAPIKeysUpdate(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIKeyRotate 处理 POST /api/keys/{id}/rotate：轮换应用密钥，保留稳定 id 与历史用量归属不变。
 func (s *Server) handleAPIKeyRotate(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r)
 		return

@@ -6,11 +6,18 @@ import {
   useRouter,
 } from '@tanstack/react-router'
 import { toast } from 'sonner'
-import { ConsoleShell } from '@/components/layout/ConsoleShell'
+import {
+  ConsoleShell,
+  type ConsoleNavPath,
+} from '@/components/layout/ConsoleShell'
 import { useConsoleServices } from '@/contracts/context'
 import { MonitorPage } from '@/features/monitor/MonitorPage'
 import { useAuthSession } from '@/hooks/useAuthSession'
-import { sanitizeRedirectTarget } from '@/lib/routes'
+import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
+import {
+  resolveConsoleNavDestination,
+  sanitizeRedirectTarget,
+} from '@/lib/routes'
 
 function MonitorRouteComponent() {
   const navigate = useNavigate()
@@ -25,6 +32,27 @@ function MonitorRouteComponent() {
     return null
   }
 
+  const handleNavigate = (to: ConsoleNavPath) => {
+    const dest = resolveConsoleNavDestination(to)
+    switch (dest.to) {
+      case '/monitor':
+        void navigate({ to: '/monitor' })
+        break
+      case '/accounts':
+        void navigate({ to: '/accounts', search: dest.search })
+        break
+      case '/keys':
+        void navigate({ to: '/keys', search: dest.search })
+        break
+      case '/proxy':
+        void navigate({ to: '/proxy' })
+        break
+      default:
+        void navigate({ to: '/' })
+        break
+    }
+  }
+
   return (
     <ConsoleShell
       currentPath="/monitor"
@@ -32,27 +60,23 @@ function MonitorRouteComponent() {
       resolveHref={(to) =>
         basePath === '/' ? to : `${basePath}${to === '/' ? '/' : to}`
       }
-      onNavigate={(to) => {
-        if (to === '/accounts') {
-          void navigate({ to: '/accounts', search: {} })
-        } else if (to === '/monitor') {
-          void navigate({ to: '/monitor' })
-        } else {
-          void navigate({ to: '/' })
-        }
-      }}
+      onNavigate={handleNavigate}
       onLogout={async () => {
         const result = await auth.logout()
         if (result.status === 'logged_out') {
           queryClient.clear()
-          await navigate({ to: '/login', search: {}, replace: true })
+          await runWithForcedNavigationBypass(() =>
+            navigate({ to: '/login', search: {}, replace: true }),
+          )
         } else if (result.status === 'rejected') {
           toast.error(result.error?.message || '退出登录失败，请稍后重试')
         }
       }}
       onPasswordChanged={() => {
         queryClient.clear()
-        void navigate({ to: '/login', search: {}, replace: true })
+        void runWithForcedNavigationBypass(() =>
+          navigate({ to: '/login', search: {}, replace: true }),
+        )
       }}
     >
       <MonitorPage />

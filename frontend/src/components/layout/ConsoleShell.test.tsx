@@ -21,16 +21,28 @@ import { ConsoleShell } from './ConsoleShell'
 function createViewportController(initialMaxWidth960: boolean) {
   let matchesDrawer = initialMaxWidth960
   let matchesMobile = false
+  let matchesShortHeight = false
   const drawerListeners = new Set<() => void>()
   const mobileListeners = new Set<() => void>()
+  const shortHeightListeners = new Set<() => void>()
 
   const matchMediaMock = vi.fn().mockImplementation((query: string) => {
     const isDrawerQuery = query.includes('max-width: 960px')
     const isMobileQuery = query.includes('max-width: 640px')
-    const listeners = isDrawerQuery ? drawerListeners : isMobileQuery ? mobileListeners : null
+    const isShortHeightQuery = query.includes('max-height: 400px')
+    const listeners = isDrawerQuery
+      ? drawerListeners
+      : isMobileQuery
+        ? mobileListeners
+        : isShortHeightQuery
+          ? shortHeightListeners
+          : null
     return {
       get matches() {
-        return isDrawerQuery ? matchesDrawer : isMobileQuery && matchesMobile
+        if (isDrawerQuery) return matchesDrawer
+        if (isMobileQuery) return matchesMobile
+        if (isShortHeightQuery) return matchesShortHeight
+        return false
       },
       media: query,
       onchange: null,
@@ -60,6 +72,10 @@ function createViewportController(initialMaxWidth960: boolean) {
     setMobileViewport(next: boolean) {
       matchesMobile = next
       act(() => mobileListeners.forEach((fn) => fn()))
+    },
+    setShortHeightViewport(next: boolean) {
+      matchesShortHeight = next
+      act(() => shortHeightListeners.forEach((fn) => fn()))
     },
   }
 }
@@ -191,7 +207,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     vi.unstubAllGlobals()
   })
 
-  it('桌面端渲染品牌、版本号、三条真实导航（概览/实时监控/账号管理）、纯文本页头与面包屑', async () => {
+  it('桌面端渲染品牌、版本号、五条真实导航（概览/实时监控/账号管理/API 密钥/代理管理）、纯文本页头与面包屑', async () => {
     const user = userEvent.setup()
     const onNavigate = vi.fn()
     const onLogout = vi.fn()
@@ -216,12 +232,18 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
 
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
     const links = within(nav).getAllByRole('link')
-    expect(links).toHaveLength(3)
+    expect(links).toHaveLength(5)
     expect(links[0]).toHaveAttribute('aria-current', 'page')
     expect(links[0]).toHaveAttribute('href', '/jovemage/')
+    expect(links[0]).toHaveAccessibleName('概览')
     expect(links[1]).toHaveAttribute('href', '/jovemage/monitor')
     expect(links[1]).toHaveAccessibleName('实时监控')
     expect(links[2]).toHaveAttribute('href', '/jovemage/accounts')
+    expect(links[2]).toHaveAccessibleName('账号管理')
+    expect(links[3]).toHaveAttribute('href', '/jovemage/keys')
+    expect(links[3]).toHaveAccessibleName('API 密钥')
+    expect(links[4]).toHaveAttribute('href', '/jovemage/proxy')
+    expect(links[4]).toHaveAccessibleName('代理管理')
 
     const heading = screen.getByRole('heading', { level: 1, name: '概览' })
     expect(heading).toHaveAttribute('id', 'console-page-heading')
@@ -237,6 +259,12 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     await user.click(links[2]!)
     expect(onNavigate).toHaveBeenCalledWith('/accounts')
 
+    await user.click(links[3]!)
+    expect(onNavigate).toHaveBeenCalledWith('/keys')
+
+    await user.click(links[4]!)
+    expect(onNavigate).toHaveBeenCalledWith('/proxy')
+
     expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()
     const admin = screen.getByRole('button', { name: '管理员菜单' })
     await user.click(admin)
@@ -247,6 +275,89 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     await user.click(admin)
     await user.click(screen.getByRole('button', { name: '退出登录' }))
     expect(onLogout).toHaveBeenCalledTimes(1)
+  })
+
+  it('/keys 继承固定列表桌面滚动并在 <=640px 或高度 <=400px 切单画布，/keys 与 /proxy 激活态正确', () => {
+    const viewport = createViewportController(false)
+    const { services } = createMockServices()
+
+    const { rerender } = renderShell(
+      <ConsoleShell
+        currentPath="/keys"
+        pageTitle="API 密钥"
+        onNavigate={vi.fn()}
+        onLogout={vi.fn()}
+      >
+        <section>密钥表体和分页</section>
+      </ConsoleShell>,
+      services,
+    )
+
+    const nav = screen.getByRole('navigation', { name: '控制台导航' })
+    expect(within(nav).getByRole('link', { name: 'API 密钥' })).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    expect(
+      within(nav).getByRole('link', { name: '代理管理' }),
+    ).not.toHaveAttribute('aria-current')
+
+    const main = screen.getByRole('main')
+    const contentWrap = screen.getByText('密钥表体和分页').parentElement
+    expect(main).toHaveClass('flex', 'flex-col', 'min-h-0', 'overflow-hidden')
+    expect(contentWrap).toHaveClass(
+      'flex',
+      'flex-col',
+      'flex-1',
+      'min-h-0',
+      'overflow-hidden',
+    )
+
+    // 641–960px 抽屉模式下仍保持固定表体滚动
+    viewport.setDrawerViewport(true)
+    expect(main).toHaveClass('overflow-hidden')
+    expect(contentWrap).toHaveClass('overflow-hidden')
+
+    // <=640px 切换单画布卡片流滚动
+    viewport.setMobileViewport(true)
+    expect(main).toHaveClass('overflow-y-auto')
+    expect(contentWrap).not.toHaveClass('overflow-hidden')
+
+    // 恢复宽度，切换高度 <=400px 短横屏同样退为单画布滚动
+    viewport.setMobileViewport(false)
+    expect(main).toHaveClass('overflow-hidden')
+    viewport.setShortHeightViewport(true)
+    expect(main).toHaveClass('overflow-y-auto')
+    expect(contentWrap).not.toHaveClass('overflow-hidden')
+
+    viewport.setShortHeightViewport(false)
+    viewport.setDrawerViewport(false)
+    expect(main).toHaveClass('overflow-hidden')
+
+    // /proxy 使用正常单画布滚动且导航激活态切至「代理管理」
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/proxy"
+            pageTitle="代理管理"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <section>代理工作区</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    const updatedNav = screen.getByRole('navigation', { name: '控制台导航' })
+    expect(
+      within(updatedNav).getByRole('link', { name: '代理管理' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(
+      within(updatedNav).getByRole('link', { name: 'API 密钥' }),
+    ).not.toHaveAttribute('aria-current')
+    expect(screen.getByRole('main')).toHaveClass('overflow-y-auto')
   })
 
   it('账号页在 641–960px 抽屉下仍锁定画布，只有手机改回整页滚动', () => {

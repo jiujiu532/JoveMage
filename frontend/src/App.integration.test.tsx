@@ -1,6 +1,6 @@
 import { QueryClientProvider } from '@tanstack/react-query'
 import { RouterProvider, createMemoryHistory } from '@tanstack/react-router'
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { act, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import { bootstrapRealConsoleServices } from '@/api/bootstrap'
@@ -347,6 +347,51 @@ function createRealBackendMock(initial: {
     proxy: 'http://proxyuser:proxypass@10.0.0.2:8080',
   }
 
+  let keysGen = 1
+  let proxyGen = 1
+  let settingsGen = 1
+  let proxySettingsState = {
+    proxy: '',
+    fallback_proxy: '',
+  }
+  const apiKeysState: Array<Record<string, unknown>> = [
+    {
+      id: 'key-f3-int-01',
+      name: '默认业务密钥',
+      key_prefix: 'jm_live_int01',
+      enabled: true,
+      allowed_channels: null,
+      allowed_routes: null,
+      ip_allow: [],
+      ip_deny: [],
+      created_at: '2026-12-29T08:00:00Z',
+      rotated_at: null,
+      last_used_at: null,
+      usage_summary: { total_calls: 12, success_calls: 11, failed_calls: 1 },
+    },
+  ]
+  const proxyGroupsState: Array<Record<string, unknown>> = [
+    {
+      id: 'pg-initial',
+      name: '初始出口组',
+      strategy: 'round_robin',
+      rotation_interval_minutes: 0,
+      enabled: true,
+      notes: '',
+      nodes: [
+        {
+          id: 'node-1',
+          name: '主节点',
+          url: 'http://[REDACTED]@127.0.0.1:18080',
+          enabled: true,
+          image_concurrency_limit: 30,
+          notes: '',
+        },
+      ],
+    },
+  ]
+  const proxyProfilesState: Array<Record<string, unknown>> = []
+
   const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const rawUrl = typeof input === 'string' ? input : input.toString()
     const method = (init?.method ?? 'GET').toUpperCase()
@@ -469,7 +514,11 @@ function createRealBackendMock(initial: {
     if (pathname === '/api/account-groups') {
       return jsonResponse({
         groups: [{ id: 'grp-prod', name: '主力生产组' }],
-        proxy_groups: [],
+        proxy_groups: proxyGroupsState.map((g) => ({
+          id: g.id,
+          name: g.name,
+          enabled: g.enabled,
+        })),
       })
     }
     if (pathname === '/api/overview/stats') {
@@ -745,6 +794,176 @@ function createRealBackendMock(initial: {
         page: 1,
         page_size: Number(parsed.searchParams.get('page_size') || 20),
         as_of: '2026-12-29T10:00:00Z',
+      })
+    }
+
+    if (pathname === '/api/keys' && method === 'GET') {
+      return jsonResponse({ items: apiKeysState, generation: keysGen })
+    }
+    if (pathname === '/api/keys' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      const prevGen = keysGen
+      keysGen += 1
+      const created = {
+        id: `key-f3-created-${keysGen}`,
+        name: String(body.name || '新建密钥'),
+        key_prefix: `jm_live_n${keysGen}`,
+        enabled: true,
+        allowed_channels:
+          body.allowed_channels === undefined ? null : body.allowed_channels,
+        allowed_routes:
+          body.allowed_routes === undefined ? null : body.allowed_routes,
+        ip_allow: Array.isArray(body.ip_allow) ? body.ip_allow : [],
+        ip_deny: Array.isArray(body.ip_deny) ? body.ip_deny : [],
+        created_at: '2026-12-30T04:00:00Z',
+        rotated_at: null,
+        last_used_at: null,
+        usage_summary: { total_calls: 0, success_calls: 0, failed_calls: 0 },
+      }
+      apiKeysState.push(created)
+      return jsonResponse(
+        {
+          item: created,
+          items: apiKeysState,
+          key: 'jm_synthetic_once_secret_f3_int_999',
+          generation: keysGen,
+          current_generation: keysGen,
+          previous_generation: prevGen,
+          idempotent: false,
+          degraded: false,
+        },
+        200,
+        { 'Cache-Control': 'no-store' },
+      )
+    }
+    if (pathname === '/api/settings' && method === 'GET') {
+      return jsonResponse({
+        config: {
+          proxy: proxySettingsState.proxy,
+          fallback_proxy: proxySettingsState.fallback_proxy,
+          proxy_runtime: {
+            egress_mode: 'direct',
+            clearance_mode: 'none',
+          },
+          unrelated_f5_secret_field: 'must-be-stripped',
+        },
+        generation: settingsGen,
+      })
+    }
+    if (pathname === '/api/settings' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as {
+        patch?: { proxy?: string; fallback_proxy?: string }
+      }
+      const prevGen = settingsGen
+      settingsGen += 1
+      if (body.patch?.proxy !== undefined) {
+        proxySettingsState = { ...proxySettingsState, proxy: body.patch.proxy }
+      }
+      if (body.patch?.fallback_proxy !== undefined) {
+        proxySettingsState = {
+          ...proxySettingsState,
+          fallback_proxy: body.patch.fallback_proxy,
+        }
+      }
+      return jsonResponse({
+        config: {
+          proxy: proxySettingsState.proxy,
+          fallback_proxy: proxySettingsState.fallback_proxy,
+          proxy_runtime: { egress_mode: 'direct', clearance_mode: 'none' },
+        },
+        generation: settingsGen,
+        previous_generation: prevGen,
+        apply_mode: 'hot',
+        idempotent: false,
+        degraded: false,
+      })
+    }
+    if (pathname === '/api/proxy/groups' && method === 'GET') {
+      return jsonResponse({ groups: proxyGroupsState, generation: proxyGen })
+    }
+    if (pathname === '/api/proxy/groups' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      const body = JSON.parse(String(init?.body ?? '{}')) as Record<string, unknown>
+      const prevGen = proxyGen
+      proxyGen += 1
+      const rawNodes = Array.isArray(body.nodes) ? body.nodes : []
+      const group = {
+        id: String(body.id || `pg-${proxyGen}`),
+        name: String(body.name || '新代理组'),
+        strategy: String(body.strategy || 'round_robin'),
+        rotation_interval_minutes: Number(body.rotation_interval_minutes ?? 0),
+        enabled: body.enabled !== false,
+        notes: String(body.notes ?? ''),
+        nodes: rawNodes.map((n, idx) => {
+          const item = (n ?? {}) as Record<string, unknown>
+          return {
+            id:
+              typeof item.id === 'string' && item.id.trim()
+                ? item.id.trim()
+                : `node-created-${proxyGen}-${idx + 1}`,
+            name: String(item.name ?? ''),
+            url: String(item.url ?? ''),
+            enabled: item.enabled !== false,
+            image_concurrency_limit: Number(item.image_concurrency_limit ?? 30),
+            notes: String(item.notes ?? ''),
+          }
+        }),
+      }
+      const existingIdx = proxyGroupsState.findIndex((g) => g.id === group.id)
+      if (existingIdx >= 0) {
+        proxyGroupsState[existingIdx] = group
+      } else {
+        proxyGroupsState.push(group)
+      }
+      return jsonResponse({
+        group,
+        groups: proxyGroupsState,
+        profiles: proxyProfilesState,
+        generation: proxyGen,
+        previous_generation: prevGen,
+        idempotent: false,
+        degraded: false,
+      })
+    }
+    if (pathname === '/api/proxy/profiles' && method === 'GET') {
+      return jsonResponse({ profiles: proxyProfilesState, generation: proxyGen })
+    }
+    if (pathname === '/api/proxy' && method === 'GET') {
+      return jsonResponse({
+        default_ref: proxySettingsState.proxy,
+        fallback_ref: proxySettingsState.fallback_proxy,
+        has_default_proxy: Boolean(proxySettingsState.proxy),
+        has_fallback_proxy: Boolean(proxySettingsState.fallback_proxy),
+        groups: proxyGroupsState.map((g) => ({
+          id: g.id,
+          name: g.name,
+          strategy: g.strategy,
+          rotation_interval_minutes: g.rotation_interval_minutes,
+          enabled: g.enabled,
+          node_count: Array.isArray(g.nodes) ? g.nodes.length : 0,
+          enabled_node_count: Array.isArray(g.nodes) ? g.nodes.length : 0,
+        })),
+        named_profiles: [],
+        account_groups: [{ id: 'grp-prod', name: '主力生产组' }],
+        runtime: { egress_mode: 'direct', clearance_mode: 'none' },
+      })
+    }
+    if (pathname === '/api/proxy/runtime' && method === 'GET') {
+      return jsonResponse({
+        runtime: { egress_mode: 'direct', clearance_mode: 'none' },
+        status: {
+          egress_mode: 'direct',
+          active_group_count: proxyGroupsState.length,
+          active_node_count: 1,
+        },
       })
     }
 
@@ -1092,6 +1311,161 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
+    unmount()
+  })
+
+  it('F3 子路径 /jovemage/ 兼容旧 #/keys 书签回跳、签发一次性明文零残留、离页守卫拦截及强制退出旁路', async () => {
+    const user = userEvent.setup()
+    const backend = createRealBackendMock({
+      installed: true,
+      authenticated: false,
+    })
+    const { router, history, queryClient, services, unmount } = renderRealRouterApp(
+      ['/jovemage/#/keys?status=enabled&q=secret&key=leak'],
+      backend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    // 1. 未登录安全重定向至 /jovemage/login，仅保留 status=enabled，剥离 q 与 key
+    const pw = await screen.findByLabelText(/管理员密码/)
+    expect(router.state.location.pathname).toBe('/login')
+    expect(history.location.pathname).toBe('/jovemage/login')
+    expect(router.state.location.search).toEqual({
+      redirect: '/keys?status=enabled',
+    })
+
+    await user.type(pw, 'AdminPass!2026')
+    await user.click(screen.getByRole('button', { name: /进入控制台/ }))
+
+    // 2. 登录后直达 /jovemage/keys，保留 status=enabled 并补默认页长 10（不覆盖本地偏好）
+    expect(
+      await screen.findByRole('heading', { name: 'API 密钥', level: 1 }),
+    ).toBeInTheDocument()
+    expect(await screen.findByText('默认业务密钥')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/keys')
+      expect(history.location.pathname).toBe('/jovemage/keys')
+      expect(router.state.location.search).toEqual({
+        status: 'enabled',
+        page_size: 10,
+      })
+    })
+
+    // 3. 新建密钥 → 展示一次性明文 → 关闭后缓存与 DOM 零明文残留
+    await user.click(screen.getByRole('button', { name: /新建密钥/ }))
+    const createDialog = await screen.findByRole('dialog')
+    await user.type(within(createDialog).getByLabelText(/密钥名称/), '联调新密钥')
+    await user.click(
+      within(createDialog).getByRole('button', { name: /创建并签发密钥/ }),
+    )
+
+    const secretInput = await screen.findByDisplayValue(
+      'jm_synthetic_once_secret_f3_int_999',
+    )
+    expect(secretInput).toBeInTheDocument()
+
+    const cachedAfterCreate = JSON.stringify(
+      queryClient.getQueryCache().getAll().map((q) => q.state.data),
+    )
+    expect(cachedAfterCreate).not.toContain('jm_synthetic_once_secret_f3_int_999')
+
+    await user.click(screen.getByRole('button', { name: /我已妥善保存并关闭/ }))
+    await waitFor(() => {
+      expect(document.body.innerHTML).not.toContain(
+        'jm_synthetic_once_secret_f3_int_999',
+      )
+    })
+
+    // 4. 在新建草稿未保存时触发路由切往代理管理 → 守卫拦截且取消保留草稿
+    await user.click(screen.getByRole('button', { name: /新建密钥/ }))
+    const dirtyDialog = await screen.findByRole('dialog')
+    const nameInput = within(dirtyDialog).getByLabelText(/密钥名称/)
+    await user.type(nameInput, '未保存草稿')
+
+    act(() => {
+      void router.navigate({ to: '/proxy' })
+    })
+    const guardDialog = await screen.findByRole('dialog', {
+      name: /离开|放弃|未保存/,
+    })
+    await user.click(
+      within(guardDialog).getByRole('button', { name: /继续编辑|留在此页|取消/ }),
+    )
+
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: /离开|放弃|未保存/ }),
+      ).not.toBeInTheDocument()
+      expect(router.state.location.pathname).toBe('/keys')
+    })
+    expect(nameInput).toHaveValue('未保存草稿')
+
+    // 5. 运行期受保护请求遇 401 强制失效必须旁路离页守卫并清空缓存回到 /login
+    backend.setAuthenticated(false)
+    await expect(services.dataSource.listApiKeys?.()).rejects.toThrow()
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/login')
+      expect(queryClient.getQueryCache().getAll()).toHaveLength(0)
+    })
+    unmount()
+  }, 15_000)
+
+  it('F3 子路径 /jovemage/ 兼容旧 #/proxy 零查询回跳，并联动代理组创建与账号分组代理候选', async () => {
+    const user = userEvent.setup()
+    const backend = createRealBackendMock({
+      installed: true,
+      authenticated: false,
+    })
+    const { router, history, queryClient, unmount } = renderRealRouterApp(
+      ['/jovemage/#/proxy?group=pg-initial&secret=leak'],
+      backend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    // 1. /proxy 严格零查询参数：剥离所有 query 后经登录回跳
+    const pw = await screen.findByLabelText(/管理员密码/)
+    expect(router.state.location.pathname).toBe('/login')
+    expect(router.state.location.search).toEqual({ redirect: '/proxy' })
+
+    await user.type(pw, 'AdminPass!2026')
+    await user.click(screen.getByRole('button', { name: /进入控制台/ }))
+
+    expect(
+      await screen.findByRole('heading', { name: '代理管理', level: 1 }),
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/proxy')
+    expect(history.location.pathname).toBe('/jovemage/proxy')
+    expect(history.location.search).toBe('')
+    expect(await screen.findByText('初始出口组')).toBeInTheDocument()
+
+    // 2. settings 响应中的 F5 无关敏感字段绝不进入缓存
+    const cached = JSON.stringify(
+      queryClient.getQueryCache().getAll().map((q) => q.state.data),
+    )
+    expect(cached).not.toContain('must-be-stripped')
+
+    // 3. 新建代理组后切往账号管理，确认分组管理弹窗可见新代理组候选
+    await user.click(screen.getByRole('button', { name: /新建代理组/ }))
+    const groupDialog = await screen.findByRole('dialog')
+    await user.type(within(groupDialog).getByLabelText(/代理组 ID/), 'pg-east-new')
+    await user.type(within(groupDialog).getByLabelText(/代理组名称/), '华东新建出口')
+    await user.click(within(groupDialog).getByRole('button', { name: /添加节点/ }))
+    await user.type(
+      within(groupDialog).getByLabelText(/节点 1 地址/),
+      'http://127.0.0.1:18099',
+    )
+    await user.click(within(groupDialog).getByRole('button', { name: /创建代理组|确认创建|保存代理组/ }))
+
+    expect(await screen.findByText('华东新建出口')).toBeInTheDocument()
+
+    await user.click(screen.getByRole('link', { name: '账号管理' }))
+    expect(
+      await screen.findByRole('heading', { name: '账号管理', level: 1 }),
+    ).toBeInTheDocument()
+    const acctGroupsCalls = backend.requests.filter(
+      (r) => r.method === 'GET' && r.url.includes('/api/account-groups'),
+    )
+    expect(acctGroupsCalls.length).toBeGreaterThanOrEqual(1)
     unmount()
   })
 })

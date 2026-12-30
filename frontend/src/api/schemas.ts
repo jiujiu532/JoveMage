@@ -15,6 +15,12 @@ import type {
   AccountUpdateResult,
   AccountUsageEntry,
   AccountUsageSnapshot,
+  ApiKeyDeleteResult,
+  ApiKeyListSnapshot,
+  ApiKeyMutationResult,
+  ApiKeyRecord,
+  ApiKeyRouteId,
+  ApiKeyUsageSummary,
   ConsoleTaskCancelResult,
   ConsoleTaskSnapshot,
   MonitorCallRecord,
@@ -30,8 +36,35 @@ import type {
   OverviewStatsRange,
   OverviewStatsSnapshot,
   OverviewStatsTotals,
+  ProxyAggregateSnapshot,
+  ProxyClearanceMode,
+  ProxyEgressMode,
+  ProxyGroupDeleteResult,
   ProxyGroupOption,
+  ProxyGroupRecord,
+  ProxyGroupSaveResult,
+  ProxyGroupsListSnapshot,
+  ProxyGroupStrategy,
+  ProxyNodeRecord,
+  ProxyProfileDeleteResult,
+  ProxyProfileRecord,
+  ProxyProfileSaveResult,
+  ProxyProfilesListSnapshot,
+  ProxyPublicAccountGroupView,
+  ProxyPublicClearanceSettings,
+  ProxyPublicGroupView,
+  ProxyPublicNamedProfileView,
+  ProxyPublicNodeHealth,
+  ProxyPublicRuntimeConfig,
+  ProxyRuntimeSnapshot,
+  ProxyRuntimeStatusView,
+  ProxySettingsRuntimeClearanceSlice,
+  ProxySettingsRuntimeSlice,
+  ProxySettingsSnapshot,
+  ProxySettingsUpdateResult,
+  SettingsApplyMode,
 } from '@/contracts/console'
+import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import type { components } from './schema'
 
 // 保留与生成类型文件的显式编译期关联，确保传输层枚举与边界保持同步
@@ -82,6 +115,33 @@ export type WireTasksListResponse = components['schemas']['TasksListResponse']
 export type WireTaskSnapshot = components['schemas']['TaskSnapshot']
 export type WireTaskCancelResponse =
   components['schemas']['TaskCancelResponse']
+export type WireAPIKeysListResponse =
+  components['schemas']['APIKeysListResponse']
+export type WireAPIKeyPublicItem = components['schemas']['APIKeyPublicItem']
+export type WireAPIKeySecretWriteResponse =
+  components['schemas']['APIKeySecretWriteResponse']
+export type WireAPIKeyUpdateResponse =
+  components['schemas']['APIKeyUpdateResponse']
+export type WireAPIKeyDeleteResponse =
+  components['schemas']['APIKeyDeleteResponse']
+export type WireProxyRegistrySnapshotResponse =
+  components['schemas']['ProxyRegistrySnapshotResponse']
+export type WireProxyRuntimeResponse =
+  components['schemas']['ProxyRuntimeResponse']
+export type WireProxyGroupsListResponse =
+  components['schemas']['ProxyGroupsListResponse']
+export type WireProxyGroupUpsertResponse =
+  components['schemas']['ProxyGroupUpsertResponse']
+export type WireProxyProfilesListResponse =
+  components['schemas']['ProxyProfilesListResponse']
+export type WireProxyProfileUpsertResponse =
+  components['schemas']['ProxyProfileUpsertResponse']
+export type WireProxyDeleteResponse =
+  components['schemas']['ProxyDeleteResponse']
+export type WireAdminSettingsGetResponse =
+  components['schemas']['AdminSettingsGetResponse']
+export type WireAdminSettingsUpdateResponse =
+  components['schemas']['AdminSettingsUpdateResponse']
 
 export const DATABASE_BACKENDS = ['sqlite', 'mysql', 'postgres'] as const
 export type SetupDatabaseBackend = (typeof DATABASE_BACKENDS)[number]
@@ -129,7 +189,11 @@ const nonEmptyTrimmedStringSchema = z
   .string()
   .refine((val) => val.trim().length > 0, { message: '不能为空白字符串' })
 
-const nonNegIntSchema = z.number().int().min(0)
+const nonNegIntSchema = z
+  .number()
+  .int()
+  .min(0)
+  .refine(Number.isSafeInteger, 'must be a safe integer')
 const posIntSchema = z.number().int().min(1)
 
 const isoTimestampSchema = z.string().refine(
@@ -1560,6 +1624,7 @@ export interface SafeApiError {
   kind: ApiErrorKind
   message: string
   retryAfterSeconds: number | null
+  conflictGeneration: number | null
 }
 
 const errorDetailObjectWireSchema = z.object({
@@ -1569,6 +1634,8 @@ const errorDetailObjectWireSchema = z.object({
   reason: z.string().optional(),
   domain: z.string().optional(),
   retry_after_secs: z.number().finite().min(0).optional(),
+  generation: z.unknown().optional(),
+  current_generation: z.unknown().optional(),
 })
 
 const errorEnvelopeWireSchema = z.object({
@@ -1775,11 +1842,73 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
   },
   generation_conflict: {
     kind: 'conflict',
-    message: '账号或分组数据已被其他操作更新（版本冲突），请刷新后重新确认',
+    message: '数据已被其他操作更新（版本冲突），请刷新核对后再确认',
   },
   idempotency_conflict: {
     kind: 'conflict',
     message: '幂等键已被不同请求参数占用，请核对当前状态后重试',
+  },
+  secret_replay_unavailable: {
+    kind: 'conflict',
+    message:
+      '该请求已提交处理，但密钥明文仅在首次成功响应中返回一次、不可重放；请刷新密钥列表核对记录，如需新凭据请另行确认轮换',
+  },
+  reference_conflict: {
+    kind: 'conflict',
+    message:
+      '目标代理对象仍被账号、账号分组、默认出口、备用出口或运行态配置引用，请先解除引用后再删除',
+  },
+  api_keys_unavailable: {
+    kind: 'unavailable',
+    message: '应用密钥持久化状态无法确认，写入已安全关闭，请检查存储状态后重试',
+  },
+  keys_unavailable: {
+    kind: 'unavailable',
+    message: '应用密钥存储暂不可用，请检查服务与数据库连接状态后重试',
+  },
+  api_keys_read_failed: {
+    kind: 'server_error',
+    message: '应用密钥或累计用量读取失败，请检查存储状态后重试',
+  },
+  api_keys_write_failed: {
+    kind: 'server_error',
+    message: '应用密钥写入失败，请刷新核对最新状态后再操作',
+  },
+  proxy_unavailable: {
+    kind: 'unavailable',
+    message: '代理配置存储暂不可用或状态不可验证，请稍后重试',
+  },
+  proxy_write_failed: {
+    kind: 'server_error',
+    message: '代理配置写入失败，请刷新核对当前配置后重试',
+  },
+  proxy_reference_check_failed: {
+    kind: 'unavailable',
+    message: '代理引用关系检查失败，已中止删除，请检查数据库连接后重试',
+  },
+  reference_check_failed: {
+    kind: 'unavailable',
+    message: '关联引用检查失败，已中止操作，请检查数据库连接后重试',
+  },
+  settings_write_failed: {
+    kind: 'server_error',
+    message: '配置保存失败，请刷新核对当前设置后重试',
+  },
+  config_unavailable: {
+    kind: 'unavailable',
+    message: '配置存储暂不可用，请检查配置文件与权限后重试',
+  },
+  access_policy_unavailable: {
+    kind: 'unavailable',
+    message: '访问控制策略存储暂不可用，请检查数据库连接后重试',
+  },
+  node_in_use: {
+    kind: 'conflict',
+    message: '目标存储节点仍被现有记录引用，请先解除引用后再修改',
+  },
+  node_reference_check_failed: {
+    kind: 'unavailable',
+    message: '存储节点引用检查失败，请检查数据库连接后重试',
   },
   masked_value_requires_full_replacement: {
     kind: 'validation',
@@ -1890,6 +2019,7 @@ export function parseApiErrorEnvelope(
   const normalizedStatus = Number.isInteger(status) ? status : 0
   let extractedCode: string | null = null
   let bodyRetryAfter: number | undefined
+  let conflictGeneration: number | null = null
 
   const envelope = errorEnvelopeWireSchema.safeParse(rawBody)
   if (envelope.success && typeof envelope.data.detail === 'object') {
@@ -1898,6 +2028,12 @@ export function parseApiErrorEnvelope(
       extractedCode = rawCode
     }
     bodyRetryAfter = envelope.data.detail.retry_after_secs
+    // 仅提取非负安全整数版本，绝不透传任意服务端原始字符串
+    if (isValidGeneration(envelope.data.detail.current_generation)) {
+      conflictGeneration = envelope.data.detail.current_generation
+    } else if (isValidGeneration(envelope.data.detail.generation)) {
+      conflictGeneration = envelope.data.detail.generation
+    }
   }
 
   const retryAfterSeconds = parseRetryAfterSeconds(retryAfterHeader, bodyRetryAfter)
@@ -1918,6 +2054,7 @@ export function parseApiErrorEnvelope(
     kind: catalogEntry.kind,
     message,
     retryAfterSeconds,
+    conflictGeneration,
   }
 }
 
@@ -3106,5 +3243,880 @@ export function parseTaskCancelResponse(raw: unknown): ConsoleTaskCancelResult {
     cancelRequested: parsed.cancel_requested,
     batchRemaining: parsed.batch_remaining,
     tier: parsed.tier,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. F3 应用 API 密钥严格 Zod 校验与白名单投影（/api/keys*）
+// ---------------------------------------------------------------------------
+
+const apiKeyRouteIdSchema = z.enum(['web', 'codex'])
+
+const apiKeyUsageSummaryWireSchema = z.object({
+  total_calls: nonNegIntSchema,
+  success_calls: nonNegIntSchema,
+  failed_calls: nonNegIntSchema,
+})
+
+const apiKeyPublicItemBaseShape = {
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string(),
+  key_prefix: z.string(),
+  enabled: z.boolean(),
+  allowed_channels: z.array(z.string()).nullable(),
+  allowed_routes: z.array(apiKeyRouteIdSchema).nullable(),
+  ip_allow: z.array(z.string()),
+  ip_deny: z.array(z.string()),
+  created_at: z.string(),
+  rotated_at: z.string().nullable(),
+  last_used_at: z.string().nullable(),
+}
+
+const apiKeyPublicItemForListWireSchema = z.object({
+  ...apiKeyPublicItemBaseShape,
+  usage_summary: apiKeyUsageSummaryWireSchema,
+})
+
+const apiKeyPublicItemForWriteWireSchema = z.object({
+  ...apiKeyPublicItemBaseShape,
+  usage_summary: apiKeyUsageSummaryWireSchema.optional(),
+})
+
+function projectApiKeyAllowedChannels(
+  rawChannels: string[] | null,
+): string[] | null {
+  // 严格保留三态：null（全部渠道）、[]（历史零授权）、非空数组（指定渠道）
+  if (rawChannels === null) {
+    return null
+  }
+  if (rawChannels.length === 0) {
+    return []
+  }
+  const seen = new Set<string>()
+  const out: string[] = []
+  for (const ch of rawChannels) {
+    const normalized = ch.trim().toLowerCase()
+    if (!normalized || seen.has(normalized)) continue
+    seen.add(normalized)
+    out.push(normalized)
+  }
+  return out
+}
+
+function projectApiKeyAllowedRoutes(
+  rawRoutes: ApiKeyRouteId[] | null,
+): ApiKeyRouteId[] | null {
+  if (rawRoutes === null || rawRoutes.length === 0) {
+    return null
+  }
+  const seen = new Set<ApiKeyRouteId>()
+  const out: ApiKeyRouteId[] = []
+  for (const route of rawRoutes) {
+    if (!seen.has(route)) {
+      seen.add(route)
+      out.push(route)
+    }
+  }
+  return out.length > 0 ? out : null
+}
+
+function projectApiKeyUsageSummary(
+  rawSummary?: z.infer<typeof apiKeyUsageSummaryWireSchema>,
+): ApiKeyUsageSummary {
+  if (!rawSummary) {
+    return { totalCalls: 0, successCalls: 0, failedCalls: 0 }
+  }
+  return {
+    totalCalls: rawSummary.total_calls,
+    successCalls: rawSummary.success_calls,
+    failedCalls: rawSummary.failed_calls,
+  }
+}
+
+function projectApiKeyPublicItem(
+  item: z.infer<typeof apiKeyPublicItemForWriteWireSchema>,
+): ApiKeyRecord {
+  const safeId = item.id.trim()
+  if (looksLikeCredentialString(safeId)) {
+    throw new z.ZodError([
+      {
+        code: 'custom',
+        path: ['id'],
+        message: '应用密钥记录缺少合法的非凭据稳定 ID',
+      },
+    ])
+  }
+  const rawPrefix = item.key_prefix.trim()
+  const safePrefix = looksLikeCredentialString(rawPrefix) ? 'sk-****' : rawPrefix
+  const safeName = sanitizeSafeOptionalText(item.name) ?? ''
+
+  // 严格白名单构造全新对象：绝不透传 key_hash、role、嵌套 key 或未知字段
+  return {
+    id: safeId,
+    name: safeName,
+    keyPrefix: safePrefix,
+    enabled: item.enabled,
+    allowedChannels: projectApiKeyAllowedChannels(item.allowed_channels),
+    allowedRoutes: projectApiKeyAllowedRoutes(item.allowed_routes),
+    ipAllow: item.ip_allow.map((entry) => entry.trim()).filter(Boolean),
+    ipDeny: item.ip_deny.map((entry) => entry.trim()).filter(Boolean),
+    createdAt: item.created_at.trim(),
+    rotatedAt: asOptionalTrimmedString(item.rotated_at),
+    lastUsedAt: asOptionalTrimmedString(item.last_used_at),
+    usageSummary: projectApiKeyUsageSummary(item.usage_summary),
+  }
+}
+
+const apiKeysListResponseWireSchema = z.object({
+  items: z.array(apiKeyPublicItemForListWireSchema),
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseApiKeysListResponse(raw: unknown): ApiKeyListSnapshot {
+  const parsed = apiKeysListResponseWireSchema.parse(raw)
+  return {
+    items: parsed.items.map(projectApiKeyPublicItem),
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+const apiKeyWriteEnvelopeMetaShape = {
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+}
+
+const apiKeySecretWriteResponseWireSchema = z.object({
+  ...apiKeyWriteEnvelopeMetaShape,
+  key: z.string().nullable().optional(),
+  item: apiKeyPublicItemForWriteWireSchema.nullable().optional(),
+  items: z.array(apiKeyPublicItemForWriteWireSchema),
+})
+
+export function parseApiKeySecretWriteResponse(
+  raw: unknown,
+): ApiKeyMutationResult {
+  const parsed = apiKeySecretWriteResponseWireSchema.parse(raw)
+  const rawKey =
+    typeof parsed.key === 'string' && parsed.key.trim().length > 0
+      ? parsed.key.trim()
+      : null
+  return {
+    item: parsed.item ? projectApiKeyPublicItem(parsed.item) : null,
+    items: parsed.items.map(projectApiKeyPublicItem),
+    key: rawKey,
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const apiKeyUpdateResponseWireSchema = z.object({
+  ...apiKeyWriteEnvelopeMetaShape,
+  item: apiKeyPublicItemForWriteWireSchema.nullable().optional(),
+  items: z.array(apiKeyPublicItemForWriteWireSchema),
+})
+
+export function parseApiKeyUpdateResponse(raw: unknown): ApiKeyMutationResult {
+  const parsed = apiKeyUpdateResponseWireSchema.parse(raw)
+  return {
+    item: parsed.item ? projectApiKeyPublicItem(parsed.item) : null,
+    items: parsed.items.map(projectApiKeyPublicItem),
+    key: null,
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const apiKeyDeleteResponseWireSchema = z.object({
+  ...apiKeyWriteEnvelopeMetaShape,
+  deleted: nonEmptyTrimmedStringSchema,
+  items: z.array(apiKeyPublicItemForWriteWireSchema),
+})
+
+export function parseApiKeyDeleteResponse(raw: unknown): ApiKeyDeleteResult {
+  const parsed = apiKeyDeleteResponseWireSchema.parse(raw)
+  return {
+    deleted: parsed.deleted.trim(),
+    items: parsed.items.map(projectApiKeyPublicItem),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 12. F3 代理池与共享设置代理切片严格 Zod 校验与白名单投影（/api/proxy* & /api/settings）
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY = 30
+export const MAX_PROXY_NODE_IMAGE_CONCURRENCY = 10_000
+export const MAX_PROXY_ROTATION_MINUTES = 1_440
+
+const proxyEgressModeSchema = z.enum(['direct', 'single_proxy'])
+const proxyClearanceModeSchema = z.enum(['none', 'manual', 'flaresolverr'])
+const settingsApplyModeSchema = z.enum([
+  'hot',
+  'restart_required',
+  'rolled_back',
+  'degraded',
+])
+
+function normalizeProxyGroupStrategy(raw: unknown): ProxyGroupStrategy {
+  const token = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (token === 'round_robin') return 'round_robin'
+  if (token === 'time_window') return 'time_window'
+  return 'request_random'
+}
+
+function clampProxyRotationMinutes(raw: unknown): number {
+  const num = parseFiniteNumber(raw)
+  if (num === null || num < 0) return 0
+  if (num > MAX_PROXY_ROTATION_MINUTES) return MAX_PROXY_ROTATION_MINUTES
+  return num
+}
+
+function clampProxyNodeConcurrency(raw: number): number {
+  const truncated = Math.trunc(raw)
+  if (truncated < 0) return 0
+  if (truncated > MAX_PROXY_NODE_IMAGE_CONCURRENCY) {
+    return MAX_PROXY_NODE_IMAGE_CONCURRENCY
+  }
+  return truncated
+}
+
+function resolveProxyNodeConcurrency(node: {
+  image_concurrency_limit?: number | null
+  image_concurrency?: number | null
+  max_image_concurrency?: number | null
+}): number {
+  // 严格按 Go internal/proxy/config.go 兼容优先级读取：
+  // image_concurrency_limit -> image_concurrency -> max_image_concurrency；
+  // 保留 0 为不限并发，仅在三者全部缺失时回退历史默认 30。
+  for (const candidate of [
+    node.image_concurrency_limit,
+    node.image_concurrency,
+    node.max_image_concurrency,
+  ]) {
+    if (candidate !== undefined && candidate !== null) {
+      return clampProxyNodeConcurrency(candidate)
+    }
+  }
+  return DEFAULT_PROXY_NODE_IMAGE_CONCURRENCY
+}
+
+function normalizeOptionalProxyTimestamp(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null
+  const trimmed = raw.trim()
+  if (!trimmed) return null
+  // Go 零值 time.Time（0001-01-01T00:00:00Z）按 null 处理
+  if (trimmed.startsWith('0001-01-01')) return null
+  const parsedMs = Date.parse(trimmed)
+  if (Number.isNaN(parsedMs)) return null
+  const dt = new Date(parsedMs)
+  if (dt.getUTCFullYear() <= 1) return null
+  return dt.toISOString()
+}
+
+const optionalFiniteNumberSchema = z.number().finite().nullable().optional()
+
+const proxyGroupNodeEditWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string().optional(),
+  url: z.string().optional(),
+  enabled: z.boolean().optional(),
+  image_concurrency_limit: optionalFiniteNumberSchema,
+  image_concurrency: optionalFiniteNumberSchema,
+  max_image_concurrency: optionalFiniteNumberSchema,
+  notes: z.string().optional(),
+})
+
+const proxyGroupEditWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string().optional(),
+  strategy: z.string().optional(),
+  rotation_interval_minutes: z.number().finite().min(0).optional(),
+  enabled: z.boolean().optional(),
+  notes: z.string().optional(),
+  nodes: z.array(proxyGroupNodeEditWireSchema),
+})
+
+const proxyProfileEditWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string().optional(),
+  proxy: z.string().optional(),
+  no_proxy: z.string().optional(),
+  enabled: z.boolean().optional(),
+  notes: z.string().optional(),
+})
+
+function projectProxyNodeEditItem(
+  node: z.infer<typeof proxyGroupNodeEditWireSchema>,
+): ProxyNodeRecord {
+  const id = node.id.trim()
+  const name = asOptionalTrimmedString(node.name) ?? id
+  return {
+    id,
+    name: sanitizeSafeOptionalText(name) ?? id,
+    url: sanitizeDisplayProxy(node.url) ?? '',
+    enabled: node.enabled ?? true,
+    imageConcurrencyLimit: resolveProxyNodeConcurrency(node),
+    notes: sanitizeSafeOptionalText(node.notes) ?? '',
+  }
+}
+
+function projectProxyGroupEditItem(
+  group: z.infer<typeof proxyGroupEditWireSchema>,
+): ProxyGroupRecord {
+  const id = group.id.trim()
+  const name = asOptionalTrimmedString(group.name) ?? id
+  return {
+    id,
+    name: sanitizeSafeOptionalText(name) ?? id,
+    strategy: normalizeProxyGroupStrategy(group.strategy),
+    rotationIntervalMinutes: clampProxyRotationMinutes(
+      group.rotation_interval_minutes,
+    ),
+    enabled: group.enabled ?? true,
+    notes: sanitizeSafeOptionalText(group.notes) ?? '',
+    nodes: group.nodes.map(projectProxyNodeEditItem),
+  }
+}
+
+function projectProxyProfileEditItem(
+  profile: z.infer<typeof proxyProfileEditWireSchema>,
+): ProxyProfileRecord {
+  const id = profile.id.trim()
+  const name = asOptionalTrimmedString(profile.name) ?? id
+  return {
+    id,
+    name: sanitizeSafeOptionalText(name) ?? id,
+    proxy: sanitizeDisplayProxy(profile.proxy) ?? '',
+    noProxy: sanitizeSafeOptionalText(profile.no_proxy) ?? '',
+    enabled: profile.enabled ?? true,
+    notes: sanitizeSafeOptionalText(profile.notes) ?? '',
+  }
+}
+
+const proxyGroupsListResponseWireSchema = z.object({
+  groups: z.array(proxyGroupEditWireSchema),
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseProxyGroupsListResponse(
+  raw: unknown,
+): ProxyGroupsListSnapshot {
+  const parsed = proxyGroupsListResponseWireSchema.parse(raw)
+  return {
+    groups: parsed.groups.map(projectProxyGroupEditItem),
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+const proxyProfilesListResponseWireSchema = z.object({
+  profiles: z.array(proxyProfileEditWireSchema),
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseProxyProfilesListResponse(
+  raw: unknown,
+): ProxyProfilesListSnapshot {
+  const parsed = proxyProfilesListResponseWireSchema.parse(raw)
+  return {
+    profiles: parsed.profiles.map(projectProxyProfileEditItem),
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+const proxyWriteMetaWireShape = {
+  generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+}
+
+const proxyGroupUpsertResponseWireSchema = z.object({
+  ...proxyWriteMetaWireShape,
+  group: proxyGroupEditWireSchema.optional(),
+  groups: z.array(proxyGroupEditWireSchema),
+  profiles: z.array(proxyProfileEditWireSchema),
+})
+
+export function parseProxyGroupUpsertResponse(
+  raw: unknown,
+): ProxyGroupSaveResult {
+  const parsed = proxyGroupUpsertResponseWireSchema.parse(raw)
+  return {
+    group: parsed.group ? projectProxyGroupEditItem(parsed.group) : null,
+    groups: parsed.groups.map(projectProxyGroupEditItem),
+    profiles: parsed.profiles.map(projectProxyProfileEditItem),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const proxyProfileUpsertResponseWireSchema = z.object({
+  ...proxyWriteMetaWireShape,
+  profile: proxyProfileEditWireSchema.optional(),
+  profiles: z.array(proxyProfileEditWireSchema),
+  groups: z.array(proxyGroupEditWireSchema),
+})
+
+export function parseProxyProfileUpsertResponse(
+  raw: unknown,
+): ProxyProfileSaveResult {
+  const parsed = proxyProfileUpsertResponseWireSchema.parse(raw)
+  return {
+    profile: parsed.profile
+      ? projectProxyProfileEditItem(parsed.profile)
+      : null,
+    profiles: parsed.profiles.map(projectProxyProfileEditItem),
+    groups: parsed.groups.map(projectProxyGroupEditItem),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const proxyDeleteResponseWireSchema = z.object({
+  ...proxyWriteMetaWireShape,
+  deleted: nonEmptyTrimmedStringSchema,
+  groups: z.array(proxyGroupEditWireSchema),
+  profiles: z.array(proxyProfileEditWireSchema),
+})
+
+export function parseProxyGroupDeleteResponse(
+  raw: unknown,
+): ProxyGroupDeleteResult {
+  const parsed = proxyDeleteResponseWireSchema.parse(raw)
+  return {
+    deleted: parsed.deleted.trim(),
+    groups: parsed.groups.map(projectProxyGroupEditItem),
+    profiles: parsed.profiles.map(projectProxyProfileEditItem),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+export function parseProxyProfileDeleteResponse(
+  raw: unknown,
+): ProxyProfileDeleteResult {
+  const parsed = proxyDeleteResponseWireSchema.parse(raw)
+  return {
+    deleted: parsed.deleted.trim(),
+    profiles: parsed.profiles.map(projectProxyProfileEditItem),
+    groups: parsed.groups.map(projectProxyGroupEditItem),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const proxyPublicClearanceWireSchema = z.object({
+  enabled: z.boolean(),
+  mode: proxyClearanceModeSchema,
+  has_cf_clearance: z.boolean(),
+  has_cf_cookies: z.boolean(),
+  has_flaresolverr_url: z.boolean(),
+  has_user_agent: z.boolean(),
+  refresh_interval: nonNegIntSchema,
+  timeout_sec: nonNegIntSchema,
+})
+
+const proxyPublicRuntimeSettingsWireSchema = z.object({
+  enabled: z.boolean(),
+  egress_mode: proxyEgressModeSchema,
+  has_proxy: z.boolean(),
+  masked_proxy_url: z.string(),
+  has_resource_proxy: z.boolean(),
+  masked_resource_proxy_url: z.string(),
+  skip_ssl_verify: z.boolean(),
+  reset_session_status_codes: z.array(nonNegIntSchema),
+  clearance: proxyPublicClearanceWireSchema,
+})
+
+const proxyPublicNodeWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string(),
+  enabled: z.boolean(),
+  has_url: z.boolean(),
+  masked_url: z.string(),
+  image_concurrency_limit: nonNegIntSchema,
+  last_latency_ms: nonNegIntSchema.optional(),
+  fail_count: nonNegIntSchema.optional(),
+  last_error: z.string().optional(),
+  last_checked_at: z.string().optional(),
+  last_error_at: z.string().optional(),
+  cooldown_until: z.string().optional(),
+})
+
+const proxyPublicGroupWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string(),
+  enabled: z.boolean(),
+  strategy: z.string(),
+  rotation_interval_minutes: z.number().finite().min(0),
+  notes: z.string().optional(),
+  nodes: z.array(proxyPublicNodeWireSchema),
+})
+
+const proxyPublicNamedProfileWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string(),
+  enabled: z.boolean(),
+  has_proxy: z.boolean(),
+  masked_url: z.string(),
+  notes: z.string().optional(),
+})
+
+const proxyPublicAccountGroupWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  enabled: z.boolean(),
+  has_proxy: z.boolean(),
+  masked_proxy: z.string(),
+  proxy_group_id: z.string().optional(),
+})
+
+const proxyRegistrySnapshotWireSchema = z.object({
+  default_ref: z.string(),
+  fallback_ref: z.string(),
+  groups: z.array(proxyPublicGroupWireSchema),
+  named_profiles: z.array(proxyPublicNamedProfileWireSchema),
+  account_groups: z.array(proxyPublicAccountGroupWireSchema),
+  runtime: proxyPublicRuntimeSettingsWireSchema,
+})
+
+function projectProxyPublicClearance(
+  raw: z.infer<typeof proxyPublicClearanceWireSchema>,
+): ProxyPublicClearanceSettings {
+  return {
+    enabled: raw.enabled,
+    mode: raw.mode,
+    hasCfClearance: raw.has_cf_clearance,
+    hasCfCookies: raw.has_cf_cookies,
+    hasFlaresolverrUrl: raw.has_flaresolverr_url,
+    hasUserAgent: raw.has_user_agent,
+    refreshInterval: raw.refresh_interval,
+    timeoutSec: raw.timeout_sec,
+  }
+}
+
+function projectProxyPublicRuntimeConfig(
+  raw: z.infer<typeof proxyPublicRuntimeSettingsWireSchema>,
+): ProxyPublicRuntimeConfig {
+  return {
+    enabled: raw.enabled,
+    egressMode: raw.egress_mode,
+    hasProxy: raw.has_proxy,
+    maskedProxyUrl: sanitizeDisplayProxy(raw.masked_proxy_url) ?? '',
+    hasResourceProxy: raw.has_resource_proxy,
+    maskedResourceProxyUrl:
+      sanitizeDisplayProxy(raw.masked_resource_proxy_url) ?? '',
+    skipSslVerify: raw.skip_ssl_verify,
+    resetSessionStatusCodes: [...raw.reset_session_status_codes],
+    clearance: projectProxyPublicClearance(raw.clearance),
+  }
+}
+
+function projectProxyPublicNode(
+  node: z.infer<typeof proxyPublicNodeWireSchema>,
+): ProxyPublicNodeHealth {
+  const id = node.id.trim()
+  return {
+    id,
+    name: sanitizeSafeOptionalText(node.name) ?? id,
+    enabled: node.enabled,
+    hasUrl: node.has_url,
+    maskedUrl: sanitizeDisplayProxy(node.masked_url) ?? '',
+    imageConcurrencyLimit: clampProxyNodeConcurrency(
+      node.image_concurrency_limit,
+    ),
+    lastLatencyMs: node.last_latency_ms ?? null,
+    failCount: node.fail_count ?? 0,
+    lastError: sanitizeSafeErrorText(node.last_error),
+    lastCheckedAt: normalizeOptionalProxyTimestamp(node.last_checked_at),
+    lastErrorAt: normalizeOptionalProxyTimestamp(node.last_error_at),
+    cooldownUntil: normalizeOptionalProxyTimestamp(node.cooldown_until),
+  }
+}
+
+function projectProxyPublicGroup(
+  group: z.infer<typeof proxyPublicGroupWireSchema>,
+): ProxyPublicGroupView {
+  const id = group.id.trim()
+  return {
+    id,
+    name: sanitizeSafeOptionalText(group.name) ?? id,
+    enabled: group.enabled,
+    strategy: normalizeProxyGroupStrategy(group.strategy),
+    rotationIntervalMinutes: clampProxyRotationMinutes(
+      group.rotation_interval_minutes,
+    ),
+    notes: sanitizeSafeOptionalText(group.notes) ?? '',
+    nodes: group.nodes.map(projectProxyPublicNode),
+  }
+}
+
+function projectProxyPublicNamedProfile(
+  profile: z.infer<typeof proxyPublicNamedProfileWireSchema>,
+): ProxyPublicNamedProfileView {
+  const id = profile.id.trim()
+  return {
+    id,
+    name: sanitizeSafeOptionalText(profile.name) ?? id,
+    enabled: profile.enabled,
+    hasProxy: profile.has_proxy,
+    maskedUrl: sanitizeDisplayProxy(profile.masked_url) ?? '',
+    notes: sanitizeSafeOptionalText(profile.notes) ?? '',
+  }
+}
+
+function projectProxyPublicAccountGroup(
+  group: z.infer<typeof proxyPublicAccountGroupWireSchema>,
+): ProxyPublicAccountGroupView {
+  const id = group.id.trim()
+  return {
+    id,
+    enabled: group.enabled,
+    hasProxy: group.has_proxy,
+    maskedProxy: sanitizeDisplayProxy(group.masked_proxy) ?? '',
+    proxyGroupId: (group.proxy_group_id ?? '').trim(),
+  }
+}
+
+export function parseProxyAggregateResponse(
+  raw: unknown,
+): ProxyAggregateSnapshot {
+  const parsed = proxyRegistrySnapshotWireSchema.parse(raw)
+  const defaultRef = sanitizeDisplayProxy(parsed.default_ref) ?? ''
+  const fallbackRef = sanitizeDisplayProxy(parsed.fallback_ref) ?? ''
+  return {
+    defaultRef,
+    fallbackRef,
+    hasDefaultProxy: defaultRef.length > 0,
+    hasFallbackProxy: fallbackRef.length > 0,
+    groups: parsed.groups.map(projectProxyPublicGroup),
+    namedProfiles: parsed.named_profiles.map(projectProxyPublicNamedProfile),
+    accountGroups: parsed.account_groups.map(projectProxyPublicAccountGroup),
+    runtime: projectProxyPublicRuntimeConfig(parsed.runtime),
+  }
+}
+
+const proxyPublicRuntimeStatusWireSchema = z.object({
+  enabled: z.boolean(),
+  egress_mode: z.string(),
+  egress_key: z.string(),
+  egress_label: z.string(),
+  proxy_source: z.string(),
+  has_proxy: z.boolean(),
+  image_concurrency_limit: nonNegIntSchema,
+  skip_ssl_verify: z.boolean(),
+  clearance_enabled: z.boolean(),
+  clearance_mode: proxyClearanceModeSchema,
+  has_clearance_bundle: z.boolean(),
+  cached_clearance_hosts: z.array(z.string()).nullable().optional(),
+})
+
+const proxyRuntimeResponseWireSchema = z.object({
+  runtime: proxyPublicRuntimeSettingsWireSchema,
+  status: proxyPublicRuntimeStatusWireSchema,
+})
+
+function projectProxyRuntimeStatus(
+  status: z.infer<typeof proxyPublicRuntimeStatusWireSchema>,
+): ProxyRuntimeStatusView {
+  return {
+    enabled: status.enabled,
+    egressMode: status.egress_mode.trim(),
+    egressKey: sanitizeSafeErrorText(status.egress_key) ?? '',
+    egressLabel: sanitizeSafeErrorText(status.egress_label) ?? '',
+    proxySource: sanitizeSafeErrorText(status.proxy_source) ?? '',
+    hasProxy: status.has_proxy,
+    imageConcurrencyLimit: clampProxyNodeConcurrency(
+      status.image_concurrency_limit,
+    ),
+    skipSslVerify: status.skip_ssl_verify,
+    clearanceEnabled: status.clearance_enabled,
+    clearanceMode: status.clearance_mode,
+    hasClearanceBundle: status.has_clearance_bundle,
+    cachedClearanceHosts: (status.cached_clearance_hosts ?? [])
+      .map((host) => sanitizeSafeOptionalText(host))
+      .filter((host): host is string => Boolean(host)),
+  }
+}
+
+export function parseProxyRuntimeResponse(raw: unknown): ProxyRuntimeSnapshot {
+  const parsed = proxyRuntimeResponseWireSchema.parse(raw)
+  return {
+    runtime: projectProxyPublicRuntimeConfig(parsed.runtime),
+    status: projectProxyRuntimeStatus(parsed.status),
+  }
+}
+
+// 仅白名单投影 /api/settings 的 F3 代理切片，严格丢弃所有 F5 非代理字段与敏感凭据
+const settingsBasicProxyWireSchema = z.object({
+  proxy: z.string().optional(),
+  has_proxy: z.boolean().optional(),
+})
+
+const settingsRuntimeClearanceWireSchema = z.object({
+  enabled: z.boolean().optional(),
+  mode: z.string().optional(),
+  has_cf_clearance: z.boolean().optional(),
+  has_cf_cookies: z.boolean().optional(),
+  refresh_interval: nonNegIntSchema.optional(),
+  timeout_sec: nonNegIntSchema.optional(),
+  warm_up_on_start: z.boolean().optional(),
+})
+
+const settingsProxyRuntimeWireSchema = z.object({
+  enabled: z.boolean().optional(),
+  egress_mode: z.string().optional(),
+  has_proxy: z.boolean().optional(),
+  proxy_url: z.string().optional(),
+  has_resource_proxy: z.boolean().optional(),
+  resource_proxy_url: z.string().optional(),
+  skip_ssl_verify: z.boolean().optional(),
+  reset_session_status_codes: z.array(nonNegIntSchema).nullable().optional(),
+  clearance: settingsRuntimeClearanceWireSchema.nullable().optional(),
+})
+
+const settingsProxyConfigSliceWireSchema = z.object({
+  proxy: z.string().optional(),
+  fallback_proxy: z.string().optional(),
+  has_proxy: z.boolean().optional(),
+  has_fallback_proxy: z.boolean().optional(),
+  basic: settingsBasicProxyWireSchema.nullable().optional(),
+  proxy_runtime: settingsProxyRuntimeWireSchema.nullable().optional(),
+})
+
+function normalizeProxyEgressMode(raw: unknown): ProxyEgressMode {
+  return typeof raw === 'string' && raw.trim().toLowerCase() === 'single_proxy'
+    ? 'single_proxy'
+    : 'direct'
+}
+
+function normalizeProxyClearanceMode(raw: unknown): ProxyClearanceMode {
+  const token = typeof raw === 'string' ? raw.trim().toLowerCase() : ''
+  if (token === 'manual') return 'manual'
+  if (token === 'flaresolverr') return 'flaresolverr'
+  return 'none'
+}
+
+function projectSettingsProxyRuntimeSlice(
+  rawRuntime: z.infer<typeof settingsProxyRuntimeWireSchema> | null | undefined,
+): ProxySettingsRuntimeSlice | null {
+  if (!rawRuntime) return null
+  const clearance: ProxySettingsRuntimeClearanceSlice | null =
+    rawRuntime.clearance
+      ? {
+          enabled: rawRuntime.clearance.enabled ?? false,
+          mode: normalizeProxyClearanceMode(rawRuntime.clearance.mode),
+          hasCfClearance: rawRuntime.clearance.has_cf_clearance ?? false,
+          hasCfCookies: rawRuntime.clearance.has_cf_cookies ?? false,
+          refreshInterval: rawRuntime.clearance.refresh_interval ?? null,
+          timeoutSec: rawRuntime.clearance.timeout_sec ?? null,
+          warmUpOnStart: rawRuntime.clearance.warm_up_on_start ?? false,
+        }
+      : null
+
+  const proxyUrl = sanitizeDisplayProxy(rawRuntime.proxy_url) ?? ''
+  const resourceProxyUrl =
+    sanitizeDisplayProxy(rawRuntime.resource_proxy_url) ?? ''
+
+  return {
+    enabled: rawRuntime.enabled ?? false,
+    egressMode: normalizeProxyEgressMode(rawRuntime.egress_mode),
+    hasProxy: rawRuntime.has_proxy ?? proxyUrl.length > 0,
+    proxyUrl,
+    hasResourceProxy:
+      rawRuntime.has_resource_proxy ?? resourceProxyUrl.length > 0,
+    resourceProxyUrl,
+    skipSslVerify: rawRuntime.skip_ssl_verify ?? false,
+    resetSessionStatusCodes: rawRuntime.reset_session_status_codes
+      ? [...rawRuntime.reset_session_status_codes]
+      : [],
+    clearance,
+  }
+}
+
+function projectProxySettingsConfigSlice(
+  configRaw: z.infer<typeof settingsProxyConfigSliceWireSchema>,
+): Omit<ProxySettingsSnapshot, 'generation'> {
+  const proxy = sanitizeDisplayProxy(configRaw.proxy) ?? ''
+  const fallbackProxy = sanitizeDisplayProxy(configRaw.fallback_proxy) ?? ''
+  const legacyBasicProxy = sanitizeDisplayProxy(configRaw.basic?.proxy) ?? ''
+  return {
+    proxy,
+    fallbackProxy,
+    hasProxy: configRaw.has_proxy ?? proxy.length > 0,
+    hasFallbackProxy: configRaw.has_fallback_proxy ?? fallbackProxy.length > 0,
+    legacyBasicProxy,
+    proxyRuntime: projectSettingsProxyRuntimeSlice(configRaw.proxy_runtime),
+  }
+}
+
+const proxySettingsGetResponseWireSchema = z.object({
+  config: settingsProxyConfigSliceWireSchema,
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseProxySettingsResponse(
+  raw: unknown,
+): ProxySettingsSnapshot {
+  const parsed = proxySettingsGetResponseWireSchema.parse(raw)
+  return {
+    ...projectProxySettingsConfigSlice(parsed.config),
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+const proxySettingsUpdateResponseWireSchema = z.object({
+  config: settingsProxyConfigSliceWireSchema,
+  generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  apply_mode: settingsApplyModeSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+})
+
+export function parseProxySettingsUpdateResponse(
+  raw: unknown,
+): ProxySettingsUpdateResult {
+  const parsed = proxySettingsUpdateResponseWireSchema.parse(raw)
+  return {
+    ...projectProxySettingsConfigSlice(parsed.config),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    applyMode: parsed.apply_mode as SettingsApplyMode,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
   }
 }

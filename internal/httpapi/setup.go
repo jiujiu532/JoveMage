@@ -109,6 +109,7 @@ func (s *Server) setupModeGateMiddleware() gin.HandlerFunc {
 }
 
 func (s *Server) writeSetupRequired(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r != nil && r.URL != nil && strings.HasPrefix(r.URL.Path, "/v1/") {
 		protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
 			"error": map[string]any{
@@ -317,6 +318,7 @@ func (s *Server) maintenanceModeGateMiddleware() gin.HandlerFunc {
 }
 
 func (s *Server) writeMaintenanceMode(w http.ResponseWriter, r *http.Request, reason string) {
+	w.Header().Set("Cache-Control", "no-store")
 	msg := "系统当前处于备份恢复维护模式，请稍后重试"
 	if strings.TrimSpace(reason) != "" {
 		msg = msg + "（原因：" + strings.TrimSpace(reason) + "）"

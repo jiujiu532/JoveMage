@@ -6,32 +6,32 @@ import {
 } from '@tanstack/react-router'
 import { LoginPage } from '@/features/auth/LoginPage'
 import {
-  parseAccountsSearch,
   parseLoginSearch,
+  resolveTrustedRouterTarget,
   sanitizeRedirectTarget,
+  type TrustedRouterDestination,
 } from '@/lib/routes'
 
-function parseTargetLocation(safeTarget: string) {
-  const parsed = new URL(safeTarget, 'http://localhost.invalid')
-  if (parsed.pathname === '/monitor') {
-    return {
-      to: '/monitor' as const,
-      search: undefined,
-    }
-  }
-  if (parsed.pathname === '/accounts') {
-    const raw: Record<string, unknown> = {}
-    parsed.searchParams.forEach((value, key) => {
-      if (!(key in raw)) raw[key] = value
-    })
-    return {
-      to: '/accounts' as const,
-      search: parseAccountsSearch(raw),
-    }
-  }
-  return {
-    to: '/' as const,
-    search: undefined,
+function throwTrustedRedirect(dest: TrustedRouterDestination): never {
+  switch (dest.to) {
+    case '/monitor':
+      throw redirect({ to: '/monitor', replace: true })
+    case '/accounts':
+      throw redirect({
+        to: '/accounts',
+        search: dest.search,
+        replace: true,
+      })
+    case '/keys':
+      throw redirect({
+        to: '/keys',
+        search: dest.search,
+        replace: true,
+      })
+    case '/proxy':
+      throw redirect({ to: '/proxy', replace: true })
+    default:
+      throw redirect({ to: '/', replace: true })
   }
 }
 
@@ -48,19 +48,31 @@ function LoginRouteComponent() {
     <LoginPage
       redirectTo={safeTarget}
       onLoginSuccess={(target) => {
-        const dest = parseTargetLocation(
-          sanitizeRedirectTarget(target, router.basepath || '/'),
-        )
-        if (dest.to === '/accounts') {
-          void navigate({
-            to: '/accounts',
-            search: dest.search,
-            replace: true,
-          })
-        } else if (dest.to === '/monitor') {
-          void navigate({ to: '/monitor', replace: true })
-        } else {
-          void navigate({ to: '/', replace: true })
+        const dest = resolveTrustedRouterTarget(target, router.basepath || '/')
+        switch (dest.to) {
+          case '/monitor':
+            void navigate({ to: '/monitor', replace: true })
+            break
+          case '/accounts':
+            void navigate({
+              to: '/accounts',
+              search: dest.search,
+              replace: true,
+            })
+            break
+          case '/keys':
+            void navigate({
+              to: '/keys',
+              search: dest.search,
+              replace: true,
+            })
+            break
+          case '/proxy':
+            void navigate({ to: '/proxy', replace: true })
+            break
+          default:
+            void navigate({ to: '/', replace: true })
+            break
         }
       }}
     />
@@ -81,20 +93,8 @@ export const Route = createFileRoute('/login')({
       throw redirect({ to: '/setup', replace: true })
     }
     if (session.authenticated) {
-      const dest = parseTargetLocation(
-        sanitizeRedirectTarget(search.redirect, context.basepath),
-      )
-      if (dest.to === '/accounts') {
-        throw redirect({
-          to: '/accounts',
-          search: dest.search,
-          replace: true,
-        })
-      }
-      if (dest.to === '/monitor') {
-        throw redirect({ to: '/monitor', replace: true })
-      }
-      throw redirect({ to: '/', replace: true })
+      const dest = resolveTrustedRouterTarget(search.redirect, context.basepath)
+      throwTrustedRedirect(dest)
     }
   },
   component: LoginRouteComponent,

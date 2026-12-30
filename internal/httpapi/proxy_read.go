@@ -23,8 +23,8 @@ func (s *Server) handleAPIProxy(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleAPIProxyProfiles 兼容 Python GET /api/proxy/profiles 的 admin 编辑读取：
-// 返回 raw 配置中的 proxy_profiles 完整列表（含 proxy URL），供现有 Vue 管理台
-// 回显/编辑。端点仅管理员会话可访问；公共概览投影仍走 /api/proxy 的脱敏
+// 返回 raw 配置中的 proxy_profiles 脱敏列表与同快照 proxy 域 generation，供管理台
+// 回显/编辑及并发版本校验。端点仅管理员会话可访问；公共概览投影仍走 /api/proxy 的脱敏
 // snapshot（has_proxy + masked_url）。POST 分支在 admin_proxy.go 实现。
 func (s *Server) handleAPIProxyProfiles(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
@@ -41,12 +41,19 @@ func (s *Server) handleAPIProxyProfilesGet(w http.ResponseWriter, r *http.Reques
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"profiles": maskProxyProfileList(s.proxyProfilesRaw())})
+	payload := map[string]any{"profiles": []map[string]any{}}
+	if cfg := s.config(); cfg != nil {
+		if items, gen, ok := cfg.ProxyProfilesWithGeneration(); ok {
+			payload["profiles"] = maskProxyProfileList(items)
+			payload["generation"] = gen
+		}
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
 // handleAPIProxyGroups 兼容 Python GET /api/proxy/groups 的 admin 编辑读取：
-// 返回 raw 配置中的 proxy_groups 完整列表（含 node url），供现有 Vue 管理台
-// 回显/编辑。POST 分支在 admin_proxy.go 实现。
+// 返回 raw 配置中的 proxy_groups 脱敏列表与同快照 proxy 域 generation，供管理台
+// 回显/编辑及并发版本校验。POST 分支在 admin_proxy.go 实现。
 func (s *Server) handleAPIProxyGroups(w http.ResponseWriter, r *http.Request) {
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
@@ -62,7 +69,14 @@ func (s *Server) handleAPIProxyGroupsGet(w http.ResponseWriter, r *http.Request)
 	if _, ok := s.requireAdmin(w, r); !ok {
 		return
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"groups": maskProxyGroupList(s.proxyGroupsRaw())})
+	payload := map[string]any{"groups": []map[string]any{}}
+	if cfg := s.config(); cfg != nil {
+		if items, gen, ok := cfg.ProxyGroupsWithGeneration(); ok {
+			payload["groups"] = maskProxyGroupList(items)
+			payload["generation"] = gen
+		}
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
 // handleAPIProxyRuntime 返回脱敏的运行配置与运行状态（兼容 Python GET /api/proxy/runtime）。
@@ -90,30 +104,6 @@ func (s *Server) proxyRegistry() *proxy.GroupRegistry {
 		return proxy.NewGroupRegistry()
 	}
 	return reg
-}
-
-// proxyProfilesRaw 返回 raw config 的 proxy_profiles 完整列表（admin 编辑读取）。
-func (s *Server) proxyProfilesRaw() []map[string]any {
-	cfg := s.config()
-	if cfg == nil {
-		return []map[string]any{}
-	}
-	if profiles := cfg.ProxyProfiles(); profiles != nil {
-		return profiles
-	}
-	return []map[string]any{}
-}
-
-// proxyGroupsRaw 返回 raw config 的 proxy_groups 完整列表（admin 编辑读取）。
-func (s *Server) proxyGroupsRaw() []map[string]any {
-	cfg := s.config()
-	if cfg == nil {
-		return []map[string]any{}
-	}
-	if groups := cfg.ProxyGroups(); groups != nil {
-		return groups
-	}
-	return []map[string]any{}
 }
 
 // reloadProxyRegistry 在 proxy 写成功后就地刷新唯一内存注册表，保证 /api/proxy 聚合与

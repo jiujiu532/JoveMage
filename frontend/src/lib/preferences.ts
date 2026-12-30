@@ -10,6 +10,7 @@ export type ThemeMode = 'dark' | 'light' | 'system'
 export type AccountsViewMode = 'compact' | 'cards'
 export type CardDensity = 'single' | 'double'
 export type AccountsPageSize = 20 | 50 | 100
+export type KeysPageSize = 10 | 20 | 50
 
 export interface ResolvedAccountsViewPref {
   view: AccountsViewMode
@@ -113,6 +114,39 @@ export function readAccountsPageSizePreference(): AccountsPageSize {
 
 export function writeAccountsPageSizePreference(size: AccountsPageSize): void {
   writePreviewPref('accounts-page-size', String(size))
+}
+
+export const ALLOWED_KEYS_PAGE_SIZES: readonly KeysPageSize[] = [
+  10, 20, 50,
+] as const
+
+export const DEFAULT_KEYS_PAGE_SIZE: KeysPageSize = 10
+
+export function parseKeysPageSize(
+  raw: string | number | null | undefined,
+): KeysPageSize | null {
+  if (typeof raw === 'number') {
+    if (raw === 10 || raw === 20 || raw === 50) return raw
+    return null
+  }
+  if (typeof raw === 'string') {
+    if (raw === '10') return 10
+    if (raw === '20') return 20
+    if (raw === '50') return 50
+    return null
+  }
+  return null
+}
+
+export function readKeysPageSizePreference(): KeysPageSize {
+  return (
+    parseKeysPageSize(readCompatPref('keys-page-size')) ??
+    DEFAULT_KEYS_PAGE_SIZE
+  )
+}
+
+export function writeKeysPageSizePreference(size: KeysPageSize): void {
+  writePreviewPref('keys-page-size', String(size))
 }
 
 export const DEFAULT_MONITOR_REFRESH_INTERVAL_SECS = 5

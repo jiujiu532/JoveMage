@@ -28,6 +28,12 @@ import {
   type AccountUpdateResult,
   type AccountUsageSnapshot,
   type AccountWriteMeta,
+  type ApiKeyCreateInput,
+  type ApiKeyDeleteResult,
+  type ApiKeyListSnapshot,
+  type ApiKeyMutationResult,
+  type ApiKeyUpdateInput,
+  type ApiKeyWriteControlInput,
   type ChannelBalanceRollup,
   type ChannelCatalogEntry,
   type ChannelCatalogSnapshot,
@@ -47,13 +53,30 @@ import {
   type OverviewPoolSnapshot,
   type OverviewStatsRange,
   type OverviewStatsSnapshot,
+  type ProxyAggregateSnapshot,
+  type ProxyGroupDeleteResult,
+  type ProxyGroupSaveInput,
+  type ProxyGroupSaveResult,
+  type ProxyGroupsListSnapshot,
+  type ProxyProfileDeleteResult,
+  type ProxyProfileSaveInput,
+  type ProxyProfileSaveResult,
+  type ProxyProfilesListSnapshot,
+  type ProxyRuntimeSnapshot,
+  type ProxySettingsSnapshot,
+  type ProxySettingsUpdateInput,
+  type ProxySettingsUpdateResult,
+  type ProxyWriteControlInput,
   type RevealedAccountCredentials,
 } from '@/contracts/console'
+import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { parseAccountsPageSize } from '@/lib/preferences'
 import type { AccountChannel, AccountChannelFilter } from '@/lib/routes'
 import type { RealAuthRuntime } from './authService'
 import { createAbortError } from './http'
 import {
+  MAX_PROXY_NODE_IMAGE_CONCURRENCY,
+  MAX_PROXY_ROTATION_MINUTES,
   RETAINED_CHANNELS,
   looksLikeCredentialString,
   parseAccountBatchUpdateResponse,
@@ -69,6 +92,10 @@ import {
   parseAccountProbeResponse,
   parseAccountRefreshResponse,
   parseAccountUpdateResponse,
+  parseApiKeyDeleteResponse,
+  parseApiKeySecretWriteResponse,
+  parseApiKeysListResponse,
+  parseApiKeyUpdateResponse,
   parseChannelUsageResponse,
   parseChannelsResponse,
   parseLogsOverviewResponse,
@@ -76,6 +103,16 @@ import {
   parseMonitorRealtimeResponse,
   parseOpaqueAccountIdsResponse,
   parseOverviewStatsResponse,
+  parseProxyAggregateResponse,
+  parseProxyGroupDeleteResponse,
+  parseProxyGroupsListResponse,
+  parseProxyGroupUpsertResponse,
+  parseProxyProfileDeleteResponse,
+  parseProxyProfilesListResponse,
+  parseProxyProfileUpsertResponse,
+  parseProxyRuntimeResponse,
+  parseProxySettingsResponse,
+  parseProxySettingsUpdateResponse,
   parseTaskCancelResponse,
   parseTaskSnapshotResponse,
   parseTasksListResponse,
@@ -496,17 +533,112 @@ function wrapSchemaError(message: string): ConsoleServiceError {
   })
 }
 
-function assertValidOpaqueId(rawId: string, label: string): string {
+function wrapWriteSchemaError(message: string): ConsoleServiceError {
+  return new ConsoleServiceError({
+    kind: 'network_unknown',
+    code: 'invalid_write_response',
+    message,
+    outcomeUnknown: true,
+  })
+}
+
+function containsAsciiControlChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+function assertValidOpaqueId(
+  rawId: string,
+  label: string,
+  options?: { entityLabel?: string; code?: string },
+): string {
   const trimmed = rawId.trim()
-  if (!trimmed || looksLikeCredentialString(trimmed)) {
+  const entityLabel = options?.entityLabel ?? '账号'
+  const code = options?.code ?? 'invalid_account_id'
+  if (
+    !trimmed ||
+    trimmed === '.' ||
+    trimmed === '..' ||
+    containsAsciiControlChar(rawId) ||
+    looksLikeCredentialString(trimmed)
+  ) {
     throw new ConsoleServiceError({
       kind: 'validation',
-      code: 'invalid_account_id',
-      message: `${label}缺少有效的稳定不透明账号 ID。`,
+      code,
+      message: `${label}缺少有效的稳定不透明${entityLabel} ID。`,
       outcomeUnknown: false,
     })
   }
   return trimmed
+}
+
+function assertValidExpectedGeneration(
+  generation: unknown,
+  actionLabel: string,
+): number {
+  if (!isValidGeneration(generation)) {
+    throw new ConsoleServiceError({
+      kind: 'validation',
+      code: 'invalid_expected_generation',
+      message: `${actionLabel}缺少有效的当前版本号（generation），已阻止写入；请先刷新最新状态后再试。`,
+      outcomeUnknown: false,
+    })
+  }
+  return generation
+}
+
+function attachRequiredControlMeta(
+  target: Record<string, unknown>,
+  control: { expectedGeneration: number; idempotencyKey?: string },
+  actionLabel: string,
+): void {
+  target.expected_generation = assertValidExpectedGeneration(
+    control.expectedGeneration,
+    actionLabel,
+  )
+  if (control.idempotencyKey && control.idempotencyKey.trim().length > 0) {
+    target.idempotency_key = control.idempotencyKey.trim()
+  }
+}
+
+function validateProxyNodeConcurrency(value: unknown, nodeLabel: string): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isInteger(value) ||
+    !Number.isSafeInteger(value) ||
+    value < 0 ||
+    value > MAX_PROXY_NODE_IMAGE_CONCURRENCY
+  ) {
+    throw new ConsoleServiceError({
+      kind: 'validation',
+      code: 'validation_error',
+      message: `${nodeLabel}并发上限必须是 0–${MAX_PROXY_NODE_IMAGE_CONCURRENCY} 之间的整数（0 表示不限）。`,
+      outcomeUnknown: false,
+    })
+  }
+  return value
+}
+
+function validateProxyRotationMinutes(value: unknown): number {
+  if (
+    typeof value !== 'number' ||
+    !Number.isFinite(value) ||
+    value < 0 ||
+    value > MAX_PROXY_ROTATION_MINUTES
+  ) {
+    throw new ConsoleServiceError({
+      kind: 'validation',
+      code: 'validation_error',
+      message: `代理组轮换间隔必须是 0–${MAX_PROXY_ROTATION_MINUTES} 之间的非负数值。`,
+      outcomeUnknown: false,
+    })
+  }
+  return value
 }
 
 function validateNonEmptyOpaqueIds(
@@ -1725,6 +1857,481 @@ export function createRealDataSource(
         return parseTaskCancelResponse(res.data)
       } catch {
         throw wrapSchemaError('取消任务响应格式异常，请稍后重试。')
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // F3 应用 API 密钥管理（/api/keys*）
+    // -----------------------------------------------------------------------
+
+    listApiKeys: async (signal?: AbortSignal): Promise<ApiKeyListSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/keys', { signal })
+      try {
+        return parseApiKeysListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('应用 API 密钥列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    createApiKey: async (
+      input: ApiKeyCreateInput,
+      signal?: AbortSignal,
+    ): Promise<ApiKeyMutationResult> => {
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '创建应用密钥')
+
+      if (input.name !== undefined) {
+        body.name = input.name
+      }
+      if (input.enabled !== undefined) {
+        body.enabled = input.enabled
+      }
+      if (input.allowedChannels !== undefined) {
+        // 严禁以空数组 [] 作为新建拒绝全部的误扩权输入（后端会将新建 [] 归一为不限）
+        if (
+          Array.isArray(input.allowedChannels) &&
+          input.allowedChannels.length === 0
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: '创建密钥时至少选择一个允许渠道，或明确选择“全部渠道”。',
+            outcomeUnknown: false,
+          })
+        }
+        body.allowed_channels =
+          input.allowedChannels === null ? null : [...input.allowedChannels]
+      }
+      if (input.allowedRoutes !== undefined) {
+        body.allowed_routes =
+          input.allowedRoutes === null ? null : [...input.allowedRoutes]
+      }
+      if (input.ipAllow !== undefined) {
+        body.ip_allow = [...input.ipAllow]
+      }
+      if (input.ipDeny !== undefined) {
+        body.ip_deny = [...input.ipDeny]
+      }
+
+      const res = await authRuntime.protectedPost('/api/keys', {
+        body,
+        signal,
+      })
+      try {
+        return parseApiKeySecretWriteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '创建应用密钥响应格式异常，无法确认是否已签发，请刷新密钥列表核实，切勿重复创建。',
+        )
+      }
+    },
+
+    updateApiKey: async (
+      id: string,
+      input: ApiKeyUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<ApiKeyMutationResult> => {
+      const safeId = assertValidOpaqueId(id, '更新应用密钥', {
+        entityLabel: '应用密钥',
+        code: 'invalid_key_id',
+      })
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '更新应用密钥')
+
+      let hasMutableField = false
+      if (input.name !== undefined) {
+        body.name = input.name
+        hasMutableField = true
+      }
+      if (input.enabled !== undefined) {
+        body.enabled = input.enabled
+        hasMutableField = true
+      }
+      if (input.allowedChannels !== undefined) {
+        // 严禁以空数组 [] 保存，避免经 Go ValidateAllowedChannels 意外将受限密钥放宽为全部渠道
+        if (
+          Array.isArray(input.allowedChannels) &&
+          input.allowedChannels.length === 0
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: '不允许以空渠道数组保存；请选择至少一个渠道或显式设为全部渠道',
+            outcomeUnknown: false,
+          })
+        }
+        body.allowed_channels =
+          input.allowedChannels === null ? null : [...input.allowedChannels]
+        hasMutableField = true
+      }
+      if (input.allowedRoutes !== undefined) {
+        body.allowed_routes =
+          input.allowedRoutes === null ? null : [...input.allowedRoutes]
+        hasMutableField = true
+      }
+      if (input.ipAllow !== undefined) {
+        body.ip_allow = [...input.ipAllow]
+        hasMutableField = true
+      }
+      if (input.ipDeny !== undefined) {
+        body.ip_deny = [...input.ipDeny]
+        hasMutableField = true
+      }
+
+      if (!hasMutableField) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '未检测到任何需要更新的字段，请修改后再保存。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const res = await authRuntime.protectedRequest(
+        `/api/keys/${encodeURIComponent(safeId)}`,
+        {
+          method: 'PATCH',
+          body,
+          signal,
+        },
+      )
+      try {
+        return parseApiKeyUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '更新应用密钥响应格式异常，无法确认是否已生效，请刷新列表核实状态。',
+        )
+      }
+    },
+
+    rotateApiKey: async (
+      id: string,
+      input: ApiKeyWriteControlInput,
+      signal?: AbortSignal,
+    ): Promise<ApiKeyMutationResult> => {
+      const safeId = assertValidOpaqueId(id, '轮换应用密钥', {
+        entityLabel: '应用密钥',
+        code: 'invalid_key_id',
+      })
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '轮换应用密钥')
+
+      const res = await authRuntime.protectedPost(
+        `/api/keys/${encodeURIComponent(safeId)}/rotate`,
+        {
+          body,
+          signal,
+        },
+      )
+      try {
+        return parseApiKeySecretWriteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '轮换应用密钥响应格式异常，无法确认旧凭据是否已失效，请刷新列表核实后再操作。',
+        )
+      }
+    },
+
+    deleteApiKey: async (
+      id: string,
+      input: ApiKeyWriteControlInput,
+      signal?: AbortSignal,
+    ): Promise<ApiKeyDeleteResult> => {
+      const safeId = assertValidOpaqueId(id, '删除应用密钥', {
+        entityLabel: '应用密钥',
+        code: 'invalid_key_id',
+      })
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '删除应用密钥')
+
+      const res = await authRuntime.protectedDelete(
+        `/api/keys/${encodeURIComponent(safeId)}`,
+        {
+          body,
+          signal,
+        },
+      )
+      try {
+        return parseApiKeyDeleteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '删除应用密钥响应格式异常，无法确认删除结果，请刷新列表核实状态。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // F3 代理池与出口配置管理（/api/proxy* & /api/settings 代理切片）
+    // -----------------------------------------------------------------------
+
+    getProxyAggregate: async (
+      signal?: AbortSignal,
+    ): Promise<ProxyAggregateSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/proxy', { signal })
+      try {
+        return parseProxyAggregateResponse(res.data)
+      } catch {
+        throw wrapSchemaError('代理聚合状态响应格式异常，请稍后重试。')
+      }
+    },
+
+    getProxyRuntime: async (
+      signal?: AbortSignal,
+    ): Promise<ProxyRuntimeSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/proxy/runtime', {
+        signal,
+      })
+      try {
+        return parseProxyRuntimeResponse(res.data)
+      } catch {
+        throw wrapSchemaError('代理运行态响应格式异常，请稍后重试。')
+      }
+    },
+
+    listProxyGroups: async (
+      signal?: AbortSignal,
+    ): Promise<ProxyGroupsListSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/proxy/groups', {
+        signal,
+      })
+      try {
+        return parseProxyGroupsListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('代理组列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    saveProxyGroup: async (
+      input: ProxyGroupSaveInput,
+      signal?: AbortSignal,
+    ): Promise<ProxyGroupSaveResult> => {
+      const trimmedName = input.name.trim()
+      if (!trimmedName) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '代理组名称不能为空。',
+          outcomeUnknown: false,
+        })
+      }
+      const rotationMinutes = validateProxyRotationMinutes(
+        input.rotationIntervalMinutes,
+      )
+      const wireNodes = input.nodes.map((node, index) => {
+        const limit = validateProxyNodeConcurrency(
+          node.imageConcurrencyLimit,
+          `第 ${index + 1} 个代理节点`,
+        )
+        const wireNode: Record<string, unknown> = {
+          name: (node.name ?? '').trim(),
+          url: node.url.trim(),
+          enabled: Boolean(node.enabled),
+          image_concurrency_limit: limit,
+          notes: (node.notes ?? '').trim(),
+        }
+        if (node.id && node.id.trim().length > 0) {
+          wireNode.id = node.id.trim()
+        }
+        return wireNode
+      })
+
+      const body: Record<string, unknown> = {
+        name: trimmedName,
+        strategy: input.strategy,
+        rotation_interval_minutes: rotationMinutes,
+        enabled: Boolean(input.enabled),
+        notes: input.notes.trim(),
+        nodes: wireNodes,
+      }
+      if (input.id && input.id.trim().length > 0) {
+        body.id = input.id.trim()
+      }
+      if (input.createOnly === true) {
+        body.create_only = true
+      }
+      attachRequiredControlMeta(body, input, '保存代理组')
+
+      const res = await authRuntime.protectedPost('/api/proxy/groups', {
+        body,
+        signal,
+      })
+      try {
+        return parseProxyGroupUpsertResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存代理组响应格式异常，无法确认是否已生效，请刷新代理组列表核实。',
+        )
+      }
+    },
+
+    deleteProxyGroup: async (
+      groupId: string,
+      input: ProxyWriteControlInput,
+      signal?: AbortSignal,
+    ): Promise<ProxyGroupDeleteResult> => {
+      const safeId = assertValidOpaqueId(groupId, '删除代理组', {
+        entityLabel: '代理组',
+        code: 'invalid_proxy_id',
+      })
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '删除代理组')
+
+      const res = await authRuntime.protectedDelete(
+        `/api/proxy/groups/${encodeURIComponent(safeId)}`,
+        {
+          body,
+          signal,
+        },
+      )
+      try {
+        return parseProxyGroupDeleteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '删除代理组响应格式异常，无法确认删除结果，请刷新代理组列表核实。',
+        )
+      }
+    },
+
+    listProxyProfiles: async (
+      signal?: AbortSignal,
+    ): Promise<ProxyProfilesListSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/proxy/profiles', {
+        signal,
+      })
+      try {
+        return parseProxyProfilesListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('命名代理配置列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    saveProxyProfile: async (
+      input: ProxyProfileSaveInput,
+      signal?: AbortSignal,
+    ): Promise<ProxyProfileSaveResult> => {
+      const trimmedName = input.name.trim()
+      if (!trimmedName) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '命名代理配置名称不能为空。',
+          outcomeUnknown: false,
+        })
+      }
+      const body: Record<string, unknown> = {
+        name: trimmedName,
+        proxy: input.proxy.trim(),
+        no_proxy: (input.noProxy ?? '').trim(),
+        enabled: Boolean(input.enabled),
+        notes: (input.notes ?? '').trim(),
+      }
+      if (input.id && input.id.trim().length > 0) {
+        body.id = input.id.trim()
+      }
+      if (input.createOnly === true) {
+        body.create_only = true
+      }
+      attachRequiredControlMeta(body, input, '保存命名代理配置')
+
+      const res = await authRuntime.protectedPost('/api/proxy/profiles', {
+        body,
+        signal,
+      })
+      try {
+        return parseProxyProfileUpsertResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存命名代理配置响应格式异常，无法确认是否已生效，请刷新列表核实。',
+        )
+      }
+    },
+
+    deleteProxyProfile: async (
+      profileId: string,
+      input: ProxyWriteControlInput,
+      signal?: AbortSignal,
+    ): Promise<ProxyProfileDeleteResult> => {
+      const safeId = assertValidOpaqueId(profileId, '删除命名代理配置', {
+        entityLabel: '命名代理配置',
+        code: 'invalid_proxy_id',
+      })
+      const body: Record<string, unknown> = {}
+      attachRequiredControlMeta(body, input, '删除命名代理配置')
+
+      const res = await authRuntime.protectedDelete(
+        `/api/proxy/profiles/${encodeURIComponent(safeId)}`,
+        {
+          body,
+          signal,
+        },
+      )
+      try {
+        return parseProxyProfileDeleteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '删除命名代理配置响应格式异常，无法确认删除结果，请刷新列表核实。',
+        )
+      }
+    },
+
+    getProxySettings: async (
+      signal?: AbortSignal,
+    ): Promise<ProxySettingsSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/settings', { signal })
+      try {
+        return parseProxySettingsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('代理出口设置响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateProxySettings: async (
+      input: ProxySettingsUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<ProxySettingsUpdateResult> => {
+      const patch: Record<string, string> = {}
+      if (input.proxy !== undefined) {
+        patch.proxy = input.proxy.trim()
+      }
+      if (input.fallbackProxy !== undefined) {
+        patch.fallback_proxy = input.fallbackProxy.trim()
+      }
+      if (Object.keys(patch).length === 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '未检测到任何出口配置改动，请修改后再保存。',
+          outcomeUnknown: false,
+        })
+      }
+      if (
+        (patch.proxy !== undefined && patch.proxy.includes('[REDACTED]@')) ||
+        (patch.fallback_proxy !== undefined &&
+          patch.fallback_proxy.includes('[REDACTED]@'))
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'masked_value_requires_full_replacement',
+          message: '已遮罩的代理地址不支持局部修改，请保留原值或输入完整新地址',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {
+        patch,
+      }
+      attachRequiredControlMeta(body, input, '保存代理出口配置')
+
+      const res = await authRuntime.protectedPost('/api/settings', {
+        body,
+        signal,
+      })
+      try {
+        return parseProxySettingsUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存代理出口配置响应格式异常，无法确认是否已生效，请刷新设置核实状态。',
+        )
       }
     },
   }
