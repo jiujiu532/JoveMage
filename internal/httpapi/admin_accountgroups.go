@@ -81,6 +81,11 @@ func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Requ
 		if p, ok := maskedGroup["proxy"].(string); ok && p != "" {
 			maskedGroup["proxy"] = proxy.MaskProxyCredentials(p)
 		}
+		if pgid := proxyGroupIDFromReference(maskedGroup["proxy"]); pgid != "" {
+			maskedGroup["proxy_group_id"] = pgid
+		} else {
+			delete(maskedGroup, "proxy_group_id")
+		}
 		payload["group"] = maskedGroup
 	}
 	addAccountGroupsMeta(payload, result)
@@ -122,6 +127,7 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
 		return
 	}
+	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload["deleted"] = result.Deleted
 	payload["items"] = result.Items
 	addAccountGroupsMeta(payload, result)
@@ -162,6 +168,7 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
 		return
 	}
+	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload["updated"] = result.Updated
 	payload["errors"] = result.Errors
 	payload["group_id"] = result.GroupID
@@ -284,6 +291,10 @@ func parseAccountGroupUpsert(r *http.Request) (accounts.AccountGroupUpsert, acco
 	if upsert.ProxyGroupID, err = strictStringField(raw, "proxy_group_id"); err != nil {
 		return accounts.AccountGroupUpsert{}, meta, err
 	}
+	if strings.EqualFold(upsert.Proxy, proxy.SourceDirect) {
+		upsert.Proxy = proxy.SourceDirect
+		upsert.ProxyGroupID = ""
+	}
 	if upsert.Enabled, err = strictBoolField(raw, "enabled", true); err != nil {
 		return accounts.AccountGroupUpsert{}, meta, err
 	}
@@ -297,7 +308,8 @@ func parseAccountGroupUpsert(r *http.Request) (accounts.AccountGroupUpsert, acco
 }
 
 // parseAccountGroupBind 解析 POST /api/accounts/group 请求体
-// （对齐 Python：access_tokens 去空白去重，group_id 空/__ungrouped__ → 解绑）。
+// （支持严格 ID 字段 account_ids 与旧版 access_tokens，两者互斥且禁止空集合；
+// group_id 空/__ungrouped__ → 解绑）。
 func parseAccountGroupBind(r *http.Request) (accounts.AccountGroupBind, accounts.WriteMeta, error) {
 	var raw map[string]any
 	meta, err := readAccountGroupWriteBody(r, &raw)
@@ -308,8 +320,25 @@ func parseAccountGroupBind(r *http.Request) (accounts.AccountGroupBind, accounts
 	if err != nil {
 		return accounts.AccountGroupBind{}, meta, err
 	}
+	rawAccountIDs, err := strictStringSliceField(raw, "account_ids")
+	if err != nil {
+		return accounts.AccountGroupBind{}, meta, err
+	}
+	rawAccountIDsVal, hasAccountIDsKey := raw["account_ids"]
+	hasAccountIDs := hasAccountIDsKey && rawAccountIDsVal != nil
 	tokens := uniqueStrings(rawTokens)
-	if len(tokens) == 0 {
+	var accountIDs []string
+	if hasAccountIDs {
+		accountIDs = uniqueStrings(rawAccountIDs)
+	}
+	if len(tokens) > 0 && len(accountIDs) > 0 {
+		return accounts.AccountGroupBind{}, meta, errors.New("account_ids 与 access_tokens 不能同时传入")
+	}
+	if hasAccountIDs {
+		if len(accountIDs) == 0 {
+			return accounts.AccountGroupBind{}, meta, errors.New("account_ids 不能为空")
+		}
+	} else if len(tokens) == 0 {
 		return accounts.AccountGroupBind{}, meta, errors.New("access_tokens is required")
 	}
 	rawGroup, err := strictStringField(raw, "group_id")
@@ -321,8 +350,10 @@ func parseAccountGroupBind(r *http.Request) (accounts.AccountGroupBind, accounts
 		groupID = slugID(rawGroup)
 	}
 	return accounts.AccountGroupBind{
-		AccessTokens: tokens,
-		GroupID:      groupID,
+		AccessTokens:  tokens,
+		AccountIDs:    accountIDs,
+		HasAccountIDs: hasAccountIDs,
+		GroupID:       groupID,
 	}, meta, nil
 }
 

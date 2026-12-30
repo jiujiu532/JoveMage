@@ -17,6 +17,11 @@ const (
 	EffectiveStatusAbnormal = "abnormal"
 	EffectiveStatusDisabled = "disabled"
 
+	// QuotaState* 是对外显式计量状态分类，消除无限/未知/未确认零值与已确认耗尽的歧义。
+	QuotaStateUnlimited = "unlimited"
+	QuotaStateKnown     = "known"
+	QuotaStateUnknown   = "unknown"
+
 	// Reason* 是有效状态子原因码；账号人工验证暂停固定使用 account_verification_required，
 	// 严禁与图片任务的 pending_verification 混用命名。
 	ReasonAccountDisabled             = "account_disabled"
@@ -57,6 +62,29 @@ type EffectiveClassification struct {
 	QuotaUnknown    bool   `json:"-"`
 }
 
+// QuotaState 返回显式计量状态："unlimited"（无限额）、"known"（已确认非负数值，含确认 0）或 "unknown"（未知/未确认）。
+func (c EffectiveClassification) QuotaState() string {
+	if c.QuotaUnlimited {
+		return QuotaStateUnlimited
+	}
+	if c.QuotaKnown {
+		return QuotaStateKnown
+	}
+	return QuotaStateUnknown
+}
+
+// QuotaValuePtr 仅在已确认有限计量（QuotaKnown && !QuotaUnlimited）时返回非负整数指针（含确认 0），其余返回 nil。
+func (c EffectiveClassification) QuotaValuePtr() *int {
+	if !c.QuotaKnown || c.QuotaUnlimited {
+		return nil
+	}
+	val := c.QuotaValue
+	if val < 0 {
+		val = 0
+	}
+	return &val
+}
+
 // StatusCounts 是互斥 4 态账号数量统计。
 type StatusCounts struct {
 	Normal   int `json:"normal"`
@@ -75,6 +103,7 @@ type ChannelAccountSummary struct {
 	CreditsTotal        *int         `json:"credits_total,omitempty"`
 	UnlimitedQuotaCount *int         `json:"unlimited_quota_count,omitempty"`
 	UnknownQuotaCount   int          `json:"unknown_quota_count"`
+	ZeroQuotaCount      int          `json:"zero_quota_count"`
 }
 
 // AccountPoolSummary 是管理台概览使用的全池有效状态与计量汇总（零凭据投影）。
@@ -87,6 +116,7 @@ type AccountPoolSummary struct {
 	TotalCredits        int                              `json:"total_credits"`
 	UnlimitedQuotaCount int                              `json:"unlimited_quota_count"`
 	UnknownQuotaCount   int                              `json:"unknown_quota_count"`
+	ZeroQuotaCount      int                              `json:"zero_quota_count"`
 }
 
 // IsValidEffectiveStatus 报告字符串是否为四个合法有效状态之一。
@@ -317,26 +347,38 @@ func SummarizeAccounts(
 		chSummary.Total++
 		addStatusCount(&chSummary.ByStatus, cls.EffectiveStatus)
 
-		// 禁用账号不计入有效可用配额/积分/无限额/未知额度汇总（仍计入总数与 disabled 计数）
+		// 禁用账号不计入有效可用配额/积分/无限额/未知额度/已确认零额汇总（仍计入总数与 disabled 计数）
 		if cls.EffectiveStatus != EffectiveStatusDisabled {
 			if cls.MeterKind == "credits" {
-				if cls.QuotaUnknown {
+				switch cls.QuotaState() {
+				case QuotaStateUnknown:
 					chSummary.UnknownQuotaCount++
 					summary.UnknownQuotaCount++
-				} else if cls.QuotaKnown && cls.QuotaValue > 0 {
-					*chSummary.CreditsTotal += cls.QuotaValue
-					summary.TotalCredits += cls.QuotaValue
+				case QuotaStateKnown:
+					if cls.QuotaValue > 0 {
+						*chSummary.CreditsTotal += cls.QuotaValue
+						summary.TotalCredits += cls.QuotaValue
+					} else if cls.QuotaValue == 0 {
+						chSummary.ZeroQuotaCount++
+						summary.ZeroQuotaCount++
+					}
 				}
 			} else {
-				if cls.QuotaUnlimited {
+				switch cls.QuotaState() {
+				case QuotaStateUnlimited:
 					*chSummary.UnlimitedQuotaCount++
 					summary.UnlimitedQuotaCount++
-				} else if cls.QuotaUnknown {
+				case QuotaStateUnknown:
 					chSummary.UnknownQuotaCount++
 					summary.UnknownQuotaCount++
-				} else if cls.QuotaKnown && cls.QuotaValue > 0 {
-					*chSummary.QuotaTotal += cls.QuotaValue
-					summary.TotalQuota += cls.QuotaValue
+				case QuotaStateKnown:
+					if cls.QuotaValue > 0 {
+						*chSummary.QuotaTotal += cls.QuotaValue
+						summary.TotalQuota += cls.QuotaValue
+					} else if cls.QuotaValue == 0 {
+						chSummary.ZeroQuotaCount++
+						summary.ZeroQuotaCount++
+					}
 				}
 			}
 		}

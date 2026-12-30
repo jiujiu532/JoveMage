@@ -66,6 +66,8 @@ type Server struct {
 	GalleryTags media.GalleryTagRepository
 	// LogsRepo 是 logs.jsonl 管理删除写端口；nil 时写路径返回 503 write_not_enabled。
 	LogsRepo logs.LogRepository
+	// OverviewStats 提供 F2 持久化派生调用统计只读聚合查询（/api/overview/stats）；nil 时返回 503。
+	OverviewStats OverviewStatsProvider
 	// LogsPath 是 logs.jsonl 的明确只读路径。空值时 /api/logs 仅使用内存 CallRecorder。
 	LogsPath string
 	// UsageRepo 是 channel_usage.json 管理写/查询端口；nil 时写路径返回 503。
@@ -147,6 +149,7 @@ type Options struct {
 	AccountsRepo     accounts.AccountRepository
 	GalleryTags      media.GalleryTagRepository
 	LogsRepo         logs.LogRepository
+	OverviewStats    OverviewStatsProvider
 	LogsPath         string
 	UsageRepo        usage.UsageRepository
 	ImageService     *media.ImageService
@@ -245,6 +248,7 @@ func NewServer(opts Options) *Server {
 		AccountsRepo:     opts.AccountsRepo,
 		GalleryTags:      opts.GalleryTags,
 		LogsRepo:         opts.LogsRepo,
+		OverviewStats:    opts.OverviewStats,
 		LogsPath:         strings.TrimSpace(opts.LogsPath),
 		UsageRepo:        opts.UsageRepo,
 		ImageService:        opts.ImageService,
@@ -300,6 +304,7 @@ type SQLRuntimeActivation struct {
 	AccountsRepo   accounts.AccountRepository
 	UsageRepo      usage.UsageRepository
 	LogsRepo         logs.LogRepository
+	OverviewStats    OverviewStatsProvider
 	ImageService     *media.ImageService
 	ImageTasks       media.ImageTaskReader
 	MaintenanceEpoch func() uint64
@@ -371,6 +376,9 @@ func (s *Server) ActivateSQLRuntime(act SQLRuntimeActivation) {
 	if act.LogsRepo != nil {
 		s.LogsRepo = act.LogsRepo
 	}
+	if act.OverviewStats != nil {
+		s.OverviewStats = act.OverviewStats
+	}
 	if act.ImageService != nil {
 		s.ImageService = act.ImageService
 	}
@@ -410,8 +418,22 @@ func (s *Server) ActivateSQLRuntime(act SQLRuntimeActivation) {
 	if act.RemoteStorage != nil {
 		s.RemoteStorage = act.RemoteStorage
 	}
+	if s.Calls != nil {
+		s.Calls.Reset()
+	}
 	s.setupRequired.Store(false)
 	s.runtimeMu.Unlock()
+}
+
+// handleAPIOverviewStats 读取并委托 OverviewStatsProvider 响应 GET|HEAD /api/overview/stats。
+func (s *Server) handleAPIOverviewStats(w http.ResponseWriter, r *http.Request) {
+	var provider OverviewStatsProvider
+	if s != nil {
+		s.runtimeMu.RLock()
+		provider = s.OverviewStats
+		s.runtimeMu.RUnlock()
+	}
+	handleAPIOverviewStatsWithProvider(s, w, r, provider)
 }
 
 // handleHealth 实现最小匿名健康检查（R10 / AC10）：

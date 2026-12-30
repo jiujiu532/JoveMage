@@ -290,8 +290,8 @@ func OpenSQL(ctx context.Context, opts SQLOpenOptions) (*SQLStore, error) {
 					meta = existing
 				}
 			} else {
-				if missing := missingBusinessTables(tables); len(missing) > 0 {
-					return cleanupOnErr(fmt.Errorf("%w: 续办安装检测到 v%d 业务表缺失: %s", ErrTargetNotInitialized, CurrentSchemaVersion, strings.Join(missing, ", ")))
+				if missing := missingManagedTables(tables); len(missing) > 0 {
+					return cleanupOnErr(fmt.Errorf("%w: 续办安装检测到 v%d 受管表缺失: %s", ErrTargetNotInitialized, CurrentSchemaVersion, strings.Join(missing, ", ")))
 				}
 				if colErr := verifyRequiredSchemaColumns(opCtx, gormDB, backend, secrets...); colErr != nil {
 					return cleanupOnErr(colErr)
@@ -327,7 +327,7 @@ func OpenSQL(ctx context.Context, opts SQLOpenOptions) (*SQLStore, error) {
 			return cleanupOnErr(err)
 		}
 		if existing.SchemaVersion < CurrentSchemaVersion {
-			// P2（schema_version=1）、P3（schema_version=2）或 P4（schema_version=3）同实例平滑升级至当前 v4：仅允许已知受管表存在。
+			// P2（schema_version=1）、P3（schema_version=2）、P4（schema_version=3）或 P6（schema_version=4）同实例平滑升级至当前 v5：仅允许已知受管表存在。
 			migCtx, cancelMig := withMigrationTimeout(ctx, connectTimeout)
 			upgraded, upErr := upgradeSchemaToCurrent(migCtx, gormDB, backend, opts.InstanceID, opts.AppVersion, existing.SchemaVersion, secrets...)
 			cancelMig()
@@ -336,8 +336,8 @@ func OpenSQL(ctx context.Context, opts SQLOpenOptions) (*SQLStore, error) {
 			}
 			existing = upgraded
 		} else {
-			if missing := missingBusinessTables(tables); len(missing) > 0 {
-				return cleanupOnErr(fmt.Errorf("%w: 已安装数据库缺少必需业务表: %s", ErrTargetNotInitialized, strings.Join(missing, ", ")))
+			if missing := missingManagedTables(tables); len(missing) > 0 {
+				return cleanupOnErr(fmt.Errorf("%w: 已安装数据库缺少必需受管表: %s", ErrTargetNotInitialized, strings.Join(missing, ", ")))
 			}
 			if colErr := verifyRequiredSchemaColumns(opCtx, gormDB, backend, secrets...); colErr != nil {
 				return cleanupOnErr(colErr)
@@ -741,6 +741,95 @@ func (s *SQLStore) GetDomainGeneration(ctx context.Context, domain string) (uint
 	return row.Generation, nil
 }
 
+// SanitizeError 使用当前存储实例持有的连接密钥（DSN 密码/路径等）对数据库错误进行脱敏。
+// 接收者为 nil 时安全回退至 storage.SanitizeDBError(err)。
+func (s *SQLStore) SanitizeError(err error) string {
+	if s == nil {
+		return SanitizeDBError(err)
+	}
+	return SanitizeDBError(err, s.secrets...)
+}
+
+// InvalidateCallStatsTx 在给定事务内清空派生统计表并切换失效代次，同时使用当前存储实例的 secrets 脱敏错误。
+func (s *SQLStore) InvalidateCallStatsTx(tx *gorm.DB, nowMs int64) (uint64, error) {
+	if s == nil {
+		return InvalidateCallStatsTx(tx, nowMs)
+	}
+	return InvalidateCallStatsTx(tx, nowMs, s.secrets...)
+}
+
+// InvalidateCallStatsTx 在给定事务内清空派生统计表 jm_call_stats 并原子切换 jm_call_stats_state（id=1）
+// 至新代次失效态（generation+=1、revision+=1、status="invalidated"、backfill_done=false 及全部游标/水位清零），
+// 使用 clause.OnConflict DoNothing 安全播种缺失单例行以免疫 PostgreSQL 25P02 事务中止，供 backup 与 logs 事务复用。
+func InvalidateCallStatsTx(tx *gorm.DB, nowMs int64, secrets ...string) (uint64, error) {
+	if tx == nil {
+		return 0, fmt.Errorf("%w: nil transaction", ErrDatabaseUnavailable)
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UTC().UnixMilli()
+	}
+	if err := tx.Exec("DELETE FROM " + TableCallStats).Error; err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: 清空调用统计派生表失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
+	}
+	seed := CallStatsStateRow{
+		ID:                 CallStatsStateRowID,
+		Generation:         1,
+		Revision:           1,
+		Status:             CallStatsStatusBuilding,
+		BoundarySeqID:      0,
+		BackfillCursor:     0,
+		BackfillDone:       false,
+		LiveCursor:         0,
+		WatermarkMs:        0,
+		MinuteRetentionMin: 0,
+		LastSuccessAtMs:    0,
+		LastError:          "",
+		UpdatedAtMs:        nowMs,
+	}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&seed).Error; err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: 播种调用统计状态表失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
+	}
+	res := tx.Model(&CallStatsStateRow{}).
+		Where("id = ?", CallStatsStateRowID).
+		Updates(map[string]any{
+			"generation":           gorm.Expr("generation + 1"),
+			"revision":             gorm.Expr("revision + 1"),
+			"status":               CallStatsStatusInvalidated,
+			"boundary_seq_id":      0,
+			"backfill_cursor":      0,
+			"backfill_done":        false,
+			"live_cursor":          0,
+			"watermark_ms":         0,
+			"minute_retention_min": 0,
+			"last_success_at_ms":   0,
+			"last_error":           "",
+			"updated_at_ms":        nowMs,
+		})
+	if res.Error != nil {
+		if errors.Is(res.Error, context.Canceled) || errors.Is(res.Error, context.DeadlineExceeded) {
+			return 0, res.Error
+		}
+		return 0, fmt.Errorf("%w: 切换调用统计失效代次失败: %s", ErrDatabaseUnavailable, SanitizeDBError(res.Error, secrets...))
+	}
+	var updated CallStatsStateRow
+	if err := tx.Where("id = ?", CallStatsStateRowID).First(&updated).Error; err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: 回读调用统计失效状态失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
+	}
+	return updated.Generation, nil
+}
+
 // ReadRestoreState 读取数据库持久化的单行恢复状态记录（id=1）。
 func (s *SQLStore) ReadRestoreState(ctx context.Context) (RestoreStateRow, error) {
 	if s == nil || s.db == nil || s.closed.Load() {
@@ -896,8 +985,8 @@ func probeSQLiteReadOnly(ctx context.Context, targetPath string, mode OpenMode, 
 			return err
 		}
 		if existing.SchemaVersion == CurrentSchemaVersion {
-			if missing := missingBusinessTables(tables); len(missing) > 0 {
-				return fmt.Errorf("%w: 续办安装检测到 v%d 业务表缺失: %s", ErrTargetNotInitialized, CurrentSchemaVersion, strings.Join(missing, ", "))
+			if missing := missingManagedTables(tables); len(missing) > 0 {
+				return fmt.Errorf("%w: 续办安装检测到 v%d 受管表缺失: %s", ErrTargetNotInitialized, CurrentSchemaVersion, strings.Join(missing, ", "))
 			}
 			if colErr := verifyRequiredSchemaColumns(ctx, gormDB, BackendSQLite, secrets...); colErr != nil {
 				return colErr
@@ -926,8 +1015,8 @@ func probeSQLiteReadOnly(ctx context.Context, targetPath string, mode OpenMode, 
 			return fmt.Errorf("%w: 检测到不属于本程序的未知表，拒绝执行 v%d->v%d 迁移", ErrTargetNotEmpty, existing.SchemaVersion, CurrentSchemaVersion)
 		}
 		if existing.SchemaVersion == CurrentSchemaVersion {
-			if missing := missingBusinessTables(tables); len(missing) > 0 {
-				return fmt.Errorf("%w: 已安装数据库缺少必需业务表: %s", ErrTargetNotInitialized, strings.Join(missing, ", "))
+			if missing := missingManagedTables(tables); len(missing) > 0 {
+				return fmt.Errorf("%w: 已安装数据库缺少必需受管表: %s", ErrTargetNotInitialized, strings.Join(missing, ", "))
 			}
 			if colErr := verifyRequiredSchemaColumns(ctx, gormDB, BackendSQLite, secrets...); colErr != nil {
 				return colErr

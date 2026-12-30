@@ -1,24 +1,104 @@
 import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
-import { CalendarDays, ChevronDown, ChevronLeft, ChevronRight } from 'lucide-react'
+import {
+  AlertCircle,
+  CalendarDays,
+  ChevronDown,
+  ChevronLeft,
+  ChevronRight,
+} from 'lucide-react'
 import { Button } from '@/components/ui/button'
-import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
-import type { ChartRange } from '@/contracts/console'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import type { OverviewStatsRange } from '@/contracts/console'
 import { cn } from '@/lib/utils'
 
-// F0 固定的演示统计窗口，不随浏览器时区或系统时间变化；F1 真实模式固定按 UTC+8 计算自然日。
-const DEMO_LAST_DAY = '2026-12-29'
 const DAY = 86_400_000
 const UTC8_OFFSET_MS = 8 * 60 * 60 * 1000
+const MAX_CUSTOM_DAYS = 365
+const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const weekdays = ['一', '二', '三', '四', '五', '六', '日']
 
 export type DateRangePickerMode = 'real' | 'demo'
 
+export type CustomDateValidationResult =
+  | { ok: true; days: number }
+  | {
+      ok: false
+      code:
+        | 'invalid_format'
+        | 'reverse_order'
+        | 'future_date'
+        | 'exceeds_max_days'
+      message: string
+    }
+
+function isValidIsoDay(day: string): boolean {
+  if (!ISO_DAY_RE.test(day)) return false
+  const parsed = Date.parse(`${day}T00:00:00Z`)
+  if (Number.isNaN(parsed)) return false
+  return new Date(parsed).toISOString().slice(0, 10) === day
+}
+
 function shiftDay(date: string, days: number): string {
-  return new Date(Date.parse(date) + days * DAY).toISOString().slice(0, 10)
+  return new Date(Date.parse(`${date}T00:00:00Z`) + days * DAY)
+    .toISOString()
+    .slice(0, 10)
 }
 
 function recentDays(lastDay: string, days: number): { start: string; end: string } {
   return { start: shiftDay(lastDay, 1 - days), end: lastDay }
+}
+
+function countInclusiveDays(start: string, end: string): number {
+  return Math.round(
+    (Date.parse(`${end}T00:00:00Z`) - Date.parse(`${start}T00:00:00Z`)) / DAY,
+  ) + 1
+}
+
+/**
+ * 校验 UTC+8 双端包含自选自然日区间：拒绝非法日期、反序、未来日期与超过 365 个自然日。
+ */
+// eslint-disable-next-line react-refresh/only-export-components -- 供组件与单测共用校验契约
+export function validateCustomDateRange(
+  startRaw: string,
+  endRaw: string,
+  todayDay: string,
+): CustomDateValidationResult {
+  const start = startRaw.trim()
+  const end = endRaw.trim()
+  if (!isValidIsoDay(start) || !isValidIsoDay(end)) {
+    return {
+      ok: false,
+      code: 'invalid_format',
+      message: '请输入合法的 YYYY-MM-DD 日期（UTC+8）',
+    }
+  }
+  if (start > end) {
+    return {
+      ok: false,
+      code: 'reverse_order',
+      message: '开始日期不能晚于结束日期',
+    }
+  }
+  if (start > todayDay || end > todayDay) {
+    return {
+      ok: false,
+      code: 'future_date',
+      message: '查询日期不能晚于今日（UTC+8）',
+    }
+  }
+  const days = countInclusiveDays(start, end)
+  if (days > MAX_CUSTOM_DAYS) {
+    return {
+      ok: false,
+      code: 'exceeds_max_days',
+      message: `自定义日期跨度不能超过 ${MAX_CUSTOM_DAYS} 个自然日`,
+    }
+  }
+  return { ok: true, days }
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- 概览页与日期选择器共用 UTC+8 当日计算
@@ -34,95 +114,154 @@ function resolveEffectiveMode(mode: DateRangePickerMode): DateRangePickerMode {
 function resolveLastDay(mode: DateRangePickerMode, todayDay?: string): string {
   if (todayDay) return todayDay
   if (__DEMO_MODE__ && mode === 'demo') {
-    return DEMO_LAST_DAY
+    return '2026-12-29'
   }
   return getUtc8TodayDay()
 }
 
 function resolveRangeDates(
-  range: ChartRange,
+  range: OverviewStatsRange,
   lastDay: string,
   mode: DateRangePickerMode,
-): { start: string; end: string } {
+  supportsRolling24h: boolean,
+): { start: string; end: string } | null {
+  const effectiveMode = resolveEffectiveMode(mode)
   if (typeof range !== 'string') return range
+  if (range === 'today') return { start: lastDay, end: lastDay }
   if (range === '7d') return recentDays(lastDay, 7)
-  // 真实模式不提供滚动 24 小时口径，若收到 '24h' 统一回落到 UTC+8 今日单日。
-  if (resolveEffectiveMode(mode) === 'real') return { start: lastDay, end: lastDay }
+  if (range === '30d') return recentDays(lastDay, 30)
+  if (range === '90d') return recentDays(lastDay, 90)
+  if (range === 'this_month') {
+    return { start: `${lastDay.slice(0, 7)}-01`, end: lastDay }
+  }
+  // range === '24h'
+  if (effectiveMode === 'real') {
+    if (supportsRolling24h) {
+      // 滚动 24 小时按统计截止完整分钟窗口界定，不伪装成自然日区间
+      return null
+    }
+    return { start: lastDay, end: lastDay }
+  }
   return recentDays(lastDay, 2)
 }
 
-function countInclusiveDays(start: string, end: string): number {
-  return Math.max(1, Math.round((Date.parse(end) - Date.parse(start)) / DAY) + 1)
-}
-
 function spanText(
-  range: ChartRange,
+  range: OverviewStatsRange,
   lastDay: string,
   mode: DateRangePickerMode,
+  supportsRolling24h: boolean,
 ): string {
-  const { start, end } = resolveRangeDates(range, lastDay, mode)
-  if (mode === 'real' && start === end) {
-    return start
+  const effectiveMode = resolveEffectiveMode(mode)
+  if (effectiveMode === 'real' && supportsRolling24h && range === '24h') {
+    return '滚动 24 小时'
   }
-  return `${start} – ${end}`
+  const dates = resolveRangeDates(range, lastDay, effectiveMode, supportsRolling24h)
+  if (!dates) return '滚动 24 小时'
+  if (effectiveMode === 'real' && dates.start === dates.end) {
+    return dates.start
+  }
+  return `${dates.start} – ${dates.end}`
 }
 
 function durationText(
-  range: ChartRange,
+  range: OverviewStatsRange,
   lastDay: string,
   mode: DateRangePickerMode,
+  supportsRolling24h: boolean,
 ): string {
   const effectiveMode = resolveEffectiveMode(mode)
-  if (__DEMO_MODE__ && effectiveMode === 'demo' && range === '24h') return '24 小时'
-  const { start, end } = resolveRangeDates(range, lastDay, effectiveMode)
-  const days = countInclusiveDays(start, end)
-  if (effectiveMode === 'real' && start === end && start === lastDay) {
+  if (__DEMO_MODE__ && effectiveMode === 'demo' && range === '24h') {
+    return '24 小时'
+  }
+  if (effectiveMode === 'real' && supportsRolling24h) {
+    if (range === '24h') return '按小时'
+    if (range === 'today') return '今日'
+    if (range === '7d') return '近 7 日'
+    if (range === '30d') return '近 30 日'
+    if (range === '90d') return '近 90 日'
+    if (range === 'this_month') return '本月'
+  }
+  const dates = resolveRangeDates(range, lastDay, effectiveMode, supportsRolling24h)
+  if (!dates) return '按小时'
+  const days = Math.max(1, countInclusiveDays(dates.start, dates.end))
+  if (effectiveMode === 'real' && dates.start === dates.end && dates.start === lastDay) {
     return '今日'
   }
   return `${days} 天`
 }
 
 function triggerAriaLabel(
-  range: ChartRange,
+  range: OverviewStatsRange,
   lastDay: string,
   mode: DateRangePickerMode,
+  supportsRolling24h: boolean,
 ): string {
   const effectiveMode = resolveEffectiveMode(mode)
-  const span = spanText(range, lastDay, effectiveMode)
+  if (effectiveMode === 'real' && supportsRolling24h && range === '24h') {
+    return '日期范围：滚动 24 小时（UTC+8）'
+  }
+  const span = spanText(range, lastDay, effectiveMode, supportsRolling24h)
   if (effectiveMode === 'real') {
-    const { start, end } = resolveRangeDates(range, lastDay, effectiveMode)
-    const days = countInclusiveDays(start, end)
-    if (start === end && start === lastDay) {
+    const dates = resolveRangeDates(range, lastDay, effectiveMode, supportsRolling24h)
+    const days = dates
+      ? Math.max(1, countInclusiveDays(dates.start, dates.end))
+      : 1
+    if (range === 'today' || (dates && dates.start === dates.end && dates.start === lastDay)) {
       return `日期范围：${span}，今日（1 天）`
     }
+    if (range === '7d') return `日期范围：${span}，近 7 日（7 天）`
+    if (range === '30d') return `日期范围：${span}，近 30 日（30 天）`
+    if (range === '90d') return `日期范围：${span}，近 90 日（90 天）`
+    if (range === 'this_month') return `日期范围：${span}，本月（${days} 天）`
     return `日期范围：${span}，${days} 天`
   }
-  return `日期范围：${span}，${durationText(range, lastDay, effectiveMode)}`
+  return `日期范围：${span}，${durationText(range, lastDay, effectiveMode, supportsRolling24h)}`
 }
 
 // eslint-disable-next-line react-refresh/only-export-components -- 概览页与选择器共用同一范围文案
 export function formatRangeLabel(
-  range: ChartRange,
-  options?: { mode?: DateRangePickerMode; todayDay?: string },
+  range: OverviewStatsRange,
+  options?: {
+    mode?: DateRangePickerMode
+    todayDay?: string
+    supportsRolling24h?: boolean
+  },
 ): string {
   const effectiveMode = resolveEffectiveMode(options?.mode ?? 'demo')
+  const supportsRolling24h = options?.supportsRolling24h ?? true
   if (effectiveMode === 'real') {
     const lastDay = resolveLastDay('real', options?.todayDay)
-    const { start, end } = resolveRangeDates(range, lastDay, 'real')
-    if (start === end) {
-      return start === lastDay ? `${start}（今日）` : start
+    if (supportsRolling24h) {
+      if (range === '24h') return '滚动 24 小时'
+      if (range === 'today') return '今日'
+      if (range === '7d') return '近 7 日'
+      if (range === '30d') return '近 30 日'
+      if (range === '90d') return '近 90 日'
+      if (range === 'this_month') return '本月'
     }
-    return `${start} – ${end}`
+    const dates = resolveRangeDates(range, lastDay, 'real', supportsRolling24h)
+    if (!dates) return '滚动 24 小时'
+    if (dates.start === dates.end) {
+      return dates.start === lastDay ? `${dates.start}（今日）` : dates.start
+    }
+    return `${dates.start} – ${dates.end}`
   }
   if (__DEMO_MODE__ && range === '24h') return '近 24 小时'
-  return range === '7d' ? '近 7 天' : `${typeof range === 'string' ? range : `${range.start} – ${range.end}`}`
+  if (range === '7d') return '近 7 天'
+  if (range === 'today') return '今日'
+  if (range === '30d') return '近 30 天'
+  if (range === '90d') return '近 90 天'
+  if (range === 'this_month') return '本月'
+  return typeof range === 'string' ? range : `${range.start} – ${range.end}`
 }
 
-type PickerProps = {
-  value: ChartRange
-  onChange: (range: ChartRange) => void
+export type DateRangePickerProps = {
+  value: OverviewStatsRange
+  onChange: (range: OverviewStatsRange) => void
   mode?: DateRangePickerMode
   todayDay?: string
+  /** F2 派生统计默认支持滚动 24 小时；仅无 getOverviewStats 的兼容退路置为 false */
+  supportsRolling24h?: boolean
 }
 
 export function DateRangePicker({
@@ -130,21 +269,33 @@ export function DateRangePicker({
   onChange,
   mode = 'demo',
   todayDay,
-}: PickerProps) {
+  supportsRolling24h = true,
+}: DateRangePickerProps) {
   const [open, setOpen] = useState(false)
-  const lastDay = resolveLastDay(mode, todayDay)
+  const effectiveMode = resolveEffectiveMode(mode)
+  const lastDay = resolveLastDay(effectiveMode, todayDay)
 
   return (
     <Popover modal open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
-          aria-label={triggerAriaLabel(value, lastDay, mode)}
+          aria-label={triggerAriaLabel(
+            value,
+            lastDay,
+            effectiveMode,
+            supportsRolling24h,
+          )}
           className="group h-9 max-w-full gap-1.5 px-2 text-xs tabular-nums sm:gap-2 sm:px-3 sm:text-[13px]"
         >
-          <CalendarDays className="size-4 text-[var(--primary-text)]" aria-hidden />
-          <span>{spanText(value, lastDay, mode)}</span>
+          <CalendarDays
+            className="size-4 text-[var(--primary-text)]"
+            aria-hidden
+          />
+          <span>
+            {spanText(value, lastDay, effectiveMode, supportsRolling24h)}
+          </span>
           <span className="rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--primary-text)]">
-            {durationText(value, lastDay, mode)}
+            {durationText(value, lastDay, effectiveMode, supportsRolling24h)}
           </span>
           <ChevronDown
             aria-hidden
@@ -156,12 +307,13 @@ export function DateRangePicker({
         aria-label="选择日期范围"
         align="start"
         collisionPadding={12}
-        className="max-h-[var(--radix-popover-content-available-height)] w-[min(22rem,calc(100vw-24px))] overflow-y-auto overscroll-contain text-xs tabular-nums"
+        className="max-h-[var(--radix-popover-content-available-height)] w-[min(23rem,calc(100vw-24px))] overflow-y-auto overscroll-contain text-xs tabular-nums"
       >
         <RangePanel
           value={value}
-          mode={mode}
+          mode={effectiveMode}
           lastDay={lastDay}
+          supportsRolling24h={supportsRolling24h}
           onCancel={() => setOpen(false)}
           onChange={(range) => {
             onChange(range)
@@ -178,27 +330,59 @@ function RangePanel({
   value,
   mode,
   lastDay,
+  supportsRolling24h,
   onChange,
   onCancel,
 }: {
-  value: ChartRange
+  value: OverviewStatsRange
   mode: DateRangePickerMode
   lastDay: string
-  onChange: (range: ChartRange) => void
+  supportsRolling24h: boolean
+  onChange: (range: OverviewStatsRange) => void
   onCancel: () => void
 }) {
-  const firstDay = shiftDay(lastDay, -364)
+  const isReal = mode === 'real'
+  const lastYearNum = Number(lastDay.slice(0, 4))
+  // 真实模式支持浏览过往 5 年内自然日，同时由 validateCustomDateRange 严格守卫 ≤365 天与非未来日期；
+  // 演示模式保持 F0 固定 365 天滚动窗口边界。
+  const firstDay = isReal
+    ? `${lastYearNum - 4}-01-01`
+    : shiftDay(lastDay, -364)
   const firstMonth = firstDay.slice(0, 7)
   const lastMonth = lastDay.slice(0, 7)
   const clampDay = (day: string) =>
     day < firstDay ? firstDay : day > lastDay ? lastDay : day
 
-  const initialDraft: ChartRange =
-    mode === 'real' && value === '24h' ? { start: lastDay, end: lastDay } : value
-  const [draft, setDraft] = useState<ChartRange>(initialDraft)
+  const initialDraft: OverviewStatsRange =
+    isReal && !supportsRolling24h && value === '24h'
+      ? { start: lastDay, end: lastDay }
+      : value
+  const initialDates = resolveRangeDates(
+    initialDraft,
+    lastDay,
+    mode,
+    supportsRolling24h,
+  )
+
+  const [draft, setDraft] = useState<OverviewStatsRange>(initialDraft)
+  const [customStartInput, setCustomStartInput] = useState<string>(
+    initialDates?.start ?? lastDay,
+  )
+  const [customEndInput, setCustomEndInput] = useState<string>(
+    initialDates?.end ?? lastDay,
+  )
+  const [editingCustomText, setEditingCustomText] = useState(false)
   const [anchor, setAnchor] = useState<string | null>(null)
-  const { start, end } = resolveRangeDates(draft, lastDay, mode)
-  const [cursor, setCursor] = useState(() => clampDay(end))
+
+  const resolvedDates = resolveRangeDates(
+    draft,
+    lastDay,
+    mode,
+    supportsRolling24h,
+  )
+  const [cursor, setCursor] = useState(() =>
+    clampDay(resolvedDates?.end ?? lastDay),
+  )
   const [viewMode, setViewMode] = useState<'year' | 'month' | 'day'>('day')
 
   const month = cursor.slice(0, 7)
@@ -207,19 +391,28 @@ function RangePanel({
   const previous = shiftDay(first, -1).slice(0, 7)
   const next = shiftDay(first, 31).slice(0, 7)
   const last = shiftDay(`${next}-01`, -1)
-  const leading = (new Date(first).getUTCDay() + 6) % 7
+  const leading = (new Date(`${first}T00:00:00Z`).getUTCDay() + 6) % 7
   const focusDay = useRef(false)
   const activeDay = useRef<HTMLButtonElement>(null)
 
-  const presets: readonly { label: string; range: ChartRange }[] =
-    mode === 'real'
-      ? [
-          { label: '今日', range: { start: lastDay, end: lastDay } },
-          { label: '近 7 天', range: recentDays(lastDay, 7) },
-          { label: '近 30 天', range: recentDays(lastDay, 30) },
-          { label: '近 90 天', range: recentDays(lastDay, 90) },
-          { label: '本月', range: { start: `${lastMonth}-01`, end: lastDay } },
-        ]
+  const presets: readonly { label: string; range: OverviewStatsRange }[] =
+    isReal
+      ? supportsRolling24h
+        ? [
+            { label: '滚动 24 小时', range: '24h' },
+            { label: '今日', range: 'today' },
+            { label: '近 7 日', range: '7d' },
+            { label: '近 30 日', range: '30d' },
+            { label: '近 90 日', range: '90d' },
+            { label: '本月', range: 'this_month' },
+          ]
+        : [
+            { label: '今日', range: { start: lastDay, end: lastDay } },
+            { label: '近 7 日', range: recentDays(lastDay, 7) },
+            { label: '近 30 日', range: recentDays(lastDay, 30) },
+            { label: '近 90 日', range: recentDays(lastDay, 90) },
+            { label: '本月', range: { start: `${lastMonth}-01`, end: lastDay } },
+          ]
       : [
           { label: '近 7 天', range: '7d' },
           { label: '近 30 天', range: recentDays(lastDay, 30) },
@@ -227,9 +420,15 @@ function RangePanel({
           { label: '本月', range: { start: `${lastMonth}-01`, end: lastDay } },
         ]
 
-  const selectableYears = Array.from(
-    new Set([firstMonth.slice(0, 4), lastMonth.slice(0, 4)]),
-  )
+  const selectableYears = isReal
+    ? Array.from(
+        new Set(
+          Array.from({ length: 5 }, (_, idx) =>
+            String(lastYearNum - 4 + idx),
+          ),
+        ),
+      )
+    : Array.from(new Set([firstMonth.slice(0, 4), lastMonth.slice(0, 4)]))
 
   useLayoutEffect(() => {
     if (focusDay.current && activeDay.current) {
@@ -240,32 +439,57 @@ function RangePanel({
 
   function showMonth(target: string) {
     const day = `${target}-01`
-    // 年月网格会卸载，翻到边界时导航按钮也会禁用，均把焦点交还日历。
     focusDay.current =
       viewMode !== 'day' || target <= firstMonth || target >= lastMonth
     setCursor(clampDay(day))
     setViewMode('day')
   }
 
-  function applyPreset(range: ChartRange) {
+  function applyPreset(range: OverviewStatsRange) {
     setDraft(range)
     setAnchor(null)
-    setCursor(clampDay(resolveRangeDates(range, lastDay, mode).end))
+    setEditingCustomText(false)
+    const dates = resolveRangeDates(range, lastDay, mode, supportsRolling24h)
+    if (dates) {
+      setCustomStartInput(dates.start)
+      setCustomEndInput(dates.end)
+      setCursor(clampDay(dates.end))
+    } else {
+      setCursor(lastDay)
+    }
     setViewMode('day')
   }
 
   function pick(day: string) {
     setCursor(day)
+    setEditingCustomText(false)
     if (anchor === null) {
       setDraft({ start: day, end: day })
+      setCustomStartInput(day)
+      setCustomEndInput(day)
       setAnchor(day)
     } else {
-      setDraft(
+      const nextRange =
         day < anchor
           ? { start: day, end: anchor }
-          : { start: anchor, end: day },
-      )
+          : { start: anchor, end: day }
+      setDraft(nextRange)
+      setCustomStartInput(nextRange.start)
+      setCustomEndInput(nextRange.end)
       setAnchor(null)
+    }
+  }
+
+  function handleCustomTextChange(nextStart: string, nextEnd: string) {
+    setCustomStartInput(nextStart)
+    setCustomEndInput(nextEnd)
+    setEditingCustomText(true)
+    setAnchor(null)
+    setDraft({ start: nextStart.trim(), end: nextEnd.trim() })
+    if (isValidIsoDay(nextEnd.trim()) && nextEnd.trim() <= lastDay) {
+      setCursor(clampDay(nextEnd.trim()))
+    } else if (isValidIsoDay(nextStart.trim()) && nextStart.trim() <= lastDay) {
+      setCursor(clampDay(nextStart.trim()))
     }
   }
 
@@ -291,34 +515,102 @@ function RangePanel({
     setCursor(bounded)
   }
 
-  const daysInDraft = countInclusiveDays(start, end)
-  const isRealToday = mode === 'real' && start === end && start === lastDay
-  const summaryDuration =
-    mode === 'demo' && draft === '24h'
-      ? '共 24 小时'
-      : isRealToday
-        ? '今日 · 共 1 天'
-        : `共 ${daysInDraft} 天`
+  const customValidation: CustomDateValidationResult | null = (() => {
+    if (!isReal) return null
+    if (typeof draft === 'string') return null
+    return validateCustomDateRange(
+      editingCustomText ? customStartInput : draft.start,
+      editingCustomText ? customEndInput : draft.end,
+      lastDay,
+    )
+  })()
+
+  const canConfirm = customValidation === null || customValidation.ok
+
+  const highlightDates =
+    resolvedDates &&
+    isValidIsoDay(resolvedDates.start) &&
+    isValidIsoDay(resolvedDates.end) &&
+    resolvedDates.start <= resolvedDates.end
+      ? resolvedDates
+      : null
+
+  const summaryMainText = (() => {
+    if (isReal && supportsRolling24h && draft === '24h') {
+      return '滚动 24 小时（UTC+8）'
+    }
+    if (customValidation && !customValidation.ok) {
+      return `${customStartInput.trim() || '—'} – ${customEndInput.trim() || '—'}`
+    }
+    return spanText(draft, lastDay, mode, supportsRolling24h)
+  })()
+
+  const summaryDuration = (() => {
+    if (__DEMO_MODE__ && mode === 'demo' && draft === '24h') {
+      return '共 24 小时'
+    }
+    if (isReal && supportsRolling24h && draft === '24h') {
+      return '按小时'
+    }
+    if (customValidation && !customValidation.ok) {
+      return '范围无效'
+    }
+    if (!highlightDates) return '—'
+    const days = Math.max(
+      1,
+      countInclusiveDays(highlightDates.start, highlightDates.end),
+    )
+    if (
+      isReal &&
+      highlightDates.start === highlightDates.end &&
+      highlightDates.start === lastDay
+    ) {
+      return '今日 · 共 1 天'
+    }
+    return `共 ${days} 天`
+  })()
 
   return (
     <>
       <div
         className={cn(
           'grid gap-1',
-          mode === 'real' ? 'grid-cols-5' : 'grid-cols-4',
+          isReal
+            ? supportsRolling24h
+              ? 'grid-cols-3'
+              : 'grid-cols-5'
+            : 'grid-cols-4',
         )}
       >
         {presets.map(({ label, range }) => {
-          const presetDates = resolveRangeDates(range, lastDay, mode)
-          const selected =
-            !(mode === 'demo' && draft === '24h') &&
-            presetDates.start === start &&
-            presetDates.end === end
+          const selected = (() => {
+            if (isReal && supportsRolling24h) {
+              if (typeof draft === 'string' && typeof range === 'string') {
+                return draft === range
+              }
+              return false
+            }
+            if (__DEMO_MODE__ && mode === 'demo' && draft === '24h') {
+              return false
+            }
+            const presetDates = resolveRangeDates(
+              range,
+              lastDay,
+              mode,
+              supportsRolling24h,
+            )
+            return Boolean(
+              presetDates &&
+                highlightDates &&
+                presetDates.start === highlightDates.start &&
+                presetDates.end === highlightDates.end,
+            )
+          })()
           return (
             <Button
               key={label}
               size="sm"
-              className="px-0 text-[11.5px] sm:text-[12px]"
+              className="px-1.5 text-[11.5px] sm:text-[12px]"
               aria-pressed={selected}
               variant={selected ? 'subtle' : 'ghost'}
               onClick={() => applyPreset(range)}
@@ -328,6 +620,7 @@ function RangePanel({
           )
         })}
       </div>
+
       <div className="my-2 flex items-center justify-between">
         <Button
           variant="ghost"
@@ -353,7 +646,8 @@ function RangePanel({
             aria-expanded={viewMode === 'month'}
             onClick={() => setViewMode(viewMode === 'month' ? 'day' : 'month')}
           >
-            {Number(month.slice(5))} 月 <ChevronDown className="size-3" aria-hidden />
+            {Number(month.slice(5))} 月{' '}
+            <ChevronDown className="size-3" aria-hidden />
           </Button>
         </div>
         <Button
@@ -366,8 +660,14 @@ function RangePanel({
           <ChevronRight className="size-4" aria-hidden />
         </Button>
       </div>
+
       {viewMode === 'year' ? (
-        <div className="grid grid-cols-2 gap-2 py-4">
+        <div
+          className={cn(
+            'grid gap-2 py-4',
+            selectableYears.length > 2 ? 'grid-cols-3' : 'grid-cols-2',
+          )}
+        >
           {selectableYears.map((y) => {
             const target = `${y}-${month.slice(5)}`
             return (
@@ -404,7 +704,10 @@ function RangePanel({
           className="grid grid-cols-7 gap-y-1 text-center"
         >
           {weekdays.map((day) => (
-            <span key={day} className="leading-6 text-[var(--muted-foreground)]">
+            <span
+              key={day}
+              className="leading-6 text-[var(--muted-foreground)]"
+            >
               {day}
             </span>
           ))}
@@ -413,8 +716,15 @@ function RangePanel({
           ))}
           {Array.from({ length: Number(last.slice(8)) }, (_, index) => {
             const day = shiftDay(first, index)
-            const selected = start <= day && day <= end
-            const endpoint = day === start || day === end
+            const selected = Boolean(
+              highlightDates &&
+                highlightDates.start <= day &&
+                day <= highlightDates.end,
+            )
+            const endpoint = Boolean(
+              highlightDates &&
+                (day === highlightDates.start || day === highlightDates.end),
+            )
             return (
               <button
                 type="button"
@@ -431,8 +741,8 @@ function RangePanel({
                   selected
                     ? 'bg-[var(--primary-soft)]'
                     : 'rounded-lg enabled:hover:bg-[var(--hover)]',
-                  day === start && 'rounded-l-lg',
-                  day === end && 'rounded-r-lg',
+                  highlightDates && day === highlightDates.start && 'rounded-l-lg',
+                  highlightDates && day === highlightDates.end && 'rounded-r-lg',
                 )}
               >
                 <span
@@ -455,13 +765,65 @@ function RangePanel({
           })}
         </div>
       )}
+
+      {isReal && (
+        <div className="mt-2.5 border-t pt-2.5">
+          <div className="mb-1.5 flex items-center justify-between text-[11px] text-[var(--muted-foreground)]">
+            <span>自选自然日（UTC+8，含首尾）</span>
+            <span>最多 {MAX_CUSTOM_DAYS} 天</span>
+          </div>
+          <div className="grid grid-cols-[minmax(0,1fr)_auto_minmax(0,1fr)] items-center gap-1.5">
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label="开始日期"
+              placeholder="YYYY-MM-DD"
+              value={customStartInput}
+              onChange={(e) =>
+                handleCustomTextChange(e.target.value, customEndInput)
+              }
+              className="h-8 w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--canvas)]/70 px-2 text-[12px] text-[var(--foreground)] num-tabular outline-none transition-colors focus:border-[var(--primary)]"
+            />
+            <span className="text-[var(--muted-foreground)]">–</span>
+            <input
+              type="text"
+              inputMode="numeric"
+              aria-label="结束日期"
+              placeholder="YYYY-MM-DD"
+              value={customEndInput}
+              onChange={(e) =>
+                handleCustomTextChange(customStartInput, e.target.value)
+              }
+              className="h-8 w-full min-w-0 rounded-lg border border-[var(--border)] bg-[var(--canvas)]/70 px-2 text-[12px] text-[var(--foreground)] num-tabular outline-none transition-colors focus:border-[var(--primary)]"
+            />
+          </div>
+          {customValidation && !customValidation.ok && (
+            <p
+              role="alert"
+              className="mt-1.5 flex items-center gap-1 text-[11.5px] text-[var(--status-abnormal)]"
+            >
+              <AlertCircle size={12} className="shrink-0" aria-hidden="true" />
+              <span>{customValidation.message}</span>
+            </p>
+          )}
+        </div>
+      )}
+
       <div className="mt-3 border-t pt-3">
         <div
           aria-live="polite"
           className="flex flex-wrap items-center justify-between gap-1 font-medium"
         >
-          <span>{spanText(draft, lastDay, mode)}</span>
-          <span className="text-[var(--primary-text)]">{summaryDuration}</span>
+          <span>{summaryMainText}</span>
+          <span
+            className={cn(
+              canConfirm
+                ? 'text-[var(--primary-text)]'
+                : 'text-[var(--status-abnormal)]',
+            )}
+          >
+            {summaryDuration}
+          </span>
           {anchor && (
             <span className="w-full text-[var(--muted-foreground)]">
               请选择另一日期，或确认单日
@@ -471,7 +833,7 @@ function RangePanel({
         <div
           className={cn(
             'mt-3 flex items-center gap-1',
-            mode === 'real' && 'justify-end',
+            isReal && 'justify-end',
           )}
         >
           {__DEMO_MODE__ && mode === 'demo' && (
@@ -488,7 +850,15 @@ function RangePanel({
           <Button variant="ghost" size="sm" onClick={onCancel}>
             取消
           </Button>
-          <Button variant="primary" size="sm" onClick={() => onChange(draft)}>
+          <Button
+            variant="primary"
+            size="sm"
+            disabled={!canConfirm}
+            onClick={() => {
+              if (!canConfirm) return
+              onChange(draft)
+            }}
+          >
             确认
           </Button>
         </div>

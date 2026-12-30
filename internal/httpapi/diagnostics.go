@@ -144,6 +144,23 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 		Operation:  string(op),
 		IdentityID: callerID,
 	})
+	completed := false
+	defer func() {
+		if !completed {
+			if rec := recover(); rec != nil {
+				callRec.Complete(http.StatusInternalServerError, fmt.Errorf("panic during diagnostic image execution"))
+				panic(rec)
+			}
+			callRec.Complete(http.StatusInternalServerError, nil)
+		}
+	}()
+
+	execReq.OnStage = func(stage, status string) {
+		callRec.RecordStage(stage, status)
+	}
+	execReq.OnMetaResolved = func(resolvedChannel, _, resolvedModel string) {
+		callRec.UpdateMeta(resolvedChannel, "", resolvedModel)
+	}
 
 	res, err := s.ImageService.Execute(ctx, execReq)
 	elapsedMS := time.Since(startedAt).Milliseconds()
@@ -152,11 +169,14 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	}
 	if err != nil {
 		mapped := asMediaServiceError(err)
+		completed = true
 		callRec.Complete(mapped.HTTPStatus, mapped)
 		s.writeDiagnosticError(w, r, mapped.HTTPStatus, mapped.Code, mapped.Type, mapped.Message, elapsedMS, mapped.RetryAfterSecs)
 		return
 	}
 
+	callRec.UpdateMeta(res.ChannelID, "", res.Model)
+	completed = true
 	callRec.Complete(http.StatusOK, nil)
 	reportedElapsed := res.ElapsedMS
 	if reportedElapsed <= 0 {

@@ -311,6 +311,7 @@ func normalizeAccountGroupItem(input AccountGroupInput, existing, raw map[string
 
 // normalizeAccountGroupProxy 归一化 account group 的 proxy 引用：
 //   - "" / "global" → ""（不使用代理）。
+//   - 大小写不敏感的 "direct" → "direct"（显式直连，与 SQL 仓库对称）。
 //   - 未变更的既有引用保留原值（兼容历史悬空引用）。
 //   - `profile:<id>` / `group:<id>` → 必须是已存在的命名 profile / proxy group。
 //   - 其余按 direct proxy URL 归一化（含 host:port / socks 升级）。
@@ -319,6 +320,9 @@ func normalizeAccountGroupProxy(proxyValue, proxyGroupID string, existing, raw m
 	ref := strings.TrimSpace(proxyValue)
 	if strings.EqualFold(ref, "global") {
 		return "", nil
+	}
+	if strings.EqualFold(ref, proxy.SourceDirect) {
+		return proxy.SourceDirect, nil
 	}
 	if ref == "" {
 		if legacy := strings.TrimSpace(proxyGroupID); legacy != "" {

@@ -16,6 +16,7 @@ import { Card } from '@/components/ui/card'
 import type {
   ChannelOverviewItem,
   OverviewCallsSnapshot,
+  OverviewStatsSnapshot,
 } from '@/contracts/console'
 import { formatAccountStatusLabel } from '@/lib/formatters'
 import { ACCOUNT_STATUSES } from '@/lib/routes'
@@ -24,7 +25,9 @@ import { getChannelColor } from './channelColors'
 import type { OverviewPageProps } from './OverviewPage'
 
 interface ChannelDetailsProps extends OverviewPageProps {
+  mode?: 'real' | 'demo'
   channels: ChannelOverviewItem[]
+  stats?: OverviewStatsSnapshot
   calls?: OverviewCallsSnapshot
 }
 
@@ -50,7 +53,9 @@ const title =
 const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[34px]'
 
 export function ChannelDetails({
+  mode,
   channels,
+  stats,
   calls,
   onDrilldownAccounts,
 }: ChannelDetailsProps) {
@@ -66,25 +71,46 @@ export function ChannelDetails({
     [rows],
   )
 
-  const supportsChannelBreakdown = Boolean(
-    calls &&
+  const statsHasCoveredBuckets = Boolean(
+    stats &&
+      stats.coverage.status !== 'invalidated' &&
+      (stats.coverage.complete ||
+        stats.buckets.length === 0 ||
+        stats.buckets.some((bucket) => bucket.covered)),
+  )
+
+  const statsChannelById = useMemo(() => {
+    const map = new Map<string, { total: number; sharePercent: number }>()
+    if (!stats || !statsHasCoveredBuckets) return map
+    for (const item of stats.channels) {
+      if (!item.present) continue
+      const id = item.channelId.trim()
+      if (!id) continue
+      map.set(id, { total: item.total, sharePercent: item.sharePercent })
+    }
+    return map
+  }, [stats, statsHasCoveredBuckets])
+
+  const supportsLegacyChannelBreakdown = Boolean(
+    !stats &&
+      calls &&
       calls.scope !== 'unavailable' &&
       calls.supportsChannelBreakdown &&
       calls.modelShares,
   )
 
-  const callsByChannel = useMemo(() => {
+  const legacyCallsByChannel = useMemo(() => {
     const map = new Map<string, number>()
-    if (!supportsChannelBreakdown || !calls?.modelShares) return map
+    if (!supportsLegacyChannelBreakdown || !calls?.modelShares) return map
     for (const item of calls.modelShares) {
       if (!item.channel) continue
       map.set(item.channel, (map.get(item.channel) ?? 0) + item.calls)
     }
     return map
-  }, [supportsChannelBreakdown, calls])
+  }, [supportsLegacyChannelBreakdown, calls])
 
-  const totalCallsInRange =
-    supportsChannelBreakdown && calls?.totalCalls !== null
+  const legacyTotalCallsInRange =
+    supportsLegacyChannelBreakdown && calls?.totalCalls !== null
       ? calls?.totalCalls
       : undefined
 
@@ -285,7 +311,8 @@ export function ChannelDetails({
                   const { balance, channel, label, counts } = item
                   const images = balance.unit === 'images_per_day'
                   const unlimitedCount = balance.unlimitedCount ?? 0
-                  const isRealModeBalance = balance.zeroCount === null
+                  const isRealModeBalance =
+                    mode !== undefined ? mode === 'real' : balance.zeroCount === null
                   const isAllDisabled =
                     counts.total > 0 && counts.disabled === counts.total
                   // 真实后端 SummarizeAccounts 剔除禁用账号，计次基数同样排除 disabled，避免禁用+无限或全禁用误显 0
@@ -310,22 +337,32 @@ export function ChannelDetails({
                           ? '全部已禁用'
                           : !showNumericBalance
                             ? '无数值账户'
-                            : balance.zeroCount !== null
+                            : numericAccountCount > 0
                               ? `${numericAccountCount} 个计次号`
                               : images
                                 ? '图片配额合计'
                                 : '积分余额合计'
 
                   const dotColor = getChannelColor(channel, idx)
-                  const channelCalls = supportsChannelBreakdown
-                    ? callsByChannel.get(channel)
-                    : undefined
-                  const callShare =
-                    channelCalls !== undefined &&
-                    totalCallsInRange !== undefined &&
-                    totalCallsInRange > 0
-                      ? ((channelCalls / totalCallsInRange) * 100).toFixed(1)
-                      : null
+                  let channelCalls: number | undefined
+                  let callShare: string | null = null
+                  if (stats && statsHasCoveredBuckets) {
+                    const matched = statsChannelById.get(channel)
+                    channelCalls = matched?.total ?? 0
+                    callShare = matched
+                      ? matched.sharePercent.toFixed(1)
+                      : stats.totals.total > 0
+                        ? '0.0'
+                        : null
+                  } else if (supportsLegacyChannelBreakdown) {
+                    channelCalls = legacyCallsByChannel.get(channel)
+                    callShare =
+                      channelCalls !== undefined &&
+                      legacyTotalCallsInRange !== undefined &&
+                      legacyTotalCallsInRange > 0
+                        ? ((channelCalls / legacyTotalCallsInRange) * 100).toFixed(1)
+                        : null
+                  }
 
                   const hasUnlimited =
                     balance.unlimitedCount !== null &&
@@ -391,13 +428,15 @@ export function ChannelDetails({
                               {callShare ? `占比 ${callShare}%` : '—'}
                             </div>
                           </>
-                        ) : calls && !calls.supportsChannelBreakdown ? (
+                        ) : stats && !statsHasCoveredBuckets ? (
                           <>
                             <div className="text-[var(--subtle-foreground)]">
                               —
                             </div>
                             <div className="text-[11px] text-[var(--subtle-foreground)]">
-                              F2 聚合
+                              {stats.coverage.status === 'invalidated'
+                                ? '重建中'
+                                : '等待覆盖'}
                             </div>
                           </>
                         ) : (

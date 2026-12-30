@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const (
@@ -21,8 +22,10 @@ const (
 	P3SchemaVersion = 2
 	// P4SchemaVersion 是 P4 WebDAV 副本与持久化同步队列的结构版本基线。
 	P4SchemaVersion = 3
-	// CurrentSchemaVersion 是当前 P6 运维定位与图片任务恢复检查点的结构版本号（支持 v1/v2/v3->v4 显式幂等升级）。
-	CurrentSchemaVersion = 4
+	// P6SchemaVersion 是 P6 运维定位与图片任务恢复检查点的结构版本基线。
+	P6SchemaVersion = 4
+	// CurrentSchemaVersion 是当前 F2 历史调用可重建派生统计表的结构版本号（支持 v1/v2/v3/v4->v5 显式幂等升级）。
+	CurrentSchemaVersion = 5
 	installMetaRowID     = 1
 
 	// defaultMigrationTimeout 为建表、增量加列与补索引等 DDL 迁移提供独立有界超时（≥60s），
@@ -167,7 +170,7 @@ func allTablesKnownForSchema(tables []string) bool {
 	return true
 }
 
-// missingBusinessTables 返回目标库中缺失的 P3 业务表名列表。
+// missingBusinessTables 返回目标库中缺失的核心业务/恢复表名列表。
 func missingBusinessTables(tables []string) []string {
 	existing := make(map[string]struct{}, len(tables))
 	for _, t := range tables {
@@ -177,6 +180,21 @@ func missingBusinessTables(tables []string) []string {
 	for _, want := range KnownBusinessTableNames() {
 		if _, ok := existing[strings.ToLower(want)]; !ok {
 			missing = append(missing, want)
+		}
+	}
+	return missing
+}
+
+// missingManagedTables 返回目标库中缺失的受管表名列表（含核心业务/恢复表与 Schema v5 派生统计表，不含 jovemage_install_meta）。
+func missingManagedTables(tables []string) []string {
+	existing := make(map[string]struct{}, len(tables))
+	for _, t := range tables {
+		existing[strings.ToLower(strings.TrimSpace(t))] = struct{}{}
+	}
+	var missing []string
+	for _, spec := range managedSchemaSpecs() {
+		if _, ok := existing[strings.ToLower(spec.TableName)]; !ok {
+			missing = append(missing, spec.TableName)
 		}
 	}
 	return missing
@@ -227,6 +245,44 @@ var requiredGalleryV3Columns = []string{
 var requiredImageTasksV4Columns = []string{
 	"recovery_json",
 	"recovery_next_at_s",
+}
+
+// requiredCallStatsV5Columns 定义 F2 Schema v5 在 jm_call_stats 上必须全部存在的列。
+var requiredCallStatsV5Columns = []string{
+	"seq_id",
+	"generation",
+	"granularity",
+	"bucket_start_min",
+	"dim_key_hash",
+	"channel_present",
+	"channel_id",
+	"model_present",
+	"model",
+	"total_count",
+	"success_count",
+	"failed_count",
+	"limited_count",
+	"unknown_count",
+	"duration_sum_ms",
+	"duration_count",
+	"updated_at_ms",
+}
+
+// requiredCallStatsStateV5Columns 定义 F2 Schema v5 在 jm_call_stats_state 上必须全部存在的列。
+var requiredCallStatsStateV5Columns = []string{
+	"id",
+	"generation",
+	"revision",
+	"status",
+	"boundary_seq_id",
+	"backfill_cursor",
+	"backfill_done",
+	"live_cursor",
+	"watermark_ms",
+	"minute_retention_min",
+	"last_success_at_ms",
+	"last_error",
+	"updated_at_ms",
 }
 
 // withMigrationTimeout 为 DDL 迁移分配有界的独立超时上下文，尊重父 ctx 的显式取消与更短 deadline。
@@ -490,10 +546,15 @@ func querySchemaIndexes(ctx context.Context, db *gorm.DB, backend string, secret
 	return out, nil
 }
 
-// verifyRequiredSchemaColumns 通过按后端批量元数据查询核验 Schema v4 必需扩展列全部存在；
+// verifyRequiredSchemaColumns 通过按后端批量元数据查询核验 Schema v3/v4 必需扩展列与 Schema v5 派生统计表必需列全部存在；
 // 底层查询报错或 ctx 取消/超时原样/脱敏返回，仅在元数据成功返回且确证缺列时返回 ErrTargetNotInitialized。
 func verifyRequiredSchemaColumns(ctx context.Context, db *gorm.DB, backend string, secrets ...string) error {
-	colsByTable, err := querySchemaColumns(ctx, db, backend, []string{TableGalleryItems, TableImageTasks}, secrets...)
+	colsByTable, err := querySchemaColumns(ctx, db, backend, []string{
+		TableGalleryItems,
+		TableImageTasks,
+		TableCallStats,
+		TableCallStatsState,
+	}, secrets...)
 	if err != nil {
 		return err
 	}
@@ -507,17 +568,27 @@ func verifyRequiredSchemaColumns(ctx context.Context, db *gorm.DB, backend strin
 			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableImageTasks, col)
 		}
 	}
+	for _, col := range requiredCallStatsV5Columns {
+		if !hasMetadataEntry(colsByTable, TableCallStats, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableCallStats, col)
+		}
+	}
+	for _, col := range requiredCallStatsStateV5Columns {
+		if !hasMetadataEntry(colsByTable, TableCallStatsState, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableCallStatsState, col)
+		}
+	}
 	return nil
 }
 
-// verifyRequiredSchemaIndexes 通过单次批量元数据查询核验全部受管业务表声明的必需索引均已创建就绪；
+// verifyRequiredSchemaIndexes 通过单次批量元数据查询核验全部物理受管表（含业务表与 v5 派生统计表）声明的必需索引均已创建就绪；
 // 底层查询报错或 ctx 取消/超时原样/脱敏返回，仅在元数据成功返回且确证缺索引时返回 ErrTargetNotInitialized。
 func verifyRequiredSchemaIndexes(ctx context.Context, db *gorm.DB, backend string, secrets ...string) error {
 	indexesByTable, err := querySchemaIndexes(ctx, db, backend, secrets...)
 	if err != nil {
 		return err
 	}
-	for _, spec := range businessSchemaSpecs() {
+	for _, spec := range managedSchemaSpecs() {
 		for _, idx := range spec.Indexes {
 			if !hasMetadataEntry(indexesByTable, spec.TableName, idx) {
 				return fmt.Errorf("%w: %s 缺少必需索引 %s", ErrTargetNotInitialized, spec.TableName, idx)
@@ -527,12 +598,13 @@ func verifyRequiredSchemaIndexes(ctx context.Context, db *gorm.DB, backend strin
 	return nil
 }
 
-// upgradeSchemaToCurrent 在已核实实例归属的前提下，将同实例 schema_version（v1/v2/v3）显式幂等升级至当前 v4：
-//   - 补建全部受管业务表（含 P4 新增 jm_media_sync_jobs）并补齐 jm_gallery_items v3 与 jm_image_tasks v4 扩展列及索引；
+// upgradeSchemaToCurrent 在已核实实例归属的前提下，将同实例 schema_version（v1/v2/v3/v4）显式幂等升级至当前 v5：
+//   - 补建全部受管表（含 P4 新增 jm_media_sync_jobs 与 F2 新增 jm_call_stats / jm_call_stats_state）并补齐 jm_gallery_items v3 与 jm_image_tasks v4 扩展列及索引；
+//   - 升级阶段绝不扫描历史 jm_call_logs，仅幂等播种 jm_call_stats_state 单例控制行（status='building', backfill_done=false, generation=1, revision=1）；
 //   - 列与索引存在性均通过按后端批量元数据查询判定，避免逐表/逐列/逐索引串行 RTT；
 //   - 分配有界的独立迁移超时（默认 2 分钟，尊重父 ctx 取消），避免 DDL 被短连接探测超时误杀；
 //   - MySQL DDL 可能隐式提交，因此每步均为幂等核验式建表/补列/补索引，中断后同实例重启可安全续办，绝不接管未知陌生表；
-//   - 仅在全量表清单、v3/v4 关键列与全部必需索引核验通过后才原子推进 schema_version 至 CurrentSchemaVersion。
+//   - 仅在全量物理受管表清单、v3/v4/v5 关键列与全部必需索引核验通过后才原子推进 schema_version 至 CurrentSchemaVersion。
 func upgradeSchemaToCurrent(ctx context.Context, db *gorm.DB, backend, instanceID, appVersion string, fromVersion int, secrets ...string) (InstallMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -559,7 +631,7 @@ func upgradeSchemaToCurrent(ctx context.Context, db *gorm.DB, backend, instanceI
 		existingTables[strings.ToLower(strings.TrimSpace(tbl))] = struct{}{}
 	}
 
-	specs := businessSchemaSpecs()
+	specs := managedSchemaSpecs()
 	var (
 		additiveExistingTables   []string
 		anyExistingBusinessTable bool
@@ -677,13 +749,37 @@ func upgradeSchemaToCurrent(ctx context.Context, db *gorm.DB, backend, instanceI
 		return InstallMeta{}, fmt.Errorf("%w: 检查恢复状态表失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
 	}
 
-	// 推进版本号前全量回查表清单、v3/v4 关键列与全部必需索引，确保受管结构无一遗漏。
+	// 初始化单行派生调用统计控制记录（id=1）：迁移阶段绝不扫描历史 jm_call_logs，
+	// 统一安全置 status='building'、backfill_done=false、generation=1、revision=1，幂等不覆盖已有行。
+	seedStats := CallStatsStateRow{
+		ID:                 CallStatsStateRowID,
+		Generation:         1,
+		Revision:           1,
+		Status:             CallStatsStatusBuilding,
+		BoundarySeqID:      0,
+		BackfillCursor:     0,
+		BackfillDone:       false,
+		LiveCursor:         0,
+		WatermarkMs:        0,
+		MinuteRetentionMin: 0,
+		LastSuccessAtMs:    0,
+		LastError:          "",
+		UpdatedAtMs:        nowMs,
+	}
+	if createErr := db.WithContext(migCtx).Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&seedStats).Error; createErr != nil {
+		return InstallMeta{}, fmt.Errorf("%w: 初始化调用统计状态表失败: %s", ErrDatabaseUnavailable, SanitizeDBError(createErr, secrets...))
+	}
+
+	// 推进版本号前全量回查物理受管表清单、v3/v4/v5 关键列与全部必需索引，确保受管结构无一遗漏。
 	afterTables, err := ListUserTables(migCtx, db, backend, secrets...)
 	if err != nil {
 		return InstallMeta{}, err
 	}
-	if missing := missingBusinessTables(afterTables); len(missing) > 0 {
-		return InstallMeta{}, fmt.Errorf("%w: 升级后仍缺少业务表: %s", ErrTargetNotInitialized, strings.Join(missing, ", "))
+	if missing := missingManagedTables(afterTables); len(missing) > 0 {
+		return InstallMeta{}, fmt.Errorf("%w: 升级后仍缺少受管表: %s", ErrTargetNotInitialized, strings.Join(missing, ", "))
 	}
 	if err := verifyRequiredSchemaColumns(migCtx, db, backend, secrets...); err != nil {
 		return InstallMeta{}, err

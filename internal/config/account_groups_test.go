@@ -284,3 +284,15 @@ func TestAccountGroupsBackupErrorChecksumMismatchDoesNotRestoreSnapshotAndFailCl
 		t.Fatalf("subsequent settings write must fail-closed, got %T: %v", err, err)
 	}
 }
+
+func TestNormalizeAccountGroupProxy_DirectCaseInsensitive(t *testing.T) {
+	got, err := normalizeAccountGroupProxy("DIRECT", "", nil, map[string]any{})
+	if err != nil || got != "direct" {
+		t.Fatalf("normalizeAccountGroupProxy(DIRECT, nil) = (%q, %v), want (\"direct\", nil)", got, err)
+	}
+	existing := map[string]any{"id": "g1", "proxy": "DIRECT"}
+	got, err = normalizeAccountGroupProxy("DiReCt", "", existing, map[string]any{})
+	if err != nil || got != "direct" {
+		t.Fatalf("normalizeAccountGroupProxy(DiReCt, existing=DIRECT) = (%q, %v), want (\"direct\", nil)", got, err)
+	}
+}

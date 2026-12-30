@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 const redacted = "[REDACTED]"
@@ -26,6 +27,23 @@ var sensitiveKeyTokens = []string{
 	"clearance", "bearer", "passphrase", "access_key",
 }
 
+func truncateUTF8Bytes(s string, maxBytes int) string {
+	if maxBytes <= 0 {
+		return ""
+	}
+	if !utf8.ValidString(s) {
+		s = strings.ToValidUTF8(s, "")
+	}
+	if len(s) <= maxBytes {
+		return s
+	}
+	cut := maxBytes
+	for cut > 0 && !utf8.RuneStart(s[cut]) {
+		cut--
+	}
+	return s[:cut]
+}
+
 func DiagnosticExcerpt(value string, limit int) string {
 	text := strings.TrimSpace(value)
 	if limit <= 0 {
@@ -35,9 +53,9 @@ func DiagnosticExcerpt(value string, limit int) string {
 		return text
 	}
 	if limit <= 15 {
-		return text[:limit]
+		return truncateUTF8Bytes(text, limit)
 	}
-	return strings.TrimRight(text[:limit-15], " ") + "...[truncated]"
+	return strings.TrimRight(truncateUTF8Bytes(text, limit-15), " ") + "...[truncated]"
 }
 
 // RedactAuth 屏蔽 token / cookie / Bearer / API key / 密码 / 代理凭据，供日志和错误诊断使用。

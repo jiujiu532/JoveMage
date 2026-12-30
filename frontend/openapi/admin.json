@@ -1,9 +1,9 @@
 {
   "openapi": "3.1.0",
   "info": {
-    "title": "JoveMage Admin Console API (F1 Slice)",
+    "title": "JoveMage Admin Console API (F1 + F2 Slice)",
     "version": "1.0.0",
-    "summary": "首批 F1 管理端入口、会话与只读运维契约切片（10 条规范路径、18 个操作，零外部引用）",
+    "summary": "F1 + F2 管理端入口、会话、概览历史统计、实时监控、账号与分组管理、通用任务及用量契约切片（28 条规范路径、48 个操作，零外部引用）",
     "description": "严格对齐现行 Go Gin 管理端实现（internal/httpapi）。所有 HEAD 操作均不声明响应正文；/api/* 后端允许单个可选尾斜杠别名，本规范仅记录无尾斜杠规范路径。"
   },
   "tags": [
@@ -17,11 +17,23 @@
     },
     {
       "name": "Overview",
-      "description": "渠道目录、全池汇总与调用日志区间聚合只读视图"
+      "description": "渠道目录、全池汇总、可重建历史调用统计与日志聚合视图"
     },
     {
       "name": "Accounts",
-      "description": "只读账号列表与分组目录"
+      "description": "账号池读写、稳定 IDs 查询、探活续期、解除冷却与账号分组管理"
+    },
+    {
+      "name": "Monitor",
+      "description": "进程内实时调用生命周期、在途追踪、阶段事件与延迟统计"
+    },
+    {
+      "name": "Tasks",
+      "description": "管理端通用任务状态查询、提交与取消"
+    },
+    {
+      "name": "Usage",
+      "description": "内存用量流水、渠道用量查询、追加与保留期日聚合"
     }
   ],
   "paths": {
@@ -771,6 +783,202 @@
             "$ref": "#/components/responses/HeadServiceUnavailableNoStore"
           }
         }
+      },
+      "post": {
+        "operationId": "postApiAccounts",
+        "tags": ["Accounts"],
+        "summary": "新增或批量导入账号（支持 tokens 与结构化 accounts 条目，附带乐观 generation 与幂等键）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountCreateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "账号导入/新增结果与最新账号投影",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountCreateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体或字段校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "账号写入失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "operationId": "deleteApiAccounts",
+        "tags": ["Accounts"],
+        "summary": "同步批量删除指定账号（支持严格 account_ids 与兼容 tokens，两者互斥；as_task=true 返回 501）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDeleteRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "同步删除结果与提交元信息（items 恒为空数组）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体无效、目标为空或 account_ids/tokens 混传（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "账号删除失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "异步任务路径未启用（task_owner_python）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
       }
     },
     "/api/account-groups": {
@@ -834,6 +1042,109 @@
           },
           "503": {
             "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiAccountGroups",
+        "tags": ["Accounts"],
+        "summary": "创建或更新账号分组（支持直连、继承、代理配置/代理组引用及乐观 generation）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountGroupUpsertRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "分组创建/更新成功并返回最新脱敏分组目录与代理组列表",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupUpsertResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数或代理引用校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标分组不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "账号分组写入失败（account_groups_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -991,6 +1302,1997 @@
           }
         }
       }
+    },
+    "/api/overview/stats": {
+      "get": {
+        "operationId": "getApiOverviewStats",
+        "tags": ["Overview"],
+        "summary": "从可重建派生统计表读取 UTC+8 历史调用聚合视图（range=24h 与 start_date/end_date 严格互斥）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OverviewStatsRangeParam"
+          },
+          {
+            "$ref": "#/components/parameters/OverviewStatsStartDateParam"
+          },
+          {
+            "$ref": "#/components/parameters/OverviewStatsEndDateParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "派生历史调用聚合结果，含覆盖进度、总计、时间桶、渠道排行、模型排行与模型趋势序列",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/OverviewStatsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数缺失、互斥冲突、未知/重复键、非法日期或超出 365 日上限（missing_range / unknown_query_param / duplicate_query_param / invalid_query_param / invalid_query_encoding / conflicting_range_params / invalid_range / missing_date_range / invalid_date / invalid_date_order / future_date_not_allowed / date_range_too_large）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪或派生统计暂不可用（setup_required / maintenance_mode / business_storage_not_ready / overview_stats_paused / overview_stats_busy / overview_stats_not_ready / overview_stats_timeout / overview_stats_unavailable）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiOverviewStats",
+        "tags": ["Overview"],
+        "summary": "探测历史调用聚合统计接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/OverviewStatsRangeParam"
+          },
+          {
+            "$ref": "#/components/parameters/OverviewStatsStartDateParam"
+          },
+          {
+            "$ref": "#/components/parameters/OverviewStatsEndDateParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadBadRequestNoStore"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorizedNoStore"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailableNoStore"
+          }
+        }
+      }
+    },
+    "/api/accounts/ids": {
+      "get": {
+        "operationId": "getApiAccountsIds",
+        "tags": ["Accounts"],
+        "summary": "按筛选条件不分页拉取全部匹配账号标识（支持 id_mode=opaque 仅返回稳定不透明 ID 与默认 legacy 兼容模式）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountsStatusModeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsIdModeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsSourceTypeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsStatusParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsGroupIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsKeywordParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "按 id_mode 返回稳定不透明 account_ids 列表或 legacy tokens 列表",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountIdsResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "status_mode 或 id_mode 参数非法或重复（invalid_request）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪或读取失败（setup_required / maintenance_mode / business_storage_not_ready / accounts_read_failed）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiAccountsIds",
+        "tags": ["Accounts"],
+        "summary": "探测账号标识集合接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountsStatusModeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsIdModeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsSourceTypeParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsStatusParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsGroupIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/AccountsKeywordParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadBadRequestNoStore"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorizedNoStore"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailableNoStore"
+          }
+        }
+      }
+    },
+    "/api/accounts/update": {
+      "post": {
+        "operationId": "postApiAccountsUpdate",
+        "tags": ["Accounts"],
+        "summary": "按严格稳定 account_id（或兼容旧版 id/access_token）局部更新单个账号配置与凭据",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "更新后的账号投影与提交元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体或字段校验失败（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标账号不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "账号更新失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/batch-update": {
+      "post": {
+        "operationId": "postApiAccountsBatchUpdate",
+        "tags": ["Accounts"],
+        "summary": "同步批量启禁/重置/修改指定账号状态（支持严格 account_ids 与兼容 access_tokens，两者互斥；as_task=true 返回 501）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountBatchUpdateRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "批量状态更新结果、明确错误条目与提交元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountBatchUpdateResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "目标为空、字段互斥冲突或非法 action/status（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "批量更新失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "501": {
+            "description": "异步任务路径未启用（task_owner_python）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/probe": {
+      "post": {
+        "operationId": "postApiAccountsProbe",
+        "tags": ["Accounts"],
+        "summary": "触发全池或按渠道/来源的额度与新鲜度探活刷新",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountProbeRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "探活刷新摘要、四态计数与最新池新鲜度指标",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountProbeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数无效（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "探活写回失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、探活未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/refresh": {
+      "post": {
+        "operationId": "postApiAccountsRefresh",
+        "tags": ["Accounts"],
+        "summary": "触发已有账号单飞授权/会话续期（account_id / account_ids / source_type 互斥，传空拒绝扩大范围）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountRefreshRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "脱敏后的逐号续期结果与分类统计（零凭据回显）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountRefreshResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "目标字段冲突、传入空目标或不支持的来源类型（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标账号不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "续期持久化失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、续期未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/group": {
+      "post": {
+        "operationId": "postApiAccountsGroup",
+        "tags": ["Accounts"],
+        "summary": "批量绑定或解绑账号分组（支持严格 account_ids 与兼容 access_tokens，两者互斥）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountGroupBindRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "分组绑定/解绑结果、最新分组目录与受影响账号投影",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupBindResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "目标为空、字段互斥冲突或参数无效（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标分组不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "分组绑定失败（account_groups_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/accounts/{id}/clear-cooldown": {
+      "post": {
+        "operationId": "postApiAccountClearCooldown",
+        "tags": ["Accounts"],
+        "summary": "一键解除指定账号的生图冷却、上传冷却、人工验证暂停与限流阻断",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "冷却与暂停态清理结果及最新账号投影",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountClearCooldownResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "账号 ID 为空或非法（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "未找到指定账号（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号冲突（generation_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "清除冷却失败（accounts_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、账号池未初始化或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/account-groups/{group_id}": {
+      "delete": {
+        "operationId": "deleteApiAccountGroup",
+        "tags": ["Accounts"],
+        "summary": "删除指定账号分组（保留组内账号并将其解绑至未分组）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/AccountGroupIdPathParam"
+          }
+        ],
+        "requestBody": {
+          "required": false,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AccountDomainWriteMetaRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "删除成功并返回剩余分组目录与解绑后的账号投影",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AccountGroupDeleteResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体或控制字段无效（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "目标分组不存在（not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号或幂等键冲突（generation_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "账号分组删除失败（account_groups_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks": {
+      "get": {
+        "operationId": "getApiTasks",
+        "tags": ["Tasks"],
+        "summary": "获取当前进行中的通用任务快照列表（按创建时间升序，已脱敏）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "进行中的任务快照集合",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TasksListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiTasks",
+        "tags": ["Tasks"],
+        "summary": "探测通用任务列表接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      },
+      "post": {
+        "operationId": "postApiTasks",
+        "tags": ["Tasks"],
+        "summary": "提交已注册类型的通用后台任务（支持 client_task_id 幂等，未注册类型返回 400）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TaskSubmitRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "任务提交成功或命中 client_task_id 幂等重放",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSubmitResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体无效、缺少 type、非法 tier 或未注册任务类型（invalid_request）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "同档任务并发冲突或幂等键参数不一致（tier_conflict / idempotency_conflict）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "任务提交失败（task_submit_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、任务管理器未装配或请求取消（setup_required / maintenance_mode / write_not_enabled / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}": {
+      "get": {
+        "operationId": "getApiTaskById",
+        "tags": ["Tasks"],
+        "summary": "按任务 ID 获取单个脱敏任务快照",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "单个任务快照",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskSnapshot"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在（task not found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiTaskById",
+        "tags": ["Tasks"],
+        "summary": "探测单个任务快照响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadNotFound"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/tasks/{id}/cancel": {
+      "post": {
+        "operationId": "postApiTaskCancel",
+        "tags": ["Tasks"],
+        "summary": "请求取消指定活跃任务（置 cancel_requested=true，由当前批边界收束）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/TaskIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "已标记取消请求并返回任务状态摘要",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TaskCancelResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "任务不存在或已终结（task_not_found）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "取消请求处理失败（task_cancel_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、任务管理器未装配或请求取消（setup_required / maintenance_mode / write_not_enabled / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/monitor/realtime": {
+      "get": {
+        "operationId": "getApiMonitorRealtime",
+        "tags": ["Monitor"],
+        "summary": "获取当前进程内实时监控同一快照（能力标记、窗口容量、汇总、在途、已完成、慢请求与阶段事件）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MonitorChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorEndpointParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorModelParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorStatusParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "进程内实时调用监控快照与有效样本耗时/P95 统计",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRealtimeResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiMonitorRealtime",
+        "tags": ["Monitor"],
+        "summary": "探测实时监控快照接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MonitorChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorEndpointParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorModelParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorStatusParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorizedNoStore"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailableNoStore"
+          }
+        }
+      }
+    },
+    "/api/monitor/realtime/{call_id}": {
+      "get": {
+        "operationId": "getApiMonitorRealtimeDetail",
+        "tags": ["Monitor"],
+        "summary": "按 call_id 获取单次在途或已完成调用详情与阶段事件（离开实时窗口返回 404）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MonitorCallIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "单条实时调用详情（含当前在途状态与实际经过的受控阶段事件）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MonitorRealtimeDetailResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "调用记录不存在或已离开进程内实时窗口（request not found）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiMonitorRealtimeDetail",
+        "tags": ["Monitor"],
+        "summary": "探测单条实时调用详情响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/MonitorCallIdPathParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorizedNoStore"
+          },
+          "404": {
+            "$ref": "#/components/responses/HeadNotFoundNoStore"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailableNoStore"
+          }
+        }
+      }
+    },
+    "/api/usage": {
+      "get": {
+        "operationId": "getApiUsage",
+        "tags": ["Usage"],
+        "summary": "分页查询进程内脱敏用量流水（UsageLedger）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UsageAccountIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageActionParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageFromParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageToParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "内存用量流水列表与分页信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态或业务存储未就绪（setup_required / maintenance_mode / business_storage_not_ready）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiUsage",
+        "tags": ["Usage"],
+        "summary": "探测内存用量流水接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UsageAccountIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageActionParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageFromParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageToParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/channel-usage": {
+      "get": {
+        "operationId": "getApiChannelUsage",
+        "tags": ["Usage"],
+        "summary": "分页查询持久化渠道用量记录（经安全脱敏投影）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UsageAccountIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageActionParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageFromParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageToParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "持久化渠道用量记录列表与分页信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChannelUsageListResponse"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪或读取失败（setup_required / maintenance_mode / business_storage_not_ready / usage_read_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      },
+      "head": {
+        "operationId": "headApiChannelUsage",
+        "tags": ["Usage"],
+        "summary": "探测持久化渠道用量接口响应头（无响应体）",
+        "security": [
+          {
+            "AdminSessionCookie": []
+          }
+        ],
+        "parameters": [
+          {
+            "$ref": "#/components/parameters/UsageAccountIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageTraceIdParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageChannelParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOperationParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageActionParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageFromParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageToParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageLimitParam"
+          },
+          {
+            "$ref": "#/components/parameters/UsageOffsetParam"
+          }
+        ],
+        "responses": {
+          "200": {
+            "$ref": "#/components/responses/HeadOk"
+          },
+          "401": {
+            "$ref": "#/components/responses/HeadUnauthorized"
+          },
+          "503": {
+            "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/usage/append": {
+      "post": {
+        "operationId": "postApiUsageAppend",
+        "tags": ["Usage"],
+        "summary": "追加一条归一化且去重脱敏的渠道用量记录（支持乐观 generation 与幂等键）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageAppendRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "写入或去重命中的用量条目与提交元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageAppendResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体无效或字段未通过归一化校验（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号、幂等键或外部文件修改冲突（generation_conflict / idempotency_conflict / stale_write）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "用量写入失败（usage_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、存储不可用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / usage_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/usage/retention": {
+      "post": {
+        "operationId": "postApiUsageRetention",
+        "tags": ["Usage"],
+        "summary": "执行渠道用量保留期日聚合与过期明细清理（聚合行永久保留）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UsageRetentionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "日聚合写入与过期明细清理统计及提交元信息",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UsageRetentionResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求参数无效（invalid_request / validation_error）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "版本号、幂等键或外部文件修改冲突（generation_conflict / idempotency_conflict / stale_write）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "500": {
+            "description": "保留期清理失败（usage_write_failed）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装、维护态、业务存储未就绪、写未启用、存储不可用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / usage_unavailable / cancelled）",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
@@ -1058,6 +3360,17 @@
       },
       "HeadUnauthorizedNoStore": {
         "description": "HEAD 管理员未认证（无响应体，禁止缓存）",
+        "headers": {
+          "Cache-Control": {
+            "$ref": "#/components/headers/CacheControlNoStore"
+          }
+        }
+      },
+      "HeadNotFound": {
+        "description": "HEAD 目标资源不存在或已离开实时窗口（无响应体）"
+      },
+      "HeadNotFoundNoStore": {
+        "description": "HEAD 目标资源不存在或已离开实时窗口（无响应体，禁止缓存）",
         "headers": {
           "Cache-Control": {
             "$ref": "#/components/headers/CacheControlNoStore"
@@ -1261,6 +3574,250 @@
         }
       },
       "LogsOffsetParam": {
+        "name": "offset",
+        "in": "query",
+        "required": false,
+        "description": "分页偏移量（>= 0，默认 0）",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "OverviewStatsRangeParam": {
+        "name": "range",
+        "in": "query",
+        "required": false,
+        "description": "滚动时间范围，目前仅支持 24h，与 start_date/end_date 严格互斥",
+        "schema": {
+          "type": "string",
+          "enum": ["24h"]
+        }
+      },
+      "OverviewStatsStartDateParam": {
+        "name": "start_date",
+        "in": "query",
+        "required": false,
+        "description": "起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期）",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "OverviewStatsEndDateParam": {
+        "name": "end_date",
+        "in": "query",
+        "required": false,
+        "description": "结束自然日（YYYY-MM-DD，UTC+8，含当日；须与 start_date 成对提供，不晚于今日 UTC+8）",
+        "schema": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$"
+        }
+      },
+      "AccountsIdModeParam": {
+        "name": "id_mode",
+        "in": "query",
+        "required": false,
+        "description": "标识返回模式：opaque 仅返回稳定不透明 account_ids（零凭据）；legacy 为默认兼容模式返回 tokens",
+        "schema": {
+          "type": "string",
+          "enum": ["legacy", "opaque"],
+          "default": "legacy"
+        }
+      },
+      "AccountIdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "账号稳定不透明 ID",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "AccountGroupIdPathParam": {
+        "name": "group_id",
+        "in": "path",
+        "required": true,
+        "description": "账号分组 ID",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "TaskIdPathParam": {
+        "name": "id",
+        "in": "path",
+        "required": true,
+        "description": "任务唯一 ID",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "MonitorChannelParam": {
+        "name": "channel",
+        "in": "query",
+        "required": false,
+        "description": "按渠道精确筛选（不区分大小写）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorOperationParam": {
+        "name": "operation",
+        "in": "query",
+        "required": false,
+        "description": "按操作类型精确筛选（不区分大小写）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorTraceIdParam": {
+        "name": "trace_id",
+        "in": "query",
+        "required": false,
+        "description": "按追踪 ID 精确筛选",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorEndpointParam": {
+        "name": "endpoint",
+        "in": "query",
+        "required": false,
+        "description": "按端点路径子串筛选（不区分大小写）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorModelParam": {
+        "name": "model",
+        "in": "query",
+        "required": false,
+        "description": "按模型名精确筛选（不区分大小写）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorStatusParam": {
+        "name": "status",
+        "in": "query",
+        "required": false,
+        "description": "按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "MonitorLimitParam": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "recent 分页返回上限（默认 100，最大 1000）",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        }
+      },
+      "MonitorOffsetParam": {
+        "name": "offset",
+        "in": "query",
+        "required": false,
+        "description": "recent 分页偏移量（>= 0，默认 0）",
+        "schema": {
+          "type": "integer",
+          "minimum": 0,
+          "default": 0
+        }
+      },
+      "MonitorCallIdPathParam": {
+        "name": "call_id",
+        "in": "path",
+        "required": true,
+        "description": "单次调用唯一标识",
+        "schema": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "UsageAccountIdParam": {
+        "name": "account_id",
+        "in": "query",
+        "required": false,
+        "description": "按非敏感投影账号标识筛选",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UsageTraceIdParam": {
+        "name": "trace_id",
+        "in": "query",
+        "required": false,
+        "description": "按追踪 ID 筛选",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UsageChannelParam": {
+        "name": "channel",
+        "in": "query",
+        "required": false,
+        "description": "按渠道标识筛选",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UsageOperationParam": {
+        "name": "operation",
+        "in": "query",
+        "required": false,
+        "description": "按用量操作类型筛选（与 action 同义，优先于 action）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UsageActionParam": {
+        "name": "action",
+        "in": "query",
+        "required": false,
+        "description": "按用量操作类型筛选（operation 兼容别名）",
+        "schema": {
+          "type": "string"
+        }
+      },
+      "UsageFromParam": {
+        "name": "from",
+        "in": "query",
+        "required": false,
+        "description": "起始 Unix 秒时间戳（含）",
+        "schema": {
+          "type": "number"
+        }
+      },
+      "UsageToParam": {
+        "name": "to",
+        "in": "query",
+        "required": false,
+        "description": "结束 Unix 秒时间戳（含）",
+        "schema": {
+          "type": "number"
+        }
+      },
+      "UsageLimitParam": {
+        "name": "limit",
+        "in": "query",
+        "required": false,
+        "description": "分页上限（默认 100，最大 1000）",
+        "schema": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000,
+          "default": 100
+        }
+      },
+      "UsageOffsetParam": {
         "name": "offset",
         "in": "query",
         "required": false,
@@ -1622,7 +4179,8 @@
           "meter",
           "total",
           "by_status",
-          "unknown_quota_count"
+          "unknown_quota_count",
+          "zero_quota_count"
         ],
         "properties": {
           "channel_id": {
@@ -1654,6 +4212,10 @@
           "unknown_quota_count": {
             "type": "integer",
             "minimum": 0
+          },
+          "zero_quota_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -1668,7 +4230,8 @@
           "total_quota",
           "total_credits",
           "unlimited_quota_count",
-          "unknown_quota_count"
+          "unknown_quota_count",
+          "zero_quota_count"
         ],
         "properties": {
           "as_of": {
@@ -1703,8 +4266,17 @@
           "unknown_quota_count": {
             "type": "integer",
             "minimum": 0
+          },
+          "zero_quota_count": {
+            "type": "integer",
+            "minimum": 0
           }
         }
+      },
+      "AccountQuotaState": {
+        "type": "string",
+        "enum": ["unlimited", "known", "unknown"],
+        "description": "后端统一有效计量分类：unlimited（无限额）、known（已确认非负数值，含确认 0）、unknown（未知/未确认）"
       },
       "AccountCreditsObject": {
         "type": "object",
@@ -1773,6 +4345,16 @@
           },
           "quota": {
             "type": ["number", "null"]
+          },
+          "meter_kind": {
+            "$ref": "#/components/schemas/MeterKind"
+          },
+          "quota_state": {
+            "$ref": "#/components/schemas/AccountQuotaState"
+          },
+          "quota_value": {
+            "type": ["integer", "null"],
+            "minimum": 0
           },
           "remaining_credits": {
             "type": ["number", "null"]
@@ -1878,6 +4460,12 @@
           },
           "enabled": {
             "type": "boolean"
+          },
+          "proxy": {
+            "type": "string"
+          },
+          "proxy_group_id": {
+            "type": "string"
           },
           "account_count": {
             "type": "integer",
@@ -2042,6 +4630,14 @@
           "retry_after_secs": {
             "type": "integer",
             "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -2059,6 +4655,2432 @@
                 "$ref": "#/components/schemas/ErrorDetailObject"
               }
             ]
+          }
+        }
+      },
+      "AccountIdsLegacyResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tokens", "total", "as_of"],
+        "properties": {
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AccountIdsOpaqueResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id_mode", "account_ids", "total", "as_of"],
+        "properties": {
+          "id_mode": {
+            "type": "string",
+            "const": "opaque"
+          },
+          "account_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "AccountIdsResponse": {
+        "oneOf": [
+          {
+            "$ref": "#/components/schemas/AccountIdsOpaqueResponse"
+          },
+          {
+            "$ref": "#/components/schemas/AccountIdsLegacyResponse"
+          }
+        ]
+      },
+      "AccountCreateInputItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "access_token": {
+            "type": "string"
+          },
+          "refresh_token": {
+            "type": "string"
+          },
+          "session_token": {
+            "type": "string"
+          },
+          "cookie": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          },
+          "user_id": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "source_type": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string"
+          },
+          "quota": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "proxy": {
+            "type": "string"
+          },
+          "group_id": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountCreateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "tokens": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "accounts": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountCreateInputItem"
+            }
+          },
+          "refresh": {
+            "type": "boolean",
+            "default": true
+          },
+          "return_items": {
+            "type": "boolean",
+            "default": true
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountCreateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "added",
+          "skipped",
+          "items",
+          "refreshed",
+          "errors",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "added": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "refreshed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "refresh_deferred": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountDeleteRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "account_ids（严格稳定 ID 定位）与 tokens（旧版兼容）严格互斥；传入空 account_ids 将返回 400。",
+        "properties": {
+          "account_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "tokens": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "as_task": {
+            "type": "boolean",
+            "default": false
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountDeleteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "removed",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "removed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "推荐传入 account_id 进入严格稳定 ID 定位模式（不回落凭据匹配），同时兼容旧版 id / access_token 定位。",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "id": {
+            "type": "string"
+          },
+          "access_token": {
+            "type": "string"
+          },
+          "new_access_token": {
+            "type": ["string", "null"]
+          },
+          "refresh_token": {
+            "type": ["string", "null"]
+          },
+          "type": {
+            "type": ["string", "null"]
+          },
+          "source_type": {
+            "type": ["string", "null"]
+          },
+          "channel_id": {
+            "type": ["string", "null"]
+          },
+          "status": {
+            "type": ["string", "null"]
+          },
+          "quota": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "proxy": {
+            "type": ["string", "null"]
+          },
+          "group_id": {
+            "type": ["string", "null"]
+          },
+          "cookie": {
+            "type": ["string", "null"]
+          },
+          "session_token": {
+            "type": ["string", "null"]
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountUpdateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "item": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminAccountWireItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountBatchUpdateAction": {
+        "type": "string",
+        "enum": ["enable", "disable", "reset"]
+      },
+      "AccountBatchUpdateRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "account_ids（严格稳定 ID 定位）与 access_tokens（旧版兼容）严格互斥；传入空 account_ids 将返回 400。",
+        "properties": {
+          "account_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "access_tokens": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "action": {
+            "$ref": "#/components/schemas/AccountBatchUpdateAction"
+          },
+          "status": {
+            "type": "string"
+          },
+          "as_task": {
+            "type": "boolean",
+            "default": false
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountBatchUpdateResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "updated",
+          "errors",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountProbeRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "source_type": {
+            "type": "string"
+          },
+          "batch_size": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "AccountProbeCounts": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok", "exhausted", "invalid", "unreachable"],
+        "properties": {
+          "ok": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exhausted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalid": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unreachable": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "AccountProbeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "current_quota",
+          "current_available",
+          "estimated_quota",
+          "estimated_available",
+          "unconfirmed_available",
+          "unknown_quota_count",
+          "pool_freshness_seconds",
+          "pool_refreshed",
+          "pool_last_checked_at",
+          "pool_refresh_errors",
+          "probed",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "degraded"
+        ],
+        "properties": {
+          "current_quota": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_available": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "estimated_quota": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "estimated_available": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unconfirmed_available": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown_quota_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pool_freshness_seconds": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pool_refreshed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "pool_last_checked_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "pool_refresh_errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "probed": {
+            "$ref": "#/components/schemas/AccountProbeCounts"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountRefreshOutcome": {
+        "type": "string",
+        "enum": ["updated", "skipped", "conflict", "temporary_error", "invalidated"]
+      },
+      "AccountRefreshRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "account_id、account_ids、source_type 三者严格互斥；若显式传入目标字段但为空或 null 将返回 400，严禁静默扩大为全池。",
+        "properties": {
+          "account_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "account_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "source_type": {
+            "type": "string",
+            "minLength": 1
+          }
+        }
+      },
+      "AccountRefreshItemResult": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["account_id", "outcome"],
+        "properties": {
+          "account_id": {
+            "type": "string"
+          },
+          "outcome": {
+            "$ref": "#/components/schemas/AccountRefreshOutcome"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountRefreshResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "total",
+          "updated",
+          "skipped",
+          "conflict",
+          "invalidated",
+          "temporary_error",
+          "results"
+        ],
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "success"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "skipped": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "conflict": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "invalidated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "temporary_error": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountRefreshItemResult"
+            }
+          }
+        }
+      },
+      "AccountGroupBindRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "account_ids（严格稳定 ID 定位）与 access_tokens（旧版兼容）严格互斥；group_id 为空或 __ungrouped__ 表示解绑。",
+        "properties": {
+          "account_ids": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "access_tokens": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "string",
+              "minLength": 1
+            }
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountGroupBindResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "updated",
+          "errors",
+          "group_id",
+          "groups",
+          "proxy_groups",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "updated": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "group_id": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountGroupItem"
+            }
+          },
+          "proxy_groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountClearCooldownResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "cleared",
+          "account_id",
+          "channel_id",
+          "is_codex",
+          "cleared_disk",
+          "cleared_pool",
+          "cleared_tracker",
+          "item"
+        ],
+        "properties": {
+          "cleared": {
+            "type": "boolean"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "is_codex": {
+            "type": "boolean"
+          },
+          "cleared_disk": {
+            "type": "boolean"
+          },
+          "cleared_pool": {
+            "type": "boolean"
+          },
+          "cleared_tracker": {
+            "type": "boolean"
+          },
+          "item": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/AdminAccountWireItem"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
+      "AccountGroupUpsertRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "proxy": {
+            "type": "string"
+          },
+          "proxy_group_id": {
+            "type": "string"
+          },
+          "enabled": {
+            "type": "boolean",
+            "default": true
+          },
+          "notes": {
+            "type": "string"
+          },
+          "create_only": {
+            "type": "boolean",
+            "default": false
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountGroupUpsertResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "groups",
+          "proxy_groups",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "group": {
+            "$ref": "#/components/schemas/AccountGroupItem"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountGroupItem"
+            }
+          },
+          "proxy_groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "AccountDomainWriteMetaRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "AccountGroupDeleteResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "deleted",
+          "groups",
+          "proxy_groups",
+          "items",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "deleted": {
+            "type": "string"
+          },
+          "groups": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AccountGroupItem"
+            }
+          },
+          "proxy_groups": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": true
+            }
+          },
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AdminAccountWireItem"
+            }
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          }
+        }
+      },
+      "OverviewRangeMode": {
+        "type": "string",
+        "enum": ["24h", "day", "multi_day"]
+      },
+      "OverviewGranularity": {
+        "type": "string",
+        "enum": ["hour", "day"]
+      },
+      "OverviewCoverageStatus": {
+        "type": "string",
+        "enum": ["ready", "building", "lagging", "invalidated"]
+      },
+      "OverviewStatsCoverage": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "status",
+          "complete",
+          "generation",
+          "backfill_done",
+          "backfill_progress_pct",
+          "watermark_at",
+          "covered_from",
+          "covered_to_exclusive",
+          "log_dropped_count",
+          "log_uncertain_count",
+          "notice"
+        ],
+        "properties": {
+          "status": {
+            "$ref": "#/components/schemas/OverviewCoverageStatus"
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "backfill_done": {
+            "type": "boolean"
+          },
+          "backfill_progress_pct": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "watermark_at": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "covered_from": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "covered_to_exclusive": {
+            "type": ["string", "null"],
+            "format": "date-time"
+          },
+          "log_dropped_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "log_uncertain_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "notice": {
+            "type": "string"
+          }
+        }
+      },
+      "OverviewStatsTotals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "success",
+          "failed",
+          "limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "duration_sample_count",
+          "active_model_count",
+          "named_model_calls_total",
+          "unnamed_model_calls_total",
+          "named_channel_calls_total",
+          "unnamed_channel_calls_total"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_model_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "named_model_calls_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unnamed_model_calls_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "named_channel_calls_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unnamed_channel_calls_total": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "OverviewStatsBucketChannel": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "channel_id",
+          "present",
+          "total",
+          "success",
+          "failed",
+          "limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "duration_sample_count"
+        ],
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "OverviewStatsBucket": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "start",
+          "end_exclusive",
+          "label",
+          "covered",
+          "total",
+          "success",
+          "failed",
+          "limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "duration_sample_count",
+          "by_channel"
+        ],
+        "properties": {
+          "start": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "end_exclusive": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "label": {
+            "type": "string"
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "by_channel": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewStatsBucketChannel"
+            }
+          }
+        }
+      },
+      "OverviewStatsChannelItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "channel_id",
+          "present",
+          "total",
+          "success",
+          "failed",
+          "limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "duration_sample_count",
+          "share_percent"
+        ],
+        "properties": {
+          "channel_id": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "share_percent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          }
+        }
+      },
+      "OverviewStatsModelItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "model",
+          "present",
+          "is_other",
+          "total",
+          "success",
+          "failed",
+          "limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "duration_sample_count",
+          "share_percent"
+        ],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "is_other": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "share_percent": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 100
+          }
+        }
+      },
+      "OverviewStatsModelSeries": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["model", "present", "is_other", "total", "points"],
+        "properties": {
+          "model": {
+            "type": "string"
+          },
+          "present": {
+            "type": "boolean"
+          },
+          "is_other": {
+            "type": "boolean"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "points": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "OverviewStatsResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "scope",
+          "range_mode",
+          "granularity",
+          "timezone",
+          "from",
+          "to_exclusive",
+          "as_of",
+          "coverage",
+          "totals",
+          "buckets",
+          "channels",
+          "models",
+          "model_series"
+        ],
+        "properties": {
+          "scope": {
+            "type": "string",
+            "const": "derived"
+          },
+          "range_mode": {
+            "$ref": "#/components/schemas/OverviewRangeMode"
+          },
+          "granularity": {
+            "$ref": "#/components/schemas/OverviewGranularity"
+          },
+          "timezone": {
+            "type": "string",
+            "const": "Asia/Shanghai"
+          },
+          "from": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "to_exclusive": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "as_of": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "coverage": {
+            "$ref": "#/components/schemas/OverviewStatsCoverage"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/OverviewStatsTotals"
+          },
+          "buckets": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewStatsBucket"
+            }
+          },
+          "channels": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewStatsChannelItem"
+            }
+          },
+          "models": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewStatsModelItem"
+            }
+          },
+          "model_series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OverviewStatsModelSeries"
+            }
+          }
+        }
+      },
+      "TaskTier": {
+        "type": "string",
+        "enum": ["light", "heavy"]
+      },
+      "TaskStatus": {
+        "type": "string",
+        "enum": ["queued", "running", "completed", "failed", "cancelled"]
+      },
+      "TaskSnapshot": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "task_id",
+          "progress_id",
+          "type",
+          "task_type",
+          "tier",
+          "status",
+          "progress",
+          "total",
+          "current_batch_size",
+          "current_batch_done",
+          "batch_remaining",
+          "cancel_requested",
+          "client_task_id",
+          "result",
+          "error",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "task_id": {
+            "type": "string"
+          },
+          "progress_id": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          },
+          "task_type": {
+            "type": "string"
+          },
+          "tier": {
+            "$ref": "#/components/schemas/TaskTier"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "progress": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_batch_size": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_batch_done": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "batch_remaining": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "client_task_id": {
+            "type": "string"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "additionalProperties": true
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "error": {
+            "type": "string"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          }
+        }
+      },
+      "TasksListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["tasks"],
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/TaskSnapshot"
+            }
+          }
+        }
+      },
+      "TaskSubmitRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["type"],
+        "properties": {
+          "type": {
+            "type": "string",
+            "minLength": 1
+          },
+          "tier": {
+            "$ref": "#/components/schemas/TaskTier"
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "client_task_id": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "TaskSubmitResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ok", "task"],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "task": {
+            "$ref": "#/components/schemas/TaskSnapshot"
+          }
+        }
+      },
+      "TaskCancelResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "ok",
+          "task_id",
+          "status",
+          "cancel_requested",
+          "batch_remaining",
+          "tier"
+        ],
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "task_id": {
+            "type": "string"
+          },
+          "status": {
+            "$ref": "#/components/schemas/TaskStatus"
+          },
+          "cancel_requested": {
+            "type": "boolean"
+          },
+          "batch_remaining": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "tier": {
+            "$ref": "#/components/schemas/TaskTier"
+          }
+        }
+      },
+      "MonitorStageName": {
+        "type": "string",
+        "enum": [
+          "ingress",
+          "account_select",
+          "proxy_resolve",
+          "upstream_execute",
+          "result_save"
+        ]
+      },
+      "MonitorStageStatus": {
+        "type": "string",
+        "enum": ["started", "ok", "failed", "skipped"]
+      },
+      "MonitorStageEvent": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["call_id", "stage", "at"],
+        "properties": {
+          "call_id": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "stage": {
+            "$ref": "#/components/schemas/MonitorStageName"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MonitorStageStatus"
+          },
+          "at": {
+            "type": "string"
+          },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorCallInfo": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["call_id", "trace_id", "request_id", "endpoint", "model"],
+        "properties": {
+          "call_id": {
+            "type": "string"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "request_id": {
+            "type": "string"
+          },
+          "time": {
+            "type": "string"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "completed_at": {
+            "type": "string"
+          },
+          "duration_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active": {
+            "type": "boolean"
+          },
+          "current_stage": {
+            "$ref": "#/components/schemas/MonitorStageName"
+          },
+          "slow": {
+            "type": "boolean"
+          },
+          "endpoint": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "channel_id": {
+            "type": "string"
+          },
+          "operation": {
+            "type": "string"
+          },
+          "identity_id": {
+            "type": "string"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "error": {
+            "type": "string"
+          },
+          "stages": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorStageEvent"
+            }
+          }
+        }
+      },
+      "MonitorCountMap": {
+        "type": "object",
+        "additionalProperties": {
+          "type": "integer",
+          "minimum": 0
+        }
+      },
+      "MonitorRealtimeCapabilities": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "active_tracking",
+          "duration_tracking",
+          "stage_events",
+          "p95_latency",
+          "slow_threshold_ms"
+        ],
+        "properties": {
+          "active_tracking": {
+            "type": "boolean"
+          },
+          "duration_tracking": {
+            "type": "boolean"
+          },
+          "stage_events": {
+            "type": "boolean"
+          },
+          "p95_latency": {
+            "type": "boolean"
+          },
+          "slow_threshold_ms": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorRealtimeWindow": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "completed",
+          "completed_capacity",
+          "active",
+          "active_capacity",
+          "active_truncated",
+          "events",
+          "events_capacity"
+        ],
+        "properties": {
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed_capacity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_capacity": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "active_truncated": {
+            "type": "boolean"
+          },
+          "events": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "events_capacity": {
+            "type": "integer",
+            "minimum": 1
+          }
+        }
+      },
+      "MonitorRealtimeSummary": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "total",
+          "active",
+          "completed",
+          "success",
+          "failed",
+          "rate_limited",
+          "unknown",
+          "success_rate",
+          "avg_duration_ms",
+          "p95_duration_ms",
+          "duration_sample_count",
+          "slow_count",
+          "very_slow_count",
+          "by_channel",
+          "by_operation",
+          "by_status",
+          "by_endpoint",
+          "by_model"
+        ],
+        "properties": {
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate_limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "p95_duration_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "slow_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "very_slow_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "by_channel": {
+            "$ref": "#/components/schemas/MonitorCountMap"
+          },
+          "by_operation": {
+            "$ref": "#/components/schemas/MonitorCountMap"
+          },
+          "by_status": {
+            "$ref": "#/components/schemas/MonitorCountMap"
+          },
+          "by_endpoint": {
+            "$ref": "#/components/schemas/MonitorCountMap"
+          },
+          "by_model": {
+            "$ref": "#/components/schemas/MonitorCountMap"
+          }
+        }
+      },
+      "MonitorRealtimeResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "updated_at",
+          "capabilities",
+          "window",
+          "summary",
+          "active",
+          "recent",
+          "slow",
+          "events",
+          "total",
+          "limit",
+          "offset"
+        ],
+        "properties": {
+          "updated_at": {
+            "type": "string"
+          },
+          "capabilities": {
+            "$ref": "#/components/schemas/MonitorRealtimeCapabilities"
+          },
+          "window": {
+            "$ref": "#/components/schemas/MonitorRealtimeWindow"
+          },
+          "summary": {
+            "$ref": "#/components/schemas/MonitorRealtimeSummary"
+          },
+          "active": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorCallInfo"
+            }
+          },
+          "recent": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorCallInfo"
+            }
+          },
+          "slow": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorCallInfo"
+            }
+          },
+          "events": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorStageEvent"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorRealtimeDetailResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["detail"],
+        "properties": {
+          "detail": {
+            "$ref": "#/components/schemas/MonitorCallInfo"
+          }
+        }
+      },
+      "UsageAction": {
+        "type": "string",
+        "enum": ["image", "video", "edit", "chat", "refresh", "circuit"]
+      },
+      "UsageResult": {
+        "type": "string",
+        "enum": ["success", "failed", "refunded", "open"]
+      },
+      "UsageCost": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "credits": {
+            "type": "number"
+          },
+          "quota": {
+            "type": "number"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "aggregated": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UsageEntryItem": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "id",
+          "ts",
+          "trace_id",
+          "channel",
+          "account_id",
+          "action",
+          "model",
+          "cost",
+          "result",
+          "upstream_id"
+        ],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "number"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "action": {
+            "$ref": "#/components/schemas/UsageAction"
+          },
+          "model": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/UsageCost"
+          },
+          "result": {
+            "$ref": "#/components/schemas/UsageResult"
+          },
+          "upstream_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "attempt_seq": {
+            "type": "integer"
+          },
+          "elapsed_ms": {
+            "type": "integer"
+          },
+          "extra": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "UsageListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "total", "limit", "offset"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/UsageEntryItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "ChannelUsageItem": {
+        "type": "object",
+        "additionalProperties": true,
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "number"
+          },
+          "trace_id": {
+            "type": "string"
+          },
+          "channel": {
+            "type": "string"
+          },
+          "account_id": {
+            "type": "string"
+          },
+          "action": {
+            "type": "string"
+          },
+          "model": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/UsageCost"
+          },
+          "result": {
+            "type": "string"
+          },
+          "upstream_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "attempt_seq": {
+            "type": ["integer", "null"]
+          },
+          "elapsed_ms": {
+            "type": ["integer", "null"]
+          },
+          "extra": {
+            "type": "object",
+            "additionalProperties": true
+          }
+        }
+      },
+      "ChannelUsageListResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["items", "total", "limit", "offset"],
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ChannelUsageItem"
+            }
+          },
+          "total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "offset": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "UsageAppendRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["trace_id", "channel", "account_id", "action", "result"],
+        "properties": {
+          "id": {
+            "type": "string"
+          },
+          "ts": {
+            "type": "number"
+          },
+          "trace_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "channel": {
+            "type": "string",
+            "minLength": 1
+          },
+          "account_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "action": {
+            "$ref": "#/components/schemas/UsageAction"
+          },
+          "model": {
+            "type": "string"
+          },
+          "cost": {
+            "$ref": "#/components/schemas/UsageCost"
+          },
+          "result": {
+            "$ref": "#/components/schemas/UsageResult"
+          },
+          "upstream_id": {
+            "type": "string"
+          },
+          "note": {
+            "type": "string"
+          },
+          "attempt_seq": {
+            "type": ["integer", "null"]
+          },
+          "elapsed_ms": {
+            "type": ["integer", "null"]
+          },
+          "extra": {
+            "type": "object",
+            "additionalProperties": true
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "UsageAppendResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "item",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "item": {
+            "$ref": "#/components/schemas/ChannelUsageItem"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          },
+          "snapshot_id": {
+            "type": "string"
+          }
+        }
+      },
+      "UsageRetentionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "retention_days": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 3650
+          },
+          "expected_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotency_key": {
+            "type": "string"
+          }
+        }
+      },
+      "UsageRetentionResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "retention_days",
+          "cutoff_ts",
+          "days_processed",
+          "aggregate_rows_written",
+          "deleted",
+          "generation",
+          "current_generation",
+          "previous_generation",
+          "idempotent",
+          "degraded"
+        ],
+        "properties": {
+          "retention_days": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cutoff_ts": {
+            "type": "number"
+          },
+          "days_processed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "aggregate_rows_written": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "deleted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "current_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "previous_generation": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "idempotent": {
+            "type": "boolean"
+          },
+          "degraded": {
+            "type": "boolean"
+          },
+          "snapshot_id": {
+            "type": "string"
           }
         }
       }

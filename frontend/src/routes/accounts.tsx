@@ -39,6 +39,8 @@ function AccountsRouteComponent() {
       onNavigate={(to) => {
         if (to === '/') {
           void navigate({ to: '/' })
+        } else if (to === '/monitor') {
+          void navigate({ to: '/monitor' })
         } else {
           void navigate({ to: '/accounts', search: {} })
         }
@@ -86,7 +88,7 @@ export const Route = createFileRoute('/accounts')({
     }
     if (!session.authenticated) {
       const rawTarget = `${location.pathname}${location.searchStr || ''}`
-      const safeTarget = sanitizeRedirectTarget(rawTarget)
+      const safeTarget = sanitizeRedirectTarget(rawTarget, context.basepath)
       throw redirect({
         to: '/login',
         search: safeTarget === '/' ? {} : { redirect: safeTarget },

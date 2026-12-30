@@ -43,6 +43,22 @@ export interface AccountRecord {
   groupId?: string | null
   group: string
   quota: AccountQuota
+  /** F2 显式后端计量分类（与 quota_state / quota_value 同步） */
+  meterKind?: 'quota' | 'credits'
+  quotaState?: 'unlimited' | 'known' | 'unknown'
+  quotaValue?: number | null
+  /** F2 账号来源类型、套餐类型、持久化原始状态、脱敏代理与备注 */
+  sourceType?: AccountRouteLine
+  accountType?: string
+  rawStatus?: string
+  /** 脱敏后的代理配置（空/direct/group:/profile: 或已屏蔽口令 URL），永不含代理密码 */
+  proxy?: string
+  notes?: string
+  /** 仅标记四类凭据是否已配置，绝不在 AccountRecord 存放任何凭据原文 */
+  hasAccessToken?: boolean
+  hasRefreshToken?: boolean
+  hasSessionToken?: boolean
+  hasCookie?: boolean
   /** 未知或不可用时为 null */
   lastCheckedAt: string | null
   lastUsedAt?: string | null
@@ -79,7 +95,7 @@ export interface ChannelBalanceRollup {
   /** 无限额度账号数；积分渠道不适用时为 null */
   unlimitedCount: number | null
   unknownCount: number
-  /** 真实后端 /api/accounts/summary 不提供零额账号数，恒为 null；仅 F0 演示提供具体值 */
+  /** 已确认零额账号数（后端提供 zero_quota_count 时精确透传，缺省回退 null） */
   zeroCount: number | null
   formattedSummary: string
 }
@@ -122,8 +138,592 @@ export interface ChannelCatalogSnapshot {
 /**
  * 24h 仅限 F0 演示模式保留滚动分时聚合；
  * 7d 与自选 `{ start, end }` 按自然日聚合，ISO 日期 YYYY-MM-DD 两端均含。
+ * 保持与 F0/F1 组件向后兼容；F2 概览统计统一使用其超集 `OverviewStatsRange`。
  */
 export type ChartRange = '24h' | '7d' | { start: string; end: string }
+
+/**
+ * F2 历史调用统计范围（ChartRange 的超集）：
+ * 支持滚动 24 小时、今日、近 7/30/90 日、本月及双端包含的自选 UTC+8 自然日区间。
+ */
+export type OverviewStatsRange =
+  | '24h'
+  | 'today'
+  | '7d'
+  | '30d'
+  | '90d'
+  | 'this_month'
+  | { start: string; end: string }
+
+export type OverviewCoverageStatus =
+  | 'ready'
+  | 'building'
+  | 'lagging'
+  | 'invalidated'
+
+export type OverviewRangeMode = '24h' | 'day' | 'multi_day'
+export type OverviewGranularity = 'hour' | 'day'
+
+export interface OverviewStatsCoverage {
+  status: OverviewCoverageStatus
+  complete: boolean
+  generation: number
+  backfillDone: boolean
+  backfillProgressPct: number | null
+  watermarkAt: string | null
+  coveredFrom: string | null
+  coveredToExclusive: string | null
+  logDroppedCount: number
+  logUncertainCount: number
+  notice: string
+}
+
+export interface OverviewStatsTotals {
+  total: number
+  success: number
+  failed: number
+  limited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  durationSampleCount: number
+  activeModelCount: number
+  namedModelCallsTotal: number
+  unnamedModelCallsTotal: number
+  namedChannelCallsTotal: number
+  unnamedChannelCallsTotal: number
+}
+
+export interface OverviewStatsBucketChannel {
+  channelId: string
+  present: boolean
+  total: number
+  success: number
+  failed: number
+  limited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  durationSampleCount: number
+}
+
+export interface OverviewStatsBucket {
+  start: string
+  endExclusive: string
+  label: string
+  covered: boolean
+  total: number
+  success: number
+  failed: number
+  limited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  durationSampleCount: number
+  /** 按渠道汇总的调用数映射（未标渠道键为 ''） */
+  byChannel: Record<string, number>
+  /** 保留完整分渠道单桶明细供高级分析使用 */
+  channelDetails?: OverviewStatsBucketChannel[]
+}
+
+export interface OverviewStatsChannelItem {
+  channelId: string
+  present: boolean
+  total: number
+  success: number
+  failed: number
+  limited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  durationSampleCount: number
+  sharePercent: number
+}
+
+export interface OverviewStatsModelItem {
+  model: string
+  present: boolean
+  isOther: boolean
+  total: number
+  success: number
+  failed: number
+  limited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  durationSampleCount: number
+  sharePercent: number
+}
+
+export interface OverviewStatsModelSeries {
+  model: string
+  present: boolean
+  isOther: boolean
+  total: number
+  points: number[]
+}
+
+export interface OverviewStatsSnapshot {
+  fetchedAt: string
+  chartRange: OverviewStatsRange
+  chartRangeLabel: string
+  chartWindowDescription: string
+  scope: 'derived'
+  rangeMode: OverviewRangeMode
+  granularity: OverviewGranularity
+  timezone: 'Asia/Shanghai'
+  from: string
+  toExclusive: string
+  asOf: string
+  coverage: OverviewStatsCoverage
+  totals: OverviewStatsTotals
+  buckets: OverviewStatsBucket[]
+  channels: OverviewStatsChannelItem[]
+  models: OverviewStatsModelItem[]
+  modelSeries: OverviewStatsModelSeries[]
+}
+
+// ---------------------------------------------------------------------------
+// F2 实时监控领域契约（GET /api/monitor/realtime & /{call_id}）
+// ---------------------------------------------------------------------------
+
+export type MonitorStageName =
+  | 'ingress'
+  | 'account_select'
+  | 'proxy_resolve'
+  | 'upstream_execute'
+  | 'result_save'
+
+export type MonitorStageStatus = 'started' | 'ok' | 'failed' | 'skipped'
+
+export interface MonitorCapabilities {
+  activeTracking: boolean
+  durationTracking: boolean
+  stageEvents: boolean
+  p95Latency: boolean
+  slowThresholdMs: number
+}
+
+export interface MonitorWindowStats {
+  completed: number
+  completedCapacity: number
+  active: number
+  activeCapacity: number
+  activeTruncated: boolean
+  events: number
+  eventsCapacity: number
+}
+
+export interface MonitorStageEvent {
+  at: string
+  callId: string
+  traceId?: string
+  channelId?: string
+  model?: string
+  stage: MonitorStageName
+  status?: MonitorStageStatus
+  elapsedMs?: number
+}
+
+export interface MonitorCallRecord {
+  callId: string
+  traceId: string
+  requestId: string
+  endpoint: string
+  model: string
+  channelId?: string
+  operation?: string
+  identityId?: string
+  status?: number
+  error?: string
+  time?: string
+  startedAt?: string
+  completedAt?: string
+  durationMs?: number
+  active?: boolean
+  slow?: boolean
+  currentStage?: MonitorStageName
+  stages?: MonitorStageEvent[]
+}
+
+export interface MonitorRealtimeSummary {
+  active: number
+  completed: number
+  total: number
+  success: number
+  failed: number
+  rateLimited: number
+  unknown: number
+  successRate: number | null
+  avgDurationMs: number | null
+  p95DurationMs: number | null
+  durationSampleCount: number
+  slowCount: number
+  verySlowCount: number
+  byChannel: Record<string, number>
+  byOperation: Record<string, number>
+  byStatus: Record<string, number>
+  byEndpoint: Record<string, number>
+  byModel: Record<string, number>
+}
+
+export interface MonitorRealtimeSnapshot {
+  updatedAt: string
+  fetchedAt: string
+  capabilities: MonitorCapabilities
+  window: MonitorWindowStats
+  summary: MonitorRealtimeSummary
+  active: MonitorCallRecord[]
+  recent: MonitorCallRecord[]
+  slow: MonitorCallRecord[]
+  events: MonitorStageEvent[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface MonitorRealtimeQuery {
+  channel?: string
+  operation?: string
+  model?: string
+  status?: string
+  traceId?: string
+  endpoint?: string
+  limit?: number
+  offset?: number
+}
+
+// ---------------------------------------------------------------------------
+// F2 账号管理读写、分组、代理目录、按需凭据、用量与通用任务契约
+// ---------------------------------------------------------------------------
+
+export interface AccountGroupDetail {
+  id: string
+  name: string
+  /** 脱敏后的代理配置（空/direct/group:/profile: 或屏蔽口令后的 URL），永不含代理密码 */
+  proxy: string
+  proxyGroupId: string
+  enabled: boolean
+  notes: string
+  accountCount: number
+}
+
+export interface ProxyGroupOption {
+  id: string
+  name: string
+  enabled: boolean
+  memberCount: number
+}
+
+export interface AccountGroupsCatalog {
+  groups: AccountGroupDetail[]
+  proxyGroups: ProxyGroupOption[]
+  generation?: number
+}
+
+/**
+ * 仅由专用私有方法在当前管理员显式操作时按需返回的短期内存凭据对象；
+ * 严禁写入 QueryClient、Mutation 缓存、localStorage、sessionStorage、URL 或错误日志。
+ */
+export interface RevealedAccountCredentials {
+  accountId: string
+  accessToken?: string
+  refreshToken?: string
+  sessionToken?: string
+  cookie?: string
+}
+
+export interface AccountUsageCost {
+  kind?: string
+  quota?: number
+  credits?: number
+  aggregated?: boolean
+}
+
+export interface AccountUsageEntry {
+  id: string
+  ts: number
+  traceId: string
+  channel: string
+  accountId: string
+  action: string
+  model: string
+  result: string
+  upstreamId: string
+  note?: string
+  attemptSeq?: number | null
+  elapsedMs?: number | null
+  cost?: AccountUsageCost
+}
+
+export interface AccountUsageSnapshot {
+  items: AccountUsageEntry[]
+  total: number
+  limit: number
+  offset: number
+}
+
+export interface AccountWriteMeta {
+  expectedGeneration?: number
+  idempotencyKey?: string
+}
+
+export interface AccountWriteResultMeta {
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface AccountCreateItemInput {
+  accessToken?: string
+  refreshToken?: string
+  sessionToken?: string
+  cookie?: string
+  sourceType?: string
+  channelId?: string
+  accountType?: string
+  status?: string
+  quota?: number | null
+  groupId?: string
+  proxy?: string
+  email?: string
+  userId?: string
+  accountId?: string
+  notes?: string
+}
+
+export interface AccountCreateBatchInput extends AccountWriteMeta {
+  accounts?: AccountCreateItemInput[]
+  tokens?: string[]
+  refresh?: boolean
+  returnItems?: boolean
+}
+
+export interface AccountCreateBatchResult extends AccountWriteResultMeta {
+  added: number
+  skipped: number
+  refreshed: number
+  refreshDeferred: boolean
+  errors: string[]
+  items: AccountRecord[]
+}
+
+export interface AccountUpdateInput extends AccountWriteMeta {
+  /** 严格使用后端稳定不透明 ID 定位，严禁传 access_token 作为定位键 */
+  accountId: string
+  channelId?: string | null
+  sourceType?: string | null
+  accountType?: string | null
+  status?: string | null
+  quota?: number | null
+  groupId?: string | null
+  proxy?: string | null
+  /** 替换 Access 凭据专用字段；仅显式非空非遮罩值提交 */
+  newAccessToken?: string | null
+  refreshToken?: string | null
+  sessionToken?: string | null
+  cookie?: string | null
+}
+
+export interface AccountUpdateResult extends AccountWriteResultMeta {
+  item: AccountRecord | null
+  items: AccountRecord[]
+}
+
+export interface AccountDeleteInput extends AccountWriteMeta {
+  accountIds: string[]
+}
+
+export interface AccountDeleteResult extends AccountWriteResultMeta {
+  removed: number
+  items: AccountRecord[]
+}
+
+export type AccountBatchUpdateAction = 'enable' | 'disable' | 'reset'
+
+export interface AccountBatchUpdateInput extends AccountWriteMeta {
+  accountIds: string[]
+  action?: AccountBatchUpdateAction
+  status?: string
+}
+
+export interface AccountBatchUpdateResult extends AccountWriteResultMeta {
+  updated: number
+  errors: string[]
+  items: AccountRecord[]
+}
+
+export interface AccountGroupBindInput extends AccountWriteMeta {
+  accountIds: string[]
+  /** 空串或 '__ungrouped__' 表示解绑至未分组 */
+  groupId: string
+}
+
+export interface AccountGroupBindResult extends AccountWriteResultMeta {
+  updated: number
+  errors: string[]
+  groupId: string
+  groups: AccountGroupDetail[]
+  proxyGroups: ProxyGroupOption[]
+  items: AccountRecord[]
+}
+
+export interface AccountClearCooldownResult {
+  cleared: boolean
+  accountId: string
+  channelId: string
+  isCodex: boolean
+  clearedDisk: boolean
+  clearedPool: boolean
+  clearedTracker: boolean
+  item: AccountRecord | null
+}
+
+export type AccountRefreshOutcome =
+  | 'updated'
+  | 'skipped'
+  | 'conflict'
+  | 'temporary_error'
+  | 'invalidated'
+
+export interface AccountRefreshItemResult {
+  accountId: string
+  outcome: AccountRefreshOutcome
+  reason?: string
+  shared?: boolean
+  generation?: number
+}
+
+export interface AccountRefreshInput {
+  /** 单号续期（与 accountIds / sourceType 严格互斥） */
+  accountId?: string
+  /** 非空批量续期（与 accountId / sourceType 严格互斥，严禁传空数组） */
+  accountIds?: string[]
+  /** 按渠道/来源续期（与 accountId / accountIds 严格互斥） */
+  sourceType?: string
+}
+
+export interface AccountRefreshResult {
+  status: 'success'
+  total: number
+  updated: number
+  skipped: number
+  conflict: number
+  invalidated: number
+  temporaryError: number
+  results: AccountRefreshItemResult[]
+}
+
+export interface AccountProbeInput {
+  /** 具体渠道/来源类型；省略或 'all' 表示全池探活 */
+  sourceType?: 'all' | AccountChannel | AccountRouteLine
+  batchSize?: number
+}
+
+export interface AccountProbeCounts {
+  ok: number
+  exhausted: number
+  invalid: number
+  unreachable: number
+}
+
+export interface AccountProbeResult {
+  currentAvailable: number
+  currentQuota: number
+  estimatedAvailable: number
+  estimatedQuota: number
+  unconfirmedAvailable: number
+  unknownQuotaCount: number
+  poolFreshnessSeconds: number
+  poolLastCheckedAt: string | null
+  poolRefreshed: number
+  poolRefreshErrors: string[]
+  probed: AccountProbeCounts
+  generation: number
+  currentGeneration: number
+  previousGeneration: number
+  degraded: boolean
+}
+
+export interface OpaqueAccountIdsQuery {
+  channel?: AccountChannelFilter
+  status?: AccountStatusFilter
+  group?: string
+  sourceType?: string
+  search?: string
+}
+
+export interface OpaqueAccountIdsResult {
+  idMode: 'opaque'
+  accountIds: string[]
+  total: number
+  asOf: string
+}
+
+export interface AccountGroupSaveInput extends AccountWriteMeta {
+  id?: string
+  name: string
+  proxy?: string
+  proxyGroupId?: string
+  enabled?: boolean
+  notes?: string
+  createOnly?: boolean
+}
+
+export interface AccountGroupSaveResult extends AccountWriteResultMeta {
+  group: AccountGroupDetail | null
+  groups: AccountGroupDetail[]
+  proxyGroups: ProxyGroupOption[]
+}
+
+export interface AccountGroupDeleteResult extends AccountWriteResultMeta {
+  deleted: string
+  groups: AccountGroupDetail[]
+  proxyGroups: ProxyGroupOption[]
+  items: AccountRecord[]
+}
+
+export type ConsoleTaskStatus =
+  | 'queued'
+  | 'running'
+  | 'completed'
+  | 'failed'
+  | 'cancelled'
+
+export type ConsoleTaskTier = 'light' | 'heavy'
+
+export interface ConsoleTaskSnapshot {
+  taskId: string
+  taskType: string
+  type: string
+  tier: ConsoleTaskTier
+  status: ConsoleTaskStatus
+  progress: number
+  total: number
+  progressId: string
+  clientTaskId: string
+  currentBatchSize: number
+  currentBatchDone: number
+  batchRemaining: number
+  cancelRequested: boolean
+  error: string
+  result: Record<string, unknown> | null
+  requestId?: string
+  traceId?: string
+  createdAt: string
+  updatedAt: string
+}
+
+export interface ConsoleTaskCancelResult {
+  ok: true
+  taskId: string
+  status: ConsoleTaskStatus
+  cancelRequested: boolean
+  batchRemaining: number
+  tier: ConsoleTaskTier
+}
 
 export interface CallTrendPoint {
   bucket: string
@@ -345,7 +945,7 @@ export interface ConsoleAuthService {
 }
 
 export interface ConsoleDataSource {
-  /** 区分真实只读后端（按页内已投影记录展详情，0 额外请求）与 F0 演示模式 */
+  /** 区分真实后端与 F0 演示模式 */
   readonly mode: 'real' | 'demo'
   getAccountPoolSummary: (signal?: AbortSignal) => Promise<OverviewPoolSnapshot>
   getChannelCatalog: (signal?: AbortSignal) => Promise<ChannelCatalogSnapshot>
@@ -362,6 +962,95 @@ export interface ConsoleDataSource {
     id: string,
     signal?: AbortSignal,
   ) => Promise<AccountDetailRecord>
+
+  // --- F2 概览派生统计 ---
+  getOverviewStats?: (
+    chartRange: OverviewStatsRange,
+    signal?: AbortSignal,
+  ) => Promise<OverviewStatsSnapshot>
+
+  // --- F2 实时监控 ---
+  getMonitorRealtime?: (
+    query?: MonitorRealtimeQuery,
+    signal?: AbortSignal,
+  ) => Promise<MonitorRealtimeSnapshot>
+  getMonitorCallDetail?: (
+    callId: string,
+    signal?: AbortSignal,
+  ) => Promise<MonitorCallRecord>
+
+  // --- F2 账号与分组管理 ---
+  getAccountGroupsCatalog?: (
+    signal?: AbortSignal,
+  ) => Promise<AccountGroupsCatalog>
+  saveAccountGroup?: (
+    input: AccountGroupSaveInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountGroupSaveResult>
+  deleteAccountGroup?: (
+    groupId: string,
+    meta?: AccountWriteMeta,
+    signal?: AbortSignal,
+  ) => Promise<AccountGroupDeleteResult>
+  fetchOpaqueAccountIds?: (
+    query: OpaqueAccountIdsQuery,
+    signal?: AbortSignal,
+  ) => Promise<OpaqueAccountIdsResult>
+  createAccounts?: (
+    input: AccountCreateBatchInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountCreateBatchResult>
+  updateAccount?: (
+    input: AccountUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountUpdateResult>
+  deleteAccounts?: (
+    input: AccountDeleteInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountDeleteResult>
+  batchUpdateAccounts?: (
+    input: AccountBatchUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountBatchUpdateResult>
+  bindAccountsGroup?: (
+    input: AccountGroupBindInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountGroupBindResult>
+  clearAccountCooldown?: (
+    accountId: string,
+    signal?: AbortSignal,
+  ) => Promise<AccountClearCooldownResult>
+  refreshAccounts?: (
+    input: AccountRefreshInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountRefreshResult>
+  probeAccounts?: (
+    input?: AccountProbeInput,
+    signal?: AbortSignal,
+  ) => Promise<AccountProbeResult>
+  /**
+   * 仅限当前已登录管理员显式查看/复制凭据时在私有短期内存中按需提取，
+   * 绝不写入 QueryClient、Mutation 缓存、存储、URL 或错误日志。
+   */
+  revealAccountCredentials?: (
+    accountId: string,
+    options?: { channel?: AccountChannelFilter; signal?: AbortSignal },
+  ) => Promise<RevealedAccountCredentials>
+  getAccountUsage?: (
+    accountId: string,
+    options?: { limit?: number; offset?: number; signal?: AbortSignal },
+  ) => Promise<AccountUsageSnapshot>
+
+  // --- F2 通用任务只读与取消契约 ---
+  listTasks?: (signal?: AbortSignal) => Promise<ConsoleTaskSnapshot[]>
+  getTask?: (
+    taskId: string,
+    signal?: AbortSignal,
+  ) => Promise<ConsoleTaskSnapshot>
+  cancelTask?: (
+    taskId: string,
+    signal?: AbortSignal,
+  ) => Promise<ConsoleTaskCancelResult>
 }
 
 export type DemoScenarioMode = 'normal' | 'slow' | 'fail-next'

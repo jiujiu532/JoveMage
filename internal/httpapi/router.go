@@ -173,7 +173,8 @@ func (s *Server) registerAdminRoutes(api *gin.RouterGroup) {
 		{Path: "/images/sync/history", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaSyncHistory, AllowTrailingSlash: true},
 		{Path: "/images/sync/retry", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaSyncRetry, AllowTrailingSlash: true},
 		{Path: "/images/retention/run", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaRetentionRun, AllowTrailingSlash: true},
-		// 日志、实时监控与用量
+		// 日志、概览统计、实时监控与用量
+		{Path: "/overview/stats", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIOverviewStats, AllowTrailingSlash: true},
 		{Path: "/runtime-logs", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIRuntimeLogs, AllowTrailingSlash: true},
 		{Path: "/logs", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPILogs, AllowTrailingSlash: true},
 		{Path: "/logs/delete", Methods: []string{http.MethodPost}, Handler: s.handleAPILogsDelete, AllowTrailingSlash: true},

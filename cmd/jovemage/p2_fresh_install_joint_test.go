@@ -205,7 +205,7 @@ func TestP2FreshInstall_SQLiteSetupAutoInitAndLoginJoint(t *testing.T) {
 	}
 	infoRaw, _ := io.ReadAll(infoResp.Body)
 	_ = infoResp.Body.Close()
-	if infoResp.StatusCode != http.StatusOK || !strings.Contains(string(infoRaw), `"type":"sqlite"`) || !strings.Contains(string(infoRaw), `"business_storage_ready":true`) || !strings.Contains(string(infoRaw), `"schema_version":4`) {
+	if infoResp.StatusCode != http.StatusOK || !strings.Contains(string(infoRaw), `"type":"sqlite"`) || !strings.Contains(string(infoRaw), `"business_storage_ready":true`) || !strings.Contains(string(infoRaw), `"schema_version":5`) {
 		t.Fatalf("GET /api/storage/info = %d %s", infoResp.StatusCode, infoRaw)
 	}
 

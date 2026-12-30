@@ -92,8 +92,8 @@ func TestP4SchemaV2ToV3UpgradePreservesExistingGalleryRowsAndCreatesSyncJobs(t *
 	}
 	defer func() { _ = store.Close() }()
 
-	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
-		t.Fatalf("upgraded schema_version = %d, want 4", store.SchemaVersion())
+	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+		t.Fatalf("upgraded schema_version = %d, want 5", store.SchemaVersion())
 	}
 
 	// 3. 核验历史图库记录时间、归属与状态零篡改，且新列默认值符合 Q4/Q5。

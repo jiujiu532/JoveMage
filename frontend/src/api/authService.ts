@@ -62,6 +62,31 @@ export interface RealAuthRuntime {
       'method' | 'body' | 'csrfToken' | 'sessionEpoch'
     >,
   ) => Promise<AdminHttpResponse<T>>
+  /**
+   * 供真实数据源共享的受保护通用/写请求执行器：
+   * - 发起前强制核对 authenticated 态（未认证直接拒绝，不外发）；
+   * - 仅在闭包内部为写方法（POST/PUT/PATCH/DELETE）注入私有 csrfToken（绝不外泄）；
+   * - 严禁自动重试或重放写请求；
+   * - 401 统一合流至 handleProtectedUnauthorized，并在返回后核对 sessionEpoch 隔离迟到响应。
+   */
+  protectedRequest: <T = unknown>(
+    path: string,
+    options?: Omit<AdminRequestOptions, 'csrfToken' | 'sessionEpoch'>,
+  ) => Promise<AdminHttpResponse<T>>
+  protectedPost: <T = unknown>(
+    path: string,
+    options?: Omit<
+      AdminRequestOptions,
+      'method' | 'csrfToken' | 'sessionEpoch'
+    >,
+  ) => Promise<AdminHttpResponse<T>>
+  protectedDelete: <T = unknown>(
+    path: string,
+    options?: Omit<
+      AdminRequestOptions,
+      'method' | 'csrfToken' | 'sessionEpoch'
+    >,
+  ) => Promise<AdminHttpResponse<T>>
 }
 
 function waitWithSignal<T>(
@@ -978,12 +1003,90 @@ export function createRealAuthRuntime(
     }
   }
 
+  async function protectedRequest<T = unknown>(
+    path: string,
+    reqOptions?: Omit<AdminRequestOptions, 'csrfToken' | 'sessionEpoch'>,
+  ): Promise<AdminHttpResponse<T>> {
+    const method = reqOptions?.method ?? 'GET'
+    const isWrite =
+      method === 'POST' ||
+      method === 'PUT' ||
+      method === 'PATCH' ||
+      method === 'DELETE'
+
+    if (session.phase !== 'authenticated' || !session.authenticated) {
+      throw new ConsoleServiceError({
+        kind: 'unauthorized',
+        status: 401,
+        code: 'unauthorized',
+        message: '未登录或管理员会话已失效，请重新登录',
+        outcomeUnknown: false,
+      })
+    }
+
+    if (isWrite && csrfToken.trim().length === 0) {
+      throw new ConsoleServiceError({
+        kind: 'csrf_or_origin',
+        status: 403,
+        code: 'csrf_missing',
+        message: '缺少安全校验令牌（CSRF），请刷新页面后重试',
+        outcomeUnknown: false,
+      })
+    }
+
+    const requestEpoch = sessionEpoch
+    try {
+      const response = await http.request<T>(path, {
+        ...reqOptions,
+        method,
+        ...(isWrite ? { csrfToken } : {}),
+        sessionEpoch: requestEpoch,
+      })
+      // 响应返回后严格核对代次与认证状态，杜绝旧会话迟到结果写回新会话
+      if (requestEpoch !== sessionEpoch || session.phase !== 'authenticated') {
+        throw createAbortError('会话已切换，已丢弃过期响应')
+      }
+      return response
+    } catch (err) {
+      if (isAbortError(err)) {
+        throw err
+      }
+      if (requestEpoch !== sessionEpoch) {
+        throw createAbortError('会话已切换，已丢弃过期请求结果')
+      }
+      throw err
+    }
+  }
+
+  function protectedPost<T = unknown>(
+    path: string,
+    reqOptions?: Omit<
+      AdminRequestOptions,
+      'method' | 'csrfToken' | 'sessionEpoch'
+    >,
+  ): Promise<AdminHttpResponse<T>> {
+    return protectedRequest<T>(path, { ...reqOptions, method: 'POST' })
+  }
+
+  function protectedDelete<T = unknown>(
+    path: string,
+    reqOptions?: Omit<
+      AdminRequestOptions,
+      'method' | 'csrfToken' | 'sessionEpoch'
+    >,
+  ): Promise<AdminHttpResponse<T>> {
+    return protectedRequest<T>(path, { ...reqOptions, method: 'DELETE' })
+  }
+
   return {
     auth,
     http,
     getSessionEpoch: () => sessionEpoch,
     handleProtectedUnauthorized,
     protectedGet,
+    protectedRequest,
+    protectedPost,
+    protectedDelete,
   }
 }
 

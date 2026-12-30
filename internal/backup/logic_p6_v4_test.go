@@ -126,8 +126,8 @@ func TestOpsP6_V4BackupExportsRecoveryColumnsAndDisablesExternalOnNormalImport(t
 	if err != nil {
 		t.Fatalf("CreateLogicBackup v4: %v", err)
 	}
-	if sum.SchemaVersion != 4 || storage.CurrentSchemaVersion != 4 {
-		t.Fatalf("backup summary schema_version = %d (CurrentSchemaVersion=%d), want 4", sum.SchemaVersion, storage.CurrentSchemaVersion)
+	if sum.SchemaVersion != storage.CurrentSchemaVersion || storage.CurrentSchemaVersion != 5 {
+		t.Fatalf("backup summary schema_version = %d (CurrentSchemaVersion=%d), want 5", sum.SchemaVersion, storage.CurrentSchemaVersion)
 	}
 	archivePath := filepath.Join(src.backupDir, sum.FileName)
 
@@ -335,7 +335,7 @@ func TestOpsP6_LegacyV2AndV3ArchiveImportAndStrictMediaSyncJobsGate(t *testing.T
 	// 4. v4 归档缺失 media_sync_jobs -> 严格拒绝（ErrIntegrityCheck）。
 	t.Run("v4_missing_media_sync_jobs_rejected", func(t *testing.T) {
 		dst := newTestLogicInstance(t, "dst-p6-v4-miss", "admin-v4m", "0.9.1", nil)
-		archivePath := buildSyntheticLogicArchive(t, t.TempDir(), storage.CurrentSchemaVersion, false, map[string]string{
+		archivePath := buildSyntheticLogicArchive(t, t.TempDir(), storage.P6SchemaVersion, false, map[string]string{
 			"image_tasks": legacyTaskLine,
 		})
 		if _, err := InspectLogicArchive(ctx, LogicInspectOptions{
@@ -348,9 +348,9 @@ func TestOpsP6_LegacyV2AndV3ArchiveImportAndStrictMediaSyncJobsGate(t *testing.T
 		}
 	})
 
-	// 5. v5 未来版本归档 -> 严格拒绝（ErrIncompatibleFormat）。
-	t.Run("v5_future_archive_rejected", func(t *testing.T) {
-		dst := newTestLogicInstance(t, "dst-p6-v5-rej", "admin-v5", "0.9.1", nil)
+	// 5. 未来版本归档（CurrentSchemaVersion+1）-> 严格拒绝（ErrIncompatibleFormat）。
+	t.Run("future_version_archive_rejected", func(t *testing.T) {
+		dst := newTestLogicInstance(t, "dst-p6-future-rej", "admin-future", "0.9.1", nil)
 		archivePath := buildSyntheticLogicArchive(t, t.TempDir(), storage.CurrentSchemaVersion+1, true, map[string]string{
 			"image_tasks": legacyTaskLine,
 		})
@@ -360,7 +360,7 @@ func TestOpsP6_LegacyV2AndV3ArchiveImportAndStrictMediaSyncJobsGate(t *testing.T
 			ExpectedAppVersion: "0.9.1",
 			StagingBaseDir:     dst.dataDir,
 		}); !errors.Is(err, ErrIncompatibleFormat) {
-			t.Fatalf("v5 archive inspect = %v, want ErrIncompatibleFormat", err)
+			t.Fatalf("future archive inspect = %v, want ErrIncompatibleFormat", err)
 		}
 	})
 }

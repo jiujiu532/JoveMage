@@ -126,6 +126,10 @@ type ExecuteRequest struct {
 	N               int
 	Images          []ImageInput
 	Mask            *ImageInput
+	// OnStage 可选只观测阶段回调（nil-safe），仅用于实时监控阶段事件采集，绝不改变执行逻辑或返回值。
+	OnStage func(stage, status string)
+	// OnMetaResolved 可选只观测元数据回调（nil-safe），用于同步已解析渠道、操作与规范模型名。
+	OnMetaResolved func(channelID, operation, model string)
 }
 
 // OpenAIImageItem 对齐 OpenAI Images API 响应中的单张结果项。
@@ -1027,6 +1031,20 @@ func (s *ImageService) verifySafeForNegativeResolution(ctx context.Context, rec 
 	return nil
 }
 
+func emitObserveStage(fn func(stage, status string), stage, status string) {
+	if fn == nil {
+		return
+	}
+	fn(stage, status)
+}
+
+func emitObserveMeta(fn func(channelID, operation, model string), channelID, operation, model string) {
+	if fn == nil {
+		return
+	}
+	fn(channelID, operation, model)
+}
+
 // Execute 执行一次完整的图片生成或参考图编辑流程。
 func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResult, error) {
 	if s == nil {
@@ -1037,7 +1055,9 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusStarted)
 	if err := ctx.Err(); err != nil {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusFailed)
 		return ExecuteResult{}, classifyContextError(err)
 	}
 
@@ -1046,8 +1066,10 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	// 步骤 1：严格前置校验（权限先验！0 选号、0 出站、0 生成计量）。
 	norm, valErr := validateAndNormalizeRequest(req, s.resolveModel, s.limits)
 	if valErr != nil {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusFailed)
 		return ExecuteResult{}, valErr
 	}
+	emitObserveMeta(req.OnMetaResolved, norm.Model.ChannelID, string(norm.Operation), norm.Model.ID)
 
 	// 步骤 2：按来源隔离的持久化幂等检查与并发飞途防重（CallerKind + ":" + CallerID + ":" + IdempotencyKey）。
 	fp := computeExecutionFingerprint(norm)
@@ -1058,11 +1080,13 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		fp,
 	)
 	if idemErr != nil {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusFailed)
 		return ExecuteResult{}, newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, "image execution store is unavailable")
 	}
 	defer releaseIdemGate()
 
 	if fpConflict {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusFailed)
 		return ExecuteResult{}, newServiceError(
 			http.StatusConflict,
 			ErrCodeIdempotencyConflict,
@@ -1071,6 +1095,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		)
 	}
 	if inFlightConflict {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusFailed)
 		return ExecuteResult{}, newServiceError(
 			http.StatusConflict,
 			ErrCodeRequestInProgress,
@@ -1079,20 +1104,25 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		)
 	}
 	if existing != nil {
+		emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusOK)
 		return s.handleExistingExecution(ctx, norm, *existing)
 	}
+	emitObserveStage(req.OnStage, observability.StageIngress, observability.StageStatusOK)
 
 	// 步骤 3：风控预检、按渠道+线路隔离选号（含 UploadCooldown、DailyLimit 与 KnownZero 过滤）、
 	// 解析实际执行线路后再隔离校验熔断器与速率预算，最后校验强制代理出口。
 	resolved := norm.Model
 	cooldownScope := operationCooldownScope(norm.Operation)
+	emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusStarted)
 
 	// 3.1 渠道级与显式线路级风控冷却预检
 	if gate := s.cooldown.Check(resolved.ChannelID, "", cooldownScope); !gate.Allowed {
+		emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 		return ExecuteResult{}, serviceErrorFromGate(gate)
 	}
 	if resolved.LineID != "" && !strings.EqualFold(resolved.LineID, "auto") {
 		if gate := s.cooldown.Check(resolved.ChannelID, "", resolved.LineID); !gate.Allowed {
+			emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 			return ExecuteResult{}, serviceErrorFromGate(gate)
 		}
 	}
@@ -1100,6 +1130,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	// 3.2 按渠道、线路授权（自动分流或限定 web/codex）、单号每日软上限与双轨冷却选号
 	res, accountSnap, effectiveLine, selErr := s.selectAccountForModel(ctx, resolved, norm.Operation, norm.AllowedRoutes)
 	if selErr != nil {
+		emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 		return ExecuteResult{}, selErr
 	}
 	accountReleased := false
@@ -1115,6 +1146,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		resolved.LineID = effectiveLine
 		norm.Model.LineID = effectiveLine
 		if gate := s.cooldown.Check(resolved.ChannelID, "", effectiveLine); !gate.Allowed {
+			emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 			return ExecuteResult{}, serviceErrorFromGate(gate)
 		}
 	}
@@ -1126,6 +1158,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		accountCooldownScope = "image"
 	}
 	if gate := s.cooldown.Check(resolved.ChannelID, res.AccountID, accountCooldownScope); !gate.Allowed {
+		emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 		return ExecuteResult{}, serviceErrorFromGate(gate)
 	}
 
@@ -1139,6 +1172,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	if s.circuit != nil {
 		permit, allowed := s.circuit.AllowWithPermit(resolved.ChannelID, circuitResource)
 		if !allowed {
+			emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 			return ExecuteResult{}, newServiceError(
 				http.StatusServiceUnavailable,
 				ErrCodeCircuitOpen,
@@ -1167,6 +1201,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		lease, ok := s.budget.TryAcquire(resolved.ChannelID, circuitResource)
 		if !ok {
 			releaseCircuitOnAbort()
+			emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 			return ExecuteResult{}, &ServiceError{
 				HTTPStatus:     http.StatusTooManyRequests,
 				Code:           ErrCodeRateLimitExceeded,
@@ -1178,16 +1213,21 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		rateLease = lease
 		defer rateLease.Release()
 	}
+	emitObserveMeta(req.OnMetaResolved, resolved.ChannelID, string(norm.Operation), resolved.ID)
+	emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusOK)
 
 	// 3.6 强制代理出口解析、并发租约申请与校验（必须代理时不可静默直连，节点并发满载或不可用立即释放账号租约并返回 429/503）
+	emitObserveStage(req.OnStage, observability.StageProxyResolve, observability.StageStatusStarted)
 	proxyURL, requireProxy, proxySource, skipSSLVerify, releaseProxyLease, proxyErr := s.resolveOutboundProxy(ctx, resolved, accountSnap)
 	if proxyErr != nil {
 		releaseAccount()
 		releaseCircuitOnAbort()
+		emitObserveStage(req.OnStage, observability.StageProxyResolve, observability.StageStatusFailed)
 		s.appendFailureCallLog(ctx, norm, "", res.AccountID, proxySource, 0, startedAt, proxyErr)
 		return ExecuteResult{}, proxyErr
 	}
 	defer releaseProxyLease()
+	emitObserveStage(req.OnStage, observability.StageProxyResolve, observability.StageStatusOK)
 
 	// 步骤 4：出站前持久化提交意图 `submitting`，调用渠道执行器，校验输出图片并执行唯一 CAS 记账。
 	taskID := s.allocateTaskID()
@@ -1320,6 +1360,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	}
 
 	providerReq := buildProviderRequest(taskID, traceID, norm, res.AccountID, accountSnap, proxyURL, requireProxy, skipSSLVerify, onAccepted)
+	emitObserveStage(req.OnStage, observability.StageUpstreamExecute, observability.StageStatusStarted)
 	output, execErr := s.executor.Execute(ctx, providerReq)
 	releaseProxyLease()
 	elapsedMS := elapsedMillis(startedAt, s.clockNow())
@@ -1331,6 +1372,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 
 	if execErr != nil {
 		releaseAccount()
+		emitObserveStage(req.OnStage, observability.StageUpstreamExecute, observability.StageStatusFailed)
 		svcErr, triggerRepair := s.handleProviderExecutionError(
 			ctx,
 			norm,
@@ -1403,6 +1445,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 
 	if outValErr != nil {
 		releaseAccount()
+		emitObserveStage(req.OnStage, observability.StageUpstreamExecute, observability.StageStatusFailed)
 		if probeChecked && s.circuit != nil {
 			s.circuit.RecordFailureWithPermit(circuitPermit)
 		}
@@ -1424,6 +1467,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 		s.appendFailureCallLog(commitCtx, norm, taskID, res.AccountID, proxySource, outboundCount, startedAt, outValErr)
 		return ExecuteResult{}, outValErr
 	}
+	emitObserveStage(req.OnStage, observability.StageUpstreamExecute, observability.StageStatusOK)
 
 	// 释放账号并发槽位并推进健康/熔断成功观测（严格遵守未到期冷却与人工验证门禁）。
 	releaseAccount()
@@ -1442,6 +1486,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	// 4.2 + 4.3 将有效图片写入图库并推进 `result_saved` 检查点：
 	// WebDAV 远端网络上传在获取 SnapshotCoordinator 读锁前完成，仅在本地文件写入与短事务 DB 提交窗口持锁，
 	// 既避免在线备份读到中间状态，又确保慢速远端网络绝不阻塞在线备份 LockSnapshot()。
+	emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusStarted)
 	now := s.clockNow()
 	savedRefs, unlockPersist, saveErr := s.persistImagesToGallery(
 		commitCtx,
@@ -1462,6 +1507,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	)
 	if saveErr != nil {
 		unlockPersist()
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 		// 上游已返回有效结果但图库保存失败：一律转入 pending_verification（绝不标 failed 释放防重！）。
 		if s.transitionPostAcceptToPending(
 			commitCtx,
@@ -1496,6 +1542,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	unlockPersist()
 	if trErr != nil {
 		needLocalRepair = true
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 		svcErr := newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, "failed to persist result_saved checkpoint; generated images were preserved in gallery for recovery")
 		s.appendFailureCallLog(commitCtx, norm, taskID, res.AccountID, proxySource, outboundCount, startedAt, svcErr)
 		return ExecuteResult{}, svcErr
@@ -1506,12 +1553,14 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 				won, err := s.settleResultSavedRecord(commitCtx, taskID, false)
 				if err != nil {
 					needLocalRepair = true
+					emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 					return ExecuteResult{}, newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, "failed to finalize usage settlement")
 				}
 				if refreshed, ok2 := s.store.Get(taskID); ok2 {
 					latest = refreshed
 				}
 				if !won && latest.Status != ExecStatusSucceeded {
+					emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 					return ExecuteResult{}, newServiceError(
 						http.StatusConflict,
 						ErrCodeRequestInProgress,
@@ -1520,9 +1569,16 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 					)
 				}
 			}
-			return s.buildExecuteResultFromSaved(norm.ResponseFormat, norm.BaseURL, latest, validatedOutputs, false)
+			execRes, buildErr := s.buildExecuteResultFromSaved(norm.ResponseFormat, norm.BaseURL, latest, validatedOutputs, false)
+			if buildErr != nil {
+				emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
+			} else {
+				emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusOK)
+			}
+			return execRes, buildErr
 		}
 		needLocalRepair = true
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 		svcErr := newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, "failed to persist result_saved checkpoint; task state changed concurrently")
 		s.appendFailureCallLog(commitCtx, norm, taskID, res.AccountID, proxySource, outboundCount, startedAt, svcErr)
 		return ExecuteResult{}, svcErr
@@ -1531,6 +1587,7 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	if s.afterResultSavedHook != nil {
 		if hookErr := s.afterResultSavedHook(taskID); hookErr != nil {
 			needLocalRepair = true
+			emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 			return ExecuteResult{}, newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, hookErr.Error())
 		}
 	}
@@ -1539,11 +1596,13 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	won, err := s.settleResultSavedRecord(commitCtx, taskID, false)
 	if err != nil {
 		needLocalRepair = true
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 		return ExecuteResult{}, newServiceError(http.StatusServiceUnavailable, ErrCodeUpstreamError, ErrTypeServer, "failed to finalize usage settlement")
 	}
 
 	finalRec, _ := s.store.Get(taskID)
 	if !won && finalRec.Status != ExecStatusSucceeded {
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
 		return ExecuteResult{}, newServiceError(
 			http.StatusConflict,
 			ErrCodeRequestInProgress,
@@ -1551,7 +1610,13 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 			"an identical request with this idempotency key is currently finalizing",
 		)
 	}
-	return s.buildExecuteResultFromSaved(norm.ResponseFormat, norm.BaseURL, finalRec, validatedOutputs, false)
+	execRes, buildErr := s.buildExecuteResultFromSaved(norm.ResponseFormat, norm.BaseURL, finalRec, validatedOutputs, false)
+	if buildErr != nil {
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusFailed)
+	} else {
+		emitObserveStage(req.OnStage, observability.StageResultSave, observability.StageStatusOK)
+	}
+	return execRes, buildErr
 }
 
 func (s *ImageService) handleExistingExecution(ctx context.Context, norm normalizedExecuteRequest, existing ExecutionRecord) (ExecuteResult, error) {

@@ -54,7 +54,20 @@ test('恢复矩阵必须包含各方向及两种原地覆盖', () => {
 test('不输出原始日志，仅传递结构化指标', () => {
   const output = Output => ({ Action: 'output', Output })
   const events = result(output('not for the summary'), output('P7_METRIC backend=sqlite phase=summary password=redacted'),
-    output('x.go:12: P7_METRIC backend=sqlite query=logs_channel rows=4099\n'), ...complete)
-  assert.deepEqual(verify(events, required).metrics, ['backend=sqlite query=logs_channel rows=4099'])
+    output('x.go:12: P7_METRIC backend=sqlite query=logs_channel rows=4099\n'),
+    output('y.go:178: F2_METRIC backend=postgres phase=summary mode=full capacity=below baseline_rpm=8100 steady_rpm=7900 bucket_parity=exact\n'), ...complete)
+  assert.deepEqual(verify(events, required).metrics, [
+    'backend=sqlite query=logs_channel rows=4099',
+    'backend=postgres phase=summary mode=full capacity=below baseline_rpm=8100 steady_rpm=7900 bucket_parity=exact',
+  ])
   assert.throws(() => verify(result(...complete, { Action: 'start', Package: 'other' }), required), /other/)
+})
+
+test('F2 并发容量报告须包含完整模式与逐桶精确对账', () => {
+  const check = metrics => checkEvidence('app/TestF2StatsAndMonitorConcurrentCapacity/postgres', 'postgres', metrics)
+  assert.throws(() => check([]))
+  assert.throws(() => check(['backend=postgres phase=summary mode=smoke capacity=sample bucket_parity=exact']))
+  assert.throws(() => check(['backend=postgres phase=summary mode=full capacity=below bucket_parity=mismatch']))
+  assert.doesNotThrow(() => check(['backend=postgres phase=summary mode=full capacity=below bucket_parity=exact']))
+  assert.doesNotThrow(() => check(['backend=postgres phase=summary mode=full capacity=limited reason=disk bucket_parity=skipped']))
 })

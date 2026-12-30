@@ -40,8 +40,8 @@ func TestP3SchemaV2FreshUpgradeInterruptResumeAndGuards(t *testing.T) {
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
-			t.Fatalf("schema_version = %d, want 4", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+			t.Fatalf("schema_version = %d, want 5", store.SchemaVersion())
 		}
 		tables, err := ListUserTables(ctx, store.DB(), BackendSQLite)
 		if err != nil {

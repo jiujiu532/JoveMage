@@ -80,6 +80,7 @@ var AllBusinessDomains = []string{
 }
 
 // 业务表名常量（单一事实源，供迁移核验、逻辑备份导出与覆盖恢复共用）。
+// 注意：jm_call_stats 与 jm_call_stats_state 属于可重建派生统计表，严禁混入逻辑备份归档集合。
 const (
 	TableDomainMeta     = "jm_domain_meta"
 	TableAccounts       = "jm_accounts"
@@ -94,6 +95,10 @@ const (
 	TableMediaSyncJobs  = "jm_media_sync_jobs"
 	TableCallLogs       = "jm_call_logs"
 	TableRestoreState   = "jm_restore_state"
+
+	// 可重建派生统计表（Schema v5 新增，由 jm_call_logs 异步构建，不进入逻辑备份归档）。
+	TableCallStats      = "jm_call_stats"
+	TableCallStatsState = "jm_call_stats_state"
 )
 
 // DomainMetaRow 记录各业务域的持久化单调 generation（替代旧版文件 sidecar generation）。
@@ -407,6 +412,64 @@ type RestoreStateRow struct {
 
 func (RestoreStateRow) TableName() string { return TableRestoreState }
 
+// 派生调用统计表粒度、状态常量与单例控制行主键（Schema v5）。
+const (
+	CallStatsGranularityHour   = "hour"
+	CallStatsGranularityMinute = "minute"
+
+	CallStatsStatusReady       = "ready"
+	CallStatsStatusBuilding    = "building"
+	CallStatsStatusLagging     = "lagging"
+	CallStatsStatusInvalidated = "invalidated"
+
+	CallStatsStateRowID = 1
+)
+
+// CallStatRow 持久化按代次、粒度（hour/minute）、UTC 起始分钟与规范维度哈希聚合的可重建调用统计桶（Schema v5）。
+// 仅保存聚合计数与有效耗时累加器，绝不存日志明细、凭据、账号、追踪 ID 或提示词；
+// 严禁在 bool 列使用 default:true，字符串维度唯一定位统一走 64 位小写 SHA-256 哈希 DimKeyHash 免疫 MySQL 大小写折叠。
+type CallStatRow struct {
+	SeqID          uint64 `gorm:"column:seq_id;primaryKey;autoIncrement"`
+	Generation     uint64 `gorm:"column:generation;not null;uniqueIndex:uk_jm_call_stats_dim,priority:1;index:idx_jm_call_stats_read,priority:1"`
+	Granularity    string `gorm:"column:granularity;type:varchar(16);not null;uniqueIndex:uk_jm_call_stats_dim,priority:2;index:idx_jm_call_stats_read,priority:2"`
+	BucketStartMin int64  `gorm:"column:bucket_start_min;not null;uniqueIndex:uk_jm_call_stats_dim,priority:3;index:idx_jm_call_stats_read,priority:3"`
+	DimKeyHash     string `gorm:"column:dim_key_hash;type:varchar(64);not null;uniqueIndex:uk_jm_call_stats_dim,priority:4"`
+	ChannelPresent bool   `gorm:"column:channel_present;not null"`
+	ChannelID      string `gorm:"column:channel_id;type:varchar(64);not null;default:''"`
+	ModelPresent   bool   `gorm:"column:model_present;not null"`
+	Model          string `gorm:"column:model;type:varchar(128);not null;default:''"`
+	TotalCount     int64  `gorm:"column:total_count;not null;default:0"`
+	SuccessCount   int64  `gorm:"column:success_count;not null;default:0"`
+	FailedCount    int64  `gorm:"column:failed_count;not null;default:0"`
+	LimitedCount   int64  `gorm:"column:limited_count;not null;default:0"`
+	UnknownCount   int64  `gorm:"column:unknown_count;not null;default:0"`
+	DurationSumMs  int64  `gorm:"column:duration_sum_ms;not null;default:0"`
+	DurationCount  int64  `gorm:"column:duration_count;not null;default:0"`
+	UpdatedAtMs    int64  `gorm:"column:updated_at_ms;not null;default:0"`
+}
+
+func (CallStatRow) TableName() string { return TableCallStats }
+
+// CallStatsStateRow 是派生调用统计的单例控制记录（固定主键 id=1），追踪当前代次、修订号、
+// 历史回填与增量游标、统计截止点及分钟桶保留边界；严禁在 bool 列使用 default:true。
+type CallStatsStateRow struct {
+	ID                 uint   `gorm:"column:id;primaryKey;autoIncrement:false"`
+	Generation         uint64 `gorm:"column:generation;not null;default:1"`
+	Revision           uint64 `gorm:"column:revision;not null;default:1"`
+	Status             string `gorm:"column:status;type:varchar(24);not null;default:'building'"`
+	BoundarySeqID      uint64 `gorm:"column:boundary_seq_id;not null;default:0"`
+	BackfillCursor     uint64 `gorm:"column:backfill_cursor;not null;default:0"`
+	BackfillDone       bool   `gorm:"column:backfill_done;not null"`
+	LiveCursor         uint64 `gorm:"column:live_cursor;not null;default:0"`
+	WatermarkMs        int64  `gorm:"column:watermark_ms;not null;default:0"`
+	MinuteRetentionMin int64  `gorm:"column:minute_retention_min;not null;default:0"`
+	LastSuccessAtMs    int64  `gorm:"column:last_success_at_ms;not null;default:0"`
+	LastError          string `gorm:"column:last_error;type:varchar(512);not null;default:''"`
+	UpdatedAtMs        int64  `gorm:"column:updated_at_ms;not null;default:0"`
+}
+
+func (CallStatsStateRow) TableName() string { return TableCallStatsState }
+
 // schemaModelSpec 描述单张业务表的模型、演进期显式增量列与必需索引，供显式有序迁移与结构核验使用。
 type schemaModelSpec struct {
 	TableName       string
@@ -561,7 +624,35 @@ func businessSchemaSpecs() []schemaModelSpec {
 	}
 }
 
-// KnownBusinessTableNames 返回 P3 定义的全部 12 张业务表名（不含 jovemage_install_meta）。
+// derivedSchemaSpecs 按显式顺序列出 Schema v5 可重建派生统计表及必需索引名（不进入逻辑备份归档）。
+func derivedSchemaSpecs() []schemaModelSpec {
+	return []schemaModelSpec{
+		{
+			TableName: TableCallStats,
+			Model:     &CallStatRow{},
+			Indexes: []string{
+				"uk_jm_call_stats_dim",
+				"idx_jm_call_stats_read",
+			},
+		},
+		{
+			TableName: TableCallStatsState,
+			Model:     &CallStatsStateRow{},
+		},
+	}
+}
+
+// managedSchemaSpecs 返回除 jovemage_install_meta 外的全部物理受管表模型（核心业务/恢复表 + 可重建派生统计表）。
+func managedSchemaSpecs() []schemaModelSpec {
+	biz := businessSchemaSpecs()
+	derived := derivedSchemaSpecs()
+	out := make([]schemaModelSpec, 0, len(biz)+len(derived))
+	out = append(out, biz...)
+	out = append(out, derived...)
+	return out
+}
+
+// KnownBusinessTableNames 返回核心业务与恢复状态表名（不含 jovemage_install_meta 及可重建派生统计表）。
 func KnownBusinessTableNames() []string {
 	specs := businessSchemaSpecs()
 	out := make([]string, 0, len(specs))
@@ -571,11 +662,23 @@ func KnownBusinessTableNames() []string {
 	return out
 }
 
-// KnownSchemaTableNames 返回包括安装元数据表在内的全部 13 张受管表名。
+// KnownDerivedTableNames 返回可重建派生统计表名（jm_call_stats、jm_call_stats_state），与业务归档表严格分离。
+func KnownDerivedTableNames() []string {
+	specs := derivedSchemaSpecs()
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.TableName)
+	}
+	return out
+}
+
+// KnownSchemaTableNames 返回包括安装元数据表、核心业务/恢复表与可重建派生统计表在内的全部物理受管表名。
 func KnownSchemaTableNames() []string {
 	biz := KnownBusinessTableNames()
-	out := make([]string, 0, len(biz)+1)
+	derived := KnownDerivedTableNames()
+	out := make([]string, 0, len(biz)+len(derived)+1)
 	out = append(out, InstallMetaTableName)
 	out = append(out, biz...)
+	out = append(out, derived...)
 	return out
 }

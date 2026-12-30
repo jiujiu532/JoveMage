@@ -129,7 +129,7 @@ func runP7StorageCell(t *testing.T, database storage.StructuredDBInput, mode str
 	check := func(a *App, rel string) string {
 		t.Helper()
 		s := a.SQLStore
-		if s == nil || s.BackendName() != database.Backend || s.InstanceID() != instance || s.SchemaVersion() != 4 || !s.BusinessStorageReady() {
+		if s == nil || s.BackendName() != database.Backend || s.InstanceID() != instance || s.SchemaVersion() != storage.CurrentSchemaVersion || !s.BusinessStorageReady() {
 			t.Fatal("unexpected database, instance, schema or readiness")
 		}
 		if a.Config.ImageStorageMode() != mode || a.MediaSync == nil || a.ReplicaManager == nil {

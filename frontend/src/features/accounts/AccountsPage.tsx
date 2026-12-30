@@ -1,24 +1,28 @@
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
-  AlertTriangle,
-  ChevronLeft,
-  ChevronRight,
-  FunnelX,
-  Inbox,
-  LayoutGrid,
-  Search,
-  SlidersHorizontal,
-  Table2,
-  X,
-} from 'lucide-react'
+  useCallback,
+  useEffect,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { AlertTriangle, CheckCircle2, Inbox } from 'lucide-react'
+import { toast } from 'sonner'
 import {
   ConsoleServiceError,
+  type AccountCreateItemInput,
   type AccountGroupOption,
   type AccountListResult,
+  type AccountProbeResult,
   type AccountRecord,
 } from '@/contracts/console'
-import { looksLikeCredentialString } from '@/api/schemas'
+import { isAbortError } from '@/api/http'
+import {
+  looksLikeCredentialString,
+  maskEmbeddedCredentials,
+  sanitizeSafeErrorText,
+} from '@/api/schemas'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
@@ -27,6 +31,7 @@ import {
   useIsMobileViewport,
   useMediaQuery,
 } from '@/hooks/useMediaQuery'
+import { formatChannelLabel } from '@/lib/formatters'
 import {
   ALLOWED_ACCOUNT_PAGE_SIZES,
   parseAccountsPageSize,
@@ -45,26 +50,45 @@ import {
   type AccountsUrlSearch,
 } from '@/lib/routes'
 import { cn } from '@/lib/utils'
+import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
+import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { useTableSelection } from '@/components/console/useTableSelection'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
-import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from '@/components/ui/select'
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { AccountAddModal } from './AccountAddModal'
+import {
+  AccountBatchProgressModal,
+  type BatchFailureEntry,
+  type BatchProgressState,
+} from './AccountBatchProgressModal'
 import { AccountDetailDrawer } from './AccountDetailDrawer'
+import { AccountGroupsModal } from './AccountGroupsModal'
+import {
+  AccountImportModal,
+  type ImportStartPayload,
+} from './AccountImportModal'
 import { AccountsCards } from './AccountsCards'
 import { AccountsTable } from './AccountsTable'
+import {
+  AccountsToolbar,
+  type GlobalDeleteScope,
+  type GlobalProbeScope,
+} from './AccountsToolbar'
 import { BulkActionBar } from './BulkActionBar'
 import {
   MobileFilterSheet,
   type MobileFilterDraft,
 } from './MobileFilterSheet'
+import {
+  isConflictError,
+  isUnknownOutcomeError,
+  resolveSafeMutationErrorMessage,
+} from './accountFormUtils'
 
 export interface AccountsPageProps {
   urlSearch: AccountsUrlSearch
@@ -74,27 +98,37 @@ export interface AccountsPageProps {
   ) => void | Promise<unknown>
 }
 
-const EMPTY_ID_SET: ReadonlySet<string> = new Set<string>()
 const EMPTY_ITEMS: readonly AccountRecord[] = []
+const IMPORT_BATCH_SIZE = 20
+const DELETE_BATCH_SIZE = 50
 
-type PageToken = number | 'ellipsis-left' | 'ellipsis-right'
+type BatchRetryPayload =
+  | { kind: 'import'; refresh: boolean; items: AccountCreateItemInput[] }
+  | { kind: 'delete'; accountIds: string[] }
 
-function buildPageTokens(currentPage: number, totalPages: number): PageToken[] {
-  const safeTotal = Math.max(1, totalPages)
-  if (safeTotal <= 7) {
-    return Array.from({ length: safeTotal }, (_, idx) => idx + 1)
-  }
-  const clampedCurrent = Math.min(Math.max(1, currentPage), safeTotal)
-  const tokens: PageToken[] = [1]
-  const start = Math.max(2, clampedCurrent - 1)
-  const end = Math.min(safeTotal - 1, clampedCurrent + 1)
-  if (start > 2) tokens.push('ellipsis-left')
-  for (let p = start; p <= end; p += 1) {
-    tokens.push(p)
-  }
-  if (end < safeTotal - 1) tokens.push('ellipsis-right')
-  tokens.push(safeTotal)
-  return tokens
+interface DeleteConfirmState {
+  scope: GlobalDeleteScope
+  scopeLabel: string
+  accountIds: string[]
+  total: number
+  asOf: string | null
+  snapshotSig: string
+  requiresPhrase: boolean
+  equivalentToAll: boolean
+  equivalentToChannel: boolean
+}
+
+interface ProbeConfirmState {
+  scope: GlobalProbeScope
+  scopeLabel: string
+  sourceType: 'all' | Exclude<AccountChannelFilter, 'all'>
+  countDisplay: string
+  blockedReason: string | null
+}
+
+interface ProbeOutcomeDialogState {
+  scopeLabel: string
+  result: AccountProbeResult
 }
 
 function resolveSafeQueryErrorMessage(
@@ -118,17 +152,72 @@ function resolveSafeQueryErrorMessage(
   ) {
     return '不支持使用凭据或敏感令牌作为搜索关键词，请改用账号标识或分组名称。'
   }
-  return message
+  return maskEmbeddedCredentials(message)
+}
+
+function sanitizeServerErrors(rawErrors: readonly string[]): string[] {
+  const out: string[] = []
+  for (const raw of rawErrors) {
+    const clean = sanitizeSafeErrorText(raw)
+    if (clean) out.push(clean)
+  }
+  return out
+}
+
+function chunkArray<T>(items: readonly T[], chunkSize: number): T[][] {
+  const out: T[][] = []
+  for (let idx = 0; idx < items.length; idx += chunkSize) {
+    out.push(items.slice(idx, idx + chunkSize))
+  }
+  return out
+}
+
+function buildDeleteScopeSignature(
+  scope: GlobalDeleteScope,
+  ctx: {
+    sessionEpoch: number
+    channel: AccountChannelFilter
+    status: AccountStatusFilter
+    group: string
+    committedSearch: string
+    selectedIds: readonly string[]
+  },
+): string {
+  if (scope === 'selected') {
+    return `selected|${ctx.sessionEpoch}|${ctx.selectedIds.join(',')}`
+  }
+  if (scope === 'channel') {
+    return `channel|${ctx.sessionEpoch}|${ctx.channel}`
+  }
+  if (scope === 'all') {
+    return `all|${ctx.sessionEpoch}`
+  }
+  return `filter|${ctx.sessionEpoch}|${ctx.channel}|${ctx.status}|${ctx.group}|${ctx.committedSearch}`
 }
 
 export function AccountsPage({
   urlSearch,
   onUpdateUrlSearch,
 }: AccountsPageProps) {
-  const { dataSource } = useConsoleServices()
+  const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
   const isRealMode = dataSource.mode === 'real'
+  const canManage =
+    isRealMode &&
+    Boolean(
+      dataSource.createAccounts ||
+        dataSource.updateAccount ||
+        dataSource.deleteAccounts ||
+        dataSource.batchUpdateAccounts ||
+        dataSource.bindAccountsGroup ||
+        dataSource.clearAccountCooldown ||
+        dataSource.refreshAccounts ||
+        dataSource.probeAccounts ||
+        dataSource.revealAccountCredentials ||
+        dataSource.saveAccountGroup,
+    )
+
   const isMobile = useIsMobileViewport()
   const isMidNarrow = useIsMidNarrowViewport()
   const isShortViewport = useMediaQuery('(max-height: 440px)')
@@ -164,21 +253,31 @@ export function AccountsPage({
   const [committedSearch, setCommittedSearch] = useState<string>('')
   const [filterRevision, setFilterRevision] = useState<number>(0)
 
+  const mountedRef = useRef(true)
+  const batchStopRequestedRef = useRef(false)
+  const batchRunningRef = useRef(false)
   const committedSearchRef = useRef(committedSearch)
+  const groupRef = useRef(group)
   const isComposingRef = useRef(false)
   const debounceTimerRef = useRef<number | null>(null)
   const urlStateRef = useRef({ channel, status, page, pageSize })
+  const sessionEpochRef = useRef(session.sessionEpoch)
+  const authenticatedRef = useRef(session.authenticated)
+  const selectedListRef = useRef<readonly string[]>([])
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     committedSearchRef.current = committedSearch
-  }, [committedSearch])
-
-  useEffect(() => {
+    groupRef.current = group
     urlStateRef.current = { channel, status, page, pageSize }
-  }, [channel, status, page, pageSize])
+    sessionEpochRef.current = session.sessionEpoch
+    authenticatedRef.current = session.authenticated
+  })
 
   useEffect(() => {
+    mountedRef.current = true
     return () => {
+      mountedRef.current = false
+      batchStopRequestedRef.current = true
       if (debounceTimerRef.current !== null) {
         window.clearTimeout(debounceTimerRef.current)
       }
@@ -224,14 +323,7 @@ export function AccountsPage({
         pageSize,
         filterRevision,
       ] as const,
-    [
-      session.sessionEpoch,
-      channel,
-      status,
-      page,
-      pageSize,
-      filterRevision,
-    ],
+    [session.sessionEpoch, channel, status, page, pageSize, filterRevision],
   )
   const selectionScopeKeyRef = useRef(selectionScopeKey)
   const accountsQueryKeyRef = useRef(accountsQueryKey)
@@ -240,13 +332,104 @@ export function AccountsPage({
     accountsQueryKeyRef.current = accountsQueryKey
   }, [selectionScopeKey, accountsQueryKey])
 
-  // 5. 只读详情抽屉（不写入或修改浏览器历史，以短期修订号隔离缓存键）
+  // 5. 抽屉与业务弹窗状态
   const [detailTarget, setDetailTarget] = useState<{
     id: string | null
     revision: number
     scopeKey: string
   }>({ id: null, revision: 0, scopeKey: selectionScopeKey })
   const [scopeDialogOpen, setScopeDialogOpen] = useState(false)
+  const [addModalEpoch, setAddModalEpoch] = useState<number | null>(null)
+  const [importModalEpoch, setImportModalEpoch] = useState<number | null>(null)
+  const [groupsModalEpoch, setGroupsModalEpoch] = useState<number | null>(null)
+
+  const addModalOpen =
+    session.authenticated && addModalEpoch === session.sessionEpoch
+  const importModalOpen =
+    session.authenticated && importModalEpoch === session.sessionEpoch
+  const groupsModalOpen =
+    session.authenticated && groupsModalEpoch === session.sessionEpoch
+
+  const setAddModalOpen = useCallback(
+    (open: boolean) => {
+      setAddModalEpoch(open ? session.sessionEpoch : null)
+    },
+    [session.sessionEpoch],
+  )
+  const setImportModalOpen = useCallback(
+    (open: boolean) => {
+      setImportModalEpoch(open ? session.sessionEpoch : null)
+    },
+    [session.sessionEpoch],
+  )
+  const setGroupsModalOpen = useCallback(
+    (open: boolean) => {
+      setGroupsModalEpoch(open ? session.sessionEpoch : null)
+    },
+    [session.sessionEpoch],
+  )
+
+  // 全局探活 / 范围删除确认与批处理进度状态（按 sessionEpoch 自动失效）
+  const [probeConfirmState, setProbeConfirmState] = useState<
+    (ProbeConfirmState & { epoch: number }) | null
+  >(null)
+  const [probeRunning, setProbeRunning] = useState(false)
+  const [probeOutcomeState, setProbeOutcomeState] = useState<
+    (ProbeOutcomeDialogState & { epoch: number }) | null
+  >(null)
+
+  const [fetchingDeleteIds, setFetchingDeleteIds] = useState(false)
+  const [deleteConfirmState, setDeleteConfirmState] = useState<
+    (DeleteConfirmState & { epoch: number }) | null
+  >(null)
+
+  const probeConfirm =
+    session.authenticated && probeConfirmState?.epoch === session.sessionEpoch
+      ? probeConfirmState
+      : null
+  const probeOutcome =
+    session.authenticated && probeOutcomeState?.epoch === session.sessionEpoch
+      ? probeOutcomeState
+      : null
+  const deleteConfirm =
+    session.authenticated && deleteConfirmState?.epoch === session.sessionEpoch
+      ? deleteConfirmState
+      : null
+
+  const setProbeConfirm = useCallback(
+    (next: ProbeConfirmState | null) => {
+      setProbeConfirmState(
+        next ? { ...next, epoch: session.sessionEpoch } : null,
+      )
+    },
+    [session.sessionEpoch],
+  )
+  const setProbeOutcome = useCallback(
+    (next: ProbeOutcomeDialogState | null) => {
+      setProbeOutcomeState(
+        next ? { ...next, epoch: session.sessionEpoch } : null,
+      )
+    },
+    [session.sessionEpoch],
+  )
+  const setDeleteConfirm = useCallback(
+    (next: DeleteConfirmState | null) => {
+      setDeleteConfirmState(
+        next ? { ...next, epoch: session.sessionEpoch } : null,
+      )
+    },
+    [session.sessionEpoch],
+  )
+
+  const [batchProgressState, setBatchProgressState] = useState<{
+    epoch: number
+    state: BatchProgressState<BatchRetryPayload>
+  } | null>(null)
+  const batchProgress =
+    session.authenticated && batchProgressState?.epoch === session.sessionEpoch
+      ? batchProgressState.state
+      : null
+
   const [isSyncingUrl, setIsSyncingUrl] = useState(false)
   const urlSyncTokenRef = useRef(0)
 
@@ -268,6 +451,25 @@ export function AccountsPage({
         : { id: null, revision: prev.revision, scopeKey: prev.scopeKey },
     )
   }, [])
+
+  // 会话代次变更或登出时立即中止在途批处理循环并销毁内存中的导入凭据载荷
+  useEffect(() => {
+    return auth.subscribe(() => {
+      const next = auth.getSession()
+      if (
+        !next.authenticated ||
+        next.sessionEpoch !== sessionEpochRef.current
+      ) {
+        batchStopRequestedRef.current = true
+      }
+      if (!mountedRef.current) return
+      setBatchProgressState((prev) =>
+        prev && next.authenticated && prev.epoch === next.sessionEpoch
+          ? prev
+          : null,
+      )
+    })
+  }, [auth])
 
   // 真实模式下监听当前列表缓存更新：若已打开详情行在刷新后消失或作用域变化，永久关闭抽屉防后续误重开
   useEffect(() => {
@@ -301,7 +503,7 @@ export function AccountsPage({
         const token = ++urlSyncTokenRef.current
         setIsSyncingUrl(true)
         void (result as Promise<unknown>).finally(() => {
-          if (urlSyncTokenRef.current === token) {
+          if (mountedRef.current && urlSyncTokenRef.current === token) {
             setIsSyncingUrl(false)
           }
         })
@@ -420,8 +622,7 @@ export function AccountsPage({
     onUpdateUrlSearch,
   ])
 
-  // 7. 本页选择集：按查询作用域自然隔离（不含关键词/分组原文），视图切换保留，刷新后自动与当页取交集
-  // 仅已提交的查询范围变化时回顶；刷新、勾选、开关抽屉不改变滚动位置。
+  // 7. 本页受控选择（复用共享 useTableSelection 原语：按作用域隔离、刷新自动取交集剪枝、支持 Shift 连选）
   const listRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
     const list = listRef.current
@@ -433,37 +634,15 @@ export function AccountsPage({
     }
   }, [selectionScopeKey, isMobile])
 
-  const [selectionState, setSelectionState] = useState<{
-    scopeKey: string
-    ids: Set<string>
-    anchorId: string | null
-  }>({
-    scopeKey: selectionScopeKey,
-    ids: new Set(),
-    anchorId: null,
+  const visibleIds = useMemo(() => items.map((item) => item.id), [items])
+  const selection = useTableSelection({
+    visibleIds,
+    resetKey: selectionScopeKey,
   })
-
-  const scopedRawIds =
-    selectionState.scopeKey === selectionScopeKey
-      ? selectionState.ids
-      : EMPTY_ID_SET
-  const scopedAnchorId =
-    selectionState.scopeKey === selectionScopeKey
-      ? selectionState.anchorId
-      : null
-
-  const effectiveSelectedIds = useMemo<ReadonlySet<string>>(() => {
-    if (!data || scopedRawIds.size === 0) return EMPTY_ID_SET
-    const present = new Set(data.items.map((item) => item.id))
-    const intersection = new Set<string>()
-    scopedRawIds.forEach((id) => {
-      if (present.has(id)) {
-        intersection.add(id)
-      }
-    })
-    return intersection
-  }, [data, scopedRawIds])
-
+  useLayoutEffect(() => {
+    selectedListRef.current = selection.selectedList
+  }, [selection.selectedList])
+  const effectiveSelectedIds = selection.selectedIds
   const selectedItems = useMemo(
     () => items.filter((item) => effectiveSelectedIds.has(item.id)),
     [items, effectiveSelectedIds],
@@ -475,20 +654,26 @@ export function AccountsPage({
     // 原本已看到末行时，第一次勾选后仍让末行完整露在浮栏上方。
     const list = listRef.current
     const content = list?.lastElementChild
-    if (!floatingBulk || !list || !content || list.scrollHeight <= list.clientHeight) return
-    if (content.getBoundingClientRect().bottom <= list.getBoundingClientRect().bottom) {
+    if (
+      !floatingBulk ||
+      !list ||
+      !content ||
+      list.scrollHeight <= list.clientHeight
+    ) {
+      return
+    }
+    if (
+      content.getBoundingClientRect().bottom <=
+      list.getBoundingClientRect().bottom
+    ) {
       list.scrollTop = list.scrollHeight - list.clientHeight
     }
   }, [floatingBulk])
 
   const handleClearSelection = useCallback(() => {
-    setSelectionState({
-      scopeKey: selectionScopeKey,
-      ids: new Set(),
-      anchorId: null,
-    })
+    selection.clearSelection()
     setScopeDialogOpen(false)
-  }, [selectionScopeKey])
+  }, [selection])
 
   // 无顶层浮层打开时，按 Esc 清除当前页勾选
   useEffect(() => {
@@ -498,7 +683,14 @@ export function AccountsPage({
       if (
         effectiveDetailId !== null ||
         effectiveMobileFilterOpen ||
-        effectiveScopeDialogOpen
+        effectiveScopeDialogOpen ||
+        addModalOpen ||
+        importModalOpen ||
+        groupsModalOpen ||
+        Boolean(probeConfirm) ||
+        Boolean(probeOutcome) ||
+        Boolean(deleteConfirm) ||
+        Boolean(batchProgress && !batchProgress.minimized)
       ) {
         return
       }
@@ -515,64 +707,31 @@ export function AccountsPage({
     effectiveDetailId,
     effectiveMobileFilterOpen,
     effectiveScopeDialogOpen,
+    addModalOpen,
+    importModalOpen,
+    groupsModalOpen,
+    probeConfirm,
+    probeOutcome,
+    deleteConfirm,
+    batchProgress,
     handleClearSelection,
   ])
 
   const handleToggleRow = useCallback(
     (id: string, checked: boolean, shiftKey: boolean) => {
-      const nextIds = new Set(effectiveSelectedIds)
-      if (shiftKey && scopedAnchorId) {
-        const anchorIdx = items.findIndex((item) => item.id === scopedAnchorId)
-        const currentIdx = items.findIndex((item) => item.id === id)
-        if (anchorIdx >= 0 && currentIdx >= 0) {
-          const [start, end] =
-            anchorIdx < currentIdx
-              ? [anchorIdx, currentIdx]
-              : [currentIdx, anchorIdx]
-          for (let idx = start; idx <= end; idx += 1) {
-            const row = items[idx]
-            if (!row) continue
-            if (checked) {
-              nextIds.add(row.id)
-            } else {
-              nextIds.delete(row.id)
-            }
-          }
-          setSelectionState({
-            scopeKey: selectionScopeKey,
-            ids: nextIds,
-            anchorId: scopedAnchorId,
-          })
-          return
-        }
-      }
-
-      if (checked) {
-        nextIds.add(id)
-      } else {
-        nextIds.delete(id)
-      }
-      setSelectionState({
-        scopeKey: selectionScopeKey,
-        ids: nextIds,
-        anchorId: id,
-      })
+      selection.toggleOne(id, checked, shiftKey)
     },
-    [effectiveSelectedIds, items, scopedAnchorId, selectionScopeKey],
+    [selection],
   )
 
   const handleToggleAllPage = useCallback(
     (checked: boolean) => {
-      setSelectionState({
-        scopeKey: selectionScopeKey,
-        ids: checked ? new Set(items.map((item) => item.id)) : new Set(),
-        anchorId: null,
-      })
+      selection.toggleAllVisible(checked)
     },
-    [items, selectionScopeKey],
+    [selection],
   )
 
-  // 8. 筛选、分页与视图变更事件处理（直接清空选择，避免副作用级联）
+  // 8. 筛选、分页与视图变更事件处理
   const commitSearchValue = useCallback(
     (rawValue: string) => {
       if (debounceTimerRef.current !== null) {
@@ -714,6 +873,14 @@ export function AccountsPage({
     }
   }
 
+  const refreshAfterMutation = useCallback(async () => {
+    await queryClient.invalidateQueries({ queryKey: ['accounts'] })
+    await queryClient.invalidateQueries({
+      queryKey: ['account-groups-catalog'],
+    })
+    await queryClient.invalidateQueries({ queryKey: ['overview'] })
+  }, [queryClient])
+
   const handleManualRefresh = async () => {
     if (isFetching) return
     const result = await accountsQuery.refetch()
@@ -726,16 +893,6 @@ export function AccountsPage({
           : prev,
       )
     }
-    setSelectionState((prev) => {
-      if (prev.scopeKey !== selectionScopeKey || prev.ids.size === 0) return prev
-      const pruned = new Set([...prev.ids].filter((id) => presentIds.has(id)))
-      if (pruned.size === prev.ids.size) return prev
-      return {
-        scopeKey: prev.scopeKey,
-        ids: pruned,
-        anchorId: prev.anchorId && presentIds.has(prev.anchorId) ? prev.anchorId : null,
-      }
-    })
   }
 
   const handleDesktopViewChange = (nextView: AccountsViewMode) => {
@@ -748,8 +905,8 @@ export function AccountsPage({
     writeAccountsViewPreference(nextView)
   }
 
-  const handlePageSizeChange = (rawValue: string) => {
-    const nextSize = parseAccountsPageSize(rawValue) ?? 20
+  const handlePageSizeChange = (nextSizeNum: number) => {
+    const nextSize = parseAccountsPageSize(nextSizeNum) ?? 20
     if (nextSize === pageSize && page === 1) return
     writeAccountsPageSizePreference(nextSize)
     handleClearSelection()
@@ -766,7 +923,10 @@ export function AccountsPage({
 
   const handlePageChange = (nextPage: number) => {
     if (!data) return
-    const safeNext = Math.min(Math.max(1, nextPage), Math.max(1, data.totalPages))
+    const safeNext = Math.min(
+      Math.max(1, nextPage),
+      Math.max(1, data.totalPages),
+    )
     if (safeNext === page) return
     handleClearSelection()
     handleCloseDetail()
@@ -780,11 +940,727 @@ export function AccountsPage({
     )
   }
 
+  // ---------------------------------------------------------------------------
+  // 9. F2 串行批处理执行器（导入 20 条/批、顶栏删除 50 条/批）
+  // ---------------------------------------------------------------------------
+
+  const executeSerialImportChunks = useCallback(
+    async (
+      chunks: readonly (readonly AccountCreateItemInput[])[],
+      meta: { title: string; scopeLabel: string; refresh: boolean },
+    ) => {
+      if (
+        batchRunningRef.current ||
+        chunks.length === 0 ||
+        !mountedRef.current ||
+        !authenticatedRef.current ||
+        typeof dataSource.createAccounts !== 'function'
+      ) {
+        return
+      }
+      const total = chunks.reduce((sum, c) => sum + c.length, 0)
+      const startEpoch = sessionEpochRef.current
+      batchRunningRef.current = true
+      batchStopRequestedRef.current = false
+
+      const isBatchStale = () => {
+        if (!mountedRef.current) return true
+        const live = auth.getSession()
+        return (
+          !live.authenticated ||
+          live.sessionEpoch !== startEpoch ||
+          !authenticatedRef.current ||
+          sessionEpochRef.current !== startEpoch
+        )
+      }
+
+      const updateEpochBatchProgress = (
+        updater: (
+          prev: BatchProgressState<BatchRetryPayload>,
+        ) => BatchProgressState<BatchRetryPayload>,
+      ) => {
+        if (isBatchStale()) return
+        setBatchProgressState((prev) => {
+          if (!prev || prev.epoch !== startEpoch) return prev
+          return { epoch: startEpoch, state: updater(prev.state) }
+        })
+      }
+
+      let processed = 0
+      let added = 0
+      let skipped = 0
+      let refreshed = 0
+      let refreshDeferred = false
+      const failedBatches: BatchFailureEntry<BatchRetryPayload>[] = []
+      const itemErrors: string[] = []
+      let unknownCount = 0
+      let unknownBatchIndex: number | null = null
+      let unknownMessage: string | null = null
+      let stopped = false
+
+      setBatchProgressState({
+        epoch: startEpoch,
+        state: {
+          kind: 'import',
+          title: meta.title,
+          scopeLabel: meta.scopeLabel,
+          batchSize: IMPORT_BATCH_SIZE,
+          total,
+          processed: 0,
+          added: 0,
+          skipped: 0,
+          refreshed: 0,
+          refreshDeferred: false,
+          removed: 0,
+          failedBatches: [],
+          itemErrors: [],
+          unknownCount: 0,
+          unknownBatchIndex: null,
+          unknownMessage: null,
+          unattempted: 0,
+          running: true,
+          stopRequested: false,
+          stopped: false,
+          done: false,
+          minimized: false,
+        },
+      })
+
+      try {
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          if (batchStopRequestedRef.current || isBatchStale()) {
+            stopped = true
+            break
+          }
+
+          const batchItems = [...chunks[idx]!]
+          const batchIndex = idx + 1
+
+          try {
+            const res = await dataSource.createAccounts({
+              accounts: batchItems,
+              tokens: [],
+              refresh: meta.refresh,
+              returnItems: false,
+            })
+            if (isBatchStale()) {
+              stopped = true
+              break
+            }
+            added += res.added
+            skipped += res.skipped
+            refreshed += res.refreshed
+            if (res.refreshDeferred) refreshDeferred = true
+            if (res.errors.length > 0) {
+              itemErrors.push(...sanitizeServerErrors(res.errors))
+            }
+            processed = Math.min(total, processed + batchItems.length)
+            updateEpochBatchProgress((prev) => ({
+              ...prev,
+              processed,
+              added,
+              skipped,
+              refreshed,
+              refreshDeferred,
+              itemErrors: [...itemErrors],
+            }))
+          } catch (err) {
+            // 会话切换、登出、卸载或请求中止绝不将含凭据的 batchItems 压入 failedBatches
+            if (isAbortError(err) || isBatchStale()) {
+              stopped = true
+              break
+            }
+            processed = Math.min(total, processed + batchItems.length)
+            const safeReason = resolveSafeMutationErrorMessage(
+              err,
+              '本批次导入失败，请核对数据后重试。',
+            )
+            if (isUnknownOutcomeError(err)) {
+              unknownCount = batchItems.length
+              unknownBatchIndex = batchIndex
+              unknownMessage = safeReason
+              const remaining = Math.max(0, total - processed)
+              updateEpochBatchProgress((prev) => ({
+                ...prev,
+                processed,
+                unknownCount,
+                unknownBatchIndex,
+                unknownMessage,
+                unattempted: remaining,
+              }))
+              // 严禁在超时/结果未知后继续或自动重放
+              break
+            }
+
+            failedBatches.push({
+              batchIndex,
+              itemCount: batchItems.length,
+              reason: safeReason,
+              isConflict: isConflictError(err),
+              payload: {
+                kind: 'import',
+                refresh: meta.refresh,
+                items: batchItems,
+              },
+            })
+            updateEpochBatchProgress((prev) => ({
+              ...prev,
+              processed,
+              failedBatches: [...failedBatches],
+            }))
+          }
+        }
+      } finally {
+        const unattempted = Math.max(0, total - processed)
+        batchRunningRef.current = false
+        if (isBatchStale()) {
+          if (mountedRef.current) {
+            setBatchProgressState((prev) =>
+              prev && prev.epoch === startEpoch ? null : prev,
+            )
+          }
+        } else {
+          updateEpochBatchProgress((prev) => ({
+            ...prev,
+            processed,
+            added,
+            skipped,
+            refreshed,
+            refreshDeferred,
+            failedBatches: [...failedBatches],
+            itemErrors: [...itemErrors],
+            unknownCount,
+            unknownBatchIndex,
+            unknownMessage,
+            unattempted,
+            stopped: stopped && unattempted > 0,
+            running: false,
+            done: true,
+          }))
+          await refreshAfterMutation()
+        }
+      }
+    },
+    [auth, dataSource, refreshAfterMutation],
+  )
+
+  const executeSerialDeleteChunks = useCallback(
+    async (
+      chunks: readonly (readonly string[])[],
+      meta: { title: string; scopeLabel: string },
+    ) => {
+      if (
+        batchRunningRef.current ||
+        chunks.length === 0 ||
+        !mountedRef.current ||
+        !authenticatedRef.current ||
+        typeof dataSource.deleteAccounts !== 'function'
+      ) {
+        return
+      }
+      const total = chunks.reduce((sum, c) => sum + c.length, 0)
+      const startEpoch = sessionEpochRef.current
+      batchRunningRef.current = true
+      batchStopRequestedRef.current = false
+
+      const isBatchStale = () => {
+        if (!mountedRef.current) return true
+        const live = auth.getSession()
+        return (
+          !live.authenticated ||
+          live.sessionEpoch !== startEpoch ||
+          !authenticatedRef.current ||
+          sessionEpochRef.current !== startEpoch
+        )
+      }
+
+      const updateEpochBatchProgress = (
+        updater: (
+          prev: BatchProgressState<BatchRetryPayload>,
+        ) => BatchProgressState<BatchRetryPayload>,
+      ) => {
+        if (isBatchStale()) return
+        setBatchProgressState((prev) => {
+          if (!prev || prev.epoch !== startEpoch) return prev
+          return { epoch: startEpoch, state: updater(prev.state) }
+        })
+      }
+
+      let processed = 0
+      let removed = 0
+      const failedBatches: BatchFailureEntry<BatchRetryPayload>[] = []
+      let unknownCount = 0
+      let unknownBatchIndex: number | null = null
+      let unknownMessage: string | null = null
+      let stopped = false
+
+      setBatchProgressState({
+        epoch: startEpoch,
+        state: {
+          kind: 'delete',
+          title: meta.title,
+          scopeLabel: meta.scopeLabel,
+          batchSize: DELETE_BATCH_SIZE,
+          total,
+          processed: 0,
+          added: 0,
+          skipped: 0,
+          refreshed: 0,
+          refreshDeferred: false,
+          removed: 0,
+          failedBatches: [],
+          itemErrors: [],
+          unknownCount: 0,
+          unknownBatchIndex: null,
+          unknownMessage: null,
+          unattempted: 0,
+          running: true,
+          stopRequested: false,
+          stopped: false,
+          done: false,
+          minimized: false,
+        },
+      })
+
+      try {
+        for (let idx = 0; idx < chunks.length; idx += 1) {
+          if (batchStopRequestedRef.current || isBatchStale()) {
+            stopped = true
+            break
+          }
+
+          const batchIds = [...chunks[idx]!]
+          const batchIndex = idx + 1
+
+          try {
+            const res = await dataSource.deleteAccounts({
+              accountIds: batchIds,
+            })
+            if (isBatchStale()) {
+              stopped = true
+              break
+            }
+            removed += res.removed
+            processed = Math.min(total, processed + batchIds.length)
+            updateEpochBatchProgress((prev) => ({
+              ...prev,
+              processed,
+              removed,
+            }))
+          } catch (err) {
+            // 会话切换、登出、卸载或请求中止绝不压入 failedBatches 或回写过期状态
+            if (isAbortError(err) || isBatchStale()) {
+              stopped = true
+              break
+            }
+            processed = Math.min(total, processed + batchIds.length)
+            const safeReason = resolveSafeMutationErrorMessage(
+              err,
+              '本批次删除失败，请刷新列表后核对。',
+            )
+            if (isUnknownOutcomeError(err)) {
+              unknownCount = batchIds.length
+              unknownBatchIndex = batchIndex
+              unknownMessage = safeReason
+              const remaining = Math.max(0, total - processed)
+              updateEpochBatchProgress((prev) => ({
+                ...prev,
+                processed,
+                unknownCount,
+                unknownBatchIndex,
+                unknownMessage,
+                unattempted: remaining,
+              }))
+              // 遇超时/结果未知立即停止后续批次，绝不自动重放
+              break
+            }
+
+            failedBatches.push({
+              batchIndex,
+              itemCount: batchIds.length,
+              reason: safeReason,
+              isConflict: isConflictError(err),
+              payload: {
+                kind: 'delete',
+                accountIds: batchIds,
+              },
+            })
+            updateEpochBatchProgress((prev) => ({
+              ...prev,
+              processed,
+              failedBatches: [...failedBatches],
+            }))
+          }
+        }
+      } finally {
+        const unattempted = Math.max(0, total - processed)
+        batchRunningRef.current = false
+        if (isBatchStale()) {
+          if (mountedRef.current) {
+            setBatchProgressState((prev) =>
+              prev && prev.epoch === startEpoch ? null : prev,
+            )
+          }
+        } else {
+          updateEpochBatchProgress((prev) => ({
+            ...prev,
+            processed,
+            removed,
+            failedBatches: [...failedBatches],
+            unknownCount,
+            unknownBatchIndex,
+            unknownMessage,
+            unattempted,
+            stopped: stopped && unattempted > 0,
+            running: false,
+            done: true,
+          }))
+          handleClearSelection()
+          await refreshAfterMutation()
+        }
+      }
+    },
+    [auth, dataSource, handleClearSelection, refreshAfterMutation],
+  )
+
+  const handleStartBatchImport = useCallback(
+    (payload: ImportStartPayload) => {
+      if (payload.items.length === 0) return
+      const chunks = chunkArray(payload.items, IMPORT_BATCH_SIZE)
+      void executeSerialImportChunks(chunks, {
+        title: payload.title,
+        scopeLabel: payload.scopeLabel,
+        refresh: payload.refresh,
+      })
+    },
+    [executeSerialImportChunks],
+  )
+
+  const handleRetryFailedBatches = useCallback(() => {
+    if (!batchProgress || batchProgress.running || batchProgress.failedBatches.length === 0) {
+      return
+    }
+    if (batchProgress.kind === 'import') {
+      const retryChunks: AccountCreateItemInput[][] = []
+      let refresh = true
+      for (const entry of batchProgress.failedBatches) {
+        if (entry.payload.kind === 'import') {
+          refresh = entry.payload.refresh
+          retryChunks.push(entry.payload.items)
+        }
+      }
+      if (retryChunks.length === 0) return
+      void executeSerialImportChunks(retryChunks, {
+        title: `重试失败批次 · ${batchProgress.title}`,
+        scopeLabel: batchProgress.scopeLabel,
+        refresh,
+      })
+      return
+    }
+
+    const retryDeleteChunks: string[][] = []
+    for (const entry of batchProgress.failedBatches) {
+      if (entry.payload.kind === 'delete') {
+        retryDeleteChunks.push(entry.payload.accountIds)
+      }
+    }
+    if (retryDeleteChunks.length === 0) return
+    void executeSerialDeleteChunks(retryDeleteChunks, {
+      title: `重试失败批次 · ${batchProgress.title}`,
+      scopeLabel: batchProgress.scopeLabel,
+    })
+  }, [batchProgress, executeSerialImportChunks, executeSerialDeleteChunks])
+
+  // ---------------------------------------------------------------------------
+  // 10. 顶栏全局探活 & 范围删除确认流
+  // ---------------------------------------------------------------------------
+
   const hasActiveFilters =
     channel !== 'all' ||
     status !== 'all' ||
     group !== 'all' ||
     committedSearch !== ''
+
+  const handleRequestGlobalProbe = (scope: GlobalProbeScope) => {
+    if (typeof dataSource.probeAccounts !== 'function') return
+    if (scope === 'all') {
+      if (!data || data.summaryDegraded) {
+        setProbeConfirm({
+          scope: 'all',
+          scopeLabel: '全池账号（ChatGPT / Vivify / igly）',
+          sourceType: 'all',
+          countDisplay: !data
+            ? '暂未知（列表未加载）'
+            : '暂不可用（汇总降级）',
+          blockedReason:
+            '当前全池汇总暂不可用，无法确认待探活账号数量；请先刷新汇总后再发起探活。',
+        })
+        return
+      }
+      if (data.totalAll <= 0) {
+        setProbeConfirm({
+          scope: 'all',
+          scopeLabel: '全池账号（ChatGPT / Vivify / igly）',
+          sourceType: 'all',
+          countDisplay: '0 个账号',
+          blockedReason: '当前全池暂无可用账号，无需发起探活。',
+        })
+        return
+      }
+      setProbeConfirm({
+        scope: 'all',
+        scopeLabel: '全池账号（ChatGPT / Vivify / igly）',
+        sourceType: 'all',
+        countDisplay: `${data.totalAll} 个账号`,
+        blockedReason: null,
+      })
+      return
+    }
+    if (channel === 'all') {
+      return
+    }
+    const chLabel = formatChannelLabel(channel)
+    if (!data || data.summaryDegraded || data.channelTotal === null) {
+      setProbeConfirm({
+        scope: 'channel',
+        scopeLabel: `${chLabel} 渠道全部账号`,
+        sourceType: channel,
+        countDisplay: '暂不可用（渠道汇总降级）',
+        blockedReason:
+          '当前渠道汇总暂不可用，无法确认待探活账号数量；请先刷新汇总后再发起探活。',
+      })
+      return
+    }
+    if (data.channelTotal <= 0) {
+      setProbeConfirm({
+        scope: 'channel',
+        scopeLabel: `${chLabel} 渠道全部账号`,
+        sourceType: channel,
+        countDisplay: '0 个账号',
+        blockedReason: `${chLabel} 渠道下暂无可用账号，无需发起探活。`,
+      })
+      return
+    }
+    setProbeConfirm({
+      scope: 'channel',
+      scopeLabel: `${chLabel} 渠道全部账号`,
+      sourceType: channel,
+      countDisplay: `${data.channelTotal} 个账号`,
+      blockedReason: null,
+    })
+  }
+
+  const handleConfirmGlobalProbe = async () => {
+    if (
+      !probeConfirm ||
+      probeConfirm.blockedReason !== null ||
+      probeRunning ||
+      typeof dataSource.probeAccounts !== 'function'
+    ) {
+      return
+    }
+    const target = probeConfirm
+    const startEpoch = sessionEpochRef.current
+    setProbeRunning(true)
+    try {
+      const result = await dataSource.probeAccounts({
+        sourceType: target.sourceType,
+      })
+      if (!mountedRef.current || sessionEpochRef.current !== startEpoch) return
+      setProbeConfirm(null)
+      setProbeOutcome({
+        scopeLabel: target.scopeLabel,
+        result,
+      })
+      await refreshAfterMutation()
+    } catch (err) {
+      if (!mountedRef.current || sessionEpochRef.current !== startEpoch) return
+      setProbeConfirm(null)
+      toast.error(
+        resolveSafeMutationErrorMessage(
+          err,
+          '账号额度探活请求失败，请稍后重试。',
+        ),
+      )
+    } finally {
+      if (mountedRef.current) {
+        setProbeRunning(false)
+      }
+    }
+  }
+
+  const handleRequestGlobalDelete = async (scope: GlobalDeleteScope) => {
+    if (
+      fetchingDeleteIds ||
+      batchRunningRef.current ||
+      typeof dataSource.deleteAccounts !== 'function'
+    ) {
+      return
+    }
+
+    if (scope === 'selected') {
+      if (selection.selectedList.length === 0) {
+        toast.warning('当前页未勾选任何账号，无法执行所选删除。')
+        return
+      }
+      const frozenIds = [...selection.selectedList]
+      const sig = buildDeleteScopeSignature('selected', {
+        sessionEpoch: session.sessionEpoch,
+        channel,
+        status,
+        group,
+        committedSearch,
+        selectedIds: frozenIds,
+      })
+      setDeleteConfirm({
+        scope: 'selected',
+        scopeLabel: '当前页已勾选账号',
+        accountIds: frozenIds,
+        total: frozenIds.length,
+        asOf: data?.snapshotAt ?? null,
+        snapshotSig: sig,
+        requiresPhrase: false,
+        equivalentToAll: false,
+        equivalentToChannel: false,
+      })
+      return
+    }
+
+    if (scope === 'channel' && channel === 'all') {
+      toast.warning('请先选择具体渠道后再按渠道删除。')
+      return
+    }
+
+    if (typeof dataSource.fetchOpaqueAccountIds !== 'function') {
+      toast.error('当前数据源不支持按范围获取稳定不透明账号 ID 集合。')
+      return
+    }
+
+    const sigAtFetch = buildDeleteScopeSignature(scope, {
+      sessionEpoch: session.sessionEpoch,
+      channel,
+      status,
+      group,
+      committedSearch,
+      selectedIds: selection.selectedList,
+    })
+
+    setFetchingDeleteIds(true)
+    try {
+      const query =
+        scope === 'filter'
+          ? {
+              channel,
+              status,
+              group,
+              search: committedSearch,
+            }
+          : scope === 'channel'
+            ? { channel }
+            : {}
+
+      const fetched = await dataSource.fetchOpaqueAccountIds(query)
+      if (!mountedRef.current || !authenticatedRef.current) {
+        return
+      }
+
+      // 校验条件与会话在拉取期间是否已变动（全部使用最新 ref 校对，防止闭包读旧值）
+      const latestSig = buildDeleteScopeSignature(scope, {
+        sessionEpoch: sessionEpochRef.current,
+        channel: urlStateRef.current.channel,
+        status: urlStateRef.current.status,
+        group: groupRef.current,
+        committedSearch: committedSearchRef.current,
+        selectedIds: selectedListRef.current,
+      })
+      if (latestSig !== sigAtFetch) {
+        toast.warning('筛选条件或会话已变更，已丢弃旧的目标集合，请重新操作。')
+        return
+      }
+
+      if (fetched.total === 0 || fetched.accountIds.length === 0) {
+        toast.info('目标范围内没有符合条件的账号，无需删除。')
+        return
+      }
+
+      const equivalentToAll = scope === 'filter' && !hasActiveFilters
+      const equivalentToChannel =
+        scope === 'filter' &&
+        channel !== 'all' &&
+        status === 'all' &&
+        group === 'all' &&
+        committedSearch === ''
+      const requiresPhrase =
+        scope === 'channel' ||
+        scope === 'all' ||
+        equivalentToAll ||
+        equivalentToChannel
+      const channelDisplayName =
+        channel !== 'all' ? formatChannelLabel(channel) : ''
+      const scopeLabel =
+        scope === 'all'
+          ? '全池全部账号'
+          : scope === 'channel'
+            ? `${channelDisplayName} 渠道全部账号（忽略附加筛选）`
+            : equivalentToAll
+              ? '当前筛选（未设任何条件，实际覆盖全池）'
+              : equivalentToChannel
+                ? `当前筛选（仅限定 ${channelDisplayName} 渠道，等价删除该渠道全部账号）`
+                : '当前筛选命中的全部跨页账号'
+
+      setDeleteConfirm({
+        scope,
+        scopeLabel,
+        accountIds: [...fetched.accountIds],
+        total: fetched.total,
+        asOf: fetched.asOf,
+        snapshotSig: sigAtFetch,
+        requiresPhrase,
+        equivalentToAll,
+        equivalentToChannel,
+      })
+    } catch (err) {
+      if (!mountedRef.current || isAbortError(err)) return
+      toast.error(
+        resolveSafeMutationErrorMessage(
+          err,
+          '拉取待删除账号稳定 ID 集合失败，已中止删除。',
+        ),
+      )
+    } finally {
+      if (mountedRef.current) {
+        setFetchingDeleteIds(false)
+      }
+    }
+  }
+
+  const currentDeleteConfirmSignature = deleteConfirm
+    ? buildDeleteScopeSignature(deleteConfirm.scope, {
+        sessionEpoch: session.sessionEpoch,
+        channel,
+        status,
+        group,
+        committedSearch,
+        selectedIds: selection.selectedList,
+      })
+    : null
+  const isDeleteConfirmStale = Boolean(
+    deleteConfirm &&
+      currentDeleteConfirmSignature !== deleteConfirm.snapshotSig,
+  )
+
+  const handleConfirmGlobalDelete = () => {
+    if (!deleteConfirm || isDeleteConfirmStale || deleteConfirm.accountIds.length === 0) {
+      return
+    }
+    const frozen = deleteConfirm
+    setDeleteConfirm(null)
+    const chunks = chunkArray(frozen.accountIds, DELETE_BATCH_SIZE)
+    void executeSerialDeleteChunks(chunks, {
+      title: '批量删除账号',
+      scopeLabel: frozen.scopeLabel,
+    })
+  }
 
   const activeSheetFilterCount =
     (channel !== 'all' ? 1 : 0) +
@@ -812,15 +1688,12 @@ export function AccountsPage({
     return group === '__ungrouped__' ? '未分组' : group
   }, [availableGroups, group])
 
-  const allOnPageSelected =
-    items.length > 0 && effectiveSelectedIds.size === items.length
-  const someOnPageSelected =
-    effectiveSelectedIds.size > 0 && !allOnPageSelected
-  const mobileAllChecked: boolean | 'indeterminate' = allOnPageSelected
-    ? true
-    : someOnPageSelected
-      ? 'indeterminate'
-      : false
+  const mobileAllChecked: boolean | 'indeterminate' =
+    selection.allVisibleSelected
+      ? true
+      : selection.someVisibleSelected
+        ? 'indeterminate'
+        : false
 
   const isValidationError =
     accountsQuery.error instanceof ConsoleServiceError &&
@@ -864,38 +1737,26 @@ export function AccountsPage({
     return `第 ${start}–${end} 条，共 ${data.filteredTotal} 条`
   })()
 
-  const totalPages = Math.max(1, data?.totalPages ?? 1)
   const currentPage = data?.page ?? page
-  const pageTokens = buildPageTokens(currentPage, totalPages)
   const showTable = effectiveView === 'compact' && !isInitialError
   const isEmpty = Boolean(data) && items.length === 0
+  const globalBusy =
+    probeRunning || fetchingDeleteIds || Boolean(batchProgress?.running)
+
   const bulkBar = (
     <BulkActionBar
       inline={inlineBulk}
       selectedItems={selectedItems}
+      availableGroups={availableGroups}
+      canManage={canManage}
+      busy={globalBusy}
       scopeDialogOpen={effectiveScopeDialogOpen}
       onScopeDialogOpenChange={setScopeDialogOpen}
       onClearSelection={handleClearSelection}
+      onMutated={async () => {
+        await refreshAfterMutation()
+      }}
     />
-  )
-  const refreshButton = (
-    <RefreshButton label="刷新账号列表" disabled={isFetching} onRefresh={handleManualRefresh} />
-  )
-  const clearFilters = hasActiveFilters && (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="清除全部筛选"
-          onClick={handleClearAllFilters}
-          className="shrink-0 text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
-        >
-          <FunnelX className="size-4" aria-hidden="true" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-    </Tooltip>
   )
 
   return (
@@ -906,278 +1767,56 @@ export function AccountsPage({
       )}
     >
       {/* 工具栏：桌面双行无横线；移动紧凑栏 + 底部筛选面板 */}
-      <section aria-label="账号筛选与工具栏" className="flex shrink-0 flex-col gap-2">
-        {isMobile ? (
-          <>
-            <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="搜索账号"
-                  placeholder="搜索账号标识、ID 或分组..."
-                  className="pl-8 pr-8"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                    if (debounceTimerRef.current !== null) {
-                      window.clearTimeout(debounceTimerRef.current)
-                      debounceTimerRef.current = null
-                    }
-                  }}
-                  onCompositionEnd={(event) => {
-                    isComposingRef.current = false
-                    scheduleSearchCommit(event.currentTarget.value)
-                  }}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
-                    setSearchInput(nextVal)
-                    if (!isComposingRef.current) {
-                      scheduleSearchCommit(nextVal)
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !event.nativeEvent.isComposing
-                    ) {
-                      event.preventDefault()
-                      commitSearchValue(searchInput)
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索关键词"
-                    onClick={() => {
-                      setSearchInput('')
-                      commitSearchValue('')
-                    }}
-                    className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <Button
-                variant={activeSheetFilterCount > 0 ? 'subtle' : 'secondary'}
-                size="md"
-                onClick={() => setMobileFilterOpen(true)}
-                aria-label={
-                  activeSheetFilterCount > 0
-                    ? `筛选（已选 ${activeSheetFilterCount} 项）`
-                    : '筛选'
-                }
-                className="shrink-0 px-3"
-              >
-                <SlidersHorizontal className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>筛选</span>
-                {activeSheetFilterCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[11px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
-                    {activeSheetFilterCount}
-                  </span>
-                )}
-              </Button>
-
-              {refreshButton}
-            </div>
-
-            <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2">
-              <label className="inline-flex items-center gap-2 text-[12px] font-medium text-[var(--foreground)] cursor-pointer select-none">
-                <Checkbox
-                  checked={mobileAllChecked}
-                  disabled={items.length === 0 || isInitialLoading}
-                  aria-label="全选本页"
-                  onCheckedChange={(checked) =>
-                    handleToggleAllPage(checked === true)
-                  }
-                />
-                <span>全选本页</span>
-              </label>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span
-                  role="status"
-                  aria-live="polite"
-                  title={scopePillTitle}
-                  className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--elevated)] px-2 py-0.5 text-[12px] text-[var(--muted-foreground)] num-tabular"
-                >
-                  {scopePillText}
-                </span>
-
-                {clearFilters}
-              </div>
-            </div>
-          </>
-        ) : (
-          <div className="space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            {/* DawmUI 四象限工具栏 Row 1：弹性搜索 + 32px 自定义下拉 + 按需 FunnelX */}
-            <div className="flex items-center gap-2">
-              <div className="relative w-[220px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[272px]">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="搜索账号"
-                  placeholder="搜索账号标识、ID 或分组..."
-                  className="h-8 pl-8 pr-7 text-[13px]"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                    if (debounceTimerRef.current !== null) {
-                      window.clearTimeout(debounceTimerRef.current)
-                      debounceTimerRef.current = null
-                    }
-                  }}
-                  onCompositionEnd={(event) => {
-                    isComposingRef.current = false
-                    scheduleSearchCommit(event.currentTarget.value)
-                  }}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
-                    setSearchInput(nextVal)
-                    if (!isComposingRef.current) {
-                      scheduleSearchCommit(nextVal)
-                    }
-                  }}
-                  onKeyDown={(event) => {
-                    if (
-                      event.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !event.nativeEvent.isComposing
-                    ) {
-                      event.preventDefault()
-                      commitSearchValue(searchInput)
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索关键词"
-                    onClick={() => {
-                      setSearchInput('')
-                      commitSearchValue('')
-                    }}
-                    className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)] cursor-pointer"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <Select
-                value={status}
-                onValueChange={(value) =>
-                  handleStatusChange(value as AccountStatusFilter)
-                }
-              >
-                <SelectTrigger aria-label="筛选状态" className="h-8 w-[96px] shrink-0 px-2 text-[12.5px] lg:w-[112px]">
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="normal">正常</SelectItem>
-                  <SelectItem value="limited">限流</SelectItem>
-                  <SelectItem value="abnormal">异常</SelectItem>
-                  <SelectItem value="disabled">禁用</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select
-                value={channel}
-                onValueChange={(value) =>
-                  handleChannelChange(value as AccountChannelFilter)
-                }
-              >
-                <SelectTrigger aria-label="筛选渠道" className="h-8 w-[100px] shrink-0 px-2 text-[12.5px] lg:w-[120px]">
-                  <SelectValue placeholder="全部渠道" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部渠道</SelectItem>
-                  <SelectItem value="chatgpt">ChatGPT</SelectItem>
-                  <SelectItem value="vivify">Vivify</SelectItem>
-                  <SelectItem value="igly">igly</SelectItem>
-                </SelectContent>
-              </Select>
-
-              <Select value={group} onValueChange={handleGroupChange}>
-                <SelectTrigger
-                  aria-label="筛选分组"
-                  title={selectedGroupName}
-                  className="h-8 w-[124px] shrink-0 px-2 text-[12.5px] lg:w-[164px]"
-                >
-                  <SelectValue placeholder="全部分组" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部分组</SelectItem>
-                  {availableGroups.map((option) => (
-                    <SelectItem
-                      key={option.id}
-                      value={option.id}
-                      title={option.name}
-                    >
-                      <span className="block max-w-[260px] truncate">
-                        {option.name}
-                      </span>
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
-              <div className="size-8 shrink-0">{clearFilters}</div>
-            </div>
-
-            {/* DawmUI 四象限工具栏 Row 2：无横线，左 28px 竖条只读统计胶囊，右齐高维护簇 */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="status"
-                aria-live="polite"
-                title={scopePillTitle}
-                className="inline-flex h-7 items-center gap-2 rounded-full border border-[var(--border)] bg-[var(--canvas)]/65 px-3 text-[12px] text-[var(--muted-foreground)] num-tabular"
-              >
-                <span
-                  className="h-3 w-[2.5px] shrink-0 rounded-full bg-[var(--primary)]"
-                  aria-hidden="true"
-                />
-                <span>{scopePillText}</span>
-              </div>
-
-              {inlineBulk && bulkBar}
-              <div className="flex items-center gap-1">
-                {refreshButton}
-                <Select
-                  value={desktopViewPref.view}
-                  onValueChange={(value) => handleDesktopViewChange(value as AccountsViewMode)}
-                >
-                  <SelectTrigger
-                    aria-label="切换桌面展示视图"
-                    title={desktopViewPref.view === 'compact' ? '视图：表格' : '视图：卡片'}
-                    className="h-[30px] gap-1 rounded-md border-0 bg-transparent px-1.5 text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                  >
-                    {desktopViewPref.view === 'compact' ? (
-                      <Table2 className="size-4" aria-hidden="true" />
-                    ) : (
-                      <LayoutGrid className="size-4" aria-hidden="true" />
-                    )}
-                    <span className="sr-only"><SelectValue /></span>
-                  </SelectTrigger>
-                  <SelectContent className="min-w-32" align="end">
-                    <SelectItem value="compact">表格</SelectItem>
-                    <SelectItem value="cards">卡片</SelectItem>
-                  </SelectContent>
-                </Select>
-              </div>
-            </div>
-          </div>
-        )}
-      </section>
+      <AccountsToolbar
+        isMobile={isMobile}
+        inlineBulk={inlineBulk}
+        bulkBar={bulkBar}
+        searchInput={searchInput}
+        status={status}
+        channel={channel}
+        group={group}
+        selectedGroupName={selectedGroupName}
+        availableGroups={availableGroups}
+        hasActiveFilters={hasActiveFilters}
+        activeSheetFilterCount={activeSheetFilterCount}
+        scopePillText={scopePillText}
+        scopePillTitle={scopePillTitle}
+        mobileAllChecked={mobileAllChecked}
+        mobileSelectDisabled={items.length === 0 || isInitialLoading}
+        desktopView={desktopViewPref.view}
+        isFetching={isFetching}
+        canManage={canManage}
+        selectedCount={selection.selectedCount}
+        globalBusy={globalBusy}
+        minimizedProgress={
+          batchProgress && batchProgress.minimized ? batchProgress : null
+        }
+        isComposingRef={isComposingRef}
+        debounceTimerRef={debounceTimerRef}
+        onSearchInputChange={setSearchInput}
+        onScheduleSearchCommit={scheduleSearchCommit}
+        onCommitSearchValue={commitSearchValue}
+        onStatusChange={handleStatusChange}
+        onChannelChange={handleChannelChange}
+        onGroupChange={handleGroupChange}
+        onClearAllFilters={handleClearAllFilters}
+        onOpenMobileFilter={() => setMobileFilterOpen(true)}
+        onToggleAllPage={handleToggleAllPage}
+        onManualRefresh={handleManualRefresh}
+        onDesktopViewChange={handleDesktopViewChange}
+        onOpenAddModal={() => setAddModalOpen(true)}
+        onOpenImportModal={() => setImportModalOpen(true)}
+        onOpenGroupsModal={() => setGroupsModalOpen(true)}
+        onRequestGlobalProbe={handleRequestGlobalProbe}
+        onRequestGlobalDelete={(scope) => void handleRequestGlobalDelete(scope)}
+        onRestoreMinimizedProgress={() =>
+          setBatchProgressState((prev) =>
+            prev && prev.epoch === sessionEpochRef.current
+              ? { epoch: prev.epoch, state: { ...prev.state, minimized: false } }
+              : prev,
+          )
+        }
+      />
 
       {/* 刷新失败过期横幅：保留同范围旧数据，明确提示已过期并提供重试 */}
       {isRefreshError && (
@@ -1211,7 +1850,12 @@ export function AccountsPage({
       )}
 
       {/* 主体：首次失败行内错误卡片 | 紧凑表格 | 响应式卡片 */}
-      <div className={cn('relative min-w-0', !isMobile && 'flex min-h-0 flex-1 flex-col')}>
+      <div
+        className={cn(
+          'relative min-w-0',
+          !isMobile && 'flex min-h-0 flex-1 flex-col',
+        )}
+      >
         <div
           ref={listRef}
           role="region"
@@ -1219,9 +1863,11 @@ export function AccountsPage({
           aria-busy={isInitialLoading}
           className={cn(
             'flex min-w-0 flex-col',
-            !isMobile && 'console-scroll min-h-0 flex-1 overflow-auto overscroll-contain',
+            !isMobile &&
+              'console-scroll min-h-0 flex-1 overflow-auto overscroll-contain',
             showTable && 'table-scroll-container scroll-pt-9',
-            (showTable || isEmpty) && 'rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]',
+            (showTable || isEmpty) &&
+              'rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]',
             floatingBulk && 'scroll-pb-16 pb-16',
           )}
         >
@@ -1292,7 +1938,10 @@ export function AccountsPage({
           ) : null}
           {isEmpty && (
             <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center [@media(max-width:640px)]:min-h-[35dvh]">
-              <Inbox className="size-8 text-[var(--subtle-foreground)] [@media(max-height:440px)]:hidden" aria-hidden="true" />
+              <Inbox
+                className="size-8 text-[var(--subtle-foreground)] [@media(max-height:440px)]:hidden"
+                aria-hidden="true"
+              />
               <p className="text-[14px] font-medium text-[var(--foreground)]">
                 没有符合条件的账号
               </p>
@@ -1307,88 +1956,20 @@ export function AccountsPage({
         {!inlineBulk && bulkBar}
       </div>
 
-      {/* DawmUI 扁平分页器（.dk-pager-bar）：不另包卡片，以贯通细线与表体呼吸分隔 */}
-      <footer
-        aria-label="账号列表分页"
-        className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] py-3 text-[12.5px] [@media(max-height:480px)]:py-1"
-      >
-        <div className="text-[var(--muted-foreground)] num-tabular">
-          {paginationSummaryText}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5">
-          <Select
-            value={String(pageSize)}
-            onValueChange={handlePageSizeChange}
-          >
-            <SelectTrigger
-              aria-label="每页显示条数"
-              className="h-8 w-[108px] px-2.5 text-[12px]"
-            >
-              <SelectValue />
-            </SelectTrigger>
-            <SelectContent>
-              {ALLOWED_ACCOUNT_PAGE_SIZES.map((size) => (
-                <SelectItem key={size} value={String(size)}>
-                  每页 {size} 条
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
-
-          <nav aria-label="分页导航" className="flex items-center gap-1.5">
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="上一页"
-              disabled={!data || currentPage <= 1}
-              onClick={() => handlePageChange(currentPage - 1)}
-              className="size-8 bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
-            >
-              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-
-            {pageTokens.map((token) =>
-              typeof token === 'number' ? (
-                <Button
-                  key={token}
-                  variant={token === currentPage ? 'primary' : 'outline'}
-                  size="sm"
-                  aria-label={`第 ${token} 页`}
-                  aria-current={token === currentPage ? 'page' : undefined}
-                  disabled={!data}
-                  onClick={() => handlePageChange(token)}
-                  className={cn(
-                    'h-8 min-w-8 px-2 num-tabular shadow-[var(--shadow-sm)]',
-                    token !== currentPage && 'bg-[var(--card)]',
-                  )}
-                >
-                  {token}
-                </Button>
-              ) : (
-                <span
-                  key={token}
-                  aria-hidden="true"
-                  className="px-1 text-[12px] text-[var(--muted-foreground)]"
-                >
-                  …
-                </span>
-              ),
-            )}
-
-            <Button
-              variant="outline"
-              size="sm"
-              aria-label="下一页"
-              disabled={!data || currentPage >= totalPages}
-              onClick={() => handlePageChange(currentPage + 1)}
-              className="size-8 bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
-            >
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
-            </Button>
-          </nav>
-        </div>
-      </footer>
+      {/* DawmUI 扁平分页器（复用共享 DataTablePagination 原语） */}
+      <DataTablePagination
+        page={currentPage}
+        pageSize={pageSize}
+        total={data?.filteredTotal ?? 0}
+        itemCount={items.length}
+        pageSizes={ALLOWED_ACCOUNT_PAGE_SIZES}
+        disabled={!data}
+        summaryText={paginationSummaryText}
+        ariaLabel="账号列表分页"
+        navAriaLabel="分页导航"
+        onPageChange={handlePageChange}
+        onPageSizeChange={handlePageSizeChange}
+      />
 
       {/* 移动端底部筛选草稿面板 */}
       <MobileFilterSheet
@@ -1399,14 +1980,277 @@ export function AccountsPage({
         onApply={handleApplyMobileFilters}
       />
 
-      {/* 只读详情抽屉（桌面右侧 / 移动底部，关闭精准回焦触发按钮或列表标题） */}
+      {/* 账号详情与管理抽屉（默认概览页零额外请求；支持编辑/按需凭据/用量懒加载） */}
       <AccountDetailDrawer
         accountId={effectiveDetailId}
         selectedRecord={selectedDetailRecord}
         requestRevision={detailTarget.revision}
+        availableGroups={availableGroups}
+        canManage={canManage}
         isMobile={isMobile}
         onClose={handleCloseDetail}
+        onAccountMutated={refreshAfterMutation}
       />
+
+      {/* F2 业务弹窗（仅具备管理写能力时挂载） */}
+      {canManage && (
+        <>
+          <AccountAddModal
+            open={addModalOpen}
+            availableGroups={availableGroups}
+            onOpenChange={setAddModalOpen}
+            onCreated={refreshAfterMutation}
+          />
+
+          <AccountImportModal
+            open={importModalOpen}
+            busy={Boolean(batchProgress?.running)}
+            onOpenChange={setImportModalOpen}
+            onStartBatchImport={handleStartBatchImport}
+          />
+
+          <AccountGroupsModal
+            open={groupsModalOpen}
+            onOpenChange={setGroupsModalOpen}
+            onGroupsChanged={async (deletedGroupId) => {
+              if (deletedGroupId && group === deletedGroupId) {
+                setGroup('all')
+                setFilterRevision((rev) => rev + 1)
+              }
+              await refreshAfterMutation()
+            }}
+          />
+
+          {/* 探活确认对话框（仅具体渠道或全池） */}
+          <ConfirmActionDialog
+            open={Boolean(probeConfirm)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setProbeConfirm(null)
+            }}
+            title="确认执行上游额度探测与巡检"
+            description="探活仅面向具体渠道或全池（不支持按勾选、状态、分组或关键词探活），将向对应渠道上游发起真实查询请求。"
+            summaryItems={
+              probeConfirm
+                ? [
+                    { label: '探测范围', value: probeConfirm.scopeLabel },
+                    { label: '目标账号规模', value: probeConfirm.countDisplay },
+                    { label: '账号删除行为', value: '不会自动删除任何账号' },
+                  ]
+                : []
+            }
+            warningNote="此操作会触发上游接口探测；如渠道包含多个来源（ChatGPT Web/Codex），将按序探测并汇总，中途异常将立即停止且不自动重放。"
+            confirmLabel="确认开始探活"
+            submittingLabel="正在探活…"
+            submitting={probeRunning}
+            confirmDisabled={Boolean(probeConfirm?.blockedReason)}
+            onConfirm={handleConfirmGlobalProbe}
+          >
+            {probeConfirm?.blockedReason && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--status-abnormal)]"
+              >
+                {probeConfirm.blockedReason}
+              </div>
+            )}
+          </ConfirmActionDialog>
+
+          {/* 探活结果弹窗：区分 poolRefreshed / poolRefreshErrors / probed 四态 */}
+          <Dialog
+            open={Boolean(probeOutcome)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setProbeOutcome(null)
+            }}
+          >
+            <DialogContent
+              side="center"
+              className="w-[min(520px,calc(100vw-24px))] space-y-4"
+            >
+              <div className="space-y-1 pr-8">
+                <DialogTitle className="flex items-center gap-2">
+                  <CheckCircle2
+                    className="size-4 shrink-0 text-[var(--status-normal)]"
+                    aria-hidden="true"
+                  />
+                  <span>额度探测与巡检结果</span>
+                </DialogTitle>
+                <DialogDescription>
+                  {probeOutcome?.scopeLabel}
+                </DialogDescription>
+              </div>
+
+              {probeOutcome && (
+                <>
+                  <dl className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        号池刷新成功
+                      </dt>
+                      <dd className="mt-0.5 text-[15px] font-semibold num-tabular">
+                        {probeOutcome.result.poolRefreshed}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        探测正常 (ok)
+                      </dt>
+                      <dd className="mt-0.5 text-[15px] font-semibold text-[var(--status-normal)] num-tabular">
+                        {probeOutcome.result.probed.ok}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        已耗尽 (exhausted)
+                      </dt>
+                      <dd className="mt-0.5 text-[15px] font-semibold text-[var(--status-limited)] num-tabular">
+                        {probeOutcome.result.probed.exhausted}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        已失效 (invalid)
+                      </dt>
+                      <dd className="mt-0.5 text-[15px] font-semibold text-[var(--status-abnormal)] num-tabular">
+                        {probeOutcome.result.probed.invalid}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        不可达 (unreachable)
+                      </dt>
+                      <dd className="mt-0.5 text-[15px] font-semibold num-tabular">
+                        {probeOutcome.result.probed.unreachable}
+                      </dd>
+                    </div>
+                    <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-3 py-2">
+                      <dt className="text-[11px] text-[var(--muted-foreground)]">
+                        刷新错误数
+                      </dt>
+                      <dd
+                        className={cn(
+                          'mt-0.5 text-[15px] font-semibold num-tabular',
+                          probeOutcome.result.poolRefreshErrors.length > 0 &&
+                            'text-[var(--status-abnormal)]',
+                        )}
+                      >
+                        {probeOutcome.result.poolRefreshErrors.length}
+                      </dd>
+                    </div>
+                  </dl>
+
+                  {probeOutcome.result.poolRefreshErrors.length > 0 && (
+                    <div className="space-y-1">
+                      <div className="text-[12px] font-medium text-[var(--status-abnormal)]">
+                        号池刷新错误明细
+                      </div>
+                      <ul className="console-scroll max-h-32 list-disc space-y-1 overflow-y-auto rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/40 py-2 pl-6 pr-3 text-[12px] text-[var(--foreground)]">
+                        {probeOutcome.result.poolRefreshErrors.map(
+                          (msg, idx) => (
+                            <li key={`probe-err-${idx}`}>{msg}</li>
+                          ),
+                        )}
+                      </ul>
+                    </div>
+                  )}
+                </>
+              )}
+
+              <div className="flex justify-end">
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setProbeOutcome(null)}
+                >
+                  关闭
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* 顶栏范围删除确认框（渠道/全池及等价全池/整渠道筛选强制输入 DELETE） */}
+          <ConfirmActionDialog
+            open={Boolean(deleteConfirm)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setDeleteConfirm(null)
+            }}
+            title="确认范围批量删除账号"
+            description="目标集合已基于后端稳定不透明 ID 冻结；确认后将按每批 50 条串行删除，已删除批次不可撤销。"
+            summaryItems={
+              deleteConfirm
+                ? [
+                    { label: '目标范围', value: deleteConfirm.scopeLabel },
+                    {
+                      label: '权威待删除数量',
+                      value: `${deleteConfirm.total} 条`,
+                      tone: 'danger',
+                    },
+                    {
+                      label: '预计串行批次数',
+                      value: `${Math.ceil(deleteConfirm.total / DELETE_BATCH_SIZE)} 批（每批 50 条）`,
+                    },
+                    ...(deleteConfirm.asOf
+                      ? [{ label: '集合快照时点', value: deleteConfirm.asOf }]
+                      : []),
+                  ]
+                : []
+            }
+            warningNote={
+              deleteConfirm?.equivalentToAll
+                ? '警告：当前未设置任何筛选条件，「当前筛选」实际等价全池删除，已自动升级为强确认（需输入 DELETE）。'
+                : deleteConfirm?.equivalentToChannel
+                  ? '警告：当前筛选仅限定单一渠道，实际等价删除整条渠道全部账号，已自动升级为强确认（需输入 DELETE）。'
+                  : '删除后账号与凭据将被永久移除；如中途超时或断连，将立即停止后续批次并要求刷新核验，绝不自动重放。'
+            }
+            confirmPhrase={deleteConfirm?.requiresPhrase ? 'DELETE' : undefined}
+            confirmVariant="destructive"
+            confirmLabel="确认开始删除"
+            confirmDisabled={isDeleteConfirmStale}
+            onConfirm={handleConfirmGlobalDelete}
+          >
+            {isDeleteConfirmStale && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--status-abnormal)]"
+              >
+                当前筛选条件、勾选集或会话已发生变化，已冻结的目标集合已失效，请关闭本弹窗后重新发起。
+              </div>
+            )}
+          </ConfirmActionDialog>
+
+          {/* 批处理进度弹框（导入 20 条/批、顶栏删除 50 条/批） */}
+          <AccountBatchProgressModal
+            state={batchProgress}
+            onMinimize={() =>
+              setBatchProgressState((prev) =>
+                prev && prev.epoch === sessionEpochRef.current
+                  ? {
+                      epoch: prev.epoch,
+                      state: { ...prev.state, minimized: true },
+                    }
+                  : prev,
+              )
+            }
+            onRequestStop={() => {
+              batchStopRequestedRef.current = true
+              setBatchProgressState((prev) =>
+                prev && prev.epoch === sessionEpochRef.current
+                  ? {
+                      epoch: prev.epoch,
+                      state: { ...prev.state, stopRequested: true },
+                    }
+                  : prev,
+              )
+            }}
+            onClose={() => {
+              if (!batchProgress?.running) {
+                setBatchProgressState(null)
+              }
+            }}
+            onRetryFailedBatches={handleRetryFailedBatches}
+            onRefreshList={() => void refreshAfterMutation()}
+          />
+        </>
+      )}
     </div>
   )
 }

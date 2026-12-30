@@ -29,6 +29,8 @@ const FORBIDDEN_IN_REAL_BUILD = [
   'dropOneOnNextRefresh',
   '2026-12-29',
   '近 24 小时',
+  'F1 当前提供只读',
+  '将在 F2',
 ]
 
 function collectFiles(dir, out = []) {

@@ -2,10 +2,15 @@ package observability
 
 import (
 	"context"
+	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
+	"time"
+	"unicode/utf8"
 )
 
 func TestRedactAuthMasksSecrets(t *testing.T) {
@@ -195,5 +200,384 @@ func TestIDsFromRequestPreservesValidOpaqueIDs(t *testing.T) {
 	requestID, traceID := IDsFromRequest(req)
 	if requestID != "req-valid-123" || traceID != "trace_valid_456" {
 		t.Fatalf("valid ids must be preserved: %q %q", requestID, traceID)
+	}
+}
+
+func TestCallRecorderLifecycleStagesDurationAndFindCall(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+	base := time.Date(2026, 12, 29, 10, 0, 0, 0, time.UTC)
+	now := base
+	recorder.SetClock(func() time.Time { return now })
+
+	var handle *CallHandle
+	handle, _ = recorder.Start(context.Background(), CallInfo{
+		CallID:   "call-life-1",
+		TraceID:  "trace-life-1",
+		Endpoint: "/v1/images/generations",
+		Model:    "gpt-image-2.6",
+	})
+
+	// 在途期可见，且未完成前无 DurationMs / CompletedAt。
+	activeSnap := recorder.SnapshotRealtime()
+	if activeSnap.ActiveTotal != 1 || len(activeSnap.Active) != 1 || activeSnap.ActiveTruncated {
+		t.Fatalf("unexpected active snapshot: %+v", activeSnap)
+	}
+	if !activeSnap.Active[0].Active || activeSnap.Active[0].DurationMs != nil || activeSnap.Active[0].CompletedAt != "" {
+		t.Fatalf("active call must not expose completion fields: %+v", activeSnap.Active[0])
+	}
+	if activeSnap.Active[0].StartedAt == "" || activeSnap.Active[0].StartedAt != activeSnap.Active[0].Time {
+		t.Fatalf("StartedAt must align with Time: %+v", activeSnap.Active[0])
+	}
+
+	// 未知阶段名必须被忽略，不污染 CurrentStage 与事件环。
+	handle.RecordStage("arbitrary_uncontrolled_stage", StageStatusStarted)
+	if info := handle.Info(); info.CurrentStage != "" || len(info.Stages) != 0 {
+		t.Fatalf("unknown stage must be ignored, got %+v", info)
+	}
+
+	handle.UpdateMeta("chatgpt", "image", "gpt-image-2.6")
+	now = base.Add(250 * time.Millisecond)
+	handle.RecordStage(StageIngress, StageStatusOK)
+	now = base.Add(1500 * time.Millisecond)
+	handle.RecordStage(StageUpstreamExecute, StageStatusStarted)
+
+	foundActive, ok := recorder.FindCall("call-life-1")
+	if !ok || !foundActive.Active || foundActive.ChannelID != "chatgpt" || foundActive.CurrentStage != StageUpstreamExecute {
+		t.Fatalf("FindCall active mismatch: ok=%v info=%+v", ok, foundActive)
+	}
+	if len(foundActive.Stages) != 2 || foundActive.Stages[1].ElapsedMs == nil || *foundActive.Stages[1].ElapsedMs != 1500 {
+		t.Fatalf("unexpected active stages: %+v", foundActive.Stages)
+	}
+
+	// 推进到 15000ms 完成 -> 应命中 Slow=true；再次 Complete / RecordStage / UpdateMeta 均忽略。
+	now = base.Add(15 * time.Second)
+	handle.Complete(http.StatusOK, nil)
+	now = base.Add(30 * time.Second)
+	handle.Complete(http.StatusInternalServerError, errors.New("Authorization: Bearer sk-should-not-overwrite"))
+	handle.RecordStage(StageResultSave, StageStatusFailed)
+	handle.UpdateMeta("vivify", "edit", "other-model")
+
+	snap := recorder.SnapshotRealtime()
+	if snap.ActiveTotal != 0 || len(snap.Active) != 0 || len(snap.Completed) != 1 {
+		t.Fatalf("post-complete snapshot mismatch: %+v", snap)
+	}
+	got := snap.Completed[0]
+	if got.Active || got.Status != http.StatusOK || got.Error != "" || got.ChannelID != "chatgpt" || got.Model != "gpt-image-2.6" {
+		t.Fatalf("completed call altered after completion: %+v", got)
+	}
+	if got.DurationMs == nil || *got.DurationMs != 15000 || !got.Slow {
+		t.Fatalf("expected 15000ms slow call, got %+v", got)
+	}
+	if got.CompletedAt == "" || len(got.Stages) != 2 {
+		t.Fatalf("completed metadata mismatch: %+v", got)
+	}
+	foundDone, ok := recorder.FindCall("call-life-1")
+	if !ok || foundDone.Active || foundDone.DurationMs == nil || *foundDone.DurationMs != 15000 {
+		t.Fatalf("FindCall completed mismatch: ok=%v info=%+v", ok, foundDone)
+	}
+}
+
+func TestCallRecorderManualUnmeasuredHasNilDurationAndRedactsError(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	// 1. 直接手工构造 StartedCall（未走 Start，无单调起点）完成时，DurationMs 必须保持 nil，绝不伪造 0。
+	var captured CallInfo
+	manual := &StartedCall{
+		info: CallInfo{CallID: "manual-direct", Endpoint: "/v1/images/generations"},
+		done: func(ci CallInfo) { captured = ci },
+	}
+	manual.Complete(http.StatusBadGateway, errors.New("proxy failed http://alice:superpass@10.0.0.1:8080 Bearer sk-secret-xyz"))
+	if captured.DurationMs != nil || captured.Slow {
+		t.Fatalf("manual unmeasured call must keep nil DurationMs and Slow=false: %+v", captured)
+	}
+	if strings.Contains(captured.Error, "superpass") || strings.Contains(captured.Error, "sk-secret-xyz") {
+		t.Fatalf("error leaked secret: %q", captured.Error)
+	}
+
+	// 2. RecordCompleted 未设置 DurationMs 时也保持 nil，绝不伪造 0。
+	rec := recorder.RecordCompleted(CallInfo{
+		CallID:   "manual-rec-1",
+		Endpoint: "/v1/images/generations",
+		Status:   http.StatusInternalServerError,
+		Error:    "upstream error Bearer sk-another-secret",
+	})
+	if rec.DurationMs != nil || rec.Slow {
+		t.Fatalf("RecordCompleted without DurationMs must remain nil: %+v", rec)
+	}
+	if strings.Contains(rec.Error, "sk-another-secret") {
+		t.Fatalf("RecordCompleted error leaked secret: %q", rec.Error)
+	}
+}
+
+func TestCallRecorderBoundedWindowsAndActiveTruncation(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	// 1. 超过 200 在途上限（启动 205 个），总计数精确且标记 active_truncated=true，全部 Complete 后准确归零。
+	const totalActive = DefaultCallActiveCapacity + 5
+	handles := make([]*CallHandle, 0, totalActive)
+	for i := 0; i < totalActive; i++ {
+		h, _ := recorder.Start(context.Background(), CallInfo{
+			CallID:   fmt.Sprintf("act-%03d", i),
+			Endpoint: "/v1/images/generations",
+			Model:    "gpt-image-2.6",
+		})
+		handles = append(handles, h)
+	}
+	snap := recorder.SnapshotRealtime()
+	if snap.ActiveTotal != totalActive {
+		t.Fatalf("ActiveTotal = %d, want %d", snap.ActiveTotal, totalActive)
+	}
+	if len(snap.Active) != DefaultCallActiveCapacity {
+		t.Fatalf("len(Active) = %d, want %d", len(snap.Active), DefaultCallActiveCapacity)
+	}
+	if !snap.ActiveTruncated {
+		t.Fatalf("expected ActiveTruncated=true when %d active exceeds %d", totalActive, DefaultCallActiveCapacity)
+	}
+
+	// 完成前 5 条：active_total=200，但仍有 5 条未在明细中，故 active_truncated 仍为 true。
+	for i := 0; i < 5; i++ {
+		handles[i].Complete(http.StatusOK, nil)
+	}
+	mid := recorder.SnapshotRealtime()
+	if mid.ActiveTotal != totalActive-5 || len(mid.Active) != DefaultCallActiveCapacity-5 || !mid.ActiveTruncated {
+		t.Fatalf("mid truncation state mismatch: total=%d len=%d trunc=%v", mid.ActiveTotal, len(mid.Active), mid.ActiveTruncated)
+	}
+
+	// 全部完成：active_total=0、len(Active)=0、active_truncated=false。
+	for i := 5; i < totalActive; i++ {
+		handles[i].Complete(http.StatusOK, nil)
+	}
+	done := recorder.SnapshotRealtime()
+	if done.ActiveTotal != 0 || len(done.Active) != 0 || done.ActiveTruncated {
+		t.Fatalf("expected zero active after all complete: total=%d len=%d trunc=%v", done.ActiveTotal, len(done.Active), done.ActiveTruncated)
+	}
+	if len(done.Completed) != totalActive {
+		t.Fatalf("len(Completed) = %d, want %d", len(done.Completed), totalActive)
+	}
+
+	// 2. 单调用事件上限 16、全局事件环上限 200。
+	recorder.Reset()
+	evCall, _ := recorder.Start(context.Background(), CallInfo{CallID: "ev-call", Endpoint: "/v1/images/generations"})
+	for i := 0; i < DefaultPerCallStagesLimit+4; i++ {
+		evCall.RecordStage(StageUpstreamExecute, StageStatusStarted)
+	}
+	if got := len(evCall.Info().Stages); got != DefaultPerCallStagesLimit {
+		t.Fatalf("per-call stages len = %d, want %d", got, DefaultPerCallStagesLimit)
+	}
+	evCall.Complete(http.StatusOK, nil)
+
+	for i := 0; i < DefaultStageEventCapacity+30; i++ {
+		h, _ := recorder.Start(context.Background(), CallInfo{CallID: fmt.Sprintf("ev-ring-%03d", i), Endpoint: "/v1/images/generations"})
+		h.RecordStage(StageIngress, StageStatusOK)
+		h.Complete(http.StatusOK, nil)
+	}
+	evSnap := recorder.SnapshotRealtime()
+	if len(evSnap.Events) != DefaultStageEventCapacity {
+		t.Fatalf("global events len = %d, want %d", len(evSnap.Events), DefaultStageEventCapacity)
+	}
+
+	// 3. 完成窗口 1001 条淘汰：第 1 条被挤出，保留末 1000 条。
+	recorder.Reset()
+	for i := 1; i <= DefaultCallCompletedCapacity+1; i++ {
+		h, _ := recorder.Start(context.Background(), CallInfo{
+			CallID:   fmt.Sprintf("ring-%04d", i),
+			Endpoint: "/v1/images/generations",
+		})
+		h.Complete(http.StatusOK, nil)
+	}
+	ringSnap := recorder.SnapshotRealtime()
+	if len(ringSnap.Completed) != DefaultCallCompletedCapacity {
+		t.Fatalf("completed window len = %d, want %d", len(ringSnap.Completed), DefaultCallCompletedCapacity)
+	}
+	if ringSnap.Completed[0].CallID != "ring-0002" || ringSnap.Completed[len(ringSnap.Completed)-1].CallID != "ring-1001" {
+		t.Fatalf("ring eviction order wrong: first=%s last=%s", ringSnap.Completed[0].CallID, ringSnap.Completed[len(ringSnap.Completed)-1].CallID)
+	}
+	if _, ok := recorder.FindCall("ring-0001"); ok {
+		t.Fatalf("evicted ring-0001 must not be found")
+	}
+	if _, ok := recorder.FindCall("ring-1001"); !ok {
+		t.Fatalf("latest ring-1001 must be found")
+	}
+}
+
+func TestCallRecorderResetIsolatesStaleHandles(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	stale, _ := recorder.Start(context.Background(), CallInfo{CallID: "stale-active", Endpoint: "/v1/images/generations"})
+	stale.RecordStage(StageIngress, StageStatusStarted)
+	finished, _ := recorder.Start(context.Background(), CallInfo{CallID: "stale-done", Endpoint: "/v1/images/generations"})
+	finished.Complete(http.StatusOK, nil)
+
+	recorder.Reset()
+	empty := recorder.SnapshotRealtime()
+	if empty.ActiveTotal != 0 || len(empty.Active) != 0 || len(empty.Completed) != 0 || len(empty.Events) != 0 {
+		t.Fatalf("Reset must clear all windows: %+v", empty)
+	}
+
+	fresh, _ := recorder.Start(context.Background(), CallInfo{CallID: "fresh-active", Endpoint: "/v1/images/generations"})
+	// 旧世代句柄在 Reset 后继续上报阶段与完成，绝不能扣减新世代计数或写回新快照。
+	stale.RecordStage(StageUpstreamExecute, StageStatusFailed)
+	stale.Complete(http.StatusBadGateway, errors.New("stale failure"))
+
+	after := recorder.SnapshotRealtime()
+	if after.ActiveTotal != 1 || len(after.Active) != 1 || after.Active[0].CallID != "fresh-active" {
+		t.Fatalf("stale handle polluted active window: %+v", after)
+	}
+	if len(after.Completed) != 0 || len(after.Events) != 0 {
+		t.Fatalf("stale handle polluted completed/events window: completed=%d events=%d", len(after.Completed), len(after.Events))
+	}
+	fresh.Complete(http.StatusOK, nil)
+	finalSnap := recorder.SnapshotRealtime()
+	if finalSnap.ActiveTotal != 0 || len(finalSnap.Completed) != 1 || finalSnap.Completed[0].CallID != "fresh-active" {
+		t.Fatalf("final snapshot mismatch: %+v", finalSnap)
+	}
+}
+
+func TestCallRecorderConcurrentReadWriteSafety(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+	var wg sync.WaitGroup
+
+	// 并发写入与阶段埋点
+	for g := 0; g < 8; g++ {
+		wg.Add(1)
+		go func(worker int) {
+			defer wg.Done()
+			for i := 0; i < 60; i++ {
+				h, _ := recorder.Start(context.Background(), CallInfo{
+					CallID:   fmt.Sprintf("w%d-c%d", worker, i),
+					Endpoint: "/v1/images/generations",
+					Model:    "gpt-image-2.6",
+				})
+				h.UpdateMeta("chatgpt", "image", "gpt-image-2.6")
+				h.RecordStage(StageIngress, StageStatusOK)
+				h.RecordStage(StageAccountSelect, StageStatusOK)
+				h.RecordStage(StageUpstreamExecute, StageStatusStarted)
+				h.Complete(http.StatusOK, nil)
+				h.Complete(http.StatusInternalServerError, errors.New("duplicate complete"))
+			}
+		}(g)
+	}
+
+	// 并发读取快照与查询
+	for r := 0; r < 4; r++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := 0; i < 100; i++ {
+				snap := recorder.SnapshotRealtime()
+				_ = len(snap.Active) + len(snap.Completed) + len(snap.Events)
+				_, _ = recorder.FindCall("w0-c10")
+			}
+		}()
+	}
+
+	wg.Wait()
+	final := recorder.SnapshotRealtime()
+	if final.ActiveTotal != 0 || len(final.Active) != 0 {
+		t.Fatalf("concurrent workers left active calls: total=%d len=%d", final.ActiveTotal, len(final.Active))
+	}
+	if len(final.Completed) != 480 {
+		t.Fatalf("completed count = %d, want 480", len(final.Completed))
+	}
+}
+
+func TestCallRecorderSanitizesAndTruncatesInboundMetadata(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	jwt3Part := "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiJzZWNyZXQtdXNlciJ9.SflKxwRJSMeKKF2QT4fwpMeJf36POk6yJV_adQssw5c"
+	jwt2Part := "eyJhbGciOiJIUzI1NiJ9.eyJwbGF5bG9hZCI6InNlY3JldDIifQ"
+	bearerSecret := "super-secret-bearer-token-999"
+	proxyPass := "hunter2proxysecret"
+
+	// 1. Start 入站超长多字节 UTF-8 + 携带 Bearer 与 JWT 的元数据
+	overlongModel := "Bearer " + bearerSecret + " " + jwt3Part + " " + strings.Repeat("模型", 80)
+	overlongEndpoint := "/v1/images/generations?api_key=querysecret123&" + strings.Repeat("路", 60)
+	overlongTrace := "trace-" + jwt2Part + "-" + strings.Repeat("t", 160)
+
+	h, _ := recorder.Start(context.Background(), CallInfo{
+		CallID:   "call-meta-cap-1",
+		TraceID:  overlongTrace,
+		Endpoint: overlongEndpoint,
+		Model:    overlongModel,
+	})
+	h.RecordStage(StageIngress, StageStatusStarted)
+
+	// 检查在途快照与阶段事件环
+	activeSnap := recorder.SnapshotRealtime()
+	if len(activeSnap.Active) != 1 || len(activeSnap.Events) != 1 {
+		t.Fatalf("unexpected active snapshot: active=%d events=%d", len(activeSnap.Active), len(activeSnap.Events))
+	}
+	act := activeSnap.Active[0]
+	for name, val := range map[string]string{
+		"model":    act.Model,
+		"endpoint": act.Endpoint,
+		"trace_id": act.TraceID,
+	} {
+		if len(val) > maxCallModelBytes {
+			t.Fatalf("active %s exceeded %d bytes: len=%d val=%q", name, maxCallModelBytes, len(val), val)
+		}
+		if !utf8.ValidString(val) {
+			t.Fatalf("active %s produced invalid UTF-8: %q", name, val)
+		}
+	}
+	for _, secret := range []string{bearerSecret, "SflKxwRJSMeKKF2", "eyJzdWIi", "eyJwbGF5bG9hZCI", "querysecret123"} {
+		if strings.Contains(act.Model, secret) || strings.Contains(act.Endpoint, secret) || strings.Contains(act.TraceID, secret) {
+			t.Fatalf("active call leaked secret %q: %+v", secret, act)
+		}
+		if strings.Contains(activeSnap.Events[0].Model, secret) || strings.Contains(activeSnap.Events[0].TraceID, secret) {
+			t.Fatalf("stage event leaked secret %q: %+v", secret, activeSnap.Events[0])
+		}
+	}
+	if len(activeSnap.Events[0].Model) > maxCallModelBytes || !utf8.ValidString(activeSnap.Events[0].Model) {
+		t.Fatalf("stage event model invalid/unbounded: len=%d valid=%v", len(activeSnap.Events[0].Model), utf8.ValidString(activeSnap.Events[0].Model))
+	}
+
+	// 2. UpdateMeta 传入带 2 段 eyJ + 换行注入 + 超长中文的模型名，再次 RecordStage 与 Complete
+	dirtyUpdateModel := "prefix-" + jwt2Part + "\r\nhttp://admin:" + proxyPass + "@10.0.0.1:8080/" + strings.Repeat("画", 80)
+	h.UpdateMeta("chatgpt", "image", dirtyUpdateModel)
+	h.RecordStage(StageUpstreamExecute, StageStatusFailed)
+	h.Complete(http.StatusBadGateway, errors.New("Authorization: Bearer "+bearerSecret+" "+strings.Repeat("错", 120)))
+
+	doneSnap := recorder.SnapshotRealtime()
+	if len(doneSnap.Completed) != 1 || len(doneSnap.Events) != 2 {
+		t.Fatalf("unexpected completed snapshot: completed=%d events=%d", len(doneSnap.Completed), len(doneSnap.Events))
+	}
+	done := doneSnap.Completed[0]
+	if len(done.Model) > maxCallModelBytes || !utf8.ValidString(done.Model) {
+		t.Fatalf("completed model invalid/unbounded: len=%d valid=%v val=%q", len(done.Model), utf8.ValidString(done.Model), done.Model)
+	}
+	if strings.ContainsAny(done.Model, "\r\n") {
+		t.Fatalf("completed model retained CR/LF: %q", done.Model)
+	}
+	if len(done.Error) > maxCallErrorBytes || !utf8.ValidString(done.Error) {
+		t.Fatalf("completed error invalid/unbounded: len=%d valid=%v val=%q", len(done.Error), utf8.ValidString(done.Error), done.Error)
+	}
+	for _, secret := range []string{bearerSecret, proxyPass, "eyJwbGF5bG9hZCI", jwt2Part} {
+		if strings.Contains(done.Model, secret) || strings.Contains(done.Error, secret) {
+			t.Fatalf("completed call leaked secret %q: model=%q err=%q", secret, done.Model, done.Error)
+		}
+		if strings.Contains(doneSnap.Events[1].Model, secret) {
+			t.Fatalf("second stage event leaked secret %q: %+v", secret, doneSnap.Events[1])
+		}
+	}
+
+	// 3. RecordCompleted 直接写入超长含凭据元数据同样必须脱敏并安全截断
+	rec := recorder.RecordCompleted(CallInfo{
+		CallID:   "call-meta-rec-2",
+		Endpoint: "/v1/images/edits",
+		Model:    "Bearer " + bearerSecret + " " + strings.Repeat("图", 70),
+		Error:    "http://u:" + proxyPass + "@proxy.local:8080 " + strings.Repeat("失", 120),
+	})
+	if len(rec.Model) > maxCallModelBytes || !utf8.ValidString(rec.Model) || strings.Contains(rec.Model, bearerSecret) {
+		t.Fatalf("RecordCompleted model not sanitized/bounded: len=%d val=%q", len(rec.Model), rec.Model)
+	}
+	if len(rec.Error) > maxCallErrorBytes || !utf8.ValidString(rec.Error) || strings.Contains(rec.Error, proxyPass) {
+		t.Fatalf("RecordCompleted error not sanitized/bounded: len=%d val=%q", len(rec.Error), rec.Error)
 	}
 }

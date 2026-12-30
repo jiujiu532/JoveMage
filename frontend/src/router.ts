@@ -68,6 +68,7 @@ export function createConsoleRouter(
     context: {
       auth: services.auth,
       queryClient,
+      basepath,
     },
   })
 

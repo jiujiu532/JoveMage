@@ -13,6 +13,12 @@ import {
 
 function parseTargetLocation(safeTarget: string) {
   const parsed = new URL(safeTarget, 'http://localhost.invalid')
+  if (parsed.pathname === '/monitor') {
+    return {
+      to: '/monitor' as const,
+      search: undefined,
+    }
+  }
   if (parsed.pathname === '/accounts') {
     const raw: Record<string, unknown> = {}
     parsed.searchParams.forEach((value, key) => {
@@ -51,6 +57,8 @@ function LoginRouteComponent() {
             search: dest.search,
             replace: true,
           })
+        } else if (dest.to === '/monitor') {
+          void navigate({ to: '/monitor', replace: true })
         } else {
           void navigate({ to: '/', replace: true })
         }
@@ -73,13 +81,18 @@ export const Route = createFileRoute('/login')({
       throw redirect({ to: '/setup', replace: true })
     }
     if (session.authenticated) {
-      const dest = parseTargetLocation(sanitizeRedirectTarget(search.redirect))
+      const dest = parseTargetLocation(
+        sanitizeRedirectTarget(search.redirect, context.basepath),
+      )
       if (dest.to === '/accounts') {
         throw redirect({
           to: '/accounts',
           search: dest.search,
           replace: true,
         })
+      }
+      if (dest.to === '/monitor') {
+        throw redirect({ to: '/monitor', replace: true })
       }
       throw redirect({ to: '/', replace: true })
     }

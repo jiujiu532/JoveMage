@@ -35,7 +35,7 @@ export function verify(result, required, ordinary = false) {
     if (Action === 'output' || Action === 'build-output') {
       const location = Output.match(/\b[\w.-]+\.go:\d+/)?.[0]
       if (location) locations.add(location)
-      const metric = Output.trim().match(/(?:^|\s)P7_METRIC (backend=(?:sqlite|mysql|postgres) (?:query|phase)=[a-z_]+(?: [a-z0-9_]+=[\w.+%/-]+)*)$/)
+      const metric = Output.trim().match(/(?:^|\s)(?:P7|F2)_METRIC (backend=(?:sqlite|mysql|postgres) (?:query|phase)=[a-z0-9_-]+(?: [a-z0-9_]+=[\w.+%/-]+)*)$/)
       if (metric && !/password|token|secret|dsn/i.test(metric[1])) metrics.push(metric[1])
       continue
     }
@@ -133,6 +133,14 @@ export function checkEvidence(label, backend, metrics) {
     if (!summary || !/ capacity=(met|below|limited|log_degraded) /.test(summary)) throw Error('Missing full capacity report')
     if (!summary.includes(' capacity=met ')) console.log(`::warning::${backend}: 10,000 RPM not demonstrated`)
   }
+  if (label.includes('/TestF2StatsAndMonitorConcurrentCapacity/')) {
+    const summary = metrics.find(m => m.startsWith(`backend=${backend} phase=summary mode=full `))
+    if (!summary || !/ capacity=(met|below|limited|log_degraded) /.test(summary)) throw Error('Missing full F2 capacity report')
+    if (!summary.includes(' capacity=limited ') && !summary.includes(' bucket_parity=exact')) {
+      throw Error(`Missing exact bucket parity in F2 capacity report: ${backend}`)
+    }
+    if (!summary.includes(' capacity=met ')) console.log(`::warning::${backend}: F2 10,000 RPM concurrent capacity not demonstrated`)
+  }
 }
 
 function run(label, flags, required, vars = {}, ordinary = false) {
@@ -158,7 +166,9 @@ function suite(pkg, name, children, backend, mode) {
   for (const db of external) {
     if (!backend || backend === db) Object.assign(vars, provision(db))
   }
-  const tags = name === 'TestP7ImageCapacity' ? 'dbintegration,p7capacity' : 'dbintegration'
+  const tags = (name === 'TestP7ImageCapacity' || name === 'TestF2StatsAndMonitorConcurrentCapacity')
+    ? 'dbintegration,p7capacity'
+    : 'dbintegration'
   const label = [pkg, name, backend, mode].filter(Boolean).join('/')
   run(label, ['-p=1', `-tags=${tags}`, '-run', `^${name}$`, `./internal/${pkg}`],
     [name, ...children.map(child => `${name}/${child}`)], vars)
@@ -190,10 +200,13 @@ function main(group) {
           [restore, `${restore}/${restoreCases[0]}`])
         run('app/smoke', ['-tags=dbintegration,p7capacity', '-run', '^TestP7ImageCapacity$', './internal/app'],
           ['TestP7ImageCapacity'], { JOVEMAGE_TEST_BACKEND: 'sqlite', JOVEMAGE_P7_SMOKE: '1' })
+        run('app/f2-smoke', ['-tags=dbintegration,p7capacity', '-run', '^TestF2StatsAndMonitorConcurrentCapacity$', './internal/app'],
+          ['TestF2StatsAndMonitorConcurrentCapacity'], { JOVEMAGE_TEST_BACKEND: 'sqlite', JOVEMAGE_P7_SMOKE: '1' })
       }
       break
     case 'capacity':
       for (const db of databases) suite('app', 'TestP7ImageCapacity', [], db)
+      for (const db of databases) suite('app', 'TestF2StatsAndMonitorConcurrentCapacity', [], db)
       break
     default: throw Error('Unknown test group')
   }

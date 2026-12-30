@@ -11,8 +11,13 @@ export const DEFAULT_SPEC_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'admin.js
 export const DEFAULT_PENDING_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'pending.json')
 export const DEFAULT_SCHEMA_PATH = path.resolve(FRONTEND_DIR, 'src', 'api', 'schema.d.ts')
 
-export const BASELINE_ADMIN_PATHS = 62
-export const BASELINE_ADMIN_OPERATIONS = 109
+export const BASELINE_ADMIN_PATHS = 63
+export const BASELINE_ADMIN_OPERATIONS = 111
+
+export const REQUIRED_COVERED_PHASES = Object.freeze({
+  F1: 18,
+  F2: 30,
+})
 
 const HTTP_METHODS = new Set([
   'get',
@@ -25,7 +30,7 @@ const HTTP_METHODS = new Set([
   'trace',
 ])
 
-const ALLOWED_PENDING_PHASES = new Set(['F2', 'F3', 'F4', 'F5'])
+const ALLOWED_PENDING_PHASES = new Set(['F3', 'F4', 'F5'])
 
 const GENERATED_BANNER = [
   '/**',
@@ -249,7 +254,7 @@ function validateOperationEntry(entry, label, errors, requirePhase) {
   if (requirePhase) {
     if (typeof phase !== 'string' || !ALLOWED_PENDING_PHASES.has(phase)) {
       errors.push(
-        `${label} (${method} ${routePath}) must declare phase in F2|F3|F4|F5, got ${JSON.stringify(phase)}`,
+        `${label} (${method} ${routePath}) must declare phase in F3|F4|F5, got ${JSON.stringify(phase)}`,
       )
       return null
     }
@@ -261,8 +266,9 @@ function validateOperationEntry(entry, label, errors, requirePhase) {
  * 校验 admin.json 与 pending.json 的双向基线完整性：
  * 1. OpenAPI 3.1、纯本地 $ref、全部 HEAD 无响应体；
  * 2. admin.json 与 pending.json 内部无重复、两者零交叠；
- * 3. covered_phases.F1 全部操作必须仍在 admin.json（禁止退回 pending）；
- * 4. admin.json 与 covered_phases 完全一致，且与 pending 并集严格等于基线（62 路径 / 109 操作）。
+ * 3. covered_phases.F1（18）与 covered_phases.F2（30）全部操作必须仍在 admin.json（禁止退回 pending）；
+ * 4. pending.json 仅允许 F3/F4/F5，零 F2 残留；
+ * 5. admin.json 与 covered_phases 完全一致，且与 pending 并集严格等于基线（63 路径 / 111 操作）。
  */
 export function validateContractDocuments(spec, pending) {
   assertLocalRefsOnly(spec)
@@ -289,10 +295,19 @@ export function validateContractDocuments(spec, pending) {
   }
 
   const coveredKeys = new Set()
-  const f1Keys = new Set()
-  if (!isPlainObject(pending.covered_phases) || !Array.isArray(pending.covered_phases.F1) || pending.covered_phases.F1.length === 0) {
-    errors.push('pending.json must define non-empty covered_phases.F1 array')
+  const requiredPhaseKeys = new Map()
+  if (!isPlainObject(pending.covered_phases)) {
+    errors.push('pending.json must define a covered_phases object')
   } else {
+    for (const [reqPhase, expectedCount] of Object.entries(REQUIRED_COVERED_PHASES)) {
+      const entries = pending.covered_phases[reqPhase]
+      if (!Array.isArray(entries) || entries.length !== expectedCount) {
+        errors.push(
+          `pending.json covered_phases.${reqPhase} must be an array of ${expectedCount} operations, got ${Array.isArray(entries) ? entries.length : typeof entries}`,
+        )
+      }
+      requiredPhaseKeys.set(reqPhase, new Set())
+    }
     for (const [phaseName, entries] of Object.entries(pending.covered_phases)) {
       if (!Array.isArray(entries)) {
         errors.push(`covered_phases.${phaseName} must be an array`)
@@ -310,8 +325,8 @@ export function validateContractDocuments(spec, pending) {
           errors.push(`Duplicate covered operation across covered_phases: ${parsed.key}`)
         }
         coveredKeys.add(parsed.key)
-        if (phaseName === 'F1') {
-          f1Keys.add(parsed.key)
+        if (requiredPhaseKeys.has(phaseName)) {
+          requiredPhaseKeys.get(phaseName).add(parsed.key)
         }
       })
     }
@@ -333,13 +348,19 @@ export function validateContractDocuments(spec, pending) {
     })
   }
 
-  // 1. 禁止 F1 已覆盖操作缺失或退回 pending
-  for (const key of f1Keys) {
-    if (!specKeys.has(key)) {
-      errors.push(`Covered F1 operation missing from admin.json (regression forbidden): ${key}`)
-    }
-    if (pendingKeys.has(key)) {
-      errors.push(`Covered F1 operation cannot regress into pending.json: ${key}`)
+  // 1. 禁止 F1 / F2 已覆盖操作缺失或退回 pending
+  for (const [phaseName, keys] of requiredPhaseKeys.entries()) {
+    for (const key of keys) {
+      if (!specKeys.has(key)) {
+        errors.push(
+          `Covered ${phaseName} operation missing from admin.json (regression forbidden): ${key}`,
+        )
+      }
+      if (pendingKeys.has(key)) {
+        errors.push(
+          `Covered ${phaseName} operation cannot regress into pending.json: ${key}`,
+        )
+      }
     }
   }
 

@@ -191,7 +191,7 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     vi.unstubAllGlobals()
   })
 
-  it('桌面端渲染品牌、版本号、唯一两条真实导航、纯文本页头与面包屑', async () => {
+  it('桌面端渲染品牌、版本号、三条真实导航（概览/实时监控/账号管理）、纯文本页头与面包屑', async () => {
     const user = userEvent.setup()
     const onNavigate = vi.fn()
     const onLogout = vi.fn()
@@ -216,10 +216,12 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
 
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
     const links = within(nav).getAllByRole('link')
-    expect(links).toHaveLength(2)
+    expect(links).toHaveLength(3)
     expect(links[0]).toHaveAttribute('aria-current', 'page')
     expect(links[0]).toHaveAttribute('href', '/jovemage/')
-    expect(links[1]).toHaveAttribute('href', '/jovemage/accounts')
+    expect(links[1]).toHaveAttribute('href', '/jovemage/monitor')
+    expect(links[1]).toHaveAccessibleName('实时监控')
+    expect(links[2]).toHaveAttribute('href', '/jovemage/accounts')
 
     const heading = screen.getByRole('heading', { level: 1, name: '概览' })
     expect(heading).toHaveAttribute('id', 'console-page-heading')
@@ -230,6 +232,9 @@ describe('ConsoleShell / ThemeControl / ScenarioMenu', () => {
     expect(within(breadcrumb).getByText('概览')).toBeInTheDocument()
 
     await user.click(links[1]!)
+    expect(onNavigate).toHaveBeenCalledWith('/monitor')
+
+    await user.click(links[2]!)
     expect(onNavigate).toHaveBeenCalledWith('/accounts')
 
     expect(screen.queryByRole('button', { name: '退出登录' })).not.toBeInTheDocument()

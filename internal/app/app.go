@@ -198,6 +198,8 @@ type App struct {
 	SQLStore *storage.SQLStore
 	// sqlLogs 是 Q6 异步批量日志域，停机时须先于 SQLStore.Close 排空关闭。
 	sqlLogs *logs.SQLLogsDomain
+	// CallStats 是 F2 派生调用统计增量聚合与查询引擎，停机时须在 sqlLogs 排空后、SQLStore 关闭前停止。
+	CallStats *logs.CallStatsEngine
 	// ipPolicyStore 是 P1-Q4 双层 IP/CIDR 策略与可信代理 SQL 仓储。
 	ipPolicyStore *auth.SQLIPPolicyStore
 	// logicBackup 是 P3 jovemage-v3 跨库逻辑备份与恢复控制器。
@@ -530,6 +532,7 @@ func newWithSQLBootstrap(
 		retentionRunner  *media.RetentionRunner
 		recoveryWorker   *media.ImageRecoveryWorker
 		sqlLogsDomain    *logs.SQLLogsDomain
+		callStatsEngine  *logs.CallStatsEngine
 		sqlIPPolicyStore *auth.SQLIPPolicyStore
 		sqlLogicCtrl     *sqlLogicBackupController
 	)
@@ -545,6 +548,7 @@ func newWithSQLBootstrap(
 			ProxyRegistry: proxyRegistry,
 			AccountPool:   accountPool,
 			Logger:        logger,
+			Calls:         calls,
 			Cooldown:      cooldown,
 			Circuit:       circuit,
 			Budget:        budget,
@@ -585,6 +589,7 @@ func newWithSQLBootstrap(
 		retentionRunner = sqlBundle.retentionRunner
 		recoveryWorker = sqlBundle.recoveryWorker
 		sqlLogsDomain = sqlBundle.logsDomain
+		callStatsEngine = sqlBundle.callStats
 		sqlIPPolicyStore = sqlBundle.ipPolicyStore
 		sqlLogicCtrl = sqlBundle.logicBackup
 	}
@@ -621,6 +626,7 @@ func newWithSQLBootstrap(
 		AccountsRepo:        effectiveAccRepo,
 		GalleryTags:         effectiveTags,
 		LogsRepo:            effectiveLogs,
+		OverviewStats:       callStatsEngine,
 		LogsPath:            "",
 		UsageRepo:           effectiveUsage,
 		ImageService:        effectiveImgSvc,
@@ -693,6 +699,7 @@ func newWithSQLBootstrap(
 		ownedTransport:      ownedTransport,
 		SQLStore:            sqlStore,
 		sqlLogs:             sqlLogsDomain,
+		CallStats:           callStatsEngine,
 		ipPolicyStore:       sqlIPPolicyStore,
 		logicBackup:         sqlLogicCtrl,
 		MediaSync:           syncWorker,
@@ -736,6 +743,7 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 	registry := a.Channels
 	accountPool := a.Accounts
 	logger := a.Logger
+	calls := a.Calls
 	cooldown := a.Cooldown
 	circuit := a.Circuit
 	budget := a.Budget
@@ -760,6 +768,7 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 		ProxyRegistry: proxyReg,
 		AccountPool:   accountPool,
 		Logger:        logger,
+		Calls:         calls,
 		Cooldown:      cooldown,
 		Circuit:       circuit,
 		Budget:        budget,
@@ -798,6 +807,7 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 	a.TokenRefresher = bundle.tokenRefresher
 	a.ProbeRefresher = bundle.probeRefresher
 	a.sqlLogs = bundle.logsDomain
+	a.CallStats = bundle.callStats
 	a.ipPolicyStore = bundle.ipPolicyStore
 	a.logicBackup = bundle.logicBackup
 	a.MediaSync = bundle.syncWorker
@@ -828,6 +838,7 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 			AccountsRepo:   bundle.accountsRepo,
 			UsageRepo:      bundle.usageRepo,
 			LogsRepo:         bundle.logsRepo,
+			OverviewStats:    bundle.callStats,
 			ImageService:     bundle.imageService,
 			ImageTasks:       bundle.imageTasks,
 			MaintenanceEpoch: sqlStore.MaintenanceEpoch,
@@ -1459,6 +1470,7 @@ func (a *App) Close() error {
 		retentionRunner := a.MediaRetention
 		remoteStorage := a.RemoteStorage
 		sqlLogs := a.sqlLogs
+		callStats := a.CallStats
 		sqlStore := a.SQLStore
 		ownedTr := a.ownedTransport
 		budget := a.Budget
@@ -1485,6 +1497,11 @@ func (a *App) Close() error {
 		if sqlLogs != nil {
 			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = sqlLogs.Close(drainCtx)
+			cancel()
+		}
+		if callStats != nil {
+			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = callStats.Stop(drainCtx)
 			cancel()
 		}
 		if budget != nil {

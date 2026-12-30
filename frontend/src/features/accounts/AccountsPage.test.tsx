@@ -959,11 +959,13 @@ describe('AccountsPage F1 真实只读接入', () => {
     expect(within(drawer).queryByText('近 24 小时调用')).not.toBeInTheDocument()
     expect(
       within(drawer).getByText(
-        'F1 当前提供只读账号台账与诊断状态展示，账号增改、凭据查看/复制、探活与批量操作将在 F2 正式接入。',
+        '当前数据源仅提供只读账号台账与诊断状态展示，未启用账号编辑、凭据查看与写操作能力。',
       ),
     ).toBeInTheDocument()
     expect(drawer.textContent).not.toContain('F0 样板')
     expect(drawer.textContent).not.toContain('合成账号')
+    expect(drawer.textContent).not.toContain('F1 当前提供只读')
+    expect(drawer.textContent).not.toContain('将在 F2')
 
     // 抽屉内仅允许关闭按钮，无任何写操作/探活按钮
     const drawerButtons = within(drawer).getAllByRole('button')
@@ -1057,9 +1059,12 @@ describe('AccountsPage F1 真实只读接入', () => {
     expect(scopeDialog).toHaveTextContent(
       '以下列表仅包含当前页显式勾选的账号记录',
     )
-    expect(scopeDialog).toHaveTextContent('批量操作将在 F2 阶段接入')
+    expect(scopeDialog).toHaveTextContent(
+      '当前数据源仅提供只读范围核对，未启用批量启停、分组绑定或删除等写操作能力。',
+    )
     expect(scopeDialog.textContent).not.toContain('F0 样板')
     expect(scopeDialog.textContent).not.toContain('合成账号')
+    expect(scopeDialog.textContent).not.toContain('将在 F2')
     await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
 
     // 切换至卡片视图，核检时间 null 展示「核检 不可用」而非「核检 null」

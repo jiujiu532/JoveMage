@@ -5,16 +5,22 @@ import type {
   ChannelOverviewItem,
   OverviewCallsSnapshot,
   OverviewPoolSnapshot,
+  OverviewStatsSnapshot,
 } from '@/contracts/console'
 import { formatAccountStatusLabel } from '@/lib/formatters'
 import { ACCOUNT_STATUSES, type AccountChannel } from '@/lib/routes'
 import { cn } from '@/lib/utils'
+import {
+  formatDurationMs,
+  getCoverageBadgeMeta,
+} from './overviewFormat'
 import type { OverviewPageProps } from './OverviewPage'
 
 interface MetricsProps extends OverviewPageProps {
   pool?: OverviewPoolSnapshot
   poolFailed?: boolean
   channels?: ChannelOverviewItem[]
+  stats?: OverviewStatsSnapshot
   calls?: OverviewCallsSnapshot
 }
 
@@ -31,6 +37,7 @@ export function OverviewMetrics({
   pool: poolSnapshot,
   poolFailed = false,
   channels: mergedChannels,
+  stats,
   calls,
   onDrilldownAccounts,
 }: MetricsProps) {
@@ -41,19 +48,53 @@ export function OverviewMetrics({
       ? ((pool.normal / pool.total) * 100).toFixed(1)
       : null
 
-  // 口径异常时一律按不可用呈现，绝不把异常数据或旧区间缓存冒充为当前统计。
-  const isScopeUnavailable = calls?.scope === 'unavailable'
-  const validCalls = calls && !isScopeUnavailable ? calls : undefined
+  // F2 派生统计优先；缺省时回退至 F0 演示 / 兼容 calls 快照。
+  const isDerived = Boolean(stats)
+  const isStatsInvalidated = stats?.coverage.status === 'invalidated'
+  const hasCoveredBuckets = stats
+    ? stats.coverage.complete ||
+      stats.buckets.length === 0 ||
+      stats.buckets.some((bucket) => bucket.covered)
+    : false
+  const hasUsableDerived = Boolean(
+    stats && !isStatsInvalidated && hasCoveredBuckets,
+  )
+  const coverageBadge = stats ? getCoverageBadgeMeta(stats.coverage) : null
 
-  const total = validCalls?.totalCalls ?? null
-  const success = validCalls?.successCalls ?? null
-  const failed = validCalls?.failedCalls ?? null
-  const limited = validCalls?.limitedCalls ?? null
+  // F0/F1 口径异常时一律按不可用呈现，绝不把异常数据或旧区间缓存冒充为当前统计。
+  const isScopeUnavailable = !isDerived && calls?.scope === 'unavailable'
+  const validCalls = !isDerived && calls && !isScopeUnavailable ? calls : undefined
+
+  const total = isDerived
+    ? hasUsableDerived
+      ? stats!.totals.total
+      : null
+    : (validCalls?.totalCalls ?? null)
+  const success = isDerived
+    ? hasUsableDerived
+      ? stats!.totals.success
+      : null
+    : (validCalls?.successCalls ?? null)
+  const failed = isDerived
+    ? hasUsableDerived
+      ? stats!.totals.failed
+      : null
+    : (validCalls?.failedCalls ?? null)
+  const limited = isDerived
+    ? hasUsableDerived
+      ? stats!.totals.limited
+      : null
+    : (validCalls?.limitedCalls ?? null)
+  const unknownStatusCount =
+    isDerived && hasUsableDerived ? stats!.totals.unknown : 0
   const failedOrLimitedTotal =
     failed !== null && limited !== null ? failed + limited : null
 
-  const rate =
-    total !== null && total > 0 && success !== null
+  const rate = isDerived
+    ? hasUsableDerived && stats!.totals.total > 0
+      ? stats!.totals.successRate
+      : null
+    : total !== null && total > 0 && success !== null
       ? (100 * success) / total
       : null
   const failRate =
@@ -62,6 +103,15 @@ export function OverviewMetrics({
       : null
   const rateBadge = rate !== null ? getRateBadge(rate) : null
 
+  const avgDurationText =
+    isDerived && hasUsableDerived
+      ? formatDurationMs(
+          stats!.totals.avgDurationMs,
+          stats!.totals.durationSampleCount,
+        )
+      : null
+
+  // 演示/兼容分支趋势辅助指标
   const trend = validCalls?.callTrend ?? null
   const bucketCount = trend?.length ?? 0
   const avgPerBucket =
@@ -77,30 +127,52 @@ export function OverviewMetrics({
       null,
     ) ?? null
 
-  const activeModels =
+  const activeModelsLegacy =
     validCalls?.modelShares?.filter(
       (item) => item.model.trim().length > 0 && item.calls > 0,
     ) ?? null
-  const activeModelCount =
-    validCalls && validCalls.activeModelCount !== null
+
+  const activeModelCount = isDerived
+    ? hasUsableDerived
+      ? stats!.totals.activeModelCount
+      : null
+    : validCalls && validCalls.activeModelCount !== null
       ? validCalls.activeModelCount
-      : activeModels
-        ? new Set(activeModels.map((item) => item.model.trim())).size
+      : activeModelsLegacy
+        ? new Set(activeModelsLegacy.map((item) => item.model.trim())).size
         : null
-  // 真实后端日志不返回模型归属渠道，严禁猜测或展示虚假渠道数徽章。
-  const activeChannelCount =
-    validCalls?.supportsChannelBreakdown && activeModels
+
+  // 派生统计下从权威 stats.channels 统计活跃具名渠道数，绝不从模型名猜测归属。
+  const activeChannelCount = isDerived
+    ? hasUsableDerived
+      ? stats!.channels.filter((ch) => ch.present && ch.total > 0).length
+      : null
+    : validCalls?.supportsChannelBreakdown && activeModelsLegacy
       ? new Set(
-          activeModels
+          activeModelsLegacy
             .map((item) => item.channel)
             .filter((ch): ch is AccountChannel => Boolean(ch)),
         ).size
       : null
-  const topModel = activeModels
-    ? [...activeModels].sort((a, b) => b.calls - a.calls)[0]
+
+  const topDerivedModel =
+    isDerived && hasUsableDerived
+      ? stats!.models.find((m) => m.present && !m.isOther && m.total > 0)
+      : undefined
+  const topLegacyModel = activeModelsLegacy
+    ? [...activeModelsLegacy].sort((a, b) => b.calls - a.calls)[0]
     : undefined
 
   const callsSubtext = (() => {
+    if (isDerived) {
+      if (isStatsInvalidated) return '历史统计重建中，暂不展示旧值'
+      if (!hasUsableDerived) return '当前区间尚无已覆盖段'
+      if (total === 0) return `当前区间暂无已记录调用 · 均耗 ${avgDurationText}`
+      const prefix = !stats!.coverage.complete
+        ? `已覆盖成功 ${success!.toLocaleString('zh-CN')}`
+        : `成功 ${success!.toLocaleString('zh-CN')}`
+      return `${prefix} · 均耗 ${avgDurationText}`
+    }
     if (isScopeUnavailable) return '统计口径异常，暂不可用'
     if (!validCalls || total === null) return '—'
     if (trend !== null && success !== null && avgPerBucket !== null) {
@@ -120,6 +192,21 @@ export function OverviewMetrics({
   })()
 
   const failedSubtext = (() => {
+    if (isDerived) {
+      if (!hasUsableDerived) return isStatsInvalidated ? '统计重建中' : '等待覆盖'
+      if (failedOrLimitedTotal === null || failed === null || limited === null) {
+        return '—'
+      }
+      if (failedOrLimitedTotal === 0) {
+        return unknownStatusCount > 0
+          ? `未知状态 ${unknownStatusCount.toLocaleString('zh-CN')}`
+          : '当前区间零异常'
+      }
+      const base = `失败 ${failed.toLocaleString('zh-CN')} · 限流 ${limited.toLocaleString('zh-CN')}`
+      return unknownStatusCount > 0
+        ? `${base} · 未知 ${unknownStatusCount.toLocaleString('zh-CN')}`
+        : base
+    }
     if (isScopeUnavailable) return '口径不可用'
     if (failedOrLimitedTotal === null || failed === null || limited === null) {
       return '—'
@@ -132,6 +219,33 @@ export function OverviewMetrics({
     if (failedOrLimitedTotal === 0) return '当前区间零异常'
     return `失败 ${failed.toLocaleString('zh-CN')} · 限流 ${limited.toLocaleString('zh-CN')}`
   })()
+
+  const activeModelSubtext = (() => {
+    if (isDerived) {
+      if (!hasUsableDerived) return isStatsInvalidated ? '统计重建中' : '等待覆盖'
+      if (topDerivedModel) {
+        return `主力 ${topDerivedModel.model} · ${topDerivedModel.sharePercent.toFixed(1)}%`
+      }
+      if (stats!.totals.unnamedModelCallsTotal > 0) {
+        return `未标模型 ${stats!.totals.unnamedModelCallsTotal.toLocaleString('zh-CN')} 次`
+      }
+      return '当前区间暂无模型记录'
+    }
+    if (isScopeUnavailable) return '口径不可用'
+    if (topLegacyModel) {
+      return `主力 ${topLegacyModel.model} · ${topLegacyModel.sharePercent.toFixed(1)}%`
+    }
+    if (activeModelCount === 0) return '当前区间暂无模型记录'
+    return '—'
+  })()
+
+  const activeModelTitle = isDerived
+    ? topDerivedModel
+      ? `主力模型 ${topDerivedModel.model}（占比 ${topDerivedModel.sharePercent.toFixed(1)}%）`
+      : undefined
+    : topLegacyModel
+      ? `主力模型 ${topLegacyModel.model}（占比 ${topLegacyModel.sharePercent.toFixed(1)}%）`
+      : undefined
 
   return (
     <section aria-label="号池账号统计">
@@ -229,7 +343,7 @@ export function OverviewMetrics({
           )}
         </div>
 
-        {/* 第 2 格：选期调用次数 */}
+        {/* 第 2 格：选期调用次数（辅显覆盖状态与平均耗时） */}
         <div className="flex flex-col justify-between gap-1 border-t px-[14px] py-[13px] transition-colors hover:bg-[var(--hover)]/60 odd:border-l min-[1080px]:border-t-0 min-[1080px]:border-l min-[1280px]:px-[16px]">
           <span className="flex items-center gap-1.5 text-[var(--muted-foreground)]">
             <Activity
@@ -237,16 +351,30 @@ export function OverviewMetrics({
               className="shrink-0 text-[var(--status-info)]"
               aria-hidden="true"
             />
-            <span>调用次数</span>
+            <span>{isDerived ? '已记录调用' : '调用次数'}</span>
           </span>
-          <div className="flex items-baseline gap-2">
+          <div className="flex flex-wrap items-center gap-1.5">
             <span className="text-[22px] font-semibold leading-tight tracking-tight text-[var(--foreground)]">
               {total !== null ? total.toLocaleString('zh-CN') : '—'}
             </span>
+            {coverageBadge && (
+              <Badge
+                variant={coverageBadge.variant}
+                className="h-[19px] px-1.5 text-[10.5px]"
+              >
+                {coverageBadge.label}
+              </Badge>
+            )}
           </div>
           <span
             className="truncate text-[11.5px] text-[var(--muted-foreground)]"
-            title={callsSubtext !== '—' ? callsSubtext : undefined}
+            title={
+              isDerived && hasUsableDerived
+                ? `${callsSubtext}（有效耗时样本 ${stats!.totals.durationSampleCount.toLocaleString('zh-CN')} 条）`
+                : callsSubtext !== '—'
+                  ? callsSubtext
+                  : undefined
+            }
           >
             {callsSubtext}
           </span>
@@ -278,11 +406,15 @@ export function OverviewMetrics({
           <span className="truncate text-[11.5px] text-[var(--muted-foreground)]">
             {isScopeUnavailable
               ? '口径不可用'
-              : total !== null && success !== null
-                ? total > 0
-                  ? `成功 ${success.toLocaleString('zh-CN')} / 总 ${total.toLocaleString('zh-CN')}`
-                  : '当前区间暂无记录'
-                : '—'}
+              : isDerived && !hasUsableDerived
+                ? isStatsInvalidated
+                  ? '统计重建中'
+                  : '等待覆盖'
+                : total !== null && success !== null
+                  ? total > 0
+                    ? `成功 ${success.toLocaleString('zh-CN')} / 总 ${total.toLocaleString('zh-CN')}`
+                    : '当前区间暂无记录'
+                  : '—'}
           </span>
         </div>
 
@@ -358,19 +490,9 @@ export function OverviewMetrics({
           </div>
           <span
             className="truncate text-[11.5px] text-[var(--muted-foreground)]"
-            title={
-              topModel
-                ? `主力模型 ${topModel.model}（占比 ${topModel.sharePercent.toFixed(1)}%）`
-                : undefined
-            }
+            title={activeModelTitle}
           >
-            {isScopeUnavailable
-              ? '口径不可用'
-              : topModel
-                ? `主力 ${topModel.model} · ${topModel.sharePercent.toFixed(1)}%`
-                : activeModelCount === 0
-                  ? '当前区间暂无模型记录'
-                  : '—'}
+            {activeModelSubtext}
           </span>
         </div>
       </Card>

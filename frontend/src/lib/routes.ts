@@ -25,10 +25,26 @@ export const ACCOUNT_STATUSES = [
 export type AccountEffectiveStatus = (typeof ACCOUNT_STATUSES)[number]
 export type AccountStatusFilter = AccountEffectiveStatus | 'all'
 
-/** F1 阶段实际注册的 4 条前端路由（不注册未迁页面的空壳路由）。 */
+/** F2 阶段实际注册的 5 条前端路由（在 F1 基础上纳入 /monitor，不注册未迁空壳路由）。 */
+export const F2_CONSOLE_ROUTES = [
+  '/setup',
+  '/login',
+  '/',
+  '/monitor',
+  '/accounts',
+] as const
+export type F2ConsoleRoutePath = (typeof F2_CONSOLE_ROUTES)[number]
+export type F2RouteName =
+  | 'setup'
+  | 'login'
+  | 'overview'
+  | 'monitor'
+  | 'accounts'
+
+/** 保留 F1 导出别名，避免既有回归测试断链。 */
 export const F1_CONSOLE_ROUTES = ['/setup', '/login', '/', '/accounts'] as const
-export type F1ConsoleRoutePath = (typeof F1_CONSOLE_ROUTES)[number]
-export type F1RouteName = 'setup' | 'login' | 'overview' | 'accounts'
+export type F1ConsoleRoutePath = F2ConsoleRoutePath
+export type F1RouteName = F2RouteName
 
 export type MigrationPhase = 'F2' | 'F3' | 'F4' | 'F5'
 
@@ -39,11 +55,10 @@ export interface UnmigratedConsoleRouteMeta {
 }
 
 /**
- * 尚未迁移的 18 条旧控制台路由与责任阶段映射表（与 F1 4 条合计覆盖旧版 22 路）。
+ * 尚未迁移的 17 条旧控制台路由与责任阶段映射表（与 F2 5 条合计覆盖旧版 22 路）。
  * 仅用于审计追踪与分阶段迁移规划，严禁注册为空壳页面；访问或回跳时一律安全落回 `/`。
  */
 export const UNMIGRATED_CONSOLE_ROUTES = {
-  '/monitor': { phase: 'F2', title: '实时监控', fallback: '/' },
   '/keys': { phase: 'F3', title: 'API 密钥', fallback: '/' },
   '/proxy': { phase: 'F3', title: '代理管理', fallback: '/' },
   '/logs': { phase: 'F4', title: '日志管理', fallback: '/' },
@@ -476,8 +491,8 @@ function serializeAccountsSearchQuery(
 
 export interface SafeTargetResult {
   readonly valid: boolean
-  readonly name: F1RouteName
-  readonly path: F1ConsoleRoutePath
+  readonly name: F2RouteName
+  readonly path: F2ConsoleRoutePath
   readonly query: Record<string, string>
   readonly fullPath: string
   /** 原始输入存在被规范化、剥离或重定向的差异（如未迁旧路由、重复/多余/敏感参数、尾斜杠） */
@@ -585,6 +600,21 @@ export function safeTarget(
       path: '/',
       query: {},
       fullPath: '/',
+      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+    }
+  }
+
+  if (lookupPath === '/monitor') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const hasQuery = Object.keys(rawQuery).length > 0
+    return {
+      valid: true,
+      name: 'monitor',
+      path: '/monitor',
+      query: {},
+      fullPath: '/monitor',
       normalized: strippedBaseOnce || trailingNormalized || hasQuery,
     }
   }
@@ -708,7 +738,7 @@ export function safeTarget(
 
 /**
  * 登录安全回跳白名单：
- * 仅允许受控内部业务路由 `/` 与 `/accounts`（含白名单查询参数），剥离所有敏感、重复与未知参数，
+ * 仅允许受控内部业务路由 `/`、`/monitor` 与 `/accounts`（含白名单查询参数），剥离所有敏感、重复与未知参数，
  * 拒绝 `/setup`、`/login`、后端保留命名空间、未迁旧路由、外部链接、协议相对路径、点段穿越、编码分隔符与重复基址前缀。
  */
 export function sanitizeRedirectTarget(
@@ -719,6 +749,32 @@ export function sanitizeRedirectTarget(
     allowPublicRoutes: false,
     basePath,
   }).fullPath
+}
+
+/**
+ * 解析根入口旧 Hash 书签（`#/...`），仅解析 hash 内部路径与查询，绝不合并外层 query。
+ * 支持 `/setup`、`/login`、`/`、`/monitor`、`/accounts`；未迁旧路由与非法路径安全落回 `/`。
+ */
+export function parseLegacyHashTarget(
+  rawHash: string,
+  options?: Pick<
+    SafeTargetOptions,
+    'redirectBasePath' | 'normalizeAccountsPageSize'
+  >,
+): SafeTargetResult | null {
+  if (!rawHash.startsWith('#/')) return null
+  const legacyCandidate = rawHash.slice(1)
+  const innerHashIdx = legacyCandidate.indexOf('#')
+  const cleanedCandidate =
+    innerHashIdx >= 0
+      ? legacyCandidate.slice(0, innerHashIdx)
+      : legacyCandidate
+  return safeTarget(cleanedCandidate, {
+    allowPublicRoutes: true,
+    basePath: null,
+    redirectBasePath: options?.redirectBasePath,
+    normalizeAccountsPageSize: options?.normalizeAccountsPageSize,
+  })
 }
 
 export interface LoginUrlSearch {
@@ -858,18 +914,11 @@ export function computeInitialSanitizedLocation(
   if (isAtRootEntry && rawHash.startsWith('#/')) {
     // 旧 Hash 书签单次迁移：仅解析 hash 内部路径与查询，绝不合并外层 query
     migratedFromLegacyHash = true
-    const legacyCandidate = rawHash.slice(1)
-    const innerHashIdx = legacyCandidate.indexOf('#')
-    const cleanedCandidate =
-      innerHashIdx >= 0
-        ? legacyCandidate.slice(0, innerHashIdx)
-        : legacyCandidate
-    target = safeTarget(cleanedCandidate, {
-      allowPublicRoutes: true,
-      basePath: null,
-      redirectBasePath: mountBase,
-      normalizeAccountsPageSize: input.normalizeAccountsPageSize,
-    })
+    target =
+      parseLegacyHashTarget(rawHash, {
+        redirectBasePath: mountBase,
+        normalizeAccountsPageSize: input.normalizeAccountsPageSize,
+      }) ?? FALLBACK_OVERVIEW
   } else if (!stripped.matched) {
     target = FALLBACK_OVERVIEW
   } else {

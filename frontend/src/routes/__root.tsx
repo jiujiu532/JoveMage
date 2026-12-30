@@ -24,9 +24,16 @@ import { parseAccountsSearch, sanitizeRedirectTarget } from '@/lib/routes'
 export interface ConsoleRouterContext {
   auth: ConsoleAuthService
   queryClient: QueryClient
+  basepath?: string
 }
 
-const KNOWN_F1_PATHS = new Set(['/', '/accounts', '/login', '/setup'])
+const KNOWN_CONSOLE_PATHS = new Set([
+  '/',
+  '/monitor',
+  '/accounts',
+  '/login',
+  '/setup',
+])
 
 function RootLayout() {
   const { auth } = useConsoleServices()
@@ -106,6 +113,13 @@ function RootLayout() {
             basePath,
           )
           const parsed = new URL(safeTarget, 'http://localhost.invalid')
+          if (parsed.pathname === '/monitor') {
+            await navigate({
+              to: '/monitor',
+              replace: true,
+            })
+            return
+          }
           if (parsed.pathname === '/accounts') {
             const raw: Record<string, unknown> = {}
             parsed.searchParams.forEach((value, key) => {
@@ -223,7 +237,7 @@ export const Route = createRootRouteWithContext<ConsoleRouterContext>()({
     }
 
     // TanStack Router 已剥离一次 basepath，此处不再重复裁剪
-    if (!KNOWN_F1_PATHS.has(pathname)) {
+    if (!KNOWN_CONSOLE_PATHS.has(pathname)) {
       if (session.authenticated) {
         throw redirect({ to: '/', replace: true })
       }

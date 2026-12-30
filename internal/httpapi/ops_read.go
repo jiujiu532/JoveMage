@@ -3,8 +3,10 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -43,7 +45,9 @@ const (
 	opsUsageMaxLimit     = 1000
 
 	// opsMonitorCapacity 对齐 observability.CallRecorder 的环形上限。
-	opsMonitorCapacity = 1000
+	opsMonitorCapacity    = observability.DefaultCallCompletedCapacity
+	opsMonitorSlowLimit   = 50
+	opsMonitorEventsLimit = 100
 )
 
 var (
@@ -728,53 +732,86 @@ func isCallLogImage(call observability.CallInfo) bool {
 	return strings.Contains(endpoint, "/images/") || (strings.Contains(endpoint, "/v1/chat") && strings.Contains(model, "image"))
 }
 
-// handleAPIMonitorRealtime 从 CallRecorder 返回监控快照：window/summary/recent。
+// handleAPIMonitorRealtime 从 CallRecorder 返回同一快照下的实时监控视图：
+// 保留 updated_at/window/summary/recent/total/limit/offset 既有语义，并增量提供
+// capabilities、在途请求 active、慢请求 slow、阶段事件 events 与有效样本耗时统计。
 // 支持 channel/operation/trace_id/endpoint/model/status 筛选与 limit/offset 分页。
 func (s *Server) handleAPIMonitorRealtime(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.adminReadOnly(w, r) {
 		return
 	}
 	query := r.URL.Query()
 	offset, limit := parseListPage(query, opsMonitorDefaultLimit, opsMonitorMaxLimit)
 
-	snapshot := s.calls().Snapshot()
-	calls := newestFirstCallInfos(snapshot)
-	filtered := filterCallInfos(calls, query)
-	summary := summarizeCalls(filtered)
+	snap := s.calls().SnapshotRealtime()
+	activeNewest := newestFirstCallInfos(snap.Active)
+	completedNewest := newestFirstCallInfos(snap.Completed)
+
+	filteredActive := filterCallInfos(activeNewest, query)
+	filteredCompleted := filterCallInfos(completedNewest, query)
+
+	summaryActiveCount := len(filteredActive)
+	if !hasMonitorQueryFilter(query) {
+		summaryActiveCount = snap.ActiveTotal
+	}
+	summary := summarizeRealtimeCalls(filteredCompleted, summaryActiveCount)
+	slow := collectSlowCalls(filteredCompleted, opsMonitorSlowLimit)
+	events := filterRealtimeStageEvents(snap, filteredActive, filteredCompleted, query, opsMonitorEventsLimit)
+
 	start := offset
-	if start > len(filtered) {
-		start = len(filtered)
+	if start > len(filteredCompleted) {
+		start = len(filteredCompleted)
 	}
 	end := start + limit
-	if end > len(filtered) {
-		end = len(filtered)
+	if end > len(filteredCompleted) {
+		end = len(filteredCompleted)
 	}
+	recent := filteredCompleted[start:end]
+	if recent == nil {
+		recent = []observability.CallInfo{}
+	}
+
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"updated_at": beijingNowString(),
+		"capabilities": map[string]any{
+			"active_tracking":   true,
+			"duration_tracking": true,
+			"stage_events":      true,
+			"p95_latency":       true,
+			"slow_threshold_ms": observability.DefaultSlowDurationThresholdMs,
+		},
 		"window": map[string]any{
-			"completed":          len(snapshot),
-			"completed_capacity": opsMonitorCapacity,
+			"completed":          len(snap.Completed),
+			"completed_capacity": snap.CompletedCapacity,
+			"active":             snap.ActiveTotal,
+			"active_capacity":    snap.ActiveCapacity,
+			"active_truncated":   snap.ActiveTruncated,
+			"events":             len(snap.Events),
+			"events_capacity":    snap.EventsCapacity,
 		},
 		"summary": summary,
-		"recent":  filtered[start:end],
-		"total":   len(filtered),
+		"active":  filteredActive,
+		"recent":  recent,
+		"slow":    slow,
+		"events":  events,
+		"total":   len(filteredCompleted),
 		"limit":   limit,
 		"offset":  offset,
 	})
 }
 
-// handleAPIMonitorRealtimeDetail 返回单条 CallRecorder 记录；未找到时 404 detail envelope。
+// handleAPIMonitorRealtimeDetail 返回单条 CallRecorder 记录（同时支持在途与已完成）；未找到时 404 detail envelope。
 func (s *Server) handleAPIMonitorRealtimeDetail(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if !s.adminReadOnly(w, r) {
 		return
 	}
 	callID := strings.TrimSpace(r.PathValue("call_id"))
 	if callID != "" {
-		for _, item := range s.calls().Snapshot() {
-			if item.CallID == callID {
-				protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"detail": item})
-				return
-			}
+		if item, ok := s.calls().FindCall(callID); ok {
+			protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"detail": item})
+			return
 		}
 	}
 	protocol.WriteError(w, r, http.StatusNotFound, map[string]any{"error": "request not found"})
@@ -916,26 +953,202 @@ func filterCallInfos(items []observability.CallInfo, query url.Values) []observa
 
 // summarizeCalls 统计筛选后 CallRecorder 记录的分组计数，用于 monitor summary。
 func summarizeCalls(items []observability.CallInfo) map[string]any {
+	return summarizeRealtimeCalls(items, 0)
+}
+
+// summarizeRealtimeCalls 基于同一快照筛选后的已完成调用与在途数生成完整实时监控汇总：
+//   - 状态四分严格对账：success(2xx) + failed(>=400 && !=429) + rate_limited(429) + unknown(其余) == completed；
+//   - completed == 0 时 success_rate 为 nil（绝不误报 100%）；
+//   - avg_duration_ms / p95_duration_ms 仅统计有效非负 DurationMs != nil，无样本返回 nil；
+//   - slow_count / very_slow_count 严格按有效耗时阈值判定，失败不等于慢。
+func summarizeRealtimeCalls(completed []observability.CallInfo, activeCount int) map[string]any {
 	byChannel := map[string]int{}
 	byOperation := map[string]int{}
 	byStatus := map[string]int{}
 	byEndpoint := map[string]int{}
 	byModel := map[string]int{}
-	for _, item := range items {
+
+	var (
+		successCount     int
+		failedCount      int
+		rateLimitedCount int
+		unknownCount     int
+		slowCount        int
+		verySlowCount    int
+		durationSum      int64
+		validDurations   = make([]int64, 0, len(completed))
+	)
+
+	for _, item := range completed {
 		increment(byChannel, item.ChannelID)
 		increment(byOperation, item.Operation)
 		increment(byStatus, statusLabel(item.Status))
 		increment(byEndpoint, item.Endpoint)
 		increment(byModel, item.Model)
+
+		switch {
+		case item.Status >= 200 && item.Status < 300:
+			successCount++
+		case item.Status == http.StatusTooManyRequests:
+			rateLimitedCount++
+		case item.Status >= 400:
+			failedCount++
+		default:
+			unknownCount++
+		}
+
+		if item.DurationMs != nil && *item.DurationMs >= 0 {
+			d := *item.DurationMs
+			validDurations = append(validDurations, d)
+			durationSum += d
+			if d >= observability.DefaultSlowDurationThresholdMs {
+				slowCount++
+			}
+			if d >= observability.DefaultVerySlowDurationThresholdMs {
+				verySlowCount++
+			}
+		}
 	}
+
+	var successRate *float64
+	if len(completed) > 0 {
+		v := math.Round((float64(successCount)/float64(len(completed)))*1000) / 10
+		successRate = &v
+	}
+
+	var (
+		avgDurationMs *float64
+		p95DurationMs *int64
+	)
+	if n := len(validDurations); n > 0 {
+		avg := math.Round((float64(durationSum)/float64(n))*10) / 10
+		avgDurationMs = &avg
+
+		sort.Slice(validDurations, func(i, j int) bool { return validDurations[i] < validDurations[j] })
+		// 整数精确计算 ceil(0.95 * n)（1-based），避免浮点误差。
+		idx := (95*n+99)/100 - 1
+		if idx < 0 {
+			idx = 0
+		}
+		if idx >= n {
+			idx = n - 1
+		}
+		p95 := validDurations[idx]
+		p95DurationMs = &p95
+	}
+
 	return map[string]any{
-		"total":        len(items),
-		"by_channel":   byChannel,
-		"by_operation": byOperation,
-		"by_status":    byStatus,
-		"by_endpoint":  byEndpoint,
-		"by_model":     byModel,
+		"total":                 len(completed),
+		"active":                activeCount,
+		"completed":             len(completed),
+		"success":               successCount,
+		"failed":                failedCount,
+		"rate_limited":          rateLimitedCount,
+		"unknown":               unknownCount,
+		"success_rate":          successRate,
+		"avg_duration_ms":       avgDurationMs,
+		"p95_duration_ms":       p95DurationMs,
+		"duration_sample_count": len(validDurations),
+		"slow_count":            slowCount,
+		"very_slow_count":       verySlowCount,
+		"by_channel":            byChannel,
+		"by_operation":          byOperation,
+		"by_status":             byStatus,
+		"by_endpoint":           byEndpoint,
+		"by_model":              byModel,
 	}
+}
+
+func hasMonitorQueryFilter(query url.Values) bool {
+	for _, key := range []string{"channel", "operation", "trace_id", "endpoint", "model", "status"} {
+		if strings.TrimSpace(query.Get(key)) != "" {
+			return true
+		}
+	}
+	return false
+}
+
+// collectSlowCalls 从筛选后最新在前的已完成记录中提取有效耗时 >= 15000ms 的慢请求（绝不把快失败混入）。
+func collectSlowCalls(completedNewest []observability.CallInfo, limit int) []observability.CallInfo {
+	out := make([]observability.CallInfo, 0)
+	if limit <= 0 {
+		return out
+	}
+	for _, item := range completedNewest {
+		if item.DurationMs != nil && *item.DurationMs >= observability.DefaultSlowDurationThresholdMs {
+			out = append(out, item)
+			if len(out) >= limit {
+				break
+			}
+		}
+	}
+	return out
+}
+
+// filterRealtimeStageEvents 从同一快照中按筛选条件倒序提取最新阶段事件（上限 limit）。
+func filterRealtimeStageEvents(
+	snap observability.RealtimeSnapshot,
+	filteredActive []observability.CallInfo,
+	filteredCompleted []observability.CallInfo,
+	query url.Values,
+	limit int,
+) []observability.StageEvent {
+	out := make([]observability.StageEvent, 0)
+	if limit <= 0 || len(snap.Events) == 0 {
+		return out
+	}
+	if !hasMonitorQueryFilter(query) {
+		for i := len(snap.Events) - 1; i >= 0 && len(out) < limit; i-- {
+			out = append(out, snap.Events[i])
+		}
+		return out
+	}
+
+	knownCalls := make(map[string]struct{}, len(snap.Active)+len(snap.Completed))
+	for _, item := range snap.Active {
+		knownCalls[item.CallID] = struct{}{}
+	}
+	for _, item := range snap.Completed {
+		knownCalls[item.CallID] = struct{}{}
+	}
+	matchedCalls := make(map[string]struct{}, len(filteredActive)+len(filteredCompleted))
+	for _, item := range filteredActive {
+		matchedCalls[item.CallID] = struct{}{}
+	}
+	for _, item := range filteredCompleted {
+		matchedCalls[item.CallID] = struct{}{}
+	}
+
+	channel := strings.ToLower(strings.TrimSpace(query.Get("channel")))
+	model := strings.ToLower(strings.TrimSpace(query.Get("model")))
+	traceID := strings.TrimSpace(query.Get("trace_id"))
+	requiresCallMetadata := strings.TrimSpace(query.Get("operation")) != "" ||
+		strings.TrimSpace(query.Get("endpoint")) != "" ||
+		strings.TrimSpace(query.Get("status")) != ""
+
+	for i := len(snap.Events) - 1; i >= 0 && len(out) < limit; i-- {
+		ev := snap.Events[i]
+		if _, known := knownCalls[ev.CallID]; known {
+			if _, ok := matchedCalls[ev.CallID]; !ok {
+				continue
+			}
+		} else {
+			if requiresCallMetadata {
+				continue
+			}
+			if channel != "" && strings.ToLower(ev.ChannelID) != channel {
+				continue
+			}
+			if model != "" && strings.ToLower(ev.Model) != model {
+				continue
+			}
+			if traceID != "" && ev.TraceID != traceID {
+				continue
+			}
+		}
+		out = append(out, ev)
+	}
+	return out
 }
 
 func increment(counter map[string]int, key string) {

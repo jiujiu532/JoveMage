@@ -110,15 +110,35 @@ func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, e
 		Operation:  opName,
 		IdentityID: execReq.CallerID,
 	})
+	completed := false
+	defer func() {
+		if !completed {
+			if rec := recover(); rec != nil {
+				started.Complete(http.StatusInternalServerError, errors.New("panic during image execution"))
+				panic(rec)
+			}
+			started.Complete(http.StatusInternalServerError, nil)
+		}
+	}()
+
+	execReq.OnStage = func(stage, status string) {
+		started.RecordStage(stage, status)
+	}
+	execReq.OnMetaResolved = func(resolvedChannel, _, resolvedModel string) {
+		started.UpdateMeta(resolvedChannel, "", resolvedModel)
+	}
 
 	res, err := s.ImageService.Execute(ctx, execReq)
 	if err != nil {
 		svcErr := asMediaServiceError(err)
+		completed = true
 		started.Complete(svcErr.HTTPStatus, svcErr)
 		writeOpenAIServiceError(w, r, svcErr)
 		return
 	}
 
+	started.UpdateMeta(res.ChannelID, "", res.Model)
+	completed = true
 	started.Complete(http.StatusOK, nil)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"created": res.Created,

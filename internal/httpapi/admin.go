@@ -266,15 +266,38 @@ func (s *Server) enrichAdminAccountRuntimeAt(
 		if !ok && rawRef != nil {
 			snap, ok = accounts.SnapshotFromRaw(rawRef)
 		}
+
+		// 先按原始记录与运行态快照计算统一有效分类与计量状态，避免后续回填覆盖原始负值无限额标记。
+		var cls accounts.EffectiveClassification
+		if i < len(classifications) && classifications[i].EffectiveStatus != "" {
+			cls = classifications[i]
+		} else {
+			sourceRaw := rawRef
+			if sourceRaw == nil {
+				sourceRaw = item
+			}
+			var rtPtr *accounts.AccountSnapshot
+			if fromPool {
+				copySnap := snap
+				rtPtr = &copySnap
+			}
+			cls = accounts.ClassifyEffectiveAccount(sourceRaw, rtPtr, reg, now)
+		}
+
 		if ok {
-			if id := snap.Identity(); id != "" {
+			if id := accounts.StableOpaqueAccountID(rawRef, &snap); id != "" {
+				item["id"] = id
+			} else if id := snap.Identity(); id != "" {
 				item["id"] = id
 			}
 			if fromPool {
 				if snap.Status != "" {
 					item["status"] = snap.Status
 				}
-				item["quota"] = snap.Quota
+				// 无限额账号（原始 quota < 0 且无更晚远程探活覆盖）严禁用 SnapshotFromRaw 截断出的 0 覆写 quota。
+				if !cls.QuotaUnlimited {
+					item["quota"] = snap.Quota
+				}
 				item["image_quota_unknown"] = snap.ImageQuotaUnknown
 			}
 			item["is_codex"] = snap.IsCodex
@@ -304,28 +327,23 @@ func (s *Server) enrichAdminAccountRuntimeAt(
 			}
 		}
 
-		var cls accounts.EffectiveClassification
-		if i < len(classifications) && classifications[i].EffectiveStatus != "" {
-			cls = classifications[i]
-		} else {
-			sourceRaw := rawRef
-			if sourceRaw == nil {
-				sourceRaw = item
-			}
-			var rtPtr *accounts.AccountSnapshot
-			if fromPool {
-				copySnap := snap
-				rtPtr = &copySnap
-			}
-			cls = accounts.ClassifyEffectiveAccount(sourceRaw, rtPtr, reg, now)
-		}
 		item["effective_status"] = cls.EffectiveStatus
 		item["reason_code"] = cls.ReasonCode
+		item["meter_kind"] = cls.MeterKind
+		item["quota_state"] = cls.QuotaState()
+		if valPtr := cls.QuotaValuePtr(); valPtr != nil {
+			item["quota_value"] = *valPtr
+		} else {
+			item["quota_value"] = nil
+		}
 	}
 }
 
 // handleAPIAccountIDs 兼容 Python GET /api/accounts/ids：按 keyword/status/status_mode/group_id/source_type/channel
 // 筛选并排除 demo 账号，返回全部匹配标识（不分页）。
+//   - 默认与 id_mode=legacy 保持旧版 {tokens, total, as_of} 响应契约；
+//   - id_mode=opaque 仅返回去重、顺序稳定的不透明 ID 列表 {id_mode, account_ids, total, as_of}，
+//     严禁包含 tokens 字段或任何 access_token/session_token/cookie 原文。
 // 当 status_mode=effective 时与 /api/accounts?status_mode=effective 复用完全一致的有效状态筛选逻辑。
 func (s *Server) handleAPIAccountIDs(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
@@ -342,6 +360,11 @@ func (s *Server) handleAPIAccountIDs(w http.ResponseWriter, r *http.Request) {
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", modeErr.Error(), nil)
 		return
 	}
+	idMode, idModeErr := parseAccountIDMode(query)
+	if idModeErr != nil {
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", idModeErr.Error(), nil)
+		return
+	}
 	if s.AccountsRepo == nil && s.domainNotReady(storage.DomainAccounts) {
 		s.writeBusinessStorageNotReady(w, r, storage.DomainAccounts)
 		return
@@ -354,6 +377,34 @@ func (s *Server) handleAPIAccountIDs(w http.ResponseWriter, r *http.Request) {
 	}
 	runtimeMap := s.accountRuntimeSnapshotMap()
 	filtered := filterAccountsWithEffective(s.registry(), all, runtimeMap, query, statusMode, asOf)
+	if idMode == "opaque" {
+		seen := make(map[string]struct{}, len(filtered))
+		accountIDs := make([]string, 0, len(filtered))
+		for _, row := range filtered {
+			item := row.raw
+			if item == nil || truthy(item["is_demo"]) {
+				continue
+			}
+			rtSnap := accounts.LookupRuntimeSnapshot(item, runtimeMap)
+			id := accounts.StableOpaqueAccountID(item, rtSnap)
+			if id == "" {
+				continue
+			}
+			if _, dup := seen[id]; dup {
+				continue
+			}
+			seen[id] = struct{}{}
+			accountIDs = append(accountIDs, id)
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+			"id_mode":     "opaque",
+			"account_ids": accountIDs,
+			"total":       len(accountIDs),
+			"as_of":       asOf.Format(time.RFC3339),
+		})
+		return
+	}
+
 	tokens := make([]string, 0, len(filtered))
 	for _, row := range filtered {
 		item := row.raw
@@ -452,6 +503,28 @@ func parseAccountStatusMode(query map[string][]string) (string, error) {
 		return "effective", nil
 	default:
 		return "", fmt.Errorf("status_mode 仅支持 stored 或 effective")
+	}
+}
+
+func parseAccountIDMode(query map[string][]string) (string, error) {
+	if query == nil {
+		return "legacy", nil
+	}
+	values := query["id_mode"]
+	if len(values) == 0 {
+		return "legacy", nil
+	}
+	if len(values) > 1 {
+		return "", fmt.Errorf("id_mode 不支持重复参数")
+	}
+	mode := strings.ToLower(strings.TrimSpace(values[0]))
+	switch mode {
+	case "legacy":
+		return "legacy", nil
+	case "opaque":
+		return "opaque", nil
+	default:
+		return "", fmt.Errorf("id_mode 仅支持 legacy 或 opaque")
 	}
 }
 

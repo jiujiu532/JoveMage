@@ -147,6 +147,15 @@ func AccountProbeCredentialFingerprint(account AccountSnapshot) string {
 
 // RefreshAccount 按稳定账号 Identity（或原始 token）执行单飞授权续期。
 func (r *TokenRefresher) RefreshAccount(ctx context.Context, idOrToken string) (SingleRefreshResult, error) {
+	return r.refreshAccount(ctx, idOrToken, false)
+}
+
+// RefreshAccountByStrictID 仅按稳定不透明 account_id 执行单飞授权续期，绝不回落匹配明文 access_token/session_token。
+func (r *TokenRefresher) RefreshAccountByStrictID(ctx context.Context, accountID string) (SingleRefreshResult, error) {
+	return r.refreshAccount(ctx, accountID, true)
+}
+
+func (r *TokenRefresher) refreshAccount(ctx context.Context, idOrToken string, strictID bool) (SingleRefreshResult, error) {
 	if r == nil || r.Pool == nil {
 		return SingleRefreshResult{}, errors.New("accounts: TokenRefresher requires a non-nil Pool")
 	}
@@ -162,7 +171,15 @@ func (r *TokenRefresher) RefreshAccount(ctx context.Context, idOrToken string) (
 		return SingleRefreshResult{}, &ValidationError{Message: "account identifier is required"}
 	}
 
-	account, ok := r.Pool.GetAccount(key)
+	var (
+		account AccountSnapshot
+		ok      bool
+	)
+	if strictID {
+		account, ok = r.Pool.GetAccountByStrictID(key)
+	} else {
+		account, ok = r.Pool.GetAccount(key)
+	}
 	if !ok {
 		return SingleRefreshResult{}, &NotFoundError{Message: "account not found"}
 	}
@@ -239,6 +256,15 @@ func (r *TokenRefresher) RefreshAccount(ctx context.Context, idOrToken string) (
 // RefreshBatch 顺序对给定账号列表（为空时取当前池中所有非禁用账号）执行已有账号续期维护。
 // 绝不注册新账号或自动补号。
 func (r *TokenRefresher) RefreshBatch(ctx context.Context, accountIDs []string) ([]SingleRefreshResult, error) {
+	return r.refreshBatch(ctx, accountIDs, false)
+}
+
+// RefreshBatchByStrictID 严格按稳定不透明 account_ids 列表顺序执行已有账号续期维护，绝不回落匹配明文凭据。
+func (r *TokenRefresher) RefreshBatchByStrictID(ctx context.Context, accountIDs []string) ([]SingleRefreshResult, error) {
+	return r.refreshBatch(ctx, accountIDs, true)
+}
+
+func (r *TokenRefresher) refreshBatch(ctx context.Context, accountIDs []string, strictID bool) ([]SingleRefreshResult, error) {
 	if r == nil || r.Pool == nil {
 		return nil, errors.New("accounts: TokenRefresher requires a non-nil Pool")
 	}
@@ -261,7 +287,7 @@ func (r *TokenRefresher) RefreshBatch(ctx context.Context, accountIDs []string) 
 		if err := ctx.Err(); err != nil {
 			return results, err
 		}
-		res, err := r.RefreshAccount(ctx, target)
+		res, err := r.refreshAccount(ctx, target, strictID)
 		if err != nil {
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return results, err

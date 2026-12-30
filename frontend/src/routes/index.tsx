@@ -35,6 +35,8 @@ function OverviewRouteComponent() {
       onNavigate={(to) => {
         if (to === '/accounts') {
           void navigate({ to: '/accounts', search: {} })
+        } else if (to === '/monitor') {
+          void navigate({ to: '/monitor' })
         } else {
           void navigate({ to: '/' })
         }

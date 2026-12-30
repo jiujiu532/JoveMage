@@ -476,6 +476,121 @@ func domainFingerprint(actor, op string, payload map[string]any) string {
 	return sum
 }
 
+// StableOpaqueAccountID 返回单条账号稳定、去凭据的不透明 ID：
+//   - 与运行时快照及 SnapshotFromRaw.Identity() 同口径；
+//   - 严禁返回 access_token / refresh_token / session_token / cookie 原文或 JWT/Bearer/Cookie 形态串；
+//   - 对缺凭据的 incomplete 记录，在显式 id / account_id 非凭据形态时保留其稳定标识，确保管理端可精准定位。
+func StableOpaqueAccountID(raw map[string]any, runtimeSnap *AccountSnapshot) string {
+	if runtimeSnap != nil {
+		if id := strings.TrimSpace(runtimeSnap.Identity()); id != "" && !looksLikeCredentialID(id) && !matchesAnyRawCredential(raw, id) {
+			return id
+		}
+	}
+	if raw == nil {
+		return ""
+	}
+	if snap, ok := SnapshotFromRaw(raw); ok {
+		if id := strings.TrimSpace(snap.Identity()); id != "" && !looksLikeCredentialID(id) && !matchesAnyRawCredential(raw, id) {
+			return id
+		}
+		return deriveCredentialOpaqueID(raw)
+	}
+	id := strings.TrimSpace(asString(raw["id"]))
+	if id == "" {
+		id = strings.TrimSpace(asString(raw["account_id"]))
+	}
+	if id == "" || looksLikeCredentialID(id) || matchesAnyRawCredential(raw, id) {
+		return deriveCredentialOpaqueID(raw)
+	}
+	return id
+}
+
+func matchesAnyRawCredential(raw map[string]any, candidate string) bool {
+	want := strings.TrimSpace(candidate)
+	if want == "" || raw == nil {
+		return false
+	}
+	for _, key := range []string{"access_token", "accessToken", "refresh_token", "refreshToken", "session_token", "sessionToken"} {
+		if val := strings.TrimSpace(asString(raw[key])); val != "" && val == want {
+			return true
+		}
+	}
+	if ck := rawCookie(raw); ck != nil && nonEmptyCredentialValue(ck) {
+		if text := canonicalCookie(ck); text != "" && text == want {
+			return true
+		}
+		if rawStr, ok := ck.(string); ok && strings.TrimSpace(rawStr) == want {
+			return true
+		}
+	}
+	return false
+}
+
+func deriveCredentialOpaqueID(raw map[string]any) string {
+	if raw == nil {
+		return ""
+	}
+	if tok := strings.TrimSpace(asString(raw["access_token"])); tok != "" {
+		return opaqueAccountID(tok)
+	}
+	if tok := strings.TrimSpace(asString(raw["accessToken"])); tok != "" {
+		return opaqueAccountID(tok)
+	}
+	if sess := rawSessionToken(raw); sess != "" {
+		return opaqueAccountID(sess)
+	}
+	if ck := rawCookie(raw); ck != nil && nonEmptyCredentialValue(ck) {
+		return opaqueCookieID(ck)
+	}
+	return ""
+}
+
+// matchesStrictAccountID 严格按稳定不透明 ID 精确匹配账号，绝不回落至明文凭据或 user_id 匹配。
+func matchesStrictAccountID(item map[string]any, rowAccountID, targetID string) bool {
+	want := strings.TrimSpace(targetID)
+	if want == "" || item == nil {
+		return false
+	}
+	if matchesAnyRawCredential(item, want) {
+		return false
+	}
+	if stableID := StableOpaqueAccountID(item, nil); stableID != "" && stableID == want {
+		return true
+	}
+	if rID := strings.TrimSpace(rowAccountID); rID != "" && rID == want && !looksLikeCredentialID(rID) {
+		return true
+	}
+	return false
+}
+
+// matchesStrictAccountIDSet 严格判断账号是否命中目标稳定不透明 ID 集合（绝不按凭据匹配）。
+func matchesStrictAccountIDSet(item map[string]any, rowAccountID string, targetSet map[string]bool) bool {
+	if item == nil || len(targetSet) == 0 {
+		return false
+	}
+	if stableID := StableOpaqueAccountID(item, nil); stableID != "" && targetSet[stableID] && !matchesAnyRawCredential(item, stableID) {
+		return true
+	}
+	if rID := strings.TrimSpace(rowAccountID); rID != "" && targetSet[rID] && !looksLikeCredentialID(rID) && !matchesAnyRawCredential(item, rID) {
+		return true
+	}
+	return false
+}
+
+// indexAccountByStrictID 仅按稳定不透明 ID 精确查找账号索引，不存在返回 -1。
+func indexAccountByStrictID(items []map[string]any, targetID string) int {
+	want := strings.TrimSpace(targetID)
+	if want == "" {
+		return -1
+	}
+	for i, item := range items {
+		if matchesStrictAccountID(item, "", want) {
+			return i
+		}
+	}
+	return -1
+}
+
 // indexAccountByToken 返回 items 中 access_token/id/account_id/user_id 或派生不透明 Identity 匹配的索引；
 // 不存在返回 -1（同时支持 token 类与 Vivify/igly 的 session_token/cookie 类账号）。
 func indexAccountByToken(items []map[string]any, token string) int {

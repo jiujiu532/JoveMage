@@ -56,9 +56,32 @@ type AccountGroupUpsert struct {
 }
 
 // AccountGroupBind 是 bind/unbind 的 DTO。GroupID 为空表示解绑（__ungrouped__）。
+// AccountIDs 为 ID 专用严格定位字段，与 AccessTokens 互斥且禁止空集合。
 type AccountGroupBind struct {
-	AccessTokens []string
-	GroupID      string
+	AccessTokens  []string
+	AccountIDs    []string
+	HasAccountIDs bool
+	GroupID       string
+}
+
+// ValidateBindTargets 校验并归一化绑组目标：禁止 account_ids 与 access_tokens 同时非空或传入空 account_ids。
+func (b AccountGroupBind) ValidateBindTargets() (targets []string, strictIDMode bool, err error) {
+	tokens := uniqueTokens(b.AccessTokens)
+	accountIDs := uniqueTokens(b.AccountIDs)
+	hasStrict := b.HasAccountIDs || b.AccountIDs != nil
+	if len(tokens) > 0 && len(accountIDs) > 0 {
+		return nil, false, &ValidationError{Message: "account_ids 与 access_tokens 不能同时传入"}
+	}
+	if hasStrict {
+		if len(accountIDs) == 0 {
+			return nil, true, &ValidationError{Message: "account_ids 不能为空"}
+		}
+		return accountIDs, true, nil
+	}
+	if len(tokens) == 0 {
+		return nil, false, &ValidationError{Message: "access_tokens is required"}
+	}
+	return tokens, false, nil
 }
 
 // AccountGroupResult 是一次 accounts 域写的结果投影。CommitMeta 被平铺为
@@ -171,11 +194,17 @@ func (r *AccountGroupsRepository) Upsert(ctx context.Context, input AccountGroup
 	if r.unavailableErr != nil {
 		return AccountGroupResult{}, &UnavailableError{Err: fmt.Errorf("repository unavailable: %w", r.unavailableErr)}
 	}
+	proxyValue := strings.TrimSpace(input.Proxy)
+	proxyGroupID := strings.TrimSpace(input.ProxyGroupID)
+	if strings.EqualFold(proxyValue, proxy.SourceDirect) {
+		proxyValue = proxy.SourceDirect
+		proxyGroupID = ""
+	}
 	prevGen := r.gen
 	key := strings.TrimSpace(meta.IdempotencyKey)
 	fp := domainFingerprint(actor.ID, "upsert_group", map[string]any{
-		"id": input.ID, "name": input.Name, "proxy": input.Proxy,
-		"proxy_group_id": input.ProxyGroupID, "enabled": input.Enabled,
+		"id": input.ID, "name": input.Name, "proxy": proxyValue,
+		"proxy_group_id": proxyGroupID, "enabled": input.Enabled,
 		"notes": input.Notes, "create_only": input.CreateOnly,
 	})
 	if rec, err := r.checkIdemLocked(key, actor.ID, fp); err != nil {
@@ -189,8 +218,8 @@ func (r *AccountGroupsRepository) Upsert(ctx context.Context, input AccountGroup
 	cfgResult, err := r.configStore.UpsertAccountGroup(ctx, config.AccountGroupInput{
 		ID:           input.ID,
 		Name:         input.Name,
-		Proxy:        input.Proxy,
-		ProxyGroupID: input.ProxyGroupID,
+		Proxy:        proxyValue,
+		ProxyGroupID: proxyGroupID,
 		Enabled:      input.Enabled,
 		Notes:        input.Notes,
 		CreateOnly:   input.CreateOnly,
@@ -306,12 +335,16 @@ func (r *AccountGroupsRepository) Delete(ctx context.Context, groupID string, me
 	return r.finishLocked(ctx, prevGen, "delete_group", groupID, fp, key, actor.ID, result, degraded || cfgResult.Degraded, true, readback)
 }
 
-// Bind 给一批 access_token 绑定/解绑 account group（只写 accounts.json）。
+// Bind 给一批账号（严格稳定 ID account_ids 或旧版 access_tokens）绑定/解绑 account group（只写 accounts.json）。
 // 非空 group_id 必须是已存在的 account group。成功后一次推进 accounts generation、
 // 原地刷新 Proxy registry，并按同 generation reconcile AccountPool。
 func (r *AccountGroupsRepository) Bind(ctx context.Context, input AccountGroupBind, meta WriteMeta, actor Actor) (AccountGroupResult, error) {
 	if r == nil || r.AccountsDomain == nil {
 		return AccountGroupResult{}, errors.New("accounts groups: nil AccountGroupsRepository")
+	}
+	targets, strictIDMode, valErr := input.ValidateBindTargets()
+	if valErr != nil {
+		return AccountGroupResult{}, valErr
 	}
 	if err := ctx.Err(); err != nil {
 		return AccountGroupResult{}, err
@@ -328,9 +361,11 @@ func (r *AccountGroupsRepository) Bind(ctx context.Context, input AccountGroupBi
 	prevItems := cloneAccountItems(items)
 	prevGen := r.gen
 	key := strings.TrimSpace(meta.IdempotencyKey)
-	fp := domainFingerprint(actor.ID, "bind_accounts", map[string]any{
-		"tokens": input.AccessTokens, "group_id": input.GroupID,
-	})
+	fpPayload := map[string]any{"tokens": targets, "group_id": input.GroupID}
+	if strictIDMode {
+		fpPayload = map[string]any{"account_ids": targets, "group_id": input.GroupID}
+	}
+	fp := domainFingerprint(actor.ID, "bind_accounts", fpPayload)
 	if rec, err := r.checkIdemLocked(key, actor.ID, fp); err != nil {
 		return AccountGroupResult{}, err
 	} else if rec != nil {
@@ -345,12 +380,21 @@ func (r *AccountGroupsRepository) Bind(ctx context.Context, input AccountGroupBi
 	}
 	next := cloneAccountItems(items)
 	updated := 0
-	errs := make([]string, 0, min(len(input.AccessTokens), 50))
-	for _, token := range input.AccessTokens {
-		idx := indexAccountByToken(items, token)
+	errs := make([]string, 0, min(len(targets), 50))
+	for _, target := range targets {
+		var idx int
+		if strictIDMode {
+			idx = indexAccountByStrictID(items, target)
+		} else {
+			idx = indexAccountByToken(items, target)
+		}
 		if idx < 0 {
 			if len(errs) < 50 {
-				errs = append(errs, opaqueAccountID(token)+" not found")
+				errID := target
+				if !strings.HasPrefix(errID, "token:") {
+					errID = opaqueAccountID(target)
+				}
+				errs = append(errs, errID+" not found")
 			}
 			continue
 		}

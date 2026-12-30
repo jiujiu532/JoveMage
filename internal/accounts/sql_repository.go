@@ -534,13 +534,17 @@ func (r *SQLAccountsRepository) Create(ctx context.Context, input AccountCreateI
 	return result, nil
 }
 
-// Update 按 id / access_token 或稳定不透明账号 ID 定位并覆盖显式字段，保持 masked round-trip 保护与乐观版本更新。
+// Update 按 account_id（严格稳定 ID）或旧版 id / access_token 定位并覆盖显式字段，保持 masked round-trip 保护与乐观版本更新。
 func (r *SQLAccountsRepository) Update(ctx context.Context, input AccountUpdateInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.SQLAccountsDomain == nil || r.store == nil {
 		return AccountResult{}, errors.New("accounts: nil SQLAccountsRepository")
 	}
+	strictIDMode := input.StrictIDMode()
 	token := input.lookupKey()
 	if token == "" {
+		if strictIDMode {
+			return AccountResult{}, &ValidationError{Message: "account_id is required"}
+		}
 		return AccountResult{}, &ValidationError{Message: "access_token is required"}
 	}
 	if !input.hasAnyField() {
@@ -582,7 +586,16 @@ func (r *SQLAccountsRepository) Update(ctx context.Context, input AccountUpdateI
 		if err != nil {
 			return err
 		}
-		row, foundItem, found, err := findSingleAccountRowTx(tx, token)
+		var (
+			row       storage.AccountRow
+			foundItem map[string]any
+			found     bool
+		)
+		if strictIDMode {
+			row, foundItem, found, err = findSingleAccountRowByStrictIDTx(tx, token)
+		} else {
+			row, foundItem, found, err = findSingleAccountRowTx(tx, token)
+		}
 		if err != nil {
 			return err
 		}
@@ -672,14 +685,14 @@ func (r *SQLAccountsRepository) Update(ctx context.Context, input AccountUpdateI
 	}, nil
 }
 
-// Delete 按 access_token/id/account_id/user_id 或派生不透明 Identity 批量删除账号。
+// Delete 按 account_ids（严格稳定 ID）或旧版 tokens（access_token/id/account_id/user_id/派生 Identity）批量删除账号。
 func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.SQLAccountsDomain == nil || r.store == nil {
 		return AccountResult{}, errors.New("accounts: nil SQLAccountsRepository")
 	}
-	tokens := uniqueTokens(input.Tokens)
-	if len(tokens) == 0 {
-		return AccountResult{}, &ValidationError{Message: "tokens is required"}
+	targets, strictIDMode, valErr := input.ValidateDeleteTargets()
+	if valErr != nil {
+		return AccountResult{}, valErr
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -695,15 +708,19 @@ func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteI
 	}
 
 	key := strings.TrimSpace(meta.IdempotencyKey)
-	fp := domainFingerprint(actor.ID, "delete_accounts", map[string]any{"tokens": tokens})
+	fpPayload := map[string]any{"tokens": targets}
+	if strictIDMode {
+		fpPayload = map[string]any{"account_ids": targets}
+	}
+	fp := domainFingerprint(actor.ID, "delete_accounts", fpPayload)
 	if rec, err := r.checkIdemLocked(key, actor.ID, fp); err != nil {
 		return AccountResult{}, err
 	} else if rec != nil {
 		return r.replayAccountIdemLocked(ctx, rec)
 	}
 
-	removeSet := make(map[string]bool, len(tokens))
-	for _, tok := range tokens {
+	removeSet := make(map[string]bool, len(targets))
+	for _, tok := range targets {
 		removeSet[tok] = true
 	}
 
@@ -730,14 +747,19 @@ func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteI
 		deleteIDs := make([]uint64, 0)
 		remainingItems = make([]map[string]any, 0, len(items))
 		for i, item := range items {
-			matched := removeSet[rows[i].AccountID] ||
-				removeSet[cleanAccountString(item["access_token"])] ||
-				removeSet[cleanAccountString(item["id"])] ||
-				removeSet[cleanAccountString(item["account_id"])] ||
-				removeSet[cleanAccountString(item["user_id"])]
-			if !matched {
-				if snap, ok := SnapshotFromRaw(item); ok && removeSet[snap.Identity()] {
-					matched = true
+			var matched bool
+			if strictIDMode {
+				matched = matchesStrictAccountIDSet(item, rows[i].AccountID, removeSet)
+			} else {
+				matched = removeSet[rows[i].AccountID] ||
+					removeSet[cleanAccountString(item["access_token"])] ||
+					removeSet[cleanAccountString(item["id"])] ||
+					removeSet[cleanAccountString(item["account_id"])] ||
+					removeSet[cleanAccountString(item["user_id"])]
+				if !matched {
+					if snap, ok := SnapshotFromRaw(item); ok && removeSet[snap.Identity()] {
+						matched = true
+					}
 				}
 			}
 			if matched {
@@ -787,13 +809,14 @@ func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteI
 }
 
 // BatchUpdate 批量更新账号 status（action 优先：enable/disable/reset，否则使用已知 status）。
+// 支持 account_ids 严格稳定 ID 定位与旧版 access_tokens 兼容定位。
 func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBatchUpdateInput, meta WriteMeta, actor Actor) (AccountResult, error) {
 	if r == nil || r.SQLAccountsDomain == nil || r.store == nil {
 		return AccountResult{}, errors.New("accounts: nil SQLAccountsRepository")
 	}
-	tokens := uniqueTokens(input.AccessTokens)
-	if len(tokens) == 0 {
-		return AccountResult{}, &ValidationError{Message: "access_tokens is required"}
+	targets, strictIDMode, valErr := input.ValidateBatchUpdateTargets()
+	if valErr != nil {
+		return AccountResult{}, valErr
 	}
 	status, err := resolveBatchStatus(input.Action, input.Status)
 	if err != nil {
@@ -813,9 +836,11 @@ func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBa
 	}
 
 	key := strings.TrimSpace(meta.IdempotencyKey)
-	fp := domainFingerprint(actor.ID, "batch_update_accounts", map[string]any{
-		"access_tokens": tokens, "status": status,
-	})
+	fpPayload := map[string]any{"access_tokens": targets, "status": status}
+	if strictIDMode {
+		fpPayload = map[string]any{"account_ids": targets, "status": status}
+	}
+	fp := domainFingerprint(actor.ID, "batch_update_accounts", fpPayload)
 	if rec, err := r.checkIdemLocked(key, actor.ID, fp); err != nil {
 		return AccountResult{}, err
 	} else if rec != nil {
@@ -826,7 +851,7 @@ func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBa
 		prevGen  uint64
 		newGen   uint64
 		updated  int
-		errs     = make([]string, 0, min(len(tokens), 50))
+		errs     = make([]string, 0, min(len(targets), 50))
 		allItems []map[string]any
 		now      = time.Now().UTC()
 		nowMs    = now.UnixMilli()
@@ -845,10 +870,15 @@ func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBa
 		if err != nil {
 			return err
 		}
-		for _, tok := range tokens {
-			idx := indexAccountByToken(items, tok)
-			if idx < 0 && strings.HasPrefix(tok, "token:") {
-				idx = indexAccountByOpaqueCredentialHash(items, tok)
+		for _, tok := range targets {
+			var idx int
+			if strictIDMode {
+				idx = indexSQLAccountByStrictID(rows, items, tok)
+			} else {
+				idx = indexAccountByToken(items, tok)
+				if idx < 0 && strings.HasPrefix(tok, "token:") {
+					idx = indexAccountByOpaqueCredentialHash(items, tok)
+				}
 			}
 			if idx < 0 {
 				if len(errs) < 50 {
@@ -955,7 +985,7 @@ func (r *SQLAccountsRepository) ClearCooldown(ctx context.Context, accountID str
 		if err != nil {
 			return err
 		}
-		row, current, found, err := findSingleAccountRowTx(tx, target)
+		row, current, found, err := findSingleAccountRowByStrictIDTx(tx, target)
 		if err != nil {
 			return err
 		}
@@ -963,14 +993,19 @@ func (r *SQLAccountsRepository) ClearCooldown(ctx context.Context, accountID str
 			return ErrAccountNotFound
 		}
 		snap, snapOK := SnapshotFromRaw(current)
+		if stable := StableOpaqueAccountID(current, nil); stable != "" {
+			canonicalID = stable
+		}
 		if snapOK {
-			if snap.Identity() != "" {
+			if canonicalID == "" && snap.Identity() != "" {
 				canonicalID = snap.Identity()
 			}
 			channelID = snap.ChannelID
 			isCodex = snap.IsCodex
 		} else if row.AccountID != "" {
-			canonicalID = row.AccountID
+			if canonicalID == "" {
+				canonicalID = row.AccountID
+			}
 			channelID = row.ChannelID
 			isCodex = row.IsCodex
 		}
@@ -1691,10 +1726,15 @@ func (r *SQLAccountGroupsRepository) Delete(ctx context.Context, groupID string,
 }
 
 // Bind 在单一短事务内批量将账号绑定到指定分组或解绑（GroupID 为空或 "__ungrouped__" 表示解绑），
+// 支持 account_ids 严格稳定 ID 定位与旧版 access_tokens 兼容定位；
 // 提交后推进共享 generation、刷新 *proxy.GroupRegistry 并 reconcile *Pool。
 func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGroupBind, meta WriteMeta, actor Actor) (AccountGroupResult, error) {
 	if r == nil || r.SQLAccountsDomain == nil || r.store == nil {
 		return AccountGroupResult{}, errors.New("accounts groups: nil SQLAccountGroupsRepository")
+	}
+	targets, strictIDMode, valErr := input.ValidateBindTargets()
+	if valErr != nil {
+		return AccountGroupResult{}, valErr
 	}
 	if ctx == nil {
 		ctx = context.Background()
@@ -1717,9 +1757,11 @@ func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGrou
 	}
 
 	key := strings.TrimSpace(meta.IdempotencyKey)
-	fp := domainFingerprint(actor.ID, "bind_accounts", map[string]any{
-		"tokens": input.AccessTokens, "group_id": targetGroupID,
-	})
+	fpPayload := map[string]any{"tokens": targets, "group_id": targetGroupID}
+	if strictIDMode {
+		fpPayload = map[string]any{"account_ids": targets, "group_id": targetGroupID}
+	}
+	fp := domainFingerprint(actor.ID, "bind_accounts", fpPayload)
 	if rec, err := r.checkIdemLocked(key, actor.ID, fp); err != nil {
 		return AccountGroupResult{}, err
 	} else if rec != nil {
@@ -1730,7 +1772,7 @@ func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGrou
 		prevGen  uint64
 		newGen   uint64
 		updated  int
-		errs     = make([]string, 0, min(len(input.AccessTokens), 50))
+		errs     = make([]string, 0, min(len(targets), 50))
 		groups   []map[string]any
 		allItems []map[string]any
 		now      = time.Now().UTC()
@@ -1765,10 +1807,15 @@ func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGrou
 		if err != nil {
 			return err
 		}
-		for _, tok := range input.AccessTokens {
-			idx := indexAccountByToken(items, tok)
-			if idx < 0 && strings.HasPrefix(tok, "token:") {
-				idx = indexAccountByOpaqueCredentialHash(items, tok)
+		for _, tok := range targets {
+			var idx int
+			if strictIDMode {
+				idx = indexSQLAccountByStrictID(rows, items, tok)
+			} else {
+				idx = indexAccountByToken(items, tok)
+				if idx < 0 && strings.HasPrefix(tok, "token:") {
+					idx = indexAccountByOpaqueCredentialHash(items, tok)
+				}
 			}
 			if idx < 0 {
 				if len(errs) < 50 {
@@ -2085,7 +2132,7 @@ func (d *SQLAccountsDomain) validateGroupIDTx(tx *gorm.DB, groupID string) error
 
 func (d *SQLAccountsDomain) validateProxyReferenceLocked(value string) error {
 	value = strings.TrimSpace(value)
-	if value == "" || strings.EqualFold(value, "global") {
+	if value == "" || strings.EqualFold(value, "global") || strings.EqualFold(value, proxy.SourceDirect) {
 		return nil
 	}
 	lower := strings.ToLower(value)
@@ -2141,6 +2188,9 @@ func (d *SQLAccountsDomain) normalizeSQLAccountGroupProxyLocked(proxyValue, prox
 	ref := strings.TrimSpace(proxyValue)
 	if strings.EqualFold(ref, "global") {
 		return "", nil
+	}
+	if strings.EqualFold(ref, proxy.SourceDirect) {
+		return proxy.SourceDirect, nil
 	}
 	if ref == "" {
 		if legacy := strings.TrimSpace(proxyGroupID); legacy != "" {
@@ -2266,7 +2316,8 @@ func (d *SQLAccountsDomain) applyAccountUpdateTxLocked(tx *gorm.DB, next, projec
 		if quota < 0 {
 			return false, &ValidationError{Message: "quota must be a non-negative integer"}
 		}
-		if asInt(next["quota"]) != quota {
+		prevQuota, hasPrev := parseSignedInt(next["quota"])
+		if !hasPrev || prevQuota != quota {
 			next["quota"] = quota
 			changed = true
 		}
@@ -2468,6 +2519,54 @@ func loadAllGroupRowsTx(tx *gorm.DB) ([]storage.AccountGroupRow, []map[string]an
 		groups = append(groups, m)
 	}
 	return rows, groups, nil
+}
+
+// findSingleAccountRowByStrictIDTx 仅按稳定不透明 ID 精确查找账号，绝不查询 token_hash 或回落至明文凭据匹配。
+func findSingleAccountRowByStrictIDTx(tx *gorm.DB, targetID string) (storage.AccountRow, map[string]any, bool, error) {
+	want := strings.TrimSpace(targetID)
+	if want == "" {
+		return storage.AccountRow{}, nil, false, nil
+	}
+	keyHash := storage.HashKeySHA256(want)
+	var candidates []storage.AccountRow
+	if err := tx.Where("account_id_hash = ?", keyHash).Order("seq_id ASC").Find(&candidates).Error; err != nil {
+		return storage.AccountRow{}, nil, false, err
+	}
+	for _, row := range candidates {
+		raw, err := accountRowToRaw(row)
+		if err != nil {
+			return storage.AccountRow{}, nil, false, err
+		}
+		if matchesStrictAccountID(raw, row.AccountID, want) {
+			return row, raw, true, nil
+		}
+	}
+	rows, items, err := loadAllAccountRowsTx(tx)
+	if err != nil {
+		return storage.AccountRow{}, nil, false, err
+	}
+	idx := indexSQLAccountByStrictID(rows, items, want)
+	if idx < 0 {
+		return storage.AccountRow{}, nil, false, nil
+	}
+	return rows[idx], items[idx], true, nil
+}
+
+func indexSQLAccountByStrictID(rows []storage.AccountRow, items []map[string]any, targetID string) int {
+	want := strings.TrimSpace(targetID)
+	if want == "" {
+		return -1
+	}
+	for i, item := range items {
+		rowID := ""
+		if i < len(rows) {
+			rowID = rows[i].AccountID
+		}
+		if matchesStrictAccountID(item, rowID, want) {
+			return i
+		}
+	}
+	return -1
 }
 
 // findSingleAccountRowTx 优先通过 account_id_hash / token_hash 索引 O(1) 定位账号，

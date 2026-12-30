@@ -13,11 +13,29 @@ export interface paths {
         /** 获取账号分组目录（F1 只消费 id/name，忽略代理组详情） */
         get: operations["getApiAccountGroups"];
         put?: never;
-        post?: never;
+        /** 创建或更新账号分组（支持直连、继承、代理配置/代理组引用及乐观 generation） */
+        post: operations["postApiAccountGroups"];
         delete?: never;
         options?: never;
         /** 探测账号分组接口响应头（无响应体） */
         head: operations["headApiAccountGroups"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account-groups/{group_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** 删除指定账号分组（保留组内账号并将其解绑至未分组） */
+        delete: operations["deleteApiAccountGroup"];
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -31,11 +49,116 @@ export interface paths {
         /** 按服务端有效状态与多维条件分页查询账号列表 */
         get: operations["getApiAccounts"];
         put?: never;
-        post?: never;
-        delete?: never;
+        /** 新增或批量导入账号（支持 tokens 与结构化 accounts 条目，附带乐观 generation 与幂等键） */
+        post: operations["postApiAccounts"];
+        /** 同步批量删除指定账号（支持严格 account_ids 与兼容 tokens，两者互斥；as_task=true 返回 501） */
+        delete: operations["deleteApiAccounts"];
         options?: never;
         /** 探测账号列表接口响应头（无响应体） */
         head: operations["headApiAccounts"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/{id}/clear-cooldown": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 一键解除指定账号的生图冷却、上传冷却、人工验证暂停与限流阻断 */
+        post: operations["postApiAccountClearCooldown"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/batch-update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 同步批量启禁/重置/修改指定账号状态（支持严格 account_ids 与兼容 access_tokens，两者互斥；as_task=true 返回 501） */
+        post: operations["postApiAccountsBatchUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/group": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 批量绑定或解绑账号分组（支持严格 account_ids 与兼容 access_tokens，两者互斥） */
+        post: operations["postApiAccountsGroup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按筛选条件不分页拉取全部匹配账号标识（支持 id_mode=opaque 仅返回稳定不透明 ID 与默认 legacy 兼容模式） */
+        get: operations["getApiAccountsIds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测账号标识集合接口响应头（无响应体） */
+        head: operations["headApiAccountsIds"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 触发全池或按渠道/来源的额度与新鲜度探活刷新 */
+        post: operations["postApiAccountsProbe"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/accounts/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 触发已有账号单飞授权/会话续期（account_id / account_ids / source_type 互斥，传空拒绝扩大范围） */
+        post: operations["postApiAccountsRefresh"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -57,6 +180,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/accounts/update": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 按严格稳定 account_id（或兼容旧版 id/access_token）局部更新单个账号配置与凭据 */
+        post: operations["postApiAccountsUpdate"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/password": {
         parameters: {
             query?: never;
@@ -71,6 +211,24 @@ export interface paths {
         delete?: never;
         options?: never;
         head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/channel-usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询持久化渠道用量记录（经安全脱敏投影） */
+        get: operations["getApiChannelUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测持久化渠道用量接口响应头（无响应体） */
+        head: operations["headApiChannelUsage"];
         patch?: never;
         trace?: never;
     };
@@ -107,6 +265,166 @@ export interface paths {
         options?: never;
         /** 探测调用日志接口响应头（无响应体） */
         head: operations["headApiLogs"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/realtime": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取当前进程内实时监控同一快照（能力标记、窗口容量、汇总、在途、已完成、慢请求与阶段事件） */
+        get: operations["getApiMonitorRealtime"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测实时监控快照接口响应头（无响应体） */
+        head: operations["headApiMonitorRealtime"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/monitor/realtime/{call_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按 call_id 获取单次在途或已完成调用详情与阶段事件（离开实时窗口返回 404） */
+        get: operations["getApiMonitorRealtimeDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测单条实时调用详情响应头（无响应体） */
+        head: operations["headApiMonitorRealtimeDetail"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/overview/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 从可重建派生统计表读取 UTC+8 历史调用聚合视图（range=24h 与 start_date/end_date 严格互斥） */
+        get: operations["getApiOverviewStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测历史调用聚合统计接口响应头（无响应体） */
+        head: operations["headApiOverviewStats"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 获取当前进行中的通用任务快照列表（按创建时间升序，已脱敏） */
+        get: operations["getApiTasks"];
+        put?: never;
+        /** 提交已注册类型的通用后台任务（支持 client_task_id 幂等，未注册类型返回 400） */
+        post: operations["postApiTasks"];
+        delete?: never;
+        options?: never;
+        /** 探测通用任务列表接口响应头（无响应体） */
+        head: operations["headApiTasks"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按任务 ID 获取单个脱敏任务快照 */
+        get: operations["getApiTaskById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测单个任务快照响应头（无响应体） */
+        head: operations["headApiTaskById"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/tasks/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 请求取消指定活跃任务（置 cancel_requested=true，由当前批边界收束） */
+        post: operations["postApiTaskCancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询进程内脱敏用量流水（UsageLedger） */
+        get: operations["getApiUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测内存用量流水接口响应头（无响应体） */
+        head: operations["headApiUsage"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage/append": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 追加一条归一化且去重脱敏的渠道用量记录（支持乐观 generation 与幂等键） */
+        post: operations["postApiUsageAppend"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/usage/retention": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行渠道用量保留期日聚合与过期明细清理（聚合行永久保留） */
+        post: operations["postApiUsageRetention"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -185,6 +503,80 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** @enum {string} */
+        AccountBatchUpdateAction: "enable" | "disable" | "reset";
+        /** @description account_ids（严格稳定 ID 定位）与 access_tokens（旧版兼容）严格互斥；传入空 account_ids 将返回 400。 */
+        AccountBatchUpdateRequest: {
+            access_tokens?: string[];
+            account_ids?: string[];
+            action?: components["schemas"]["AccountBatchUpdateAction"];
+            /** @default false */
+            as_task: boolean;
+            expected_generation?: number;
+            idempotency_key?: string;
+            status?: string;
+        };
+        AccountBatchUpdateResponse: {
+            current_generation: number;
+            degraded: boolean;
+            errors: string[];
+            generation: number;
+            idempotent: boolean;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
+            updated: number;
+        };
+        AccountClearCooldownResponse: {
+            account_id: string;
+            channel_id: string;
+            cleared: boolean;
+            cleared_disk: boolean;
+            cleared_pool: boolean;
+            cleared_tracker: boolean;
+            is_codex: boolean;
+            item: components["schemas"]["AdminAccountWireItem"] | null;
+        };
+        AccountCreateInputItem: {
+            access_token?: string;
+            account_id?: string;
+            channel_id?: string;
+            cookie?: string;
+            email?: string;
+            group_id?: string;
+            proxy?: string;
+            quota?: number;
+            refresh_token?: string;
+            session_token?: string;
+            source_type?: string;
+            status?: string;
+            type?: string;
+            user_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        AccountCreateRequest: {
+            accounts?: components["schemas"]["AccountCreateInputItem"][];
+            expected_generation?: number;
+            idempotency_key?: string;
+            /** @default true */
+            refresh: boolean;
+            /** @default true */
+            return_items: boolean;
+            tokens?: string[];
+        };
+        AccountCreateResponse: {
+            added: number;
+            current_generation: number;
+            degraded: boolean;
+            errors: string[];
+            generation: number;
+            idempotent: boolean;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
+            refresh_deferred?: boolean;
+            refreshed: number;
+            skipped: number;
+        };
         AccountCreditsObject: {
             available?: number | null;
             remaining?: number | null;
@@ -193,12 +585,72 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description account_ids（严格稳定 ID 定位）与 tokens（旧版兼容）严格互斥；传入空 account_ids 将返回 400。 */
+        AccountDeleteRequest: {
+            account_ids?: string[];
+            /** @default false */
+            as_task: boolean;
+            expected_generation?: number;
+            idempotency_key?: string;
+            tokens?: string[];
+        };
+        AccountDeleteResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
+            removed: number;
+        };
+        AccountDomainWriteMetaRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+        };
+        /** @description account_ids（严格稳定 ID 定位）与 access_tokens（旧版兼容）严格互斥；group_id 为空或 __ungrouped__ 表示解绑。 */
+        AccountGroupBindRequest: {
+            access_tokens?: string[];
+            account_ids?: string[];
+            expected_generation?: number;
+            group_id?: string;
+            idempotency_key?: string;
+        };
+        AccountGroupBindResponse: {
+            current_generation: number;
+            degraded: boolean;
+            errors: string[];
+            generation: number;
+            group_id: string;
+            groups: components["schemas"]["AccountGroupItem"][];
+            idempotent: boolean;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
+            proxy_groups: {
+                [key: string]: unknown;
+            }[];
+            updated: number;
+        };
+        AccountGroupDeleteResponse: {
+            current_generation: number;
+            degraded: boolean;
+            deleted: string;
+            generation: number;
+            groups: components["schemas"]["AccountGroupItem"][];
+            idempotent: boolean;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
+            proxy_groups: {
+                [key: string]: unknown;
+            }[];
+        };
         AccountGroupItem: {
             account_count?: number;
             enabled?: boolean;
             id: string;
             name: string;
             notes?: string;
+            proxy?: string;
+            proxy_group_id?: string;
         } & {
             [key: string]: unknown;
         };
@@ -208,6 +660,46 @@ export interface components {
                 [key: string]: unknown;
             }[];
         };
+        AccountGroupUpsertRequest: {
+            /** @default false */
+            create_only: boolean;
+            /** @default true */
+            enabled: boolean;
+            expected_generation?: number;
+            id?: string;
+            idempotency_key?: string;
+            name?: string;
+            notes?: string;
+            proxy?: string;
+            proxy_group_id?: string;
+        };
+        AccountGroupUpsertResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            group?: components["schemas"]["AccountGroupItem"];
+            groups: components["schemas"]["AccountGroupItem"][];
+            idempotent: boolean;
+            previous_generation: number;
+            proxy_groups: {
+                [key: string]: unknown;
+            }[];
+        };
+        AccountIdsLegacyResponse: {
+            /** Format: date-time */
+            as_of: string;
+            tokens: string[];
+            total: number;
+        };
+        AccountIdsOpaqueResponse: {
+            account_ids: string[];
+            /** Format: date-time */
+            as_of: string;
+            /** @constant */
+            id_mode: "opaque";
+            total: number;
+        };
+        AccountIdsResponse: components["schemas"]["AccountIdsOpaqueResponse"] | components["schemas"]["AccountIdsLegacyResponse"];
         AccountPoolSummaryResponse: {
             /** Format: date-time */
             as_of: string;
@@ -220,6 +712,66 @@ export interface components {
             total_quota: number;
             unknown_quota_count: number;
             unlimited_quota_count: number;
+            zero_quota_count: number;
+        };
+        AccountProbeCounts: {
+            exhausted: number;
+            invalid: number;
+            ok: number;
+            unreachable: number;
+        };
+        AccountProbeRequest: {
+            batch_size?: number;
+            source_type?: string;
+        };
+        AccountProbeResponse: {
+            current_available: number;
+            current_generation: number;
+            current_quota: number;
+            degraded: boolean;
+            estimated_available: number;
+            estimated_quota: number;
+            generation: number;
+            pool_freshness_seconds: number;
+            /** Format: date-time */
+            pool_last_checked_at: string | null;
+            pool_refresh_errors: string[];
+            pool_refreshed: number;
+            previous_generation: number;
+            probed: components["schemas"]["AccountProbeCounts"];
+            unconfirmed_available: number;
+            unknown_quota_count: number;
+        };
+        /**
+         * @description 后端统一有效计量分类：unlimited（无限额）、known（已确认非负数值，含确认 0）、unknown（未知/未确认）
+         * @enum {string}
+         */
+        AccountQuotaState: "unlimited" | "known" | "unknown";
+        AccountRefreshItemResult: {
+            account_id: string;
+            generation?: number;
+            outcome: components["schemas"]["AccountRefreshOutcome"];
+            reason?: string;
+            shared?: boolean;
+        };
+        /** @enum {string} */
+        AccountRefreshOutcome: "updated" | "skipped" | "conflict" | "temporary_error" | "invalidated";
+        /** @description account_id、account_ids、source_type 三者严格互斥；若显式传入目标字段但为空或 null 将返回 400，严禁静默扩大为全池。 */
+        AccountRefreshRequest: {
+            account_id?: string;
+            account_ids?: string[];
+            source_type?: string;
+        };
+        AccountRefreshResponse: {
+            conflict: number;
+            invalidated: number;
+            results: components["schemas"]["AccountRefreshItemResult"][];
+            skipped: number;
+            /** @constant */
+            status: "success";
+            temporary_error: number;
+            total: number;
+            updated: number;
         };
         AccountsListResponse: {
             all_total: number;
@@ -229,6 +781,34 @@ export interface components {
             page: number;
             page_size: number;
             total: number;
+        };
+        /** @description 推荐传入 account_id 进入严格稳定 ID 定位模式（不回落凭据匹配），同时兼容旧版 id / access_token 定位。 */
+        AccountUpdateRequest: {
+            access_token?: string;
+            account_id?: string;
+            channel_id?: string | null;
+            cookie?: string | null;
+            expected_generation?: number;
+            group_id?: string | null;
+            id?: string;
+            idempotency_key?: string;
+            new_access_token?: string | null;
+            proxy?: string | null;
+            quota?: number | null;
+            refresh_token?: string | null;
+            session_token?: string | null;
+            source_type?: string | null;
+            status?: string | null;
+            type?: string | null;
+        };
+        AccountUpdateResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            item: components["schemas"]["AdminAccountWireItem"] | null;
+            items: components["schemas"]["AdminAccountWireItem"][];
+            previous_generation: number;
         };
         /** @description 前端只读展示层消费的账号传输字段边界。不包含且不要求四类上游凭据或代理字段；消费端须按白名单投影后丢弃其余扩展键。 */
         AdminAccountWireItem: {
@@ -250,7 +830,10 @@ export interface components {
             last_remote_checked_at?: string | null;
             last_remote_checked_ms?: number | null;
             last_used_at?: string | null;
+            meter_kind?: components["schemas"]["MeterKind"];
             quota?: number | null;
+            quota_state?: components["schemas"]["AccountQuotaState"];
+            quota_value?: number | null;
             reason_code?: string | null;
             remaining_credits?: number | null;
             source_type?: string | null;
@@ -302,6 +885,7 @@ export interface components {
             total: number;
             unknown_quota_count: number;
             unlimited_quota_count?: number;
+            zero_quota_count: number;
         };
         ChannelPublicItem: {
             account_count: number;
@@ -323,6 +907,32 @@ export interface components {
         ChannelsResponse: {
             channels: components["schemas"]["ChannelPublicItem"][];
         };
+        ChannelUsageItem: {
+            account_id?: string;
+            action?: string;
+            attempt_seq?: number | null;
+            channel?: string;
+            cost?: components["schemas"]["UsageCost"];
+            elapsed_ms?: number | null;
+            extra?: {
+                [key: string]: unknown;
+            };
+            id?: string;
+            model?: string;
+            note?: string;
+            result?: string;
+            trace_id?: string;
+            ts?: number;
+            upstream_id?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        ChannelUsageListResponse: {
+            items: components["schemas"]["ChannelUsageItem"][];
+            limit: number;
+            offset: number;
+            total: number;
+        };
         /** @enum {string} */
         DatabaseBackend: "sqlite" | "mysql" | "postgres";
         /** @enum {string} */
@@ -334,8 +944,10 @@ export interface components {
         };
         ErrorDetailObject: {
             code?: string;
+            current_generation?: number;
             domain?: string;
             error?: string;
+            generation?: number;
             message?: string;
             reason?: string;
             retry_after_secs?: number;
@@ -376,9 +988,218 @@ export interface components {
         };
         /** @enum {string} */
         MeterKind: "quota" | "credits";
+        MonitorCallInfo: {
+            active?: boolean;
+            call_id: string;
+            channel_id?: string;
+            completed_at?: string;
+            current_stage?: components["schemas"]["MonitorStageName"];
+            duration_ms?: number;
+            endpoint: string;
+            error?: string;
+            identity_id?: string;
+            model: string;
+            operation?: string;
+            request_id: string;
+            slow?: boolean;
+            stages?: components["schemas"]["MonitorStageEvent"][];
+            started_at?: string;
+            status?: number;
+            time?: string;
+            trace_id: string;
+        };
+        MonitorCountMap: {
+            [key: string]: number;
+        };
+        MonitorRealtimeCapabilities: {
+            active_tracking: boolean;
+            duration_tracking: boolean;
+            p95_latency: boolean;
+            slow_threshold_ms: number;
+            stage_events: boolean;
+        };
+        MonitorRealtimeDetailResponse: {
+            detail: components["schemas"]["MonitorCallInfo"];
+        };
+        MonitorRealtimeResponse: {
+            active: components["schemas"]["MonitorCallInfo"][];
+            capabilities: components["schemas"]["MonitorRealtimeCapabilities"];
+            events: components["schemas"]["MonitorStageEvent"][];
+            limit: number;
+            offset: number;
+            recent: components["schemas"]["MonitorCallInfo"][];
+            slow: components["schemas"]["MonitorCallInfo"][];
+            summary: components["schemas"]["MonitorRealtimeSummary"];
+            total: number;
+            updated_at: string;
+            window: components["schemas"]["MonitorRealtimeWindow"];
+        };
+        MonitorRealtimeSummary: {
+            active: number;
+            avg_duration_ms: number | null;
+            by_channel: components["schemas"]["MonitorCountMap"];
+            by_endpoint: components["schemas"]["MonitorCountMap"];
+            by_model: components["schemas"]["MonitorCountMap"];
+            by_operation: components["schemas"]["MonitorCountMap"];
+            by_status: components["schemas"]["MonitorCountMap"];
+            completed: number;
+            duration_sample_count: number;
+            failed: number;
+            p95_duration_ms: number | null;
+            rate_limited: number;
+            slow_count: number;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+            very_slow_count: number;
+        };
+        MonitorRealtimeWindow: {
+            active: number;
+            active_capacity: number;
+            active_truncated: boolean;
+            completed: number;
+            completed_capacity: number;
+            events: number;
+            events_capacity: number;
+        };
+        MonitorStageEvent: {
+            at: string;
+            call_id: string;
+            channel_id?: string;
+            elapsed_ms?: number;
+            model?: string;
+            stage: components["schemas"]["MonitorStageName"];
+            status?: components["schemas"]["MonitorStageStatus"];
+            trace_id?: string;
+        };
+        /** @enum {string} */
+        MonitorStageName: "ingress" | "account_select" | "proxy_resolve" | "upstream_execute" | "result_save";
+        /** @enum {string} */
+        MonitorStageStatus: "started" | "ok" | "failed" | "skipped";
         OkResponse: {
             /** @constant */
             ok: true;
+        };
+        /** @enum {string} */
+        OverviewCoverageStatus: "ready" | "building" | "lagging" | "invalidated";
+        /** @enum {string} */
+        OverviewGranularity: "hour" | "day";
+        /** @enum {string} */
+        OverviewRangeMode: "24h" | "day" | "multi_day";
+        OverviewStatsBucket: {
+            avg_duration_ms: number | null;
+            by_channel: components["schemas"]["OverviewStatsBucketChannel"][];
+            covered: boolean;
+            duration_sample_count: number;
+            /** Format: date-time */
+            end_exclusive: string;
+            failed: number;
+            label: string;
+            limited: number;
+            /** Format: date-time */
+            start: string;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+        };
+        OverviewStatsBucketChannel: {
+            avg_duration_ms: number | null;
+            channel_id: string;
+            duration_sample_count: number;
+            failed: number;
+            limited: number;
+            present: boolean;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+        };
+        OverviewStatsChannelItem: {
+            avg_duration_ms: number | null;
+            channel_id: string;
+            duration_sample_count: number;
+            failed: number;
+            limited: number;
+            present: boolean;
+            share_percent: number;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+        };
+        OverviewStatsCoverage: {
+            backfill_done: boolean;
+            backfill_progress_pct: number | null;
+            complete: boolean;
+            /** Format: date-time */
+            covered_from: string | null;
+            /** Format: date-time */
+            covered_to_exclusive: string | null;
+            generation: number;
+            log_dropped_count: number;
+            log_uncertain_count: number;
+            notice: string;
+            status: components["schemas"]["OverviewCoverageStatus"];
+            /** Format: date-time */
+            watermark_at: string | null;
+        };
+        OverviewStatsModelItem: {
+            avg_duration_ms: number | null;
+            duration_sample_count: number;
+            failed: number;
+            is_other: boolean;
+            limited: number;
+            model: string;
+            present: boolean;
+            share_percent: number;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+        };
+        OverviewStatsModelSeries: {
+            is_other: boolean;
+            model: string;
+            points: number[];
+            present: boolean;
+            total: number;
+        };
+        OverviewStatsResponse: {
+            /** Format: date-time */
+            as_of: string;
+            buckets: components["schemas"]["OverviewStatsBucket"][];
+            channels: components["schemas"]["OverviewStatsChannelItem"][];
+            coverage: components["schemas"]["OverviewStatsCoverage"];
+            /** Format: date-time */
+            from: string;
+            granularity: components["schemas"]["OverviewGranularity"];
+            model_series: components["schemas"]["OverviewStatsModelSeries"][];
+            models: components["schemas"]["OverviewStatsModelItem"][];
+            range_mode: components["schemas"]["OverviewRangeMode"];
+            /** @constant */
+            scope: "derived";
+            /** @constant */
+            timezone: "Asia/Shanghai";
+            /** Format: date-time */
+            to_exclusive: string;
+            totals: components["schemas"]["OverviewStatsTotals"];
+        };
+        OverviewStatsTotals: {
+            active_model_count: number;
+            avg_duration_ms: number | null;
+            duration_sample_count: number;
+            failed: number;
+            limited: number;
+            named_channel_calls_total: number;
+            named_model_calls_total: number;
+            success: number;
+            success_rate: number | null;
+            total: number;
+            unknown: number;
+            unnamed_channel_calls_total: number;
+            unnamed_model_calls_total: number;
         };
         /** @description 结构化数据库连接输入（严禁传入原始 DSN 或自定义 SQLite 路径） */
         SetupDatabaseInput: {
@@ -422,6 +1243,144 @@ export interface components {
             limited: number;
             normal: number;
         };
+        TaskCancelResponse: {
+            batch_remaining: number;
+            cancel_requested: boolean;
+            /** @constant */
+            ok: true;
+            status: components["schemas"]["TaskStatus"];
+            task_id: string;
+            tier: components["schemas"]["TaskTier"];
+        };
+        TasksListResponse: {
+            tasks: components["schemas"]["TaskSnapshot"][];
+        };
+        TaskSnapshot: {
+            batch_remaining: number;
+            cancel_requested: boolean;
+            client_task_id: string;
+            /** Format: date-time */
+            created_at: string;
+            current_batch_done: number;
+            current_batch_size: number;
+            error: string;
+            progress: number;
+            progress_id: string;
+            request_id?: string;
+            result: {
+                [key: string]: unknown;
+            } | null;
+            status: components["schemas"]["TaskStatus"];
+            task_id: string;
+            task_type: string;
+            tier: components["schemas"]["TaskTier"];
+            total: number;
+            trace_id?: string;
+            type: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @enum {string} */
+        TaskStatus: "queued" | "running" | "completed" | "failed" | "cancelled";
+        TaskSubmitRequest: {
+            client_task_id?: string;
+            payload?: {
+                [key: string]: unknown;
+            };
+            tier?: components["schemas"]["TaskTier"];
+            total?: number;
+            type: string;
+        };
+        TaskSubmitResponse: {
+            /** @constant */
+            ok: true;
+            task: components["schemas"]["TaskSnapshot"];
+        };
+        /** @enum {string} */
+        TaskTier: "light" | "heavy";
+        /** @enum {string} */
+        UsageAction: "image" | "video" | "edit" | "chat" | "refresh" | "circuit";
+        UsageAppendRequest: {
+            account_id: string;
+            action: components["schemas"]["UsageAction"];
+            attempt_seq?: number | null;
+            channel: string;
+            cost?: components["schemas"]["UsageCost"];
+            elapsed_ms?: number | null;
+            expected_generation?: number;
+            extra?: {
+                [key: string]: unknown;
+            };
+            id?: string;
+            idempotency_key?: string;
+            model?: string;
+            note?: string;
+            result: components["schemas"]["UsageResult"];
+            trace_id: string;
+            ts?: number;
+            upstream_id?: string;
+        };
+        UsageAppendResponse: {
+            current_generation: number;
+            degraded: boolean;
+            generation: number;
+            idempotent: boolean;
+            item: components["schemas"]["ChannelUsageItem"];
+            previous_generation: number;
+            snapshot_id?: string;
+        };
+        UsageCost: {
+            aggregated?: boolean;
+            credits?: number;
+            kind?: string;
+            quota?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        UsageEntryItem: {
+            account_id: string;
+            action: components["schemas"]["UsageAction"];
+            attempt_seq?: number;
+            channel: string;
+            cost: components["schemas"]["UsageCost"];
+            elapsed_ms?: number;
+            extra?: {
+                [key: string]: unknown;
+            };
+            id: string;
+            model: string;
+            note?: string;
+            result: components["schemas"]["UsageResult"];
+            trace_id: string;
+            ts: number;
+            upstream_id: string;
+        };
+        UsageListResponse: {
+            items: components["schemas"]["UsageEntryItem"][];
+            limit: number;
+            offset: number;
+            total: number;
+        };
+        /** @enum {string} */
+        UsageResult: "success" | "failed" | "refunded" | "open";
+        UsageRetentionRequest: {
+            expected_generation?: number;
+            idempotency_key?: string;
+            retention_days?: number;
+        };
+        UsageRetentionResponse: {
+            aggregate_rows_written: number;
+            current_generation: number;
+            cutoff_ts: number;
+            days_processed: number;
+            degraded: boolean;
+            deleted: number;
+            generation: number;
+            idempotent: boolean;
+            previous_generation: number;
+            retention_days: number;
+            snapshot_id?: string;
+        };
     };
     responses: {
         /** @description HEAD 请求参数校验失败（无响应体） */
@@ -433,6 +1392,21 @@ export interface components {
         };
         /** @description HEAD 请求参数校验失败（无响应体，禁止缓存） */
         HeadBadRequestNoStore: {
+            headers: {
+                "Cache-Control": components["headers"]["CacheControlNoStore"];
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description HEAD 目标资源不存在或已离开实时窗口（无响应体） */
+        HeadNotFound: {
+            headers: {
+                [name: string]: unknown;
+            };
+            content?: never;
+        };
+        /** @description HEAD 目标资源不存在或已离开实时窗口（无响应体，禁止缓存） */
+        HeadNotFoundNoStore: {
             headers: {
                 "Cache-Control": components["headers"]["CacheControlNoStore"];
                 [name: string]: unknown;
@@ -486,10 +1460,16 @@ export interface components {
         };
     };
     parameters: {
+        /** @description 账号分组 ID */
+        AccountGroupIdPathParam: string;
+        /** @description 账号稳定不透明 ID */
+        AccountIdPathParam: string;
         /** @description 按保留渠道筛选（all / chatgpt / vivify / igly） */
         AccountsChannelParam: string;
         /** @description 按账号分组 ID 筛选，支持特殊值 __ungrouped__ 匹配未分组账号 */
         AccountsGroupIdParam: string;
+        /** @description 标识返回模式：opaque 仅返回稳定不透明 account_ids（零凭据）；legacy 为默认兼容模式返回 tokens */
+        AccountsIdModeParam: "legacy" | "opaque";
         /** @description 服务端关键词模糊匹配（前端禁止传入凭据串且禁止记录含 keyword 的 URL） */
         AccountsKeywordParam: string;
         /** @description 1-based 页码，默认 1 */
@@ -526,6 +1506,50 @@ export interface components {
         LogsStatusParam: string;
         /** @description 日志类型筛选，F1 概览固定传 call */
         LogsTypeParam: string;
+        /** @description 单次调用唯一标识 */
+        MonitorCallIdPathParam: string;
+        /** @description 按渠道精确筛选（不区分大小写） */
+        MonitorChannelParam: string;
+        /** @description 按端点路径子串筛选（不区分大小写） */
+        MonitorEndpointParam: string;
+        /** @description recent 分页返回上限（默认 100，最大 1000） */
+        MonitorLimitParam: number;
+        /** @description 按模型名精确筛选（不区分大小写） */
+        MonitorModelParam: string;
+        /** @description recent 分页偏移量（>= 0，默认 0） */
+        MonitorOffsetParam: number;
+        /** @description 按操作类型精确筛选（不区分大小写） */
+        MonitorOperationParam: string;
+        /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
+        MonitorStatusParam: string;
+        /** @description 按追踪 ID 精确筛选 */
+        MonitorTraceIdParam: string;
+        /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日；须与 start_date 成对提供，不晚于今日 UTC+8） */
+        OverviewStatsEndDateParam: string;
+        /** @description 滚动时间范围，目前仅支持 24h，与 start_date/end_date 严格互斥 */
+        OverviewStatsRangeParam: "24h";
+        /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期） */
+        OverviewStatsStartDateParam: string;
+        /** @description 任务唯一 ID */
+        TaskIdPathParam: string;
+        /** @description 按非敏感投影账号标识筛选 */
+        UsageAccountIdParam: string;
+        /** @description 按用量操作类型筛选（operation 兼容别名） */
+        UsageActionParam: string;
+        /** @description 按渠道标识筛选 */
+        UsageChannelParam: string;
+        /** @description 起始 Unix 秒时间戳（含） */
+        UsageFromParam: number;
+        /** @description 分页上限（默认 100，最大 1000） */
+        UsageLimitParam: number;
+        /** @description 分页偏移量（>= 0，默认 0） */
+        UsageOffsetParam: number;
+        /** @description 按用量操作类型筛选（与 action 同义，优先于 action） */
+        UsageOperationParam: string;
+        /** @description 结束 Unix 秒时间戳（含） */
+        UsageToParam: number;
+        /** @description 按追踪 ID 筛选 */
+        UsageTraceIdParam: string;
     };
     requestBodies: never;
     headers: {
@@ -578,6 +1602,93 @@ export interface operations {
             };
         };
     };
+    postApiAccountGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountGroupUpsertRequest"];
+            };
+        };
+        responses: {
+            /** @description 分组创建/更新成功并返回最新脱敏分组目录与代理组列表 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountGroupUpsertResponse"];
+                };
+            };
+            /** @description 请求参数或代理引用校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标分组不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 账号分组写入失败（account_groups_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
     headApiAccountGroups: {
         parameters: {
             query?: never;
@@ -590,6 +1701,96 @@ export interface operations {
             200: components["responses"]["HeadOk"];
             401: components["responses"]["HeadUnauthorized"];
             503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    deleteApiAccountGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 账号分组 ID */
+                group_id: components["parameters"]["AccountGroupIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AccountDomainWriteMetaRequest"];
+            };
+        };
+        responses: {
+            /** @description 删除成功并返回剩余分组目录与解绑后的账号投影 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountGroupDeleteResponse"];
+                };
+            };
+            /** @description 请求体或控制字段无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标分组不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 账号分组删除失败（account_groups_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     getApiAccounts: {
@@ -660,6 +1861,171 @@ export interface operations {
             };
         };
     };
+    postApiAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 账号导入/新增结果与最新账号投影 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountCreateResponse"];
+                };
+            };
+            /** @description 请求体或字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 账号写入失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    deleteApiAccounts: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AccountDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description 同步删除结果与提交元信息（items 恒为空数组） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountDeleteResponse"];
+                };
+            };
+            /** @description 请求体无效、目标为空或 account_ids/tokens 混传（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 账号删除失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 异步任务路径未启用（task_owner_python） */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
     headApiAccounts: {
         parameters: {
             query?: {
@@ -690,6 +2056,527 @@ export interface operations {
             400: components["responses"]["HeadBadRequestNoStore"];
             401: components["responses"]["HeadUnauthorizedNoStore"];
             503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiAccountClearCooldown: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 账号稳定不透明 ID */
+                id: components["parameters"]["AccountIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 冷却与暂停态清理结果及最新账号投影 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountClearCooldownResponse"];
+                };
+            };
+            /** @description 账号 ID 为空或非法（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未找到指定账号（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号冲突（generation_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 清除冷却失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、账号池未初始化或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiAccountsBatchUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountBatchUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 批量状态更新结果、明确错误条目与提交元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountBatchUpdateResponse"];
+                };
+            };
+            /** @description 目标为空、字段互斥冲突或非法 action/status（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 批量更新失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 异步任务路径未启用（task_owner_python） */
+            501: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiAccountsGroup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountGroupBindRequest"];
+            };
+        };
+        responses: {
+            /** @description 分组绑定/解绑结果、最新分组目录与受影响账号投影 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountGroupBindResponse"];
+                };
+            };
+            /** @description 目标为空、字段互斥冲突或参数无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标分组不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 分组绑定失败（account_groups_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiAccountsIds: {
+        parameters: {
+            query?: {
+                /** @description 按保留渠道筛选（all / chatgpt / vivify / igly） */
+                channel?: components["parameters"]["AccountsChannelParam"];
+                /** @description 按账号分组 ID 筛选，支持特殊值 __ungrouped__ 匹配未分组账号 */
+                group_id?: components["parameters"]["AccountsGroupIdParam"];
+                /** @description 标识返回模式：opaque 仅返回稳定不透明 account_ids（零凭据）；legacy 为默认兼容模式返回 tokens */
+                id_mode?: components["parameters"]["AccountsIdModeParam"];
+                /** @description 服务端关键词模糊匹配（前端禁止传入凭据串且禁止记录含 keyword 的 URL） */
+                keyword?: components["parameters"]["AccountsKeywordParam"];
+                /** @description 按账号来源类型筛选（web / codex / vivify / igly 等） */
+                source_type?: components["parameters"]["AccountsSourceTypeParam"];
+                /** @description 按状态筛选（all / normal / limited / abnormal / disabled 或对应中文标签） */
+                status?: components["parameters"]["AccountsStatusParam"];
+                /** @description 状态筛选口径：effective 为实时有效 4 态（F1 显式传入），stored 为持久化状态 */
+                status_mode?: components["parameters"]["AccountsStatusModeParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 按 id_mode 返回稳定不透明 account_ids 列表或 legacy tokens 列表 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountIdsResponse"];
+                };
+            };
+            /** @description status_mode 或 id_mode 参数非法或重复（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或读取失败（setup_required / maintenance_mode / business_storage_not_ready / accounts_read_failed） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiAccountsIds: {
+        parameters: {
+            query?: {
+                /** @description 按保留渠道筛选（all / chatgpt / vivify / igly） */
+                channel?: components["parameters"]["AccountsChannelParam"];
+                /** @description 按账号分组 ID 筛选，支持特殊值 __ungrouped__ 匹配未分组账号 */
+                group_id?: components["parameters"]["AccountsGroupIdParam"];
+                /** @description 标识返回模式：opaque 仅返回稳定不透明 account_ids（零凭据）；legacy 为默认兼容模式返回 tokens */
+                id_mode?: components["parameters"]["AccountsIdModeParam"];
+                /** @description 服务端关键词模糊匹配（前端禁止传入凭据串且禁止记录含 keyword 的 URL） */
+                keyword?: components["parameters"]["AccountsKeywordParam"];
+                /** @description 按账号来源类型筛选（web / codex / vivify / igly 等） */
+                source_type?: components["parameters"]["AccountsSourceTypeParam"];
+                /** @description 按状态筛选（all / normal / limited / abnormal / disabled 或对应中文标签） */
+                status?: components["parameters"]["AccountsStatusParam"];
+                /** @description 状态筛选口径：effective 为实时有效 4 态（F1 显式传入），stored 为持久化状态 */
+                status_mode?: components["parameters"]["AccountsStatusModeParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiAccountsProbe: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AccountProbeRequest"];
+            };
+        };
+        responses: {
+            /** @description 探活刷新摘要、四态计数与最新池新鲜度指标 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountProbeResponse"];
+                };
+            };
+            /** @description 请求参数无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 探活写回失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、探活未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiAccountsRefresh: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["AccountRefreshRequest"];
+            };
+        };
+        responses: {
+            /** @description 脱敏后的逐号续期结果与分类统计（零凭据回显） */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountRefreshResponse"];
+                };
+            };
+            /** @description 目标字段冲突、传入空目标或不支持的来源类型（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标账号不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 续期持久化失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、续期未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     getApiAccountsSummary: {
@@ -745,6 +2632,93 @@ export interface operations {
             200: components["responses"]["HeadOkNoStore"];
             401: components["responses"]["HeadUnauthorizedNoStore"];
             503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiAccountsUpdate: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新后的账号投影与提交元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountUpdateResponse"];
+                };
+            };
+            /** @description 请求体或字段校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标账号不存在（not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号或幂等键冲突（generation_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 账号更新失败（accounts_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     postApiAuthPassword: {
@@ -815,6 +2789,96 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetailEnvelope"];
                 };
             };
+        };
+    };
+    getApiChannelUsage: {
+        parameters: {
+            query?: {
+                /** @description 按非敏感投影账号标识筛选 */
+                account_id?: components["parameters"]["UsageAccountIdParam"];
+                /** @description 按用量操作类型筛选（operation 兼容别名） */
+                action?: components["parameters"]["UsageActionParam"];
+                /** @description 按渠道标识筛选 */
+                channel?: components["parameters"]["UsageChannelParam"];
+                /** @description 起始 Unix 秒时间戳（含） */
+                from?: components["parameters"]["UsageFromParam"];
+                /** @description 分页上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["UsageLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["UsageOffsetParam"];
+                /** @description 按用量操作类型筛选（与 action 同义，优先于 action） */
+                operation?: components["parameters"]["UsageOperationParam"];
+                /** @description 结束 Unix 秒时间戳（含） */
+                to?: components["parameters"]["UsageToParam"];
+                /** @description 按追踪 ID 筛选 */
+                trace_id?: components["parameters"]["UsageTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 持久化渠道用量记录列表与分页信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ChannelUsageListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或读取失败（setup_required / maintenance_mode / business_storage_not_ready / usage_read_failed） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiChannelUsage: {
+        parameters: {
+            query?: {
+                /** @description 按非敏感投影账号标识筛选 */
+                account_id?: components["parameters"]["UsageAccountIdParam"];
+                /** @description 按用量操作类型筛选（operation 兼容别名） */
+                action?: components["parameters"]["UsageActionParam"];
+                /** @description 按渠道标识筛选 */
+                channel?: components["parameters"]["UsageChannelParam"];
+                /** @description 起始 Unix 秒时间戳（含） */
+                from?: components["parameters"]["UsageFromParam"];
+                /** @description 分页上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["UsageLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["UsageOffsetParam"];
+                /** @description 按用量操作类型筛选（与 action 同义，优先于 action） */
+                operation?: components["parameters"]["UsageOperationParam"];
+                /** @description 结束 Unix 秒时间戳（含） */
+                to?: components["parameters"]["UsageToParam"];
+                /** @description 按追踪 ID 筛选 */
+                trace_id?: components["parameters"]["UsageTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
         };
     };
     getApiChannels: {
@@ -979,6 +3043,759 @@ export interface operations {
             400: components["responses"]["HeadBadRequest"];
             401: components["responses"]["HeadUnauthorized"];
             503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiMonitorRealtime: {
+        parameters: {
+            query?: {
+                /** @description 按渠道精确筛选（不区分大小写） */
+                channel?: components["parameters"]["MonitorChannelParam"];
+                /** @description 按端点路径子串筛选（不区分大小写） */
+                endpoint?: components["parameters"]["MonitorEndpointParam"];
+                /** @description recent 分页返回上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["MonitorLimitParam"];
+                /** @description 按模型名精确筛选（不区分大小写） */
+                model?: components["parameters"]["MonitorModelParam"];
+                /** @description recent 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["MonitorOffsetParam"];
+                /** @description 按操作类型精确筛选（不区分大小写） */
+                operation?: components["parameters"]["MonitorOperationParam"];
+                /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
+                status?: components["parameters"]["MonitorStatusParam"];
+                /** @description 按追踪 ID 精确筛选 */
+                trace_id?: components["parameters"]["MonitorTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 进程内实时调用监控快照与有效样本耗时/P95 统计 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorRealtimeResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiMonitorRealtime: {
+        parameters: {
+            query?: {
+                /** @description 按渠道精确筛选（不区分大小写） */
+                channel?: components["parameters"]["MonitorChannelParam"];
+                /** @description 按端点路径子串筛选（不区分大小写） */
+                endpoint?: components["parameters"]["MonitorEndpointParam"];
+                /** @description recent 分页返回上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["MonitorLimitParam"];
+                /** @description 按模型名精确筛选（不区分大小写） */
+                model?: components["parameters"]["MonitorModelParam"];
+                /** @description recent 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["MonitorOffsetParam"];
+                /** @description 按操作类型精确筛选（不区分大小写） */
+                operation?: components["parameters"]["MonitorOperationParam"];
+                /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
+                status?: components["parameters"]["MonitorStatusParam"];
+                /** @description 按追踪 ID 精确筛选 */
+                trace_id?: components["parameters"]["MonitorTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiMonitorRealtimeDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 单次调用唯一标识 */
+                call_id: components["parameters"]["MonitorCallIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单条实时调用详情（含当前在途状态与实际经过的受控阶段事件） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MonitorRealtimeDetailResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 调用记录不存在或已离开进程内实时窗口（request not found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiMonitorRealtimeDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 单次调用唯一标识 */
+                call_id: components["parameters"]["MonitorCallIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiOverviewStats: {
+        parameters: {
+            query?: {
+                /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日；须与 start_date 成对提供，不晚于今日 UTC+8） */
+                end_date?: components["parameters"]["OverviewStatsEndDateParam"];
+                /** @description 滚动时间范围，目前仅支持 24h，与 start_date/end_date 严格互斥 */
+                range?: components["parameters"]["OverviewStatsRangeParam"];
+                /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期） */
+                start_date?: components["parameters"]["OverviewStatsStartDateParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 派生历史调用聚合结果，含覆盖进度、总计、时间桶、渠道排行、模型排行与模型趋势序列 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OverviewStatsResponse"];
+                };
+            };
+            /** @description 查询参数缺失、互斥冲突、未知/重复键、非法日期或超出 365 日上限（missing_range / unknown_query_param / duplicate_query_param / invalid_query_param / invalid_query_encoding / conflicting_range_params / invalid_range / missing_date_range / invalid_date / invalid_date_order / future_date_not_allowed / date_range_too_large） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或派生统计暂不可用（setup_required / maintenance_mode / business_storage_not_ready / overview_stats_paused / overview_stats_busy / overview_stats_not_ready / overview_stats_timeout / overview_stats_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiOverviewStats: {
+        parameters: {
+            query?: {
+                /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日；须与 start_date 成对提供，不晚于今日 UTC+8） */
+                end_date?: components["parameters"]["OverviewStatsEndDateParam"];
+                /** @description 滚动时间范围，目前仅支持 24h，与 start_date/end_date 严格互斥 */
+                range?: components["parameters"]["OverviewStatsRangeParam"];
+                /** @description 起始自然日（YYYY-MM-DD，UTC+8，含当日；须与 end_date 成对提供，跨度 <= 365 天，禁止未来日期） */
+                start_date?: components["parameters"]["OverviewStatsStartDateParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 进行中的任务快照集合 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TasksListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TaskSubmitRequest"];
+            };
+        };
+        responses: {
+            /** @description 任务提交成功或命中 client_task_id 幂等重放 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSubmitResponse"];
+                };
+            };
+            /** @description 请求体无效、缺少 type、非法 tier 或未注册任务类型（invalid_request） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同档任务并发冲突或幂等键参数不一致（tier_conflict / idempotency_conflict） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 任务提交失败（task_submit_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、任务管理器未装配或请求取消（setup_required / maintenance_mode / write_not_enabled / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiTasks: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiTaskById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务唯一 ID */
+                id: components["parameters"]["TaskIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单个任务快照 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskSnapshot"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 任务不存在（task not found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiTaskById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务唯一 ID */
+                id: components["parameters"]["TaskIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            404: components["responses"]["HeadNotFound"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiTaskCancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 任务唯一 ID */
+                id: components["parameters"]["TaskIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 已标记取消请求并返回任务状态摘要 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TaskCancelResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 任务不存在或已终结（task_not_found） */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 取消请求处理失败（task_cancel_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、任务管理器未装配或请求取消（setup_required / maintenance_mode / write_not_enabled / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiUsage: {
+        parameters: {
+            query?: {
+                /** @description 按非敏感投影账号标识筛选 */
+                account_id?: components["parameters"]["UsageAccountIdParam"];
+                /** @description 按用量操作类型筛选（operation 兼容别名） */
+                action?: components["parameters"]["UsageActionParam"];
+                /** @description 按渠道标识筛选 */
+                channel?: components["parameters"]["UsageChannelParam"];
+                /** @description 起始 Unix 秒时间戳（含） */
+                from?: components["parameters"]["UsageFromParam"];
+                /** @description 分页上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["UsageLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["UsageOffsetParam"];
+                /** @description 按用量操作类型筛选（与 action 同义，优先于 action） */
+                operation?: components["parameters"]["UsageOperationParam"];
+                /** @description 结束 Unix 秒时间戳（含） */
+                to?: components["parameters"]["UsageToParam"];
+                /** @description 按追踪 ID 筛选 */
+                trace_id?: components["parameters"]["UsageTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 内存用量流水列表与分页信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageListResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或业务存储未就绪（setup_required / maintenance_mode / business_storage_not_ready） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiUsage: {
+        parameters: {
+            query?: {
+                /** @description 按非敏感投影账号标识筛选 */
+                account_id?: components["parameters"]["UsageAccountIdParam"];
+                /** @description 按用量操作类型筛选（operation 兼容别名） */
+                action?: components["parameters"]["UsageActionParam"];
+                /** @description 按渠道标识筛选 */
+                channel?: components["parameters"]["UsageChannelParam"];
+                /** @description 起始 Unix 秒时间戳（含） */
+                from?: components["parameters"]["UsageFromParam"];
+                /** @description 分页上限（默认 100，最大 1000） */
+                limit?: components["parameters"]["UsageLimitParam"];
+                /** @description 分页偏移量（>= 0，默认 0） */
+                offset?: components["parameters"]["UsageOffsetParam"];
+                /** @description 按用量操作类型筛选（与 action 同义，优先于 action） */
+                operation?: components["parameters"]["UsageOperationParam"];
+                /** @description 结束 Unix 秒时间戳（含） */
+                to?: components["parameters"]["UsageToParam"];
+                /** @description 按追踪 ID 筛选 */
+                trace_id?: components["parameters"]["UsageTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOk"];
+            401: components["responses"]["HeadUnauthorized"];
+            503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiUsageAppend: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UsageAppendRequest"];
+            };
+        };
+        responses: {
+            /** @description 写入或去重命中的用量条目与提交元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageAppendResponse"];
+                };
+            };
+            /** @description 请求体无效或字段未通过归一化校验（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号、幂等键或外部文件修改冲突（generation_conflict / idempotency_conflict / stale_write） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 用量写入失败（usage_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、存储不可用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / usage_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiUsageRetention: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UsageRetentionRequest"];
+            };
+        };
+        responses: {
+            /** @description 日聚合写入与过期明细清理统计及提交元信息 */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UsageRetentionResponse"];
+                };
+            };
+            /** @description 请求参数无效（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 版本号、幂等键或外部文件修改冲突（generation_conflict / idempotency_conflict / stale_write） */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 保留期清理失败（usage_write_failed） */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、存储不可用或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / usage_unavailable / cancelled） */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     postAuthLogin: {

@@ -52,12 +52,12 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 	switch {
 	case reqBody.AccountID != "":
 		var single accounts.SingleRefreshResult
-		single, err = s.TokenRefresher.RefreshAccount(r.Context(), reqBody.AccountID)
+		single, err = s.TokenRefresher.RefreshAccountByStrictID(r.Context(), reqBody.AccountID)
 		if err == nil {
 			results = []accounts.SingleRefreshResult{single}
 		}
 	case len(reqBody.AccountIDs) > 0:
-		results, err = s.TokenRefresher.RefreshBatch(r.Context(), reqBody.AccountIDs)
+		results, err = s.TokenRefresher.RefreshBatchByStrictID(r.Context(), reqBody.AccountIDs)
 	case reqBody.SourceType != "":
 		if !accounts.IsValidAccountSourceType(reqBody.SourceType) && !accounts.IsRetainedChannelID(reqBody.SourceType) {
 			s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", "不支持的渠道或账号来源类型", nil)
@@ -143,22 +143,34 @@ func parseAccountRefreshBody(r *http.Request) (accountRefreshRequest, error) {
 	if err := jsonio.Unmarshal(body, &raw); err != nil || raw == nil {
 		return out, fmt.Errorf("请求体必须是 JSON 对象")
 	}
-	if v, ok := raw["account_id"]; ok && v != nil {
-		s, isStr := v.(string)
+
+	rawAccountID, hasAccountIDKey := raw["account_id"]
+	if hasAccountIDKey && rawAccountID != nil {
+		s, isStr := rawAccountID.(string)
 		if !isStr {
 			return out, fmt.Errorf("account_id 必须是字符串")
 		}
 		out.AccountID = strings.TrimSpace(s)
+		if out.AccountID == "" {
+			return out, fmt.Errorf("account_id 不能为空")
+		}
 	}
-	if v, ok := raw["source_type"]; ok && v != nil {
-		s, isStr := v.(string)
+
+	rawSourceType, hasSourceTypeKey := raw["source_type"]
+	if hasSourceTypeKey && rawSourceType != nil {
+		s, isStr := rawSourceType.(string)
 		if !isStr {
 			return out, fmt.Errorf("source_type 必须是字符串")
 		}
 		out.SourceType = strings.TrimSpace(s)
+		if out.SourceType == "" {
+			return out, fmt.Errorf("source_type 不能为空")
+		}
 	}
-	if v, ok := raw["account_ids"]; ok && v != nil {
-		arr, isArr := v.([]any)
+
+	rawAccountIDs, hasAccountIDsKey := raw["account_ids"]
+	if hasAccountIDsKey && rawAccountIDs != nil {
+		arr, isArr := rawAccountIDs.([]any)
 		if !isArr {
 			return out, fmt.Errorf("account_ids 必须是字符串数组")
 		}
@@ -172,7 +184,30 @@ func parseAccountRefreshBody(r *http.Request) (accountRefreshRequest, error) {
 				ids = append(ids, trimmed)
 			}
 		}
+		ids = uniqueStrings(ids)
+		if len(ids) == 0 {
+			return out, fmt.Errorf("account_ids 不能为空")
+		}
 		out.AccountIDs = ids
+	}
+
+	targetKinds := 0
+	if out.AccountID != "" {
+		targetKinds++
+	}
+	if len(out.AccountIDs) > 0 {
+		targetKinds++
+	}
+	if out.SourceType != "" {
+		targetKinds++
+	}
+	if targetKinds > 1 {
+		return out, fmt.Errorf("account_id、account_ids 与 source_type 不能同时传入")
+	}
+	// 若前端显式传入了任一目标字段但解析为空（例如 {"account_ids": null} / {"account_id": null}），
+	// 严禁静默扩大为全池续期。
+	if targetKinds == 0 && (hasAccountIDKey || hasAccountIDsKey || hasSourceTypeKey) {
+		return out, fmt.Errorf("续期目标参数不能为空")
 	}
 	return out, nil
 }

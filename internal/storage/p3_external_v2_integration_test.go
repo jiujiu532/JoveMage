@@ -118,12 +118,14 @@ func TestP3ExternalV1ToV2UpgradeAndIndexPlansLive(t *testing.T) {
 			}
 			t.Logf("%s v1->v4 upgrade & %d EXPLAIN checks PASSED (server=%q)", tc.backend, len(explainQueries), upgraded.ServerVersion())
 
-			// 3. 模拟既有 P3（schema_version=2）含存量图库行 -> 增量升级到 P4（schema_version=3）：
-			//    删除 jm_media_sync_jobs 与 jm_gallery_items 的 9 个 v3 增量列并回置 schema_version=2，
+			// 3. 模拟既有 P3（schema_version=2）含存量图库行 -> 增量升级到当前 v5：
+			//    删除派生统计表、jm_media_sync_jobs 与 jm_gallery_items 的 9 个 v3 增量列并回置 schema_version=2，
 			//    插入一条 v2 存量图库记录后重新以 OpenModeOpenExisting 打开，验证增量列/表/索引齐全且存量行零丢失。
-			if err := upgraded.DB().Exec("DROP TABLE IF EXISTS " + TableMediaSyncJobs).Error; err != nil {
-				_ = upgraded.Close()
-				t.Fatalf("drop %s(%s): %v", TableMediaSyncJobs, tc.backend, err)
+			for _, tbl := range []string{TableCallStats, TableCallStatsState, TableMediaSyncJobs} {
+				if err := upgraded.DB().Exec("DROP TABLE IF EXISTS " + tbl).Error; err != nil {
+					_ = upgraded.Close()
+					t.Fatalf("drop %s(%s): %v", tbl, tc.backend, err)
+				}
 			}
 			for _, idx := range []string{"idx_jm_gallery_remote_retention", "idx_jm_gallery_webdav_node", "idx_jm_gallery_first_verified"} {
 				if err := upgraded.DB().Migrator().DropIndex(&GalleryItemRow{}, idx); err != nil {
@@ -189,8 +191,14 @@ func TestP3ExternalV1ToV2UpgradeAndIndexPlansLive(t *testing.T) {
 			}
 			t.Logf("%s v2->v4 additive upgrade preserved existing row & created %s PASSED", tc.backend, TableMediaSyncJobs)
 
-			// 4. 模拟既有 P4（schema_version=3）含存量 jm_image_tasks 行 -> 增量升级到 P6（schema_version=4）：
-			//    删除 jm_image_tasks 的 4 条 v4 索引与 2 个增量列并回置 schema_version=3，插入存量任务后重启升级。
+			// 4. 模拟既有 P4（schema_version=3）含存量 jm_image_tasks 行 -> 增量升级到当前 v5：
+			//    删除派生统计表、jm_image_tasks 的 4 条 v4 索引与 2 个增量列并回置 schema_version=3，插入存量任务后重启升级。
+			for _, tbl := range []string{TableCallStats, TableCallStatsState} {
+				if err := v3Upgraded.DB().Exec("DROP TABLE IF EXISTS " + tbl).Error; err != nil {
+					_ = v3Upgraded.Close()
+					t.Fatalf("drop %s(%s): %v", tbl, tc.backend, err)
+				}
+			}
 			seedExternalPreV4Task(t, v3Upgraded, "task_v3_existing")
 			if err := v3Upgraded.DB().Model(&InstallMeta{}).Where("id = ?", installMetaRowID).Update("schema_version", P4SchemaVersion).Error; err != nil {
 				_ = v3Upgraded.Close()
@@ -206,7 +214,7 @@ func TestP3ExternalV1ToV2UpgradeAndIndexPlansLive(t *testing.T) {
 					_ = partial.Close()
 				}
 				if !errors.Is(err, ErrDatabaseUnavailable) || !strings.Contains(err.Error(), "injected migration interruption") {
-					t.Fatalf("expected interrupted v3->v4: %v", err)
+					t.Fatalf("expected interrupted v3->v5: %v", err)
 				}
 			}()
 			var meta InstallMeta
@@ -218,25 +226,71 @@ func TestP3ExternalV1ToV2UpgradeAndIndexPlansLive(t *testing.T) {
 			}
 			v4Upgraded, err := OpenSQL(ctx, opts)
 			if err != nil {
-				t.Fatalf("v3->v4 OpenExisting(%s) failed: %v", tc.backend, err)
+				t.Fatalf("v3->v5 OpenExisting(%s) failed: %v", tc.backend, err)
 			}
 			defer v4Upgraded.Close()
-			if v4Upgraded.SchemaVersion() != CurrentSchemaVersion || v4Upgraded.SchemaVersion() != 4 {
+			if v4Upgraded.SchemaVersion() != CurrentSchemaVersion || v4Upgraded.SchemaVersion() != 5 {
 				_ = v4Upgraded.Close()
-				t.Fatalf("%s v3->v4 schema_version = %d, want 4", tc.backend, v4Upgraded.SchemaVersion())
+				t.Fatalf("%s v3->v5 schema_version = %d, want 5", tc.backend, v4Upgraded.SchemaVersion())
 			}
 			checkExternalLegacyTask(t, v4Upgraded, "task_v2_existing")
 			checkExternalLegacyTask(t, v4Upgraded, "task_v3_existing")
+
+			// 4b. 模拟既有 P6（schema_version=4）含历史调用日志 -> 中断续办升级至 F2 v5：
+			//     删除 jm_call_stats / jm_call_stats_state 并回置 schema_version=4，验证升级不扫描日志且播种 building 状态与两索引列序正确。
+			for _, tbl := range []string{TableCallStats, TableCallStatsState} {
+				if err := v4Upgraded.DB().Exec("DROP TABLE IF EXISTS " + tbl).Error; err != nil {
+					_ = v4Upgraded.Close()
+					t.Fatalf("drop %s for v4->v5(%s): %v", tbl, tc.backend, err)
+				}
+			}
+			if err := v4Upgraded.DB().Model(&InstallMeta{}).Where("id = ?", installMetaRowID).Update("schema_version", P6SchemaVersion).Error; err != nil {
+				_ = v4Upgraded.Close()
+				t.Fatalf("downgrade install_meta to v4(%s): %v", tc.backend, err)
+			}
+			func() {
+				testFailAfterV2Table = TableCallStats
+				defer func() { testFailAfterV2Table = "" }()
+				partial, err := OpenSQL(ctx, opts)
+				if partial != nil {
+					_ = partial.Close()
+				}
+				if !errors.Is(err, ErrDatabaseUnavailable) || !strings.Contains(err.Error(), "injected migration interruption") {
+					t.Fatalf("expected interrupted v4->v5: %v", err)
+				}
+			}()
+			if err := v4Upgraded.DB().Take(&meta).Error; err != nil || meta.SchemaVersion != P6SchemaVersion {
+				t.Fatalf("v4->v5 interruption advanced schema version to %d: %v", meta.SchemaVersion, err)
+			}
 			if err := v4Upgraded.Close(); err != nil {
 				t.Fatal(err)
 			}
-			// 5. 再次重启后检查列序与实际查询计划。
+			v5Upgraded, err := OpenSQL(ctx, opts)
+			if err != nil {
+				t.Fatalf("v4->v5 OpenExisting(%s) failed: %v", tc.backend, err)
+			}
+			defer v5Upgraded.Close()
+			if v5Upgraded.SchemaVersion() != CurrentSchemaVersion || v5Upgraded.SchemaVersion() != 5 {
+				t.Fatalf("%s v4->v5 schema_version = %d, want 5", tc.backend, v5Upgraded.SchemaVersion())
+			}
+			var statsState CallStatsStateRow
+			if err := v5Upgraded.DB().Where("id = ?", CallStatsStateRowID).First(&statsState).Error; err != nil {
+				t.Fatalf("%s v4->v5 missing call_stats_state seed: %v", tc.backend, err)
+			}
+			if statsState.Status != CallStatsStatusBuilding || statsState.BackfillDone || statsState.Generation != 1 || statsState.Revision != 1 {
+				t.Fatalf("%s v4->v5 unexpected call_stats_state seed: %+v", tc.backend, statsState)
+			}
+			if err := v5Upgraded.Close(); err != nil {
+				t.Fatal(err)
+			}
+			// 5. 再次重启后检查列序（含 v4 与 v5 索引）与实际查询计划。
 			reopened, err := OpenSQL(ctx, opts)
 			if err != nil {
 				t.Fatalf("second OpenExisting(%s) failed: %v", tc.backend, err)
 			}
 			defer reopened.Close()
 			checkV4IndexColumns(t, reopened)
+			checkV5IndexColumns(t, reopened)
 			checkV4TaskPlans(t, reopened, true)
 		})
 	}

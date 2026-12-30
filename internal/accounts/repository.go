@@ -11,6 +11,8 @@ import (
 type Repository interface {
 	List() []AccountSnapshot
 	Get(id string) (AccountSnapshot, bool)
+	// GetByStrictID 仅按稳定不透明账号 ID 精确查找，绝不回落匹配 AccessToken/session_token 等明文凭据。
+	GetByStrictID(id string) (AccountSnapshot, bool)
 	Put(account AccountSnapshot)
 	// Remove 按 identity 删除一条快照；不存在时为无操作。
 	Remove(id string)
@@ -49,6 +51,17 @@ func (r *MemoryRepository) Get(id string) (AccountSnapshot, bool) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	account, ok := r.lookupLocked(id)
+	if !ok {
+		return AccountSnapshot{}, false
+	}
+	return account.clone(), true
+}
+
+// GetByStrictID 仅按稳定不透明账号 ID 精确查找，绝不回落匹配明文 access_token/session_token/refresh_token/cookie。
+func (r *MemoryRepository) GetByStrictID(id string) (AccountSnapshot, bool) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	account, ok := r.lookupStrictIDLocked(id)
 	if !ok {
 		return AccountSnapshot{}, false
 	}
@@ -162,6 +175,46 @@ func (r *MemoryRepository) lookupLocked(id string) (AccountSnapshot, bool) {
 		}
 	}
 	return AccountSnapshot{}, false
+}
+
+func (r *MemoryRepository) lookupStrictIDLocked(id string) (AccountSnapshot, bool) {
+	key := strings.TrimSpace(id)
+	if key == "" || looksLikeCredentialID(key) {
+		return AccountSnapshot{}, false
+	}
+	if account, ok := r.accounts[key]; ok {
+		if !snapshotMatchesRawCredential(account, key) {
+			return account, true
+		}
+		return AccountSnapshot{}, false
+	}
+	for _, mapKey := range r.order {
+		account, ok := r.accounts[mapKey]
+		if !ok {
+			continue
+		}
+		if snapshotMatchesRawCredential(account, key) {
+			continue
+		}
+		if strings.TrimSpace(account.ID) == key || account.Identity() == key {
+			return account, true
+		}
+		if account.Fields != nil && StableOpaqueAccountID(account.Fields, nil) == key {
+			return account, true
+		}
+	}
+	return AccountSnapshot{}, false
+}
+
+func snapshotMatchesRawCredential(account AccountSnapshot, candidate string) bool {
+	want := strings.TrimSpace(candidate)
+	if want == "" {
+		return false
+	}
+	if tok := strings.TrimSpace(account.AccessToken); tok != "" && tok == want {
+		return true
+	}
+	return matchesAnyRawCredential(account.Fields, want)
 }
 
 func (r *MemoryRepository) putLocked(account AccountSnapshot) {

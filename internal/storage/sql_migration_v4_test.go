@@ -39,8 +39,8 @@ func TestOpsP6_SchemaV4FreshInitColumnsIndexesAndExplainPlans(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
-		t.Fatalf("schema_version = %d, want 4", store.SchemaVersion())
+	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+		t.Fatalf("schema_version = %d, want 5", store.SchemaVersion())
 	}
 	if store.MaintenanceEpoch() != 1 {
 		t.Fatalf("initial MaintenanceEpoch = %d, want 1", store.MaintenanceEpoch())
@@ -272,8 +272,8 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
-			t.Fatalf("v1->v4 schema_version = %d, want 4", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+			t.Fatalf("v1->current schema_version = %d, want 5", store.SchemaVersion())
 		}
 		if err := verifyRequiredSchemaColumns(ctx, store.DB(), BackendSQLite); err != nil {
 			t.Fatalf("v1->v4 missing columns: %v", err)
@@ -300,8 +300,8 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
-			t.Fatalf("v2->v4 schema_version = %d, want 4", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+			t.Fatalf("v2->current schema_version = %d, want 5", store.SchemaVersion())
 		}
 		var task ImageTaskRow
 		if err := store.DB().Where("task_id = ?", "legacy_v2_task_01").First(&task).Error; err != nil {
@@ -357,9 +357,9 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		if err != nil {
 			t.Fatalf("resume v3->v4 upgrade failed: %v", err)
 		}
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 4 {
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
 			_ = store.Close()
-			t.Fatalf("resumed v3->v4 schema_version = %d, want 4", store.SchemaVersion())
+			t.Fatalf("resumed v3->current schema_version = %d, want 5", store.SchemaVersion())
 		}
 		if err := verifyRequiredSchemaColumns(ctx, store.DB(), BackendSQLite); err != nil {
 			_ = store.Close()
@@ -417,16 +417,16 @@ func TestOpsP6_SchemaV4FailClosedGuardsAndFutureVersionReject(t *testing.T) {
 	t.Parallel()
 	ctx := context.Background()
 
-	t.Run("future_v5_rejected_zero_byte_mutation", func(t *testing.T) {
-		dbPath := filepath.Join(t.TempDir(), "future_v5.db")
-		instID := "jm_p6_future_v5"
+	t.Run("future_version_rejected_zero_byte_mutation", func(t *testing.T) {
+		dbPath := filepath.Join(t.TempDir(), "future_schema.db")
+		instID := "jm_p6_future_ver"
 		createNonWALV4SQLite(t, dbPath, instID, InstallStateInstalled)
 
 		rawDB, err := sql.Open("sqlite", dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rawDB.Exec("UPDATE jovemage_install_meta SET schema_version = 5 WHERE id = 1"); err != nil {
+		if _, err := rawDB.Exec("UPDATE jovemage_install_meta SET schema_version = ? WHERE id = 1", CurrentSchemaVersion+1); err != nil {
 			_ = rawDB.Close()
 			t.Fatal(err)
 		}
@@ -448,18 +448,18 @@ func TestOpsP6_SchemaV4FailClosedGuardsAndFutureVersionReject(t *testing.T) {
 			_ = store.Close()
 		}
 		if !errors.Is(err, ErrSchemaVersionUnsupported) {
-			t.Fatalf("v5 open = %v, want ErrSchemaVersionUnsupported", err)
+			t.Fatalf("future version open = %v, want ErrSchemaVersionUnsupported", err)
 		}
 		afterBytes, err := os.ReadFile(dbPath)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if sha256.Sum256(afterBytes) != beforeSum {
-			t.Fatal("rejected v5 database file was mutated")
+			t.Fatal("rejected future version database file was mutated")
 		}
 		for _, sidecar := range []string{dbPath + "-wal", dbPath + "-shm"} {
 			if _, statErr := os.Stat(sidecar); !os.IsNotExist(statErr) {
-				t.Fatalf("unexpected sidecar created on v5 rejection: %s", sidecar)
+				t.Fatalf("unexpected sidecar created on future version rejection: %s", sidecar)
 			}
 		}
 	})
@@ -782,6 +782,8 @@ func seedLegacyV3SQLiteWithTasks(t *testing.T, dbPath, instID string) {
 	}
 	defer func() { _ = rawDB.Close() }()
 	stmts := []string{
+		`DROP TABLE IF EXISTS jm_call_stats`,
+		`DROP TABLE IF EXISTS jm_call_stats_state`,
 		`DROP INDEX IF EXISTS idx_jm_image_tasks_recovery_due`,
 		`DROP INDEX IF EXISTS idx_jm_image_tasks_created_seq`,
 		`DROP INDEX IF EXISTS idx_jm_image_tasks_status_created`,

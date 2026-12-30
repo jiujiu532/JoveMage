@@ -26,18 +26,27 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { SegmentedControl } from '@/components/ui/segmented-control'
-import type { OverviewCallsSnapshot } from '@/contracts/console'
+import type {
+  OverviewCallsSnapshot,
+  OverviewStatsSnapshot,
+} from '@/contracts/console'
 import { usePrefersReducedMotion } from '@/hooks/useMediaQuery'
 import { formatChannelLabel } from '@/lib/formatters'
 import type { AccountChannel, AccountEffectiveStatus } from '@/lib/routes'
 import { cn } from '@/lib/utils'
 import { getChannelBadgeVariant, getChannelColor } from './channelColors'
+import {
+  DerivedOverviewCharts,
+  type DerivedChartShape,
+} from './DerivedOverviewCharts'
 
 export type TrendChartStyle = 'area' | 'bar' | 'channels'
 type BreakdownMode = 'models' | 'channels'
 
 export interface OverviewChartsProps {
-  calls: OverviewCallsSnapshot
+  stats?: OverviewStatsSnapshot
+  calls?: OverviewCallsSnapshot
+  channelCatalogMap?: ReadonlyMap<string, string>
   chartStyle: TrendChartStyle
   onChartStyleChange: (nextStyle: TrendChartStyle) => void
   onDrilldownAccounts?: (params: {
@@ -205,11 +214,49 @@ function CallTrendTooltip({
 }
 
 export default function OverviewCharts({
+  stats,
   calls,
+  channelCatalogMap,
   chartStyle,
   onChartStyleChange,
   onDrilldownAccounts,
 }: OverviewChartsProps) {
+  if (stats) {
+    const derivedShape: DerivedChartShape = chartStyle === 'bar' ? 'bar' : 'area'
+    return (
+      <DerivedOverviewCharts
+        stats={stats}
+        channelCatalogMap={channelCatalogMap}
+        chartShape={derivedShape}
+        onChartShapeChange={(next) => onChartStyleChange(next)}
+        onDrilldownAccounts={onDrilldownAccounts}
+      />
+    )
+  }
+
+  if (!calls) return null
+
+  return (
+    <LegacyOverviewCharts
+      calls={calls}
+      chartStyle={chartStyle}
+      onChartStyleChange={onChartStyleChange}
+      onDrilldownAccounts={onDrilldownAccounts}
+    />
+  )
+}
+
+function LegacyOverviewCharts({
+  calls,
+  chartStyle,
+  onChartStyleChange,
+  onDrilldownAccounts,
+}: {
+  calls: OverviewCallsSnapshot
+  chartStyle: TrendChartStyle
+  onChartStyleChange: (nextStyle: TrendChartStyle) => void
+  onDrilldownAccounts?: OverviewChartsProps['onDrilldownAccounts']
+}) {
   const prefersReducedMotion = usePrefersReducedMotion()
   const [breakdownMode, setBreakdownMode] = useState<BreakdownMode>('models')
   const [hoveredKey, setHoveredKey] = useState<string | null>(null)
@@ -790,13 +837,13 @@ export default function OverviewCharts({
                     <p className="text-[13px] font-medium text-[var(--foreground)]">
                       {isScopeUnavailable
                         ? '日志统计口径异常，指标暂不可用'
-                        : '当前接口暂未返回分时 / 分日趋势序列'}
+                        : '仅返回所选自然日汇总计数'}
                     </p>
                     <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
                       {calls.trendUnavailableReason ||
                         (isScopeUnavailable
                           ? '日志汇总、计数或模型分面的统计口径不一致，已隐藏不可靠指标，避免误判。'
-                          : '真实概览仅读取所选自然日区间的聚合计数与模型分布，不拉取全量日志、不补造零线序列。')}
+                          : '兼容路径仅提供所选区间汇总与模型计数，不拉取全量明细、不补造零线序列。')}
                     </p>
                     <p className="text-[11.5px] text-[var(--subtle-foreground)] num-tabular">
                       统计窗口：{calls.chartWindowDescription}

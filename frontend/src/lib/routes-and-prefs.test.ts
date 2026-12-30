@@ -1,14 +1,21 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 import {
+  DEFAULT_MONITOR_REFRESH_INTERVAL_SECS,
+  MAX_MONITOR_REFRESH_INTERVAL_SECS,
+  MIN_MONITOR_REFRESH_INTERVAL_SECS,
   parseAccountsViewPreference,
+  parseMonitorRefreshInterval,
   readAccountsPageSizePreference,
   readAccountsViewPreference,
+  readMonitorRefreshIntervalPreference,
   readSidebarCollapsedPreference,
   readThemePreference,
+  writeMonitorRefreshIntervalPreference,
   writeThemePreference,
 } from './preferences'
 import {
   F1_CONSOLE_ROUTES,
+  F2_CONSOLE_ROUTES,
   MAX_INT32,
   UNMIGRATED_CONSOLE_ROUTES,
   buildAccountsSearch,
@@ -18,6 +25,7 @@ import {
   isSafeHashAnchor,
   isSafePageForSize,
   parseAccountsSearch,
+  parseLegacyHashTarget,
   parseLoginSearch,
   resolveNormalizedAccountsSearch,
   safeTarget,
@@ -728,9 +736,16 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     window.history.replaceState(null, '', '/')
   })
 
-  it('UNMIGRATED_CONSOLE_ROUTES 完整保留全部 18 条未迁旧路由归属且访问/回跳一律安全落回 /', () => {
-    const expectedPhases: Record<string, 'F2' | 'F3' | 'F4' | 'F5'> = {
-      '/monitor': 'F2',
+  it('UNMIGRATED_CONSOLE_ROUTES 完整保留剩余 17 条 F3/F4/F5 未迁旧路由归属，并将 /monitor 纳入 F2 已迁路由支持直达与旧 Hash 迁移', () => {
+    expect(F2_CONSOLE_ROUTES).toEqual([
+      '/setup',
+      '/login',
+      '/',
+      '/monitor',
+      '/accounts',
+    ])
+
+    const expectedPhases: Record<string, 'F3' | 'F4' | 'F5'> = {
       '/keys': 'F3',
       '/proxy': 'F3',
       '/logs': 'F4',
@@ -751,11 +766,57 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
     }
 
     const unmigratedPaths = Object.keys(UNMIGRATED_CONSOLE_ROUTES)
-    // F1 4 条 + 未迁 18 条 = 旧控制台全部 22 条，互斥无交叠
-    expect(unmigratedPaths).toHaveLength(18)
-    expect(F1_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
-    for (const f1Path of F1_CONSOLE_ROUTES) {
-      expect(unmigratedPaths).not.toContain(f1Path)
+    // F2 5 条 + 未迁 17 条 = 旧控制台全部 22 条，互斥无交叠
+    expect(unmigratedPaths).toHaveLength(17)
+    expect(F2_CONSOLE_ROUTES.length + unmigratedPaths.length).toBe(22)
+    for (const f2Path of F2_CONSOLE_ROUTES) {
+      expect(unmigratedPaths).not.toContain(f2Path)
+    }
+
+    // /monitor 不再属于未迁路由，双基址直达、登录回跳与旧 /#/monitor 均放行且剥离敏感/重复查询键
+    expect(getUnmigratedRouteMeta('/monitor')).toBeNull()
+    expect(sanitizeRedirectTarget('/monitor')).toBe('/monitor')
+    expect(sanitizeRedirectTarget('/monitor/?token=secret&a=1&a=2')).toBe(
+      '/monitor',
+    )
+    expect(sanitizeRedirectTarget('/jovemage/monitor?secret=1', '/jovemage')).toBe(
+      '/monitor',
+    )
+    expect(
+      sanitizeRedirectTarget('/jovemage/jovemage/monitor', '/jovemage'),
+    ).toBe('/')
+    expect(parseLegacyHashTarget('#/monitor?secret=1')?.fullPath).toBe(
+      '/monitor',
+    )
+
+    for (const mountBase of ['/', '/jovemage/']) {
+      const prefix = mountBase === '/' ? '' : '/jovemage'
+      const directMonitor = computeInitialSanitizedLocation({
+        pathname: `${prefix}/monitor`,
+        search: '?token=SECRET&foo=1&foo=2',
+        hash: '#live-section',
+        historyState: null,
+        mountBase,
+      })
+      expect(directMonitor.target.valid).toBe(true)
+      expect(directMonitor.target.name).toBe('monitor')
+      expect(directMonitor.target.path).toBe('/monitor')
+      expect(directMonitor.targetUrl).toBe(`${prefix}/monitor#live-section`)
+      expect(JSON.stringify(directMonitor)).not.toContain('SECRET')
+
+      const legacyMonitor = computeInitialSanitizedLocation({
+        pathname: `${prefix}/`,
+        search: '?outer=LEAK',
+        hash: '#/monitor?token=HASH_SECRET',
+        historyState: null,
+        mountBase,
+      })
+      expect(legacyMonitor.migratedFromLegacyHash).toBe(true)
+      expect(legacyMonitor.target.valid).toBe(true)
+      expect(legacyMonitor.target.name).toBe('monitor')
+      expect(legacyMonitor.targetUrl).toBe(`${prefix}/monitor`)
+      expect(JSON.stringify(legacyMonitor)).not.toContain('LEAK')
+      expect(JSON.stringify(legacyMonitor)).not.toContain('HASH_SECRET')
     }
 
     for (const [routePath, expectedPhase] of Object.entries(expectedPhases)) {
@@ -797,6 +858,50 @@ describe('F1 / P5 路由安全清洗、旧 Hash 迁移与 History State 防护',
 
     // 危险路径穿越即使带有未迁前缀也直接归为非法拒绝，不匹配未迁元数据
     expect(safeTarget('/settings/../basic').unmigrated).toBeUndefined()
+  })
+
+  it('监控刷新间隔偏好支持 1..300 边界、四舍五入、非法回退 5 及旧 Vue 键只读兼容', () => {
+    expect(DEFAULT_MONITOR_REFRESH_INTERVAL_SECS).toBe(5)
+    expect(MIN_MONITOR_REFRESH_INTERVAL_SECS).toBe(1)
+    expect(MAX_MONITOR_REFRESH_INTERVAL_SECS).toBe(300)
+
+    expect(parseMonitorRefreshInterval(null)).toBe(5)
+    expect(parseMonitorRefreshInterval(undefined)).toBe(5)
+    expect(parseMonitorRefreshInterval('')).toBe(5)
+    expect(parseMonitorRefreshInterval('   ')).toBe(5)
+    expect(parseMonitorRefreshInterval('abc')).toBe(5)
+    expect(parseMonitorRefreshInterval(Number.NaN)).toBe(5)
+    expect(parseMonitorRefreshInterval(Number.POSITIVE_INFINITY)).toBe(5)
+    expect(parseMonitorRefreshInterval('0')).toBe(1)
+    expect(parseMonitorRefreshInterval(-10)).toBe(1)
+    expect(parseMonitorRefreshInterval(0.4)).toBe(1)
+    expect(parseMonitorRefreshInterval('12.6')).toBe(13)
+    expect(parseMonitorRefreshInterval(999)).toBe(300)
+
+    // 缺省返回 5
+    expect(readMonitorRefreshIntervalPreference()).toBe(5)
+
+    // 只读兼容旧 Vue 键 jovemage_monitor_refresh_interval_secs，不改写旧键
+    window.localStorage.setItem('jovemage_monitor_refresh_interval_secs', '15')
+    expect(readMonitorRefreshIntervalPreference()).toBe(15)
+    expect(
+      window.localStorage.getItem('jm-f0:monitor-refresh-interval-secs'),
+    ).toBeNull()
+
+    // 旧键为坏值时回退 5
+    window.localStorage.setItem('jovemage_monitor_refresh_interval_secs', 'bad')
+    expect(readMonitorRefreshIntervalPreference()).toBe(5)
+
+    // 写入仅落入隔离前缀键，绝不改写旧 Vue 键
+    window.localStorage.setItem('jovemage_monitor_refresh_interval_secs', '20')
+    writeMonitorRefreshIntervalPreference(42.4)
+    expect(readMonitorRefreshIntervalPreference()).toBe(42)
+    expect(
+      window.localStorage.getItem('jm-f0:monitor-refresh-interval-secs'),
+    ).toBe('42')
+    expect(
+      window.localStorage.getItem('jovemage_monitor_refresh_interval_secs'),
+    ).toBe('20')
   })
 
   it('分享链接与路由清洗绝不覆写四项历史偏好键', () => {

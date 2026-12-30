@@ -114,3 +114,51 @@ export function readAccountsPageSizePreference(): AccountsPageSize {
 export function writeAccountsPageSizePreference(size: AccountsPageSize): void {
   writePreviewPref('accounts-page-size', String(size))
 }
+
+export const DEFAULT_MONITOR_REFRESH_INTERVAL_SECS = 5
+export const MIN_MONITOR_REFRESH_INTERVAL_SECS = 1
+export const MAX_MONITOR_REFRESH_INTERVAL_SECS = 300
+
+const LEGACY_MONITOR_REFRESH_INTERVAL_KEY =
+  'jovemage_monitor_refresh_interval_secs'
+
+export function parseMonitorRefreshInterval(
+  raw: string | number | null | undefined,
+): number {
+  if (raw === null || raw === undefined) {
+    return DEFAULT_MONITOR_REFRESH_INTERVAL_SECS
+  }
+  if (typeof raw === 'string' && raw.trim() === '') {
+    return DEFAULT_MONITOR_REFRESH_INTERVAL_SECS
+  }
+  const num = typeof raw === 'number' ? raw : Number(raw.trim())
+  if (!Number.isFinite(num)) {
+    return DEFAULT_MONITOR_REFRESH_INTERVAL_SECS
+  }
+  const rounded = Math.round(num)
+  return Math.min(
+    MAX_MONITOR_REFRESH_INTERVAL_SECS,
+    Math.max(MIN_MONITOR_REFRESH_INTERVAL_SECS, rounded),
+  )
+}
+
+export function readMonitorRefreshIntervalPreference(): number {
+  const previewVal = safeGetStorage(
+    `${PREVIEW_PREFIX}monitor-refresh-interval-secs`,
+  )
+  if (previewVal !== null) {
+    return parseMonitorRefreshInterval(previewVal)
+  }
+  const legacyVal = safeGetStorage(LEGACY_MONITOR_REFRESH_INTERVAL_KEY)
+  if (legacyVal !== null) {
+    return parseMonitorRefreshInterval(legacyVal)
+  }
+  return DEFAULT_MONITOR_REFRESH_INTERVAL_SECS
+}
+
+export function writeMonitorRefreshIntervalPreference(secs: number): void {
+  writePreviewPref(
+    'monitor-refresh-interval-secs',
+    String(parseMonitorRefreshInterval(secs)),
+  )
+}

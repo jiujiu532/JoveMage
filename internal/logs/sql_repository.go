@@ -180,12 +180,13 @@ type SQLLogsDomain struct {
 	stopSleepCh  chan struct{}
 
 	// 管理删除串行锁与 generation/幂等元数据锁。
-	deleteMu  sync.Mutex
-	metaMu    sync.Mutex
-	gen       uint64
-	idem      map[string]logsIdemRecord
-	idemOrder []string
-	audit     AuditFunc
+	deleteMu       sync.Mutex
+	metaMu         sync.Mutex
+	gen            uint64
+	idem           map[string]logsIdemRecord
+	idemOrder      []string
+	audit          AuditFunc
+	onBatchFlushed func()
 
 	// 独立限频告警状态锁。
 	alertMu           sync.Mutex
@@ -339,6 +340,38 @@ func (d *SQLLogsDomain) Reload(ctx context.Context) error {
 	d.idemOrder = nil
 	d.metaMu.Unlock()
 	return nil
+}
+
+// SetOnBatchFlushed 绑定异步日志批次落库提交后的非阻塞唤醒回调（如唤醒派生调用统计引擎）。
+// 回调在数据库事务提交之后且不持有任何内部锁时调用；调用方实现必须保持非阻塞。
+func (d *SQLLogsDomain) SetOnBatchFlushed(fn func()) {
+	if d == nil {
+		return
+	}
+	d.metaMu.Lock()
+	d.onBatchFlushed = fn
+	d.metaMu.Unlock()
+}
+
+func (d *SQLLogsDomain) notifyBatchFlushed() {
+	if d == nil {
+		return
+	}
+	d.metaMu.Lock()
+	fn := d.onBatchFlushed
+	d.metaMu.Unlock()
+	if fn != nil {
+		fn()
+	}
+}
+
+// StatsDiagnostics 返回异步日志队列累计丢弃行数（队列满 + 写库重试耗尽）与提交不明行数，
+// 供概览派生统计接口在 coverage 中诚实透出可解释告警。
+func (d *SQLLogsDomain) StatsDiagnostics() (dropped int64, uncertain int64) {
+	if d == nil {
+		return 0, 0
+	}
+	return d.droppedFull.Load() + d.droppedWriteFailed.Load(), d.uncertainCommits.Load()
 }
 
 // Stats 返回当前 Q6 异步批写队列的深度与累计统计快照。
@@ -781,6 +814,7 @@ func (d *SQLLogsDomain) writeChunkWithRetry(chunk []storage.CallLogRow, stopSlee
 		if err == nil {
 			d.flushed.Add(int64(len(chunk)))
 			d.batches.Add(1)
+			d.notifyBatchFlushed()
 			return
 		}
 		lastErr = err
@@ -926,10 +960,11 @@ func (d *SQLLogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta
 	}
 
 	var (
-		prevGen     uint64
-		nextGen     uint64
-		removed     int
-		conflictErr *LogsGenerationConflictError
+		prevGen             uint64
+		nextGen             uint64
+		removed             int
+		conflictErr         *LogsGenerationConflictError
+		deletedCallAffected bool
 	)
 
 	nowMs := d.now().UTC().UnixMilli()
@@ -949,12 +984,37 @@ func (d *SQLLogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta
 			return conflictErr
 		}
 
+		// 删除前在同事务内抓取实际命中的 log_type='call' 行（超阈值后仅置位失效标记，避免大批量重算与内存膨胀）。
+		var (
+			deletedCallRows []callLogStatsSourceRow
+			forceInvalidate bool
+		)
 		for start := 0; start < len(hashes); start += sqlLogsDeleteChunkSize {
 			end := start + sqlLogsDeleteChunkSize
 			if end > len(hashes) {
 				end = len(hashes)
 			}
-			res := tx.Where("log_id_hash IN ?", hashes[start:end]).Delete(&storage.CallLogRow{})
+			chunk := hashes[start:end]
+			if !forceInvalidate {
+				var matched []callLogStatsSourceRow
+				if qErr := tx.Table(storage.TableCallLogs).
+					Select(callLogStatsSelectCols).
+					Where("log_id_hash IN ? AND log_type = ?", chunk, "call").
+					Scan(&matched).Error; qErr != nil {
+					return qErr
+				}
+				if len(matched) > 0 {
+					deletedCallAffected = true
+					if len(deletedCallRows)+len(matched) > callStatsDeleteDirectLimit {
+						forceInvalidate = true
+						deletedCallRows = nil
+					} else {
+						deletedCallRows = append(deletedCallRows, matched...)
+					}
+				}
+			}
+
+			res := tx.Where("log_id_hash IN ?", chunk).Delete(&storage.CallLogRow{})
 			if res.Error != nil {
 				return res.Error
 			}
@@ -963,6 +1023,16 @@ func (d *SQLLogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta
 
 		if removed == 0 {
 			return nil
+		}
+
+		if forceInvalidate {
+			if _, invErr := d.store.InvalidateCallStatsTx(tx, nowMs); invErr != nil {
+				return invErr
+			}
+		} else if len(deletedCallRows) > 0 {
+			if statsErr := reconcileCallStatsOnDeleteTx(d.store, tx, deletedCallRows, nowMs); statsErr != nil {
+				return statsErr
+			}
 		}
 
 		p, n, genErr := d.store.NextDomainGeneration(tx, storage.DomainLogs, nowMs)
@@ -1014,6 +1084,9 @@ func (d *SQLLogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta
 		CurrentGeneration:  nextGen,
 		PreviousGeneration: prevGen,
 		SnapshotID:         snapshotID,
+	}
+	if deletedCallAffected {
+		d.notifyBatchFlushed()
 	}
 	d.emitAudit(&AuditEvent{
 		Domain:             "logs",

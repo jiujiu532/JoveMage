@@ -10,8 +10,13 @@ import type {
   ConsoleDataSource,
   OverviewCallsSnapshot,
   OverviewPoolSnapshot,
+  OverviewStatsRange,
+  OverviewStatsSnapshot,
 } from '@/contracts/console'
-import { ConsoleServicesProvider, type ConsoleServices } from '@/contracts/context'
+import {
+  ConsoleServicesProvider,
+  type ConsoleServices,
+} from '@/contracts/context'
 import { createDemoServices } from '@/demo/demoServices'
 import { OverviewPage, type OverviewPageProps } from './OverviewPage'
 
@@ -19,9 +24,7 @@ function renderOverview(options?: {
   onDrilldownAccounts?: OverviewPageProps['onDrilldownAccounts']
   normalDelayMs?: number
   slowDelayMs?: number
-  beforeRender?: (
-    services: ReturnType<typeof createDemoServices>,
-  ) => void
+  beforeRender?: (services: ReturnType<typeof createDemoServices>) => void
 }) {
   const queryClient = new QueryClient({
     defaultOptions: {
@@ -77,7 +80,7 @@ function createRealPoolFixture(
           numericTotal: 80,
           unlimitedCount: 1,
           unknownCount: 1,
-          zeroCount: null,
+          zeroCount: 1,
           formattedSummary: '80 张/日',
         },
         healthStatus: 'attention',
@@ -92,7 +95,7 @@ function createRealPoolFixture(
           numericTotal: 320,
           unlimitedCount: null,
           unknownCount: 0,
-          zeroCount: null,
+          zeroCount: 0,
           formattedSummary: '320 积分',
         },
         healthStatus: 'degraded',
@@ -148,6 +151,229 @@ function createRealCatalogFixture(): ChannelCatalogSnapshot {
   }
 }
 
+function createRealStatsFixture(
+  overrides?: Partial<OverviewStatsSnapshot>,
+): OverviewStatsSnapshot {
+  return {
+    fetchedAt: '2026-03-01T08:00:10Z',
+    chartRange: '24h',
+    chartRangeLabel: '滚动 24 小时',
+    chartWindowDescription: '滚动 24 小时（UTC+8，按统计截止完整分钟对齐）',
+    scope: 'derived',
+    rangeMode: '24h',
+    granularity: 'hour',
+    timezone: 'Asia/Shanghai',
+    from: '2026-02-28T16:00:00+08:00',
+    toExclusive: '2026-03-01T16:00:00+08:00',
+    asOf: '2026-03-01T16:00:10+08:00',
+    coverage: {
+      status: 'ready',
+      complete: true,
+      generation: 3,
+      backfillDone: true,
+      backfillProgressPct: 100,
+      watermarkAt: '2026-03-01T16:00:00+08:00',
+      coveredFrom: '2026-02-28T16:00:00+08:00',
+      coveredToExclusive: '2026-03-01T16:00:00+08:00',
+      logDroppedCount: 0,
+      logUncertainCount: 0,
+      notice: '',
+    },
+    totals: {
+      total: 150,
+      success: 132,
+      failed: 10,
+      limited: 8,
+      unknown: 0,
+      successRate: 88.0,
+      avgDurationMs: 2450,
+      durationSampleCount: 140,
+      activeModelCount: 25,
+      namedModelCallsTotal: 145,
+      unnamedModelCallsTotal: 5,
+      namedChannelCallsTotal: 147,
+      unnamedChannelCallsTotal: 3,
+    },
+    buckets: [
+      {
+        start: '2026-03-01T13:00:00+08:00',
+        endExclusive: '2026-03-01T14:00:00+08:00',
+        label: '13:00',
+        covered: true,
+        total: 60,
+        success: 54,
+        failed: 4,
+        limited: 2,
+        unknown: 0,
+        successRate: 90.0,
+        avgDurationMs: 2200,
+        durationSampleCount: 55,
+        byChannel: { chatgpt: 36, vivify: 22, '': 2 },
+      },
+      {
+        start: '2026-03-01T14:00:00+08:00',
+        endExclusive: '2026-03-01T15:00:00+08:00',
+        label: '14:00',
+        covered: true,
+        total: 0,
+        success: 0,
+        failed: 0,
+        limited: 0,
+        unknown: 0,
+        successRate: null,
+        avgDurationMs: null,
+        durationSampleCount: 0,
+        byChannel: {},
+      },
+      {
+        start: '2026-03-01T15:00:00+08:00',
+        endExclusive: '2026-03-01T16:00:00+08:00',
+        label: '15:00',
+        covered: true,
+        total: 90,
+        success: 78,
+        failed: 6,
+        limited: 6,
+        unknown: 0,
+        successRate: 86.7,
+        avgDurationMs: 2612,
+        durationSampleCount: 85,
+        byChannel: { chatgpt: 54, vivify: 35, '': 1 },
+      },
+    ],
+    channels: [
+      {
+        channelId: 'chatgpt',
+        present: true,
+        total: 90,
+        success: 81,
+        failed: 5,
+        limited: 4,
+        unknown: 0,
+        successRate: 90.0,
+        avgDurationMs: 2100,
+        durationSampleCount: 85,
+        sharePercent: 60.0,
+      },
+      {
+        channelId: 'vivify',
+        present: true,
+        total: 57,
+        success: 49,
+        failed: 4,
+        limited: 4,
+        unknown: 0,
+        successRate: 86.0,
+        avgDurationMs: 3000,
+        durationSampleCount: 55,
+        sharePercent: 38.0,
+      },
+      {
+        channelId: '',
+        present: false,
+        total: 3,
+        success: 2,
+        failed: 1,
+        limited: 0,
+        unknown: 0,
+        successRate: 66.7,
+        avgDurationMs: null,
+        durationSampleCount: 0,
+        sharePercent: 2.0,
+      },
+    ],
+    models: [
+      {
+        model: 'gpt-image-2.6',
+        present: true,
+        isOther: false,
+        total: 90,
+        success: 81,
+        failed: 5,
+        limited: 4,
+        unknown: 0,
+        successRate: 90.0,
+        avgDurationMs: 2100,
+        durationSampleCount: 85,
+        sharePercent: 60.0,
+      },
+      {
+        model: 'vivify-flux-pro',
+        present: true,
+        isOther: false,
+        total: 45,
+        success: 40,
+        failed: 3,
+        limited: 2,
+        unknown: 0,
+        successRate: 88.9,
+        avgDurationMs: 3100,
+        durationSampleCount: 45,
+        sharePercent: 30.0,
+      },
+      {
+        model: '__other__',
+        present: true,
+        isOther: true,
+        total: 10,
+        success: 8,
+        failed: 1,
+        limited: 1,
+        unknown: 0,
+        successRate: 80.0,
+        avgDurationMs: 2800,
+        durationSampleCount: 10,
+        sharePercent: 6.7,
+      },
+      {
+        model: '',
+        present: false,
+        isOther: false,
+        total: 5,
+        success: 3,
+        failed: 1,
+        limited: 1,
+        unknown: 0,
+        successRate: 60.0,
+        avgDurationMs: null,
+        durationSampleCount: 0,
+        sharePercent: 3.3,
+      },
+    ],
+    modelSeries: [
+      {
+        model: 'gpt-image-2.6',
+        present: true,
+        isOther: false,
+        total: 90,
+        points: [36, 0, 54],
+      },
+      {
+        model: 'vivify-flux-pro',
+        present: true,
+        isOther: false,
+        total: 45,
+        points: [18, 0, 27],
+      },
+      {
+        model: '__other__',
+        present: true,
+        isOther: true,
+        total: 10,
+        points: [4, 0, 6],
+      },
+      {
+        model: '',
+        present: false,
+        isOther: false,
+        total: 5,
+        points: [2, 0, 3],
+      },
+    ],
+    ...overrides,
+  }
+}
+
 function createRealCallsFixture(
   overrides?: Partial<OverviewCallsSnapshot>,
 ): OverviewCallsSnapshot {
@@ -165,8 +391,6 @@ function createRealCallsFixture(
     namedModelCallsTotal: 110,
     activeModelCount: 2,
     callTrend: null,
-    trendUnavailableReason:
-      '后端日志接口当前仅返回区间聚合与具名模型计数，分时序列将在 F2 聚合接口接入。',
     supportsChannelBreakdown: false,
     modelShares: [
       { model: 'gpt-image-2.6', calls: 77, sharePercent: 70.0 },
@@ -180,6 +404,7 @@ function renderRealOverview(options?: {
   todayDay?: string
   getAccountPoolSummary?: ConsoleDataSource['getAccountPoolSummary']
   getChannelCatalog?: ConsoleDataSource['getChannelCatalog']
+  getOverviewStats?: ConsoleDataSource['getOverviewStats'] | null
   getOverviewCalls?: ConsoleDataSource['getOverviewCalls']
   onDrilldownAccounts?: OverviewPageProps['onDrilldownAccounts']
 }) {
@@ -209,13 +434,45 @@ function renderRealOverview(options?: {
   }
 
   const getAccountPoolSummary = vi.fn(
-    options?.getAccountPoolSummary ??
-      (async () => createRealPoolFixture()),
+    options?.getAccountPoolSummary ?? (async () => createRealPoolFixture()),
   )
   const getChannelCatalog = vi.fn(
-    options?.getChannelCatalog ??
-      (async () => createRealCatalogFixture()),
+    options?.getChannelCatalog ?? (async () => createRealCatalogFixture()),
   )
+  const getOverviewStats =
+    options?.getOverviewStats === null
+      ? undefined
+      : vi.fn(
+          options?.getOverviewStats ??
+            (async (range: OverviewStatsRange) => {
+              const label =
+                range === '24h'
+                  ? '滚动 24 小时'
+                  : range === 'today'
+                    ? '今日'
+                    : range === '7d'
+                      ? '近 7 日'
+                      : range === '30d'
+                        ? '近 30 日'
+                        : range === '90d'
+                          ? '近 90 日'
+                          : range === 'this_month'
+                            ? '本月'
+                            : `${range.start} – ${range.end}`
+              return createRealStatsFixture({
+                chartRange: range,
+                chartRangeLabel: label,
+                rangeMode:
+                  range === '24h'
+                    ? '24h'
+                    : range === 'today'
+                      ? 'day'
+                      : 'multi_day',
+                granularity:
+                  range === '24h' || range === 'today' ? 'hour' : 'day',
+              })
+            }),
+        )
   const getOverviewCalls = vi.fn(
     options?.getOverviewCalls ??
       (async (range: ChartRange) => {
@@ -237,6 +494,7 @@ function renderRealOverview(options?: {
     getAccountPoolSummary,
     getChannelCatalog,
     getOverviewCalls,
+    ...(getOverviewStats ? { getOverviewStats } : {}),
     listAccounts: vi.fn(),
   }
 
@@ -261,11 +519,12 @@ function renderRealOverview(options?: {
     onDrilldownAccounts,
     getAccountPoolSummary,
     getChannelCatalog,
+    getOverviewStats,
     getOverviewCalls,
   }
 }
 
-describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
+describe('OverviewPage（F0 演示概览页与懒加载图表回归）', () => {
   it('展示由统一样本计算的 24 = 19 + 2 + 1 + 2 号池统计与单位隔离的三渠道余额', async () => {
     renderOverview()
 
@@ -273,7 +532,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
       name: '号池账号统计',
     })
 
-    // 校验号池快照时间与 5 项 KPI 精准口径
     expect(
       await screen.findByTitle('号池快照 · 2026-12-29 13:20:00'),
     ).toBeInTheDocument()
@@ -301,7 +559,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
       }),
     ).toHaveTextContent('2')
 
-    // 校验三渠道独立单位余额与 无限 / 未知 / 零额 明确区分
     const channelsSection = screen.getByRole('region', {
       name: '渠道状态与单位余额',
     })
@@ -311,24 +568,13 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
       ).toHaveLength(2)
     }
 
-    expect(
-      within(channelsSection).getByText('图片额度'),
-    ).toBeInTheDocument()
-    expect(
-      within(channelsSection).getAllByText('可用积分'),
-    ).toHaveLength(2)
+    expect(within(channelsSection).getByText('图片额度')).toBeInTheDocument()
+    expect(within(channelsSection).getAllByText('可用积分')).toHaveLength(2)
 
-    expect(
-      within(channelsSection).getByText('174 张/日'),
-    ).toBeInTheDocument()
-    expect(
-      within(channelsSection).getByText('420 积分'),
-    ).toBeInTheDocument()
-    expect(
-      within(channelsSection).getByText('2,830 积分'),
-    ).toBeInTheDocument()
+    expect(within(channelsSection).getByText('174 张/日')).toBeInTheDocument()
+    expect(within(channelsSection).getByText('420 积分')).toBeInTheDocument()
+    expect(within(channelsSection).getByText('2,830 积分')).toBeInTheDocument()
 
-    // 无限 / 未知 / 零额 在对应渠道余额行中以独立语义微章清楚区分
     const balanceTables = within(channelsSection).getAllByRole('table')
     const balanceRows = within(balanceTables[1]!).getAllByRole('row')
     const chatgptBalanceRow = balanceRows.find((r) =>
@@ -353,7 +599,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     expect(within(iglyBalanceRow).getByText('未知 1')).toBeInTheDocument()
     expect(within(iglyBalanceRow).getByText('零额 1')).toBeInTheDocument()
 
-    // 严禁把图片张数(174)与积分(420+2830=3250)跨单位相加成 3,424
     expect(screen.queryByText(/3,?424/)).not.toBeInTheDocument()
   })
 
@@ -391,7 +636,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     )
     expect(onDrilldownAccounts).toHaveBeenLastCalledWith({})
 
-    // 健康细带芯片点击同样准确下钻
     await user.click(
       screen.getByRole('button', { name: /健康摘要：ChatGPT/ }),
     )
@@ -405,12 +649,10 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     const user = userEvent.setup()
     renderOverview()
 
-    // 等待懒加载图表模块挂载完成
     const chartsSection = await screen.findByRole('region', {
       name: '调用趋势与模型占比',
     })
 
-    // 号池四态在一格，其他指标响应区间变更，不在两张图重复合计。
     const kpi = within(screen.getByRole('region', { name: '号池账号统计' }))
     expect(kpi.getByText('798')).toBeInTheDocument()
     expect(kpi.getByText('94.2%')).toBeInTheDocument()
@@ -418,7 +660,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     expect(kpi.getByText('5')).toBeInTheDocument()
     expect(within(chartsSection).queryByText('798 次')).not.toBeInTheDocument()
 
-    // 切换到近 7 天：总调用变为 5,233 次，号池总数保持 24 不变
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
     await user.click(screen.getByRole('button', { name: '近 7 天' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
@@ -428,7 +669,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
       screen.getByRole('button', { name: '查看全部账号，共 24 个' }),
     ).toHaveTextContent('24')
 
-    // 切换柱状图样式，确认无冗余可见 details 折叠表，仅保留 sr-only 语义数据表
     const barToggle = screen.getByRole('button', { name: '柱状图' })
     await user.click(barToggle)
     expect(barToggle).toHaveAttribute('aria-pressed', 'true')
@@ -438,23 +678,24 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     expect(screen.getByText('近 7 天调用趋势数值明细')).toBeInTheDocument()
     expect(screen.getByText('gpt-image-2.6')).toBeInTheDocument()
 
-    // 切换分渠道模式与右侧渠道占比视角
     const channelsChartToggle = screen.getByRole('button', { name: '分渠道' })
     await user.click(channelsChartToggle)
     expect(channelsChartToggle).toHaveAttribute('aria-pressed', 'true')
     const breakdownGroup = screen.getByRole('group', { name: '占比构成视角' })
-    await user.click(within(breakdownGroup).getByRole('button', { name: '渠道' }))
+    await user.click(
+      within(breakdownGroup).getByRole('button', { name: '渠道' }),
+    )
     expect(
       screen.getByRole('heading', { name: '渠道调用占比' }),
     ).toBeInTheDocument()
 
-    // 切回柱状图和模型视角验证
     await user.click(barToggle)
     expect(barToggle).toHaveAttribute('aria-pressed', 'true')
-    await user.click(within(breakdownGroup).getByRole('button', { name: '模型' }))
+    await user.click(
+      within(breakdownGroup).getByRole('button', { name: '模型' }),
+    )
     expect(screen.getByText('gpt-image-2.6')).toBeInTheDocument()
 
-    // 切回近 24 小时
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
     await user.click(screen.getByRole('button', { name: '近 24 小时' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
@@ -490,7 +731,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
             const snapshot = await load(...args)
             const [first] = snapshot.channels
             if (!first) throw new Error('缺少渠道样本')
-            // 仅扩展展示数据，不扩充业务渠道白名单。
             for (let i = 1; i <= 10; i++) {
               snapshot.channels.push({
                 ...first,
@@ -541,7 +781,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     expect(screen.getByText('号池快照读取失败')).toBeInTheDocument()
     expect(screen.getByText('近 24 小时调用统计读取失败')).toBeInTheDocument()
 
-    // 绝不渲染假 0 KPI 或假渠道卡片
     expect(
       screen.queryByRole('region', { name: '号池账号统计' }),
     ).not.toBeInTheDocument()
@@ -550,7 +789,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     ).not.toBeInTheDocument()
     expect(screen.queryByText('账号总数')).not.toBeInTheDocument()
 
-    // 点击重试后恢复真实快照
     await user.click(within(alerts[0]!).getByRole('button', { name: '重试' }))
     await user.click(within(alerts[1]!).getByRole('button', { name: '重试' }))
     expect(
@@ -565,16 +803,13 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     const user = userEvent.setup()
     const { services } = renderOverview()
 
-    // 等待首次有效快照加载完成
     expect(
       await screen.findByRole('button', { name: 'Vivify · 限流 1' }),
     ).toBeInTheDocument()
 
-    // 注入下一次刷新失败
     services.demoControls.armFailNext()
     await user.click(screen.getByRole('button', { name: '刷新概览' }))
 
-    // 展示过期警告条的同时保留上次有效数据
     const staleBanner = await screen.findByRole('alert')
     expect(
       within(staleBanner).getByText(
@@ -589,7 +824,6 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
     ).toBeInTheDocument()
     expect(screen.getByText('420 积分')).toBeInTheDocument()
 
-    // 点击重试后警告条消除且快照持续有效
     await user.click(within(staleBanner).getByRole('button', { name: '重试' }))
     await waitFor(() => {
       expect(screen.queryByRole('alert')).not.toBeInTheDocument()
@@ -607,13 +841,8 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
       },
     })
 
-    // 刚挂载（< 150ms）不应闪烁骨架
     expect(screen.queryByTestId('overview-skeleton')).not.toBeInTheDocument()
-
-    // 超过 150ms 后出现局部骨架
     expect(await screen.findByTestId('overview-skeleton')).toBeInTheDocument()
-
-    // 读取完成后骨架撤除，展示真实数据
     expect(
       await screen.findByRole('button', { name: 'Vivify · 限流 1' }),
     ).toBeInTheDocument()
@@ -621,256 +850,505 @@ describe('OverviewPage（F0 演示概览页与懒加载图表）', () => {
   })
 })
 
-describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径与失败隔离）', () => {
-  it('默认选中 UTC+8 今日且无「近 24 小时」；切换日期只发 1 次 calls 请求，不重发号池与渠道目录，且分别标时并合并渠道目录元数据', async () => {
+describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权威零额）', () => {
+  it('默认选中「滚动 24 小时」，标明 UTC+8 实际边界与独立截止时间，切换预设仅重发 getOverviewStats 且不重发号池与目录', async () => {
     const user = userEvent.setup()
     const {
       getAccountPoolSummary,
       getChannelCatalog,
+      getOverviewStats,
       getOverviewCalls,
     } = renderRealOverview({ todayDay: '2026-03-01' })
 
     const trigger = await screen.findByRole('button', {
-      name: '日期范围：2026-03-01，今日（1 天）',
+      name: '日期范围：滚动 24 小时（UTC+8）',
     })
-    expect(trigger).toHaveTextContent('2026-03-01')
-    expect(trigger).toHaveTextContent('今日')
+    expect(trigger).toHaveTextContent('滚动 24 小时')
 
-    // 分别标时：号池快照与调用统计时间独立展示
+    // 显式展示服务端 UTC+8 边界（from → toExclusive）与独立时间标记（号池快照 vs 统计截止）
     expect(
-      await screen.findByTitle('号池快照 · 2026-03-01T06:15:30Z'),
+      await screen.findByText('2026-02-28 16:00 → 2026-03-01 16:00 (UTC+8)'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByTitle('号池快照 · 2026-03-01T06:15:30Z'),
     ).toHaveTextContent('号池快照 · 14:15:30')
-    expect(
-      screen.getByTitle('调用统计 · 2026-03-01T06:18:45Z'),
-    ).toHaveTextContent('调用统计 · 14:18:45')
+    expect(screen.getByText('统计截止 · 16:00:00')).toBeInTheDocument()
 
-    // 渠道目录元数据合并进号池展示（保留 pool 计数与余额权威口径）
-    const channelsSection = screen.getByRole('region', {
-      name: '渠道状态与单位余额',
-    })
+    // 彻底移除 F1 占位提示
     expect(
-      within(channelsSection).getAllByRole('rowheader', {
-        name: 'ChatGPT 生产',
-      }),
-    ).toHaveLength(2)
-
-    expect(getAccountPoolSummary).toHaveBeenCalledTimes(1)
-    expect(getChannelCatalog).toHaveBeenCalledTimes(1)
-    expect(getOverviewCalls).toHaveBeenCalledTimes(1)
-    expect(getOverviewCalls).toHaveBeenLastCalledWith(
-      { start: '2026-03-01', end: '2026-03-01' },
-      expect.any(AbortSignal),
-    )
-
-    // 打开日期选择器：严禁出现「近 24 小时」；切换「近 7 天」仅重发 1 次 calls
-    await user.click(trigger)
-    const dialog = screen.getByRole('dialog', { name: '选择日期范围' })
-    expect(
-      within(dialog).queryByRole('button', { name: /24\s*小时/ }),
+      screen.queryByText(/当前接口暂未返回分时/),
     ).not.toBeInTheDocument()
+    expect(screen.queryByText('F2 聚合')).not.toBeInTheDocument()
 
-    await user.click(within(dialog).getByRole('button', { name: '近 7 天' }))
-    await user.click(within(dialog).getByRole('button', { name: '确认' }))
-
-    await waitFor(() => {
-      expect(getOverviewCalls).toHaveBeenCalledTimes(2)
-    })
-    expect(getOverviewCalls).toHaveBeenLastCalledWith(
-      { start: '2026-02-23', end: '2026-03-01' },
-      expect.any(AbortSignal),
-    )
     expect(getAccountPoolSummary).toHaveBeenCalledTimes(1)
     expect(getChannelCatalog).toHaveBeenCalledTimes(1)
+    expect(getOverviewStats).toHaveBeenCalledTimes(1)
+    expect(getOverviewStats).toHaveBeenLastCalledWith(
+      '24h',
+      expect.any(AbortSignal),
+    )
+    expect(getOverviewCalls).not.toHaveBeenCalled()
+
+    // 切换多个 F2 预设仅重发 getOverviewStats，号池与渠道目录绝不重发
+    for (const [presetLabel, expectedRange] of [
+      ['今日', 'today'],
+      ['近 7 日', '7d'],
+      ['近 30 日', '30d'],
+      ['近 90 日', '90d'],
+      ['本月', 'this_month'],
+    ] as const) {
+      await user.click(screen.getByRole('button', { name: /^日期范围/ }))
+      const dialog = screen.getByRole('dialog', { name: '选择日期范围' })
+      expect(
+        within(dialog).queryByRole('button', { name: '近 24 小时' }),
+      ).not.toBeInTheDocument()
+      await user.click(within(dialog).getByRole('button', { name: presetLabel }))
+      await user.click(within(dialog).getByRole('button', { name: '确认' }))
+
+      await waitFor(() => {
+        expect(getOverviewStats).toHaveBeenLastCalledWith(
+          expectedRange,
+          expect.any(AbortSignal),
+        )
+      })
+    }
+
+    expect(getOverviewStats).toHaveBeenCalledTimes(6)
+    expect(getAccountPoolSummary).toHaveBeenCalledTimes(1)
+    expect(getChannelCatalog).toHaveBeenCalledTimes(1)
+    expect(
+      screen.getByRole('button', { name: '查看全部账号，共 10 个' }),
+    ).toHaveTextContent('10')
   })
 
-  it('真实模式 SQL 口径正确区分失败与限流、展示具名分母差异提示、无假零线/无效切换器/猜测渠道徽章及虚假零额', async () => {
-    renderRealOverview({ todayDay: '2026-03-01' })
+  it('支持 5 类趋势视角、面积/柱状切换、模型/渠道占比（显式分母且不猜模型渠道）、排行对账及渠道余额真实选期调用与零额', async () => {
+    const user = userEvent.setup()
+    const { onDrilldownAccounts } = renderRealOverview({
+      todayDay: '2026-03-01',
+    })
 
+    // 1. KPI 对账：150 次、88.0%、18（失败 10 · 限流 8）、活跃模型 25（非截断长度 4）、均耗 2.5 s、覆盖徽章 已就绪
     const kpi = within(
       await screen.findByRole('region', { name: '号池账号统计' }),
     )
-    expect(kpi.getByText('120')).toBeInTheDocument()
-    expect(kpi.getByText('83.3%')).toBeInTheDocument()
-    expect(kpi.getByText('20')).toBeInTheDocument()
-    expect(kpi.getByText('失败 12 · 限流 8')).toBeInTheDocument()
-    expect(kpi.getByText('2')).toBeInTheDocument()
-    // 真实模式不支持模型归属渠道，活跃模型格不展示「N 渠道」徽章
-    expect(kpi.queryByText(/^\d+\s*渠道$/)).not.toBeInTheDocument()
+    expect(kpi.getByText('150')).toBeInTheDocument()
+    expect(kpi.getByText('已就绪')).toBeInTheDocument()
+    expect(kpi.getByText('成功 132 · 均耗 2.5 s')).toBeInTheDocument()
+    expect(kpi.getByText('88.0%')).toBeInTheDocument()
+    expect(kpi.getByText('18')).toBeInTheDocument()
+    expect(kpi.getByText('失败 10 · 限流 8')).toBeInTheDocument()
+    expect(kpi.getByText('25')).toBeInTheDocument()
+    expect(kpi.getByText('2 渠道')).toBeInTheDocument()
 
-    // 8:4 分析区：左卡无切换器与假曲线，右卡无模型/渠道切换器、无猜测渠道徽章且标明具名分母差异
+    // 2. 8:4 趋势图：切换全部 5 种视角与面积/柱状形态
     const charts = await screen.findByRole('region', {
       name: '调用趋势与模型占比',
     })
+    const viewGroup = within(charts).getByRole('group', { name: '趋势分析维度' })
+    const styleGroup = within(charts).getByRole('group', {
+      name: '调用趋势图表样式',
+    })
+
+    expect(charts.querySelector('.recharts-responsive-container')).not.toBeNull()
+
+    // 切柱状图
+    await user.click(within(styleGroup).getByRole('button', { name: '柱状图' }))
     expect(
-      within(charts).queryByRole('group', { name: '调用趋势图表样式' }),
-    ).not.toBeInTheDocument()
+      within(styleGroup).getByRole('button', { name: '柱状图' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+
+    // 切成功率
+    await user.click(within(viewGroup).getByRole('button', { name: '成功率' }))
     expect(
-      within(charts).queryByRole('group', { name: '占比构成视角' }),
-    ).not.toBeInTheDocument()
-    expect(charts.querySelector('.recharts-responsive-container')).toBeNull()
-    expect(
-      within(charts).getByText(/后端日志接口当前仅返回区间聚合与具名模型计数/),
+      within(charts).getByRole('heading', { name: '成功率趋势' }),
     ).toBeInTheDocument()
-    expect(within(charts).getByText('具名样本分母 110 次')).toBeInTheDocument()
+    expect(within(charts).getByText(/区间加权成功率/)).toBeInTheDocument()
+
+    // 切平均耗时
+    await user.click(within(viewGroup).getByRole('button', { name: '平均耗时' }))
     expect(
-      within(charts).getByText(/与总调用存在并发\/未具名差异，不补差/),
+      within(charts).getByRole('heading', { name: '平均响应时间' }),
+    ).toBeInTheDocument()
+    expect(within(charts).getByText(/有效样本 140 条/)).toBeInTheDocument()
+
+    // 切分渠道
+    await user.click(within(viewGroup).getByRole('button', { name: '分渠道' }))
+    expect(
+      within(charts).getByRole('heading', { name: '分渠道趋势' }),
+    ).toBeInTheDocument()
+    expect(
+      within(charts).getByRole('button', { name: /ChatGPT 生产 90/ }),
     ).toBeInTheDocument()
 
-    // 模型列表不含猜出来的渠道徽章，也不渲染虚假的下钻按钮
+    // 切模型分布并切回面积图
+    await user.click(within(viewGroup).getByRole('button', { name: '模型分布' }))
+    expect(
+      within(charts).getByRole('heading', { name: '模型请求分布' }),
+    ).toBeInTheDocument()
+    await user.click(within(styleGroup).getByRole('button', { name: '面积图' }))
+    expect(
+      within(charts).getByRole('button', { name: /gpt-image-2\.6/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(charts).getByRole('button', { name: /其他模型/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(charts).getByRole('button', { name: /未标模型/ }),
+    ).toBeInTheDocument()
+
+    // 3. 右侧占比卡：显式标注分母、绝不猜模型归属渠道、支持模型/渠道双视角与渠道下钻
+    expect(
+      within(charts).getByText(
+        /占比分母：总已记录调用 150 次（具名样本 145 · 未标模型 5 · 长尾归入其他模型）/,
+      ),
+    ).toBeInTheDocument()
     const modelList = within(charts).getByRole('list')
     expect(within(modelList).getByText('gpt-image-2.6')).toBeInTheDocument()
-    expect(within(modelList).getByText('vivify-flux-pro')).toBeInTheDocument()
-    expect(within(modelList).queryByText('ChatGPT')).not.toBeInTheDocument()
-    expect(within(modelList).queryByText('Vivify')).not.toBeInTheDocument()
+    expect(within(modelList).getByText('其他模型')).toBeInTheDocument()
+    expect(within(modelList).getByText('未标模型')).toBeInTheDocument()
+    // 模型列表绝不渲染渠道徽章或虚假下钻按钮
     expect(within(modelList).queryAllByRole('button')).toHaveLength(0)
 
-    // 渠道余额表：numericTotal=null 显示 —，zeroCount=null 不渲染「零额」，选期调用显示 — / F2 聚合
+    const breakdownGroup = within(charts).getByRole('group', {
+      name: '占比构成视角',
+    })
+    await user.click(
+      within(breakdownGroup).getByRole('button', { name: '渠道' }),
+    )
+    expect(
+      within(charts).getByRole('heading', { name: '渠道调用占比' }),
+    ).toBeInTheDocument()
+    expect(within(charts).getByText('未标渠道')).toBeInTheDocument()
+    const chBtn = within(charts).getByRole('button', {
+      name: /ChatGPT 生产/,
+    })
+    await user.click(chBtn)
+    expect(onDrilldownAccounts).toHaveBeenLastCalledWith({ channel: 'chatgpt' })
+
+    // 4. 模型排行与分渠道调用分析卡（与顶部 KPI 150 / 88.0% / 2.5 s 严格同源对账）
+    const analysisSection = screen.getByRole('region', {
+      name: '模型排行与分渠道调用分析',
+    })
+    expect(
+      within(analysisSection).getByRole('heading', { name: '模型调用排行' }),
+    ).toBeInTheDocument()
+    expect(within(analysisSection).getByText('gpt-image-2.6')).toBeInTheDocument()
+    expect(within(analysisSection).getByText('其他模型')).toBeInTheDocument()
+    expect(within(analysisSection).getByText('未标模型')).toBeInTheDocument()
+    expect(within(analysisSection).getByText(/活跃 25 款/)).toBeInTheDocument()
+
+    const analysisToggle = within(analysisSection).getByRole('group', {
+      name: '明细分析视图',
+    })
+    await user.click(
+      within(analysisToggle).getByRole('button', { name: '分渠道分析' }),
+    )
+    expect(
+      within(analysisSection).getByRole('heading', { name: '分渠道调用分析' }),
+    ).toBeInTheDocument()
+    expect(within(analysisSection).getByText('未标渠道')).toBeInTheDocument()
+    await user.click(
+      within(analysisSection).getByRole('button', { name: 'Vivify 生产' }),
+    )
+    expect(onDrilldownAccounts).toHaveBeenLastCalledWith({ channel: 'vivify' })
+
+    // 5. 底部渠道余额表：补齐选期调用真实列值 + 真实「零额 1」（zeroCount=0/null 不渲染零额徽章）
     const details = screen.getByRole('region', { name: '渠道状态与单位余额' })
     const balanceTable = within(details).getAllByRole('table')[1]!
-    const iglyRow = within(balanceTable)
-      .getAllByRole('row')
-      .find((r) => within(r).queryByRole('rowheader', { name: 'igly 生产' }))!
+    const balanceRows = within(balanceTable).getAllByRole('row')
+    const chatgptRow = balanceRows.find((r) =>
+      within(r).queryByRole('rowheader', { name: 'ChatGPT 生产' }),
+    )!
+    const vivifyRow = balanceRows.find((r) =>
+      within(r).queryByRole('rowheader', { name: 'Vivify 生产' }),
+    )!
+    const iglyRow = balanceRows.find((r) =>
+      within(r).queryByRole('rowheader', { name: 'igly 生产' }),
+    )!
+
+    expect(within(chatgptRow).getByText('90 次')).toBeInTheDocument()
+    expect(within(chatgptRow).getByText('占比 60.0%')).toBeInTheDocument()
+    expect(within(chatgptRow).getByText('零额 1')).toBeInTheDocument()
+
+    expect(within(vivifyRow).getByText('57 次')).toBeInTheDocument()
+    expect(within(vivifyRow).getByText('占比 38.0%')).toBeInTheDocument()
+    expect(within(vivifyRow).queryByText(/零额/)).not.toBeInTheDocument()
+
+    expect(within(iglyRow).getByText('0 次')).toBeInTheDocument()
+    expect(within(iglyRow).getByText('占比 0.0%')).toBeInTheDocument()
     expect(within(iglyRow).getByText('暂无数值汇总')).toBeInTheDocument()
-    expect(within(balanceTable).queryByText(/零额/)).not.toBeInTheDocument()
-    expect(within(balanceTable).getAllByText('F2 聚合')).toHaveLength(3)
+    expect(within(iglyRow).queryByText(/零额/)).not.toBeInTheDocument()
   })
 
-  it('区分窗口样本（window）、口径不可用（unavailable）与 0 调用（成功率显示 — 而非 0.0%）', async () => {
-    // 1. window 窗口样本
-    const win = renderRealOverview({
-      getOverviewCalls: async () =>
-        createRealCallsFixture({
-          scope: 'window',
-          scopeLabel: '窗口样本',
-          totalCalls: 45,
-          successCalls: 42,
-          failedCalls: 2,
-          limitedCalls: 1,
-          namedModelCallsTotal: 45,
-          activeModelCount: 1,
-          modelShares: [{ model: 'gpt-image-2.6', calls: 45, sharePercent: 100 }],
+  it('诚实处理 0 调用、零耗时样本、回填中（含未覆盖段不画假 0）、追赶中、重建中及异步日志队列丢弃告警', async () => {
+    const user = userEvent.setup()
+
+    // 场景 1：回填中 45% + 未覆盖桶 + 零耗时样本 + 日志队列丢弃告警
+    const building = renderRealOverview({
+      getOverviewStats: async () =>
+        createRealStatsFixture({
+          coverage: {
+            status: 'building',
+            complete: false,
+            generation: 4,
+            backfillDone: false,
+            backfillProgressPct: 45,
+            watermarkAt: '2026-03-01T15:00:00+08:00',
+            coveredFrom: '2026-03-01T14:00:00+08:00',
+            coveredToExclusive: '2026-03-01T15:00:00+08:00',
+            logDroppedCount: 12,
+            logUncertainCount: 3,
+            notice: '历史调用统计回填中，当前仅展示已完成部分',
+          },
+          totals: {
+            total: 20,
+            success: 18,
+            failed: 1,
+            limited: 1,
+            unknown: 0,
+            successRate: 90.0,
+            avgDurationMs: null,
+            durationSampleCount: 0,
+            activeModelCount: 1,
+            namedModelCallsTotal: 20,
+            unnamedModelCallsTotal: 0,
+            namedChannelCallsTotal: 20,
+            unnamedChannelCallsTotal: 0,
+          },
+          buckets: [
+            {
+              start: '2026-03-01T13:00:00+08:00',
+              endExclusive: '2026-03-01T14:00:00+08:00',
+              label: '13:00',
+              covered: false,
+              total: 0,
+              success: 0,
+              failed: 0,
+              limited: 0,
+              unknown: 0,
+              successRate: null,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              byChannel: {},
+            },
+            {
+              start: '2026-03-01T14:00:00+08:00',
+              endExclusive: '2026-03-01T15:00:00+08:00',
+              label: '14:00',
+              covered: true,
+              total: 20,
+              success: 18,
+              failed: 1,
+              limited: 1,
+              unknown: 0,
+              successRate: 90.0,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              byChannel: { chatgpt: 20 },
+            },
+          ],
+          channels: [
+            {
+              channelId: 'chatgpt',
+              present: true,
+              total: 20,
+              success: 18,
+              failed: 1,
+              limited: 1,
+              unknown: 0,
+              successRate: 90.0,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              sharePercent: 100.0,
+            },
+          ],
+          models: [
+            {
+              model: 'gpt-image-2.6',
+              present: true,
+              isOther: false,
+              total: 20,
+              success: 18,
+              failed: 1,
+              limited: 1,
+              unknown: 0,
+              successRate: 90.0,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              sharePercent: 100.0,
+            },
+          ],
+          modelSeries: [
+            {
+              model: 'gpt-image-2.6',
+              present: true,
+              isOther: false,
+              total: 20,
+              points: [0, 20],
+            },
+          ],
         }),
     })
-    expect(
-      (await screen.findAllByText('窗口样本（非全区间）')).length,
-    ).toBeGreaterThanOrEqual(2)
-    const winKpi = within(
-      screen.getByRole('region', { name: '号池账号统计' }),
-    )
-    expect(winKpi.getByText('45')).toBeInTheDocument()
-    win.unmount()
 
-    // 2. unavailable 口径不可用
-    const unavail = renderRealOverview({
-      getOverviewCalls: async () =>
-        createRealCallsFixture({
-          scope: 'unavailable',
-          scopeLabel: '口径不可用',
-          totalCalls: null,
-          successCalls: null,
-          failedCalls: null,
-          limitedCalls: null,
-          namedModelCallsTotal: null,
-          activeModelCount: null,
-          modelShares: null,
+    expect((await screen.findAllByText('回填中 45%')).length).toBeGreaterThanOrEqual(2)
+    expect(screen.getByText(/1\/2 个未覆盖时段已断开留白/)).toBeInTheDocument()
+    // 队列丢弃温和提示且明确称「已记录调用」
+    const queueNotice = screen.getByText(/异步日志队列提示/)
+    expect(queueNotice).toBeInTheDocument()
+    expect(queueNotice).toHaveTextContent(/丢弃\s*12\s*条/)
+    expect(queueNotice).toHaveTextContent(/提交状态不明\s*3\s*条/)
+    expect(queueNotice).toHaveTextContent(/已记录调用/)
+    // durationSampleCount === 0 显示 —，绝不报 0 ms
+    const kpi = within(screen.getByRole('region', { name: '号池账号统计' }))
+    expect(kpi.getByText('已覆盖成功 18 · 均耗 —')).toBeInTheDocument()
+    expect(kpi.queryByText(/0\s*ms/)).not.toBeInTheDocument()
+
+    // sr-only 表中未覆盖桶标注「未覆盖」且数值为破折号，不画假 0
+    const charts = screen.getByRole('region', { name: '调用趋势与模型占比' })
+    const srTable = within(charts).getByRole('table')
+    const uncoveredRow = within(srTable)
+      .getAllByRole('row')
+      .find((r) => within(r).queryByText('13:00'))!
+    expect(within(uncoveredRow).getByText('未覆盖')).toBeInTheDocument()
+
+    // 切至平均耗时视图：无有效耗时样本直接显示空样本提示，绝不画 0ms 曲线
+    await user.click(within(charts).getByRole('button', { name: '平均耗时' }))
+    expect(
+      within(charts).getByText(/当前区间无有效耗时样本（平均耗时：—）/),
+    ).toBeInTheDocument()
+    building.unmount()
+
+    // 场景 2：lagging 追赶中 + 0 调用（成功率显示 — 而非 0.0%）
+    const laggingZero = renderRealOverview({
+      getOverviewStats: async () =>
+        createRealStatsFixture({
+          coverage: {
+            status: 'lagging',
+            complete: false,
+            generation: 4,
+            backfillDone: true,
+            backfillProgressPct: 100,
+            watermarkAt: '2026-03-01T15:50:00+08:00',
+            coveredFrom: '2026-02-28T15:50:00+08:00',
+            coveredToExclusive: '2026-03-01T15:50:00+08:00',
+            logDroppedCount: 0,
+            logUncertainCount: 0,
+            notice: '实时调用统计正在追赶最新日志',
+          },
+          totals: {
+            total: 0,
+            success: 0,
+            failed: 0,
+            limited: 0,
+            unknown: 0,
+            successRate: null,
+            avgDurationMs: null,
+            durationSampleCount: 0,
+            activeModelCount: 0,
+            namedModelCallsTotal: 0,
+            unnamedModelCallsTotal: 0,
+            namedChannelCallsTotal: 0,
+            unnamedChannelCallsTotal: 0,
+          },
+          buckets: [
+            {
+              start: '2026-03-01T14:50:00+08:00',
+              endExclusive: '2026-03-01T15:50:00+08:00',
+              label: '14:50',
+              covered: true,
+              total: 0,
+              success: 0,
+              failed: 0,
+              limited: 0,
+              unknown: 0,
+              successRate: null,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              byChannel: {},
+            },
+          ],
+          channels: [],
+          models: [],
+          modelSeries: [],
         }),
     })
-    expect(
-      (await screen.findAllByText('口径不可用')).length,
-    ).toBeGreaterThanOrEqual(2)
-    expect(
-      (await screen.findAllByText('日志统计口径异常，指标暂不可用')).length,
-    ).toBeGreaterThanOrEqual(2)
-    unavail.unmount()
 
-    // 3. 0 调用：成功率必为 —，绝不报 0.0% 或 NaN
+    expect((await screen.findAllByText('追赶中')).length).toBeGreaterThanOrEqual(2)
+    const zeroKpi = within(screen.getByRole('region', { name: '号池账号统计' }))
+    expect(zeroKpi.queryByText('0.0%')).not.toBeInTheDocument()
+    expect(zeroKpi.queryByText(/NaN/)).not.toBeInTheDocument()
+    const zeroCharts = screen.getByRole('region', { name: '调用趋势与模型占比' })
+    await user.click(within(zeroCharts).getByRole('button', { name: '成功率' }))
+    expect(
+      within(zeroCharts).getByText(/当前区间暂无已记录调用，成功率无有效样本/),
+    ).toBeInTheDocument()
+    laggingZero.unmount()
+
+    // 场景 3：invalidated 重建中 → 不展示虚假全期 0，展示重建中状态
     renderRealOverview({
-      getOverviewCalls: async () =>
-        createRealCallsFixture({
-          scope: 'sql',
-          totalCalls: 0,
-          successCalls: 0,
-          failedCalls: 0,
-          limitedCalls: 0,
-          namedModelCallsTotal: 0,
-          activeModelCount: 0,
-          modelShares: [],
+      getOverviewStats: async () =>
+        createRealStatsFixture({
+          coverage: {
+            status: 'invalidated',
+            complete: false,
+            generation: 5,
+            backfillDone: false,
+            backfillProgressPct: null,
+            watermarkAt: null,
+            coveredFrom: null,
+            coveredToExclusive: null,
+            logDroppedCount: 0,
+            logUncertainCount: 0,
+            notice: '历史调用统计已失效，正在重建新代次聚合数据',
+          },
+          totals: {
+            total: 0,
+            success: 0,
+            failed: 0,
+            limited: 0,
+            unknown: 0,
+            successRate: null,
+            avgDurationMs: null,
+            durationSampleCount: 0,
+            activeModelCount: 0,
+            namedModelCallsTotal: 0,
+            unnamedModelCallsTotal: 0,
+            namedChannelCallsTotal: 0,
+            unnamedChannelCallsTotal: 0,
+          },
+          buckets: [
+            {
+              start: '2026-03-01T15:00:00+08:00',
+              endExclusive: '2026-03-01T16:00:00+08:00',
+              label: '15:00',
+              covered: false,
+              total: 0,
+              success: 0,
+              failed: 0,
+              limited: 0,
+              unknown: 0,
+              successRate: null,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              byChannel: {},
+            },
+          ],
+          channels: [],
+          models: [],
+          modelSeries: [],
         }),
     })
-    const kpi = within(
-      await screen.findByRole('region', { name: '号池账号统计' }),
-    )
-    expect(kpi.getByText('当前区间零异常')).toBeInTheDocument()
-    expect(kpi.queryByText('0.0%')).not.toBeInTheDocument()
-    expect(kpi.queryByText(/NaN/)).not.toBeInTheDocument()
+
+    expect((await screen.findAllByText('重建中')).length).toBeGreaterThanOrEqual(2)
     expect(
-      await screen.findByText('当前区间暂无模型调用记录'),
+      screen.getByText('历史统计重建中，暂不展示旧值'),
     ).toBeInTheDocument()
   })
 
-  it('空渠道与全禁用渠道绝不报告「运行健康」', async () => {
-    // 空渠道场景
-    const emptyPool = renderRealOverview({
-      getAccountPoolSummary: async () =>
-        createRealPoolFixture({
-          pool: { total: 0, normal: 0, limited: 0, abnormal: 0, disabled: 0 },
-          channels: [
-            {
-              channel: 'chatgpt',
-              label: 'ChatGPT',
-              routesLabel: 'Web / Codex',
-              counts: { total: 0, normal: 0, limited: 0, abnormal: 0, disabled: 0 },
-              balance: {
-                unit: 'images_per_day',
-                numericTotal: 0,
-                unlimitedCount: 0,
-                unknownCount: 0,
-                zeroCount: null,
-                formattedSummary: '0 张/日',
-              },
-              healthStatus: 'empty',
-            },
-          ],
-        }),
-    })
-    expect(await screen.findByText('暂无活跃账号')).toBeInTheDocument()
-    expect(screen.queryByText(/运行健康/)).not.toBeInTheDocument()
-    expect(screen.getAllByText('无账号').length).toBeGreaterThanOrEqual(2)
-    emptyPool.unmount()
-
-    // 全禁用渠道场景
-    renderRealOverview({
-      getAccountPoolSummary: async () =>
-        createRealPoolFixture({
-          pool: { total: 3, normal: 0, limited: 0, abnormal: 0, disabled: 3 },
-          channels: [
-            {
-              channel: 'vivify',
-              label: 'Vivify',
-              routesLabel: 'Vivify',
-              counts: { total: 3, normal: 0, limited: 0, abnormal: 0, disabled: 3 },
-              balance: {
-                unit: 'credits',
-                numericTotal: 0,
-                unlimitedCount: null,
-                unknownCount: 0,
-                zeroCount: null,
-                formattedSummary: '0 积分',
-              },
-              healthStatus: 'disabled',
-            },
-          ],
-        }),
-    })
-    expect((await screen.findAllByText('全部已禁用')).length).toBeGreaterThanOrEqual(1)
-    expect(screen.queryByText(/运行健康/)).not.toBeInTheDocument()
-    expect(screen.getAllByText('全部禁用').length).toBeGreaterThanOrEqual(2)
-  })
-
-  it('局部失败隔离：号池失败不影响调用、调用失败不置零号池、渠道目录失败优雅回退、同键保留标过期、异键切换失败绝不借旧区间值', async () => {
+  it('局部失败隔离与防迟到覆盖：号池/目录/统计互不影响，同键保留旧值标过期，异键失败不借旧值，快速切区间丢弃迟到响应', async () => {
     const user = userEvent.setup()
 
-    // 场景 A：pool 失败而 calls 成功
+    // 场景 A：pool 失败而 stats 成功
     const poolFail = renderRealOverview({
       getAccountPoolSummary: async () => {
         throw new Error('号池接口 503')
@@ -881,16 +1359,14 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
     expect(
       screen.queryByRole('region', { name: '渠道状态与单位余额' }),
     ).not.toBeInTheDocument()
-    // 调用统计与模型分布仍正常展示
-    expect(await screen.findByText('gpt-image-2.6')).toBeInTheDocument()
     expect(
       within(screen.getByRole('region', { name: '号池账号统计' })).getByText(
-        '120',
+        '150',
       ),
     ).toBeInTheDocument()
     poolFail.unmount()
 
-    // 场景 B：channels 目录失败而 pool 成功 → 优雅回退使用 pool.channels 默认元数据
+    // 场景 B：channels 目录失败而 pool 成功 → 优雅回退
     const catalogFail = renderRealOverview({
       getChannelCatalog: async () => {
         throw new Error('目录接口超时')
@@ -903,38 +1379,18 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
     expect(screen.getAllByText('ChatGPT 默认').length).toBeGreaterThanOrEqual(1)
     catalogFail.unmount()
 
-    // 场景 C：calls 初始失败而 pool 成功 → 保留号池与明细，调用区清晰报错不报零
-    const callsFail = renderRealOverview({
-      getOverviewCalls: async () => {
-        throw new Error('日志聚合超时')
-      },
-    })
-    expect(
-      await screen.findByRole('button', { name: '查看全部账号，共 10 个' }),
-    ).toBeInTheDocument()
-    expect(
-      await screen.findByText('2026-03-01（今日）调用统计读取失败'),
-    ).toBeInTheDocument()
-    expect(
-      screen.queryByRole('region', { name: '调用趋势与模型占比' }),
-    ).not.toBeInTheDocument()
-    callsFail.unmount()
-
-    // 场景 D：同键刷新失败保留旧值并标过期；异键切换失败绝不借旧区间值
-    let callsAttempt = 0
-    renderRealOverview({
+    // 场景 C：同键刷新失败保留旧值并标过期；切换新区间失败绝不借用上一周期值
+    let statsAttempt = 0
+    const staleAndSwitch = renderRealOverview({
       todayDay: '2026-03-01',
-      getOverviewCalls: async (range) => {
-        callsAttempt += 1
-        // 第 1 次：今日加载成功（120）
-        if (callsAttempt === 1) {
-          return createRealCallsFixture({ chartRange: range })
+      getOverviewStats: async (range) => {
+        statsAttempt += 1
+        if (statsAttempt === 1) {
+          return createRealStatsFixture({ chartRange: range })
         }
-        // 第 2 次：同键手动刷新失败
-        if (callsAttempt === 2) {
+        if (statsAttempt === 2) {
           throw new Error('同键刷新断连')
         }
-        // 第 3 次：切换到近 7 天失败（异键）
         throw new Error('新区间统计超时')
       },
     })
@@ -942,108 +1398,142 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
     const kpi = within(
       await screen.findByRole('region', { name: '号池账号统计' }),
     )
-    expect(await kpi.findByText('120')).toBeInTheDocument()
+    expect(await kpi.findByText('150')).toBeInTheDocument()
 
-    // 同键手动刷新失败 → 保留 120 并提示可能已过期
     await user.click(screen.getByRole('button', { name: '刷新概览' }))
     expect(
       await screen.findByText(
         '调用统计刷新失败，当前展示为上次缓存数据（可能已过期）',
       ),
     ).toBeInTheDocument()
-    expect(kpi.getByText('120')).toBeInTheDocument()
+    expect(kpi.getByText('150')).toBeInTheDocument()
 
-    // 切换到新区间（近 7 天）读取失败 → 绝不借用今日的 120 或旧模型分布，号池 10 保持完好
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 7 天' }))
+    await user.click(screen.getByRole('button', { name: '近 7 日' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
 
     expect(
-      await screen.findByText('2026-02-23 – 2026-03-01调用统计读取失败'),
+      await screen.findByText('近 7 日调用统计读取失败'),
     ).toBeInTheDocument()
-    expect(kpi.queryByText('120')).not.toBeInTheDocument()
-    expect(screen.queryByText('gpt-image-2.6')).not.toBeInTheDocument()
+    expect(kpi.queryByText('150')).not.toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: '查看全部账号，共 10 个' }),
     ).toBeInTheDocument()
-  })
+    staleAndSwitch.unmount()
 
-  it('快速连续切换区间遇到旧请求乱序迟到时，绝不覆盖新区间统计结果', async () => {
-    const user = userEvent.setup()
+    // 场景 D：快速连续切区间遇到旧请求迟到，绝不覆盖新区间数值
     const slow7d: {
-      resolve: ((value: OverviewCallsSnapshot) => void) | null
+      resolve: ((value: OverviewStatsSnapshot) => void) | null
     } = { resolve: null }
 
     renderRealOverview({
       todayDay: '2026-03-01',
-      getOverviewCalls: (range) => {
-        if (typeof range !== 'string' && range.start === '2026-02-23') {
-          return new Promise<OverviewCallsSnapshot>((resolve) => {
+      getOverviewStats: (range) => {
+        if (range === '7d') {
+          return new Promise<OverviewStatsSnapshot>((resolve) => {
             slow7d.resolve = resolve
           })
         }
-        if (typeof range !== 'string' && range.start === '2026-01-31') {
+        if (range === '30d') {
           return Promise.resolve(
-            createRealCallsFixture({
-              chartRange: range,
-              chartRangeLabel: '2026-01-31 – 2026-03-01',
-              totalCalls: 999,
-              successCalls: 950,
-              failedCalls: 30,
-              limitedCalls: 19,
-              namedModelCallsTotal: 999,
-              modelShares: [
-                { model: 'igly-imagen-3', calls: 999, sharePercent: 100 },
+            createRealStatsFixture({
+              chartRange: '30d',
+              chartRangeLabel: '近 30 日',
+              rangeMode: 'multi_day',
+              granularity: 'day',
+              totals: {
+                total: 999,
+                success: 950,
+                failed: 30,
+                limited: 19,
+                unknown: 0,
+                successRate: 95.1,
+                avgDurationMs: 1800,
+                durationSampleCount: 999,
+                activeModelCount: 1,
+                namedModelCallsTotal: 999,
+                unnamedModelCallsTotal: 0,
+                namedChannelCallsTotal: 999,
+                unnamedChannelCallsTotal: 0,
+              },
+              models: [
+                {
+                  model: 'igly-imagen-3',
+                  present: true,
+                  isOther: false,
+                  total: 999,
+                  success: 950,
+                  failed: 30,
+                  limited: 19,
+                  unknown: 0,
+                  successRate: 95.1,
+                  avgDurationMs: 1800,
+                  durationSampleCount: 999,
+                  sharePercent: 100.0,
+                },
               ],
             }),
           )
         }
-        return Promise.resolve(createRealCallsFixture({ chartRange: range }))
+        return Promise.resolve(createRealStatsFixture({ chartRange: range }))
       },
     })
 
-    const kpi = within(
+    const raceKpi = within(
       await screen.findByRole('region', { name: '号池账号统计' }),
     )
-    expect(await kpi.findByText('120')).toBeInTheDocument()
+    expect(await raceKpi.findByText('150')).toBeInTheDocument()
 
-    // 切到慢速「近 7 天」：读取期间不得把旧区间 120 显示成近 7 天数据
+    // 切到慢速近 7 日：读取中绝不借用旧 150
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 7 天' }))
+    await user.click(screen.getByRole('button', { name: '近 7 日' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
-    expect(kpi.queryByText('120')).not.toBeInTheDocument()
+    expect(raceKpi.queryByText('150')).not.toBeInTheDocument()
 
-    // 尚未返回即切到快速「近 30 天」
+    // 立刻切到快速近 30 日
     await user.click(screen.getByRole('button', { name: /^日期范围/ }))
-    await user.click(screen.getByRole('button', { name: '近 30 天' }))
+    await user.click(screen.getByRole('button', { name: '近 30 日' }))
     await user.click(screen.getByRole('button', { name: '确认' }))
 
-    expect(await kpi.findByText('999')).toBeInTheDocument()
-    expect(await screen.findByText('igly-imagen-3')).toBeInTheDocument()
+    expect(await raceKpi.findByText('999')).toBeInTheDocument()
+    expect(
+      (await screen.findAllByText('igly-imagen-3')).length,
+    ).toBeGreaterThanOrEqual(1)
 
-    // 迟到的近 7 天响应此时才结算，绝不能覆盖当前近 30 天的 999
+    // 迟到的近 7 日响应现在才返回，绝不能覆盖 999
     slow7d.resolve?.(
-      createRealCallsFixture({
-        chartRange: { start: '2026-02-23', end: '2026-03-01' },
-        chartRangeLabel: '2026-02-23 – 2026-03-01',
-        totalCalls: 555,
-        successCalls: 500,
-        failedCalls: 40,
-        limitedCalls: 15,
+      createRealStatsFixture({
+        chartRange: '7d',
+        chartRangeLabel: '近 7 日',
+        totals: {
+          total: 555,
+          success: 500,
+          failed: 40,
+          limited: 15,
+          unknown: 0,
+          successRate: 90.1,
+          avgDurationMs: 2000,
+          durationSampleCount: 555,
+          activeModelCount: 1,
+          namedModelCallsTotal: 555,
+          unnamedModelCallsTotal: 0,
+          namedChannelCallsTotal: 555,
+          unnamedChannelCallsTotal: 0,
+        },
       }),
     )
 
     await waitFor(() => {
-      expect(kpi.getByText('999')).toBeInTheDocument()
+      expect(raceKpi.getByText('999')).toBeInTheDocument()
     })
-    expect(kpi.queryByText('555')).not.toBeInTheDocument()
+    expect(raceKpi.queryByText('555')).not.toBeInTheDocument()
   })
 
-  it('真实模式禁用+无限混合渠道与全禁用渠道均显示破折号而非虚假 0 张/日或 0 积分', async () => {
+  it('真实模式禁用+无限混合渠道（zeroCount=0）显示破折号而非假 0，确认零额渠道（zeroCount=1）准确显示 0 张/日与「零额 1」', async () => {
     renderRealOverview({
       getAccountPoolSummary: async () => ({
         snapshotAt: '2026-03-01 12:00:00',
-        pool: { total: 5, normal: 1, limited: 0, abnormal: 0, disabled: 4 },
+        pool: { total: 7, normal: 2, limited: 1, abnormal: 0, disabled: 4 },
         channels: [
           {
             channel: 'chatgpt',
@@ -1055,7 +1545,7 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
               numericTotal: 0,
               unlimitedCount: 1,
               unknownCount: 0,
-              zeroCount: null,
+              zeroCount: 0,
               formattedSummary: '0 张/日',
             },
             healthStatus: 'healthy',
@@ -1070,14 +1560,28 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
               numericTotal: 0,
               unlimitedCount: null,
               unknownCount: 0,
-              zeroCount: null,
+              zeroCount: 0,
               formattedSummary: '0 积分',
             },
             healthStatus: 'disabled',
           },
+          {
+            channel: 'igly',
+            label: 'igly',
+            routesLabel: 'igly',
+            counts: { total: 2, normal: 1, limited: 1, abnormal: 0, disabled: 0 },
+            balance: {
+              unit: 'credits',
+              numericTotal: 0,
+              unlimitedCount: null,
+              unknownCount: 1,
+              zeroCount: 1,
+              formattedSummary: '0 积分（另含 未知 1 · 零额 1）',
+            },
+            healthStatus: 'degraded',
+          },
         ],
       }),
-      getOverviewCalls: async () => createRealCallsFixture(),
     })
 
     const channelsSection = await screen.findByRole('region', {
@@ -1086,17 +1590,42 @@ describe('OverviewPage（F1 真实只读模式：拆分查询、自然日口径�
     const tables = within(channelsSection).getAllByRole('table')
     const balanceRows = within(tables[1]!).getAllByRole('row')
 
+    // 禁用 1 + 无限 1，zeroCount=0 → 不得误报 0 张/日 或 零额
     const chatgptRow = balanceRows.find((r) =>
       within(r).queryByRole('rowheader', { name: 'ChatGPT 生产' }),
     )!
     expect(within(chatgptRow).queryByText('0 张/日')).not.toBeInTheDocument()
     expect(within(chatgptRow).getByText('无数值账户')).toBeInTheDocument()
     expect(within(chatgptRow).getByText('无限 1')).toBeInTheDocument()
+    expect(within(chatgptRow).queryByText(/零额/)).not.toBeInTheDocument()
 
+    // 全部禁用 → 不得报 0 积分
     const vivifyRow = balanceRows.find((r) =>
       within(r).queryByRole('rowheader', { name: 'Vivify 生产' }),
     )!
     expect(within(vivifyRow).queryByText('0 积分')).not.toBeInTheDocument()
     expect(within(vivifyRow).getByText('全部已禁用')).toBeInTheDocument()
+    expect(within(vivifyRow).queryByText(/零额/)).not.toBeInTheDocument()
+
+    // 未知 1 + 实测零 1（zeroCount=1）→ 展示 0 积分、未知 1、零额 1
+    const iglyRow = balanceRows.find((r) =>
+      within(r).queryByRole('rowheader', { name: 'igly 生产' }),
+    )!
+    expect(within(iglyRow).getByText('0 积分')).toBeInTheDocument()
+    expect(within(iglyRow).getByText('未知 1')).toBeInTheDocument()
+    expect(within(iglyRow).getByText('零额 1')).toBeInTheDocument()
+  })
+
+  it('向后兼容仅注入旧 getOverviewCalls 的数据源而不崩溃', async () => {
+    const { getOverviewCalls } = renderRealOverview({
+      todayDay: '2026-03-01',
+      getOverviewStats: null,
+    })
+
+    const kpi = within(
+      await screen.findByRole('region', { name: '号池账号统计' }),
+    )
+    expect(await kpi.findByText('120')).toBeInTheDocument()
+    expect(getOverviewCalls).toHaveBeenCalledTimes(1)
   })
 })

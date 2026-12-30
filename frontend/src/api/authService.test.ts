@@ -1569,4 +1569,96 @@ describe('createRealAuthService & createRealAuthRuntime', () => {
     expect(auth3.getSession().phase).toBe('session_uncertain')
     expect(auth3.getSession().authenticated).toBe(false)
   })
+
+  it('protectedRequest / protectedPost / protectedDelete 仅在闭包内注入 CSRF、未认证拦截且会话切换后丢弃迟到响应', async () => {
+    const qc = createQueryClient()
+    const captured: Array<{
+      method: string
+      url: string
+      csrf: string | null
+    }> = []
+    let writeGate = deferred<Response>()
+    let loginCount = 0
+
+    const runtime = createRealAuthRuntime(qc, {
+      apiBase: '',
+      fetchImpl: vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        const method = (init?.method ?? 'GET').toUpperCase()
+        const headers = new Headers(init?.headers)
+        captured.push({ method, url, csrf: headers.get('X-CSRF-Token') })
+
+        if (url === '/auth/login') {
+          loginCount += 1
+          return Promise.resolve(
+            jsonResponse({
+              ok: true,
+              authenticated: true,
+              csrf_token: `private-csrf-secret-${loginCount}`,
+              version: '1.0.0',
+            }),
+          )
+        }
+        if (url === '/auth/logout') {
+          return Promise.resolve(jsonResponse({ ok: true }))
+        }
+        if (url === '/api/accounts/update' && method === 'POST') {
+          return writeGate.promise
+        }
+        return Promise.resolve(jsonResponse({ ok: true }))
+      }),
+    })
+
+    // 1. 未认证时直接拒绝，不外发任何网络请求
+    await expect(
+      runtime.protectedPost('/api/accounts/update', {
+        body: { account_id: 'acc-1' },
+      }),
+    ).rejects.toMatchObject({
+      kind: 'unauthorized',
+      status: 401,
+      code: 'unauthorized',
+    })
+    expect(captured).toHaveLength(0)
+
+    // 2. 登录后写请求自动附加闭包私有 X-CSRF-Token，GET 不附带，且 CSRF 不外泄至 session
+    await runtime.auth.login('admin-pass')
+    expect(JSON.stringify(runtime.auth.getSession())).not.toContain(
+      'private-csrf-secret',
+    )
+
+    await runtime.protectedRequest('/api/accounts/summary', { method: 'GET' })
+    await runtime.protectedDelete('/api/accounts', {
+      body: { account_ids: ['acc-1'], as_task: false },
+    })
+
+    const getCall = captured.find((c) => c.url === '/api/accounts/summary')
+    const delCall = captured.find(
+      (c) => c.url === '/api/accounts' && c.method === 'DELETE',
+    )
+    expect(getCall?.csrf).toBeNull()
+    expect(delCall?.csrf).toBe('private-csrf-secret-1')
+
+    // 3. 在途写请求遭遇会话切换（退出重登）后丢弃迟到结果并抛出 AbortError，且不自动重放
+    writeGate = deferred<Response>()
+    const pendingWrite = runtime.protectedPost('/api/accounts/update', {
+      body: { account_id: 'acc-1', status: '禁用' },
+    })
+    await flushMicrotasks()
+
+    await runtime.auth.logout()
+    await runtime.auth.login('admin-pass')
+    writeGate.resolve(jsonResponse({ ok: true }))
+
+    let caught: unknown
+    try {
+      await pendingWrite
+    } catch (err) {
+      caught = err
+    }
+    expect(isAbortError(caught)).toBe(true)
+    expect(
+      captured.filter((c) => c.url === '/api/accounts/update'),
+    ).toHaveLength(1)
+  })
 })

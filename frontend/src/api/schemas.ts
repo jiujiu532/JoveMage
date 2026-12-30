@@ -1,4 +1,37 @@
 import { z } from 'zod'
+import type {
+  AccountBatchUpdateResult,
+  AccountClearCooldownResult,
+  AccountCreateBatchResult,
+  AccountDeleteResult,
+  AccountGroupBindResult,
+  AccountGroupDeleteResult,
+  AccountGroupDetail,
+  AccountGroupsCatalog,
+  AccountGroupSaveResult,
+  AccountProbeResult,
+  AccountRecord,
+  AccountRefreshResult,
+  AccountUpdateResult,
+  AccountUsageEntry,
+  AccountUsageSnapshot,
+  ConsoleTaskCancelResult,
+  ConsoleTaskSnapshot,
+  MonitorCallRecord,
+  MonitorRealtimeSnapshot,
+  MonitorStageEvent,
+  OpaqueAccountIdsResult,
+  OverviewStatsBucket,
+  OverviewStatsBucketChannel,
+  OverviewStatsChannelItem,
+  OverviewStatsCoverage,
+  OverviewStatsModelItem,
+  OverviewStatsModelSeries,
+  OverviewStatsRange,
+  OverviewStatsSnapshot,
+  OverviewStatsTotals,
+  ProxyGroupOption,
+} from '@/contracts/console'
 import type { components } from './schema'
 
 // 保留与生成类型文件的显式编译期关联，确保传输层枚举与边界保持同步
@@ -15,6 +48,40 @@ export type WireAccountGroupsResponse =
 export type WireLogsListResponse = components['schemas']['LogsListResponse']
 export type WireErrorDetailEnvelope =
   components['schemas']['ErrorDetailEnvelope']
+export type WireOverviewStatsResponse =
+  components['schemas']['OverviewStatsResponse']
+export type WireMonitorRealtimeResponse =
+  components['schemas']['MonitorRealtimeResponse']
+export type WireMonitorRealtimeDetailResponse =
+  components['schemas']['MonitorRealtimeDetailResponse']
+export type WireAccountIdsOpaqueResponse =
+  components['schemas']['AccountIdsOpaqueResponse']
+export type WireAccountCreateResponse =
+  components['schemas']['AccountCreateResponse']
+export type WireAccountUpdateResponse =
+  components['schemas']['AccountUpdateResponse']
+export type WireAccountDeleteResponse =
+  components['schemas']['AccountDeleteResponse']
+export type WireAccountBatchUpdateResponse =
+  components['schemas']['AccountBatchUpdateResponse']
+export type WireAccountGroupBindResponse =
+  components['schemas']['AccountGroupBindResponse']
+export type WireAccountGroupUpsertResponse =
+  components['schemas']['AccountGroupUpsertResponse']
+export type WireAccountGroupDeleteResponse =
+  components['schemas']['AccountGroupDeleteResponse']
+export type WireAccountClearCooldownResponse =
+  components['schemas']['AccountClearCooldownResponse']
+export type WireAccountRefreshResponse =
+  components['schemas']['AccountRefreshResponse']
+export type WireAccountProbeResponse =
+  components['schemas']['AccountProbeResponse']
+export type WireChannelUsageListResponse =
+  components['schemas']['ChannelUsageListResponse']
+export type WireTasksListResponse = components['schemas']['TasksListResponse']
+export type WireTaskSnapshot = components['schemas']['TaskSnapshot']
+export type WireTaskCancelResponse =
+  components['schemas']['TaskCancelResponse']
 
 export const DATABASE_BACKENDS = ['sqlite', 'mysql', 'postgres'] as const
 export type SetupDatabaseBackend = (typeof DATABASE_BACKENDS)[number]
@@ -391,6 +458,7 @@ export interface ChannelAccountSummaryDto {
   creditsTotal?: number
   unlimitedQuotaCount?: number
   unknownQuotaCount: number
+  zeroQuotaCount?: number
 }
 
 export interface AccountPoolSummaryDto {
@@ -402,6 +470,7 @@ export interface AccountPoolSummaryDto {
   totalCredits: number
   unlimitedQuotaCount: number
   unknownQuotaCount: number
+  zeroQuotaCount?: number
 }
 
 const statusCountsWireSchema = z.object({
@@ -420,6 +489,7 @@ const channelAccountSummaryWireSchema = z.object({
   credits_total: nonNegIntSchema.optional(),
   unlimited_quota_count: nonNegIntSchema.optional(),
   unknown_quota_count: nonNegIntSchema,
+  zero_quota_count: nonNegIntSchema.optional(),
 })
 
 export const accountPoolSummaryWireSchema = z.object({
@@ -431,6 +501,7 @@ export const accountPoolSummaryWireSchema = z.object({
   total_credits: nonNegIntSchema,
   unlimited_quota_count: nonNegIntSchema,
   unknown_quota_count: nonNegIntSchema,
+  zero_quota_count: nonNegIntSchema.optional(),
 })
 
 export function parseAccountPoolSummaryResponse(
@@ -460,10 +531,13 @@ export function parseAccountPoolSummaryResponse(
     if (ch.unlimited_quota_count !== undefined) {
       entry.unlimitedQuotaCount = ch.unlimited_quota_count
     }
+    if (ch.zero_quota_count !== undefined) {
+      entry.zeroQuotaCount = ch.zero_quota_count
+    }
     byChannel[key] = entry
   }
 
-  return {
+  const out: AccountPoolSummaryDto = {
     asOf: parsed.as_of,
     total: parsed.total,
     byStatus: {
@@ -478,6 +552,10 @@ export function parseAccountPoolSummaryResponse(
     unlimitedQuotaCount: parsed.unlimited_quota_count,
     unknownQuotaCount: parsed.unknown_quota_count,
   }
+  if (parsed.zero_quota_count !== undefined) {
+    out.zeroQuotaCount = parsed.zero_quota_count
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -656,6 +734,9 @@ export interface ProjectedAdminAccount {
   identifier: string
   channel: RetainedChannelId
   routeLine: AccountRouteLine
+  sourceType: AccountRouteLine
+  accountType?: string
+  rawStatus?: string
   effectiveStatus: AccountEffectiveStatus
   reasonCode: AccountReasonCode
   statusSummary: string
@@ -663,6 +744,15 @@ export interface ProjectedAdminAccount {
   enabled: boolean
   groupId: string | null
   groupName: string
+  proxy?: string
+  notes?: string
+  hasAccessToken: boolean
+  hasRefreshToken: boolean
+  hasSessionToken: boolean
+  hasCookie: boolean
+  meterKind: 'quota' | 'credits'
+  quotaState: 'unlimited' | 'known' | 'unknown'
+  quotaValue: number | null
   quota: ProjectedAccountQuota
   dailyImageCount: number | null
   imageCooldownUntil: string | null
@@ -1031,86 +1121,269 @@ function resolveReasonCode(
 function resolveProjectedQuota(
   item: Record<string, unknown>,
   channel: RetainedChannelId,
-): ProjectedAccountQuota {
-  const isCredits = channel === 'vivify' || channel === 'igly'
-  const meter: 'quota' | 'credits' = isCredits ? 'credits' : 'quota'
-  const unit: 'images_per_day' | 'credits' = isCredits ? 'credits' : 'images_per_day'
+): {
+  quota: ProjectedAccountQuota
+  meterKind: 'quota' | 'credits'
+  quotaState: 'unlimited' | 'known' | 'unknown'
+  quotaValue: number | null
+} {
+  const explicitMeter = asOptionalTrimmedString(item.meter_kind)?.toLowerCase()
+  const meter: 'quota' | 'credits' =
+    explicitMeter === 'quota' || explicitMeter === 'credits'
+      ? explicitMeter
+      : channel === 'vivify' || channel === 'igly'
+        ? 'credits'
+        : 'quota'
+  const isCredits = meter === 'credits'
+  const unit: 'images_per_day' | 'credits' = isCredits
+    ? 'credits'
+    : 'images_per_day'
+
+  // F2 优先消费后端显式 meter_kind / quota_state / quota_value 分类
+  const explicitState = asOptionalTrimmedString(item.quota_state)?.toLowerCase()
+  if (explicitState === 'unlimited') {
+    return {
+      quota: { meter, kind: 'unlimited', unit, label: '不限' },
+      meterKind: meter,
+      quotaState: 'unlimited',
+      quotaValue: null,
+    }
+  }
+  if (explicitState === 'unknown') {
+    return {
+      quota: { meter, kind: 'unknown', unit, label: '未知' },
+      meterKind: meter,
+      quotaState: 'unknown',
+      quotaValue: null,
+    }
+  }
+  if (explicitState === 'known') {
+    const explicitValue = parseNonNegInt(item.quota_value)
+    if (explicitValue !== null) {
+      return {
+        quota: {
+          meter,
+          kind: 'numeric',
+          unit,
+          remaining: explicitValue,
+          label: isCredits ? `${explicitValue} 积分` : `${explicitValue} 张`,
+        },
+        meterKind: meter,
+        quotaState: 'known',
+        quotaValue: explicitValue,
+      }
+    }
+    return {
+      quota: { meter, kind: 'unknown', unit, label: '未知' },
+      meterKind: meter,
+      quotaState: 'unknown',
+      quotaValue: null,
+    }
+  }
+
+  // 缺省显式分类时回退 F1 兼容推断逻辑
   const imageQuotaUnknown = item.image_quota_unknown === true
 
   const hasRemoteCheck =
     normalizeTimestampValue(item.last_remote_checked_at) !== null ||
     (parseFiniteNumber(item.last_remote_checked_ms) ?? 0) > 0 ||
-    asOptionalTrimmedString(item.last_probe_result)?.toLowerCase() === 'exhausted'
+    asOptionalTrimmedString(item.last_probe_result)?.toLowerCase() ===
+      'exhausted'
 
   const rawQuota = parseFiniteNumber(item.quota)
 
   if (isCredits) {
     if (imageQuotaUnknown) {
-      return { meter, kind: 'unknown', unit, label: '未知' }
+      return {
+        quota: { meter, kind: 'unknown', unit, label: '未知' },
+        meterKind: meter,
+        quotaState: 'unknown',
+        quotaValue: null,
+      }
     }
     const explicitCredits = extractExplicitCredits(item)
     if (explicitCredits !== null) {
       return {
-        meter,
-        kind: 'numeric',
-        unit,
-        remaining: explicitCredits,
-        label: `${explicitCredits} 积分`,
+        quota: {
+          meter,
+          kind: 'numeric',
+          unit,
+          remaining: explicitCredits,
+          label: `${explicitCredits} 积分`,
+        },
+        meterKind: meter,
+        quotaState: 'known',
+        quotaValue: explicitCredits,
       }
     }
     if (rawQuota !== null) {
       const truncated = Math.trunc(rawQuota)
       if (truncated > 0) {
         return {
-          meter,
-          kind: 'numeric',
-          unit,
-          remaining: truncated,
-          label: `${truncated} 积分`,
+          quota: {
+            meter,
+            kind: 'numeric',
+            unit,
+            remaining: truncated,
+            label: `${truncated} 积分`,
+          },
+          meterKind: meter,
+          quotaState: 'known',
+          quotaValue: truncated,
         }
       }
       if (truncated === 0 && hasRemoteCheck) {
         return {
-          meter,
-          kind: 'numeric',
-          unit,
-          remaining: 0,
-          label: '0 积分',
+          quota: {
+            meter,
+            kind: 'numeric',
+            unit,
+            remaining: 0,
+            label: '0 积分',
+          },
+          meterKind: meter,
+          quotaState: 'known',
+          quotaValue: 0,
         }
       }
     }
-    return { meter, kind: 'unknown', unit, label: '未知' }
+    return {
+      quota: { meter, kind: 'unknown', unit, label: '未知' },
+      meterKind: meter,
+      quotaState: 'unknown',
+      quotaValue: null,
+    }
   }
 
   // ChatGPT quota 渠道
   if (rawQuota !== null && rawQuota < 0 && !imageQuotaUnknown) {
-    return { meter, kind: 'unlimited', unit, label: '不限' }
+    return {
+      quota: { meter, kind: 'unlimited', unit, label: '不限' },
+      meterKind: meter,
+      quotaState: 'unlimited',
+      quotaValue: null,
+    }
   }
   if (imageQuotaUnknown) {
-    return { meter, kind: 'unknown', unit, label: '未知' }
+    return {
+      quota: { meter, kind: 'unknown', unit, label: '未知' },
+      meterKind: meter,
+      quotaState: 'unknown',
+      quotaValue: null,
+    }
   }
   if (rawQuota !== null) {
     const truncated = Math.trunc(rawQuota)
     if (truncated > 0) {
       return {
-        meter,
-        kind: 'numeric',
-        unit,
-        remaining: truncated,
-        label: `${truncated} 张`,
+        quota: {
+          meter,
+          kind: 'numeric',
+          unit,
+          remaining: truncated,
+          label: `${truncated} 张`,
+        },
+        meterKind: meter,
+        quotaState: 'known',
+        quotaValue: truncated,
       }
     }
     if (truncated === 0 && hasRemoteCheck) {
       return {
-        meter,
-        kind: 'numeric',
-        unit,
-        remaining: 0,
-        label: '0 张',
+        quota: {
+          meter,
+          kind: 'numeric',
+          unit,
+          remaining: 0,
+          label: '0 张',
+        },
+        meterKind: meter,
+        quotaState: 'known',
+        quotaValue: 0,
       }
     }
   }
-  return { meter, kind: 'unknown', unit, label: '未知' }
+  return {
+    quota: { meter, kind: 'unknown', unit, label: '未知' },
+    meterKind: meter,
+    quotaState: 'unknown',
+    quotaValue: null,
+  }
+}
+
+const COLON_PROXY_WITH_CREDS_RE = /^[^/\s:]+:\d{1,5}:[^/\s:]+:([^/\s]+)$/
+
+// 非行首锚定的句子级内嵌敏感片段正则，用于防止服务端错误/备注携带凭据穿透缓存或界面
+const EMBEDDED_PROXY_CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+:[^/\s@]+@/gi
+const EMBEDDED_AUTH_HEADER_RE =
+  /\bauthorization\s*:\s*(?:(?:bearer|basic)\s+)?[^\s,;'"`<>]+/gi
+const EMBEDDED_BEARER_BASIC_RE = /\b(?:bearer|basic)\s+[^\s,;'"`<>]+/gi
+const EMBEDDED_COOKIE_KV_RE =
+  /(?<![A-Za-z0-9_.-])(?:__Secure-[A-Za-z0-9_.-]+|__Host-[A-Za-z0-9_.-]+|cf_clearance|session_token|access_token|refresh_token|jovemage_session)=[^\s,;'"`<>]+/gi
+const EMBEDDED_JWT_RE =
+  /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,})?/g
+const EMBEDDED_SECRET_PREFIX_RE =
+  /(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|sess[_-][A-Za-z0-9_-]{6,}|rt_[A-Za-z0-9_-]{6,}|at_[A-Za-z0-9_-]{6,})/gi
+
+/**
+ * 扫描并掩码替换句子中内嵌的 JWT、Bearer/Basic 令牌、常见密钥前缀、常见 Cookie 键值与含口令代理 URL。
+ * 保留非敏感诊断上下文，杜绝服务端句子级错误携带凭据穿透进 Query 缓存或界面。
+ */
+export function maskEmbeddedCredentials(value: string): string {
+  if (!value) return value
+  return value
+    .replace(EMBEDDED_PROXY_CREDS_RE, '$1[REDACTED]@')
+    .replace(EMBEDDED_AUTH_HEADER_RE, '[REDACTED]')
+    .replace(EMBEDDED_BEARER_BASIC_RE, '[REDACTED]')
+    .replace(EMBEDDED_COOKIE_KV_RE, '[REDACTED]')
+    .replace(EMBEDDED_JWT_RE, '[REDACTED]')
+    .replace(EMBEDDED_SECRET_PREFIX_RE, '[REDACTED]')
+}
+
+export function containsEmbeddedCredential(value: string): boolean {
+  if (!value) return false
+  return maskEmbeddedCredentials(value) !== value
+}
+
+function hasConfiguredCredential(value: unknown): boolean {
+  if (typeof value !== 'string') return false
+  const trimmed = value.trim()
+  return trimmed.length > 0 && trimmed !== '[REDACTED]'
+}
+
+/**
+ * 代理展示字段安全净化：
+ * 放行空值、direct、global、group:/profile: 与无口令/服务端已脱敏 URL；
+ * 若检测到含明文密码的代理 URL（scheme://user:pass@host 或 host:port:user:pass）或任何疑似凭据形态，
+ * 一律整体替换为 `"[REDACTED]"` 保护，杜绝代理密码或敏感主机泄露。
+ */
+export function sanitizeDisplayProxy(raw: unknown): string | undefined {
+  const trimmed = asOptionalTrimmedString(raw)
+  if (!trimmed) return undefined
+  if (trimmed === '[REDACTED]') return '[REDACTED]'
+  if (looksLikeCredentialString(trimmed)) {
+    return '[REDACTED]'
+  }
+  const colonMatch = COLON_PROXY_WITH_CREDS_RE.exec(trimmed)
+  if (colonMatch && colonMatch[1] !== '[REDACTED]') {
+    return '[REDACTED]'
+  }
+  return trimmed
+}
+
+function sanitizeSafeOptionalText(raw: unknown): string | undefined {
+  const trimmed = asOptionalTrimmedString(raw)
+  if (!trimmed || looksLikeCredentialString(trimmed)) return undefined
+  return maskEmbeddedCredentials(trimmed)
+}
+
+export function sanitizeSafeErrorText(raw: unknown): string | null {
+  const trimmed = asOptionalTrimmedString(raw)
+  if (!trimmed) return null
+  if (looksLikeCredentialString(trimmed)) {
+    return '操作未完成（详细错误已脱敏）'
+  }
+  return maskEmbeddedCredentials(trimmed)
 }
 
 function isReadonlyStringMap(
@@ -1183,13 +1456,19 @@ function projectSingleAccount(
     normalizeTimestampValue(item.last_checked_at) ??
     normalizeTimestampValue(item.last_remote_checked_ms)
   const lastUsedAt = normalizeTimestampValue(item.last_used_at)
+  const resolvedQuota = resolveProjectedQuota(item, channel)
+  const safeProxy = sanitizeDisplayProxy(item.proxy)
+  const safeAccountType = sanitizeSafeOptionalText(item.type)
+  const safeRawStatus = sanitizeSafeOptionalText(item.status)
+  const safeNotes = sanitizeSafeOptionalText(item.notes)
 
-  // 严格白名单构造全新扁平对象：四类凭据、代理、原始错误正文与所有未列明/嵌套字段一律丢弃
-  return {
+  // 严格白名单构造全新扁平对象：四类凭据原文、代理密码、原始错误正文与所有未列明/嵌套字段一律丢弃
+  const projected: ProjectedAdminAccount = {
     id: rawId,
     identifier: resolveDisplayIdentifier(item, rawId),
     channel,
     routeLine,
+    sourceType: routeLine,
     effectiveStatus,
     reasonCode,
     statusSummary: reasonText.summary,
@@ -1200,7 +1479,14 @@ function projectSingleAccount(
         : effectiveStatus !== 'disabled',
     groupId,
     groupName: lookupGroupName(groupId, groupNameById),
-    quota: resolveProjectedQuota(item, channel),
+    hasAccessToken: hasConfiguredCredential(item.access_token),
+    hasRefreshToken: hasConfiguredCredential(item.refresh_token),
+    hasSessionToken: hasConfiguredCredential(item.session_token),
+    hasCookie: hasConfiguredCredential(item.cookie),
+    meterKind: resolvedQuota.meterKind,
+    quotaState: resolvedQuota.quotaState,
+    quotaValue: resolvedQuota.quotaValue,
+    quota: resolvedQuota.quota,
     dailyImageCount,
     imageCooldownUntil,
     uploadCooldownUntil,
@@ -1210,6 +1496,19 @@ function projectSingleAccount(
     lastCheckedAt,
     lastUsedAt,
   }
+  if (safeProxy !== undefined) projected.proxy = safeProxy
+  if (safeAccountType !== undefined) projected.accountType = safeAccountType
+  if (safeRawStatus !== undefined) projected.rawStatus = safeRawStatus
+  if (safeNotes !== undefined) projected.notes = safeNotes
+  return projected
+}
+
+export function projectSingleAdminAccount(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): ProjectedAdminAccount {
+  const parsed = z.record(z.string(), z.unknown()).parse(raw)
+  return projectSingleAccount(parsed, 0, groupNameById)
 }
 
 export const accountsListEnvelopeWireSchema = z.object({
@@ -1420,6 +1719,112 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
     kind: 'validation',
     message: '输入内容未通过校验，请检查表单字段后重试',
   },
+  // --- F2 概览派生统计 ---
+  overview_stats_unavailable: {
+    kind: 'unavailable',
+    message: '历史调用统计服务暂不可用，请稍后重试',
+  },
+  overview_stats_busy: {
+    kind: 'unavailable',
+    message: '历史调用统计查询繁忙，请稍后重试',
+  },
+  overview_stats_not_ready: {
+    kind: 'unavailable',
+    message: '历史调用统计存储尚未就绪，请稍后重试',
+  },
+  overview_stats_paused: {
+    kind: 'maintenance',
+    message: '历史调用统计正处于维护暂停状态，请稍后重试',
+  },
+  overview_stats_timeout: {
+    kind: 'unavailable',
+    message: '历史调用统计查询超时或已取消，请稍后重试',
+  },
+  invalid_date_range: {
+    kind: 'validation',
+    message: '日期范围无效，请检查起止自然日（UTC+8）与最大 365 天限制后重试',
+  },
+  invalid_range: {
+    kind: 'validation',
+    message: '统计范围参数无效，请重新选择时间范围',
+  },
+  missing_range: {
+    kind: 'validation',
+    message: '缺少统计范围参数，请重新选择时间范围',
+  },
+  missing_date_range: {
+    kind: 'validation',
+    message: '自定义日期查询必须同时提供有效的起止日期',
+  },
+  conflicting_range_params: {
+    kind: 'validation',
+    message: '滚动范围与自定义日期参数不可同时传入',
+  },
+  future_date_not_allowed: {
+    kind: 'validation',
+    message: '查询日期不能晚于今日（UTC+8）',
+  },
+  date_range_too_large: {
+    kind: 'validation',
+    message: '自定义日期跨度不能超过 365 个自然日',
+  },
+  // --- F2 账号/分组/任务写路径 ---
+  task_owner_python: {
+    kind: 'validation',
+    message: '当前实例不支持异步批量账号任务，请使用同步分批操作',
+  },
+  generation_conflict: {
+    kind: 'conflict',
+    message: '账号或分组数据已被其他操作更新（版本冲突），请刷新后重新确认',
+  },
+  idempotency_conflict: {
+    kind: 'conflict',
+    message: '幂等键已被不同请求参数占用，请核对当前状态后重试',
+  },
+  masked_value_requires_full_replacement: {
+    kind: 'validation',
+    message: '已遮罩的代理地址不支持局部修改，请保留原值或输入完整新地址',
+  },
+  accounts_unavailable: {
+    kind: 'unavailable',
+    message: '账号存储暂不可用，请检查服务与数据库连接状态后重试',
+  },
+  accounts_write_failed: {
+    kind: 'server_error',
+    message: '账号写入失败，请刷新确认当前状态后重试',
+  },
+  account_groups_write_failed: {
+    kind: 'server_error',
+    message: '账号分组写入失败，请稍后重试',
+  },
+  storage_backend_unsupported: {
+    kind: 'unavailable',
+    message: '当前存储后端不支持该写入路径，请检查实例配置',
+  },
+  usage_read_failed: {
+    kind: 'unavailable',
+    message: '渠道用量记录读取失败，请检查数据库连接后重试',
+  },
+  not_found: {
+    kind: 'validation',
+    message: '目标资源不存在或已被移除，请刷新后重试',
+  },
+  conflict: {
+    kind: 'conflict',
+    message: '操作与当前状态冲突，请刷新后重试',
+  },
+  group_not_found: {
+    kind: 'validation',
+    message: '指定的账号分组不存在，请刷新分组列表后重试',
+  },
+  tier_conflict: {
+    kind: 'conflict',
+    message: '同级别后台任务正在运行中，请等待当前任务结束后再试',
+  },
+  task_not_found: {
+    kind: 'validation',
+    message: '任务不存在或已结束',
+  },
 }
 
 function parseRetryAfterSeconds(
@@ -1513,5 +1918,1193 @@ export function parseApiErrorEnvelope(
     kind: catalogEntry.kind,
     message,
     retryAfterSeconds,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 8. 历史调用派生统计解析（GET /api/overview/stats）
+// ---------------------------------------------------------------------------
+
+const finiteNonNegNumberSchema = z.number().finite().min(0)
+const nullableFiniteNonNegNumberSchema = z.number().finite().min(0).nullable()
+const nullableIsoTimestampSchema = isoTimestampSchema.nullable()
+
+const overviewCoverageStatusSchema = z.enum([
+  'ready',
+  'building',
+  'lagging',
+  'invalidated',
+])
+const overviewGranularitySchema = z.enum(['hour', 'day'])
+const overviewRangeModeSchema = z.enum(['24h', 'day', 'multi_day'])
+
+const overviewStatsCoverageWireSchema = z.object({
+  status: overviewCoverageStatusSchema,
+  complete: z.boolean(),
+  generation: nonNegIntSchema,
+  backfill_done: z.boolean(),
+  backfill_progress_pct: z.number().finite().min(0).max(100).nullable(),
+  watermark_at: nullableIsoTimestampSchema,
+  covered_from: nullableIsoTimestampSchema,
+  covered_to_exclusive: nullableIsoTimestampSchema,
+  log_dropped_count: nonNegIntSchema,
+  log_uncertain_count: nonNegIntSchema,
+  notice: z.string(),
+})
+
+const overviewStatsTotalsWireSchema = z.object({
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+  active_model_count: nonNegIntSchema,
+  named_model_calls_total: nonNegIntSchema,
+  unnamed_model_calls_total: nonNegIntSchema,
+  named_channel_calls_total: nonNegIntSchema,
+  unnamed_channel_calls_total: nonNegIntSchema,
+})
+
+const overviewStatsBucketChannelWireSchema = z.object({
+  channel_id: z.string(),
+  present: z.boolean(),
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+})
+
+const overviewStatsBucketWireSchema = z.object({
+  start: isoTimestampSchema,
+  end_exclusive: isoTimestampSchema,
+  label: z.string(),
+  covered: z.boolean(),
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+  by_channel: z.array(overviewStatsBucketChannelWireSchema),
+})
+
+const overviewStatsChannelItemWireSchema = z.object({
+  channel_id: z.string(),
+  present: z.boolean(),
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+  share_percent: finiteNonNegNumberSchema,
+})
+
+const overviewStatsModelItemWireSchema = z.object({
+  model: z.string(),
+  present: z.boolean(),
+  is_other: z.boolean(),
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+  share_percent: finiteNonNegNumberSchema,
+})
+
+const overviewStatsModelSeriesWireSchema = z.object({
+  model: z.string(),
+  present: z.boolean(),
+  is_other: z.boolean(),
+  total: nonNegIntSchema,
+  points: z.array(nonNegIntSchema),
+})
+
+export const overviewStatsResponseWireSchema = z
+  .object({
+    scope: z.literal('derived'),
+    timezone: z.literal('Asia/Shanghai'),
+    range_mode: overviewRangeModeSchema,
+    granularity: overviewGranularitySchema,
+    from: isoTimestampSchema,
+    to_exclusive: isoTimestampSchema,
+    as_of: isoTimestampSchema,
+    coverage: overviewStatsCoverageWireSchema,
+    totals: overviewStatsTotalsWireSchema,
+    buckets: z.array(overviewStatsBucketWireSchema),
+    channels: z.array(overviewStatsChannelItemWireSchema),
+    models: z.array(overviewStatsModelItemWireSchema),
+    model_series: z.array(overviewStatsModelSeriesWireSchema),
+  })
+  .superRefine((data, ctx) => {
+    const bucketCount = data.buckets.length
+    for (let i = 0; i < data.model_series.length; i += 1) {
+      const series = data.model_series[i]
+      if (series && series.points.length !== bucketCount) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['model_series', i, 'points'],
+          message: '模型序列点数与时间桶数量不一致',
+        })
+      }
+    }
+  })
+
+export interface ParseOverviewStatsMeta {
+  fetchedAt: string
+  chartRange: OverviewStatsRange
+  chartRangeLabel: string
+  chartWindowDescription: string
+}
+
+export function parseOverviewStatsResponse(
+  raw: unknown,
+  meta: ParseOverviewStatsMeta,
+): OverviewStatsSnapshot {
+  const parsed = overviewStatsResponseWireSchema.parse(raw)
+
+  const coverage: OverviewStatsCoverage = {
+    status: parsed.coverage.status,
+    complete: parsed.coverage.complete,
+    generation: parsed.coverage.generation,
+    backfillDone: parsed.coverage.backfill_done,
+    backfillProgressPct: parsed.coverage.backfill_progress_pct,
+    watermarkAt: parsed.coverage.watermark_at,
+    coveredFrom: parsed.coverage.covered_from,
+    coveredToExclusive: parsed.coverage.covered_to_exclusive,
+    logDroppedCount: parsed.coverage.log_dropped_count,
+    logUncertainCount: parsed.coverage.log_uncertain_count,
+    notice: parsed.coverage.notice,
+  }
+
+  const totals: OverviewStatsTotals = {
+    total: parsed.totals.total,
+    success: parsed.totals.success,
+    failed: parsed.totals.failed,
+    limited: parsed.totals.limited,
+    unknown: parsed.totals.unknown,
+    successRate: parsed.totals.success_rate,
+    avgDurationMs: parsed.totals.avg_duration_ms,
+    durationSampleCount: parsed.totals.duration_sample_count,
+    activeModelCount: parsed.totals.active_model_count,
+    namedModelCallsTotal: parsed.totals.named_model_calls_total,
+    unnamedModelCallsTotal: parsed.totals.unnamed_model_calls_total,
+    namedChannelCallsTotal: parsed.totals.named_channel_calls_total,
+    unnamedChannelCallsTotal: parsed.totals.unnamed_channel_calls_total,
+  }
+
+  const buckets: OverviewStatsBucket[] = parsed.buckets.map((bucket) => {
+    const byChannel: Record<string, number> = {}
+    const channelDetails: OverviewStatsBucketChannel[] = bucket.by_channel.map(
+      (ch) => {
+        const key = ch.present ? ch.channel_id.trim() : ''
+        byChannel[key] = (byChannel[key] ?? 0) + ch.total
+        return {
+          channelId: ch.channel_id,
+          present: ch.present,
+          total: ch.total,
+          success: ch.success,
+          failed: ch.failed,
+          limited: ch.limited,
+          unknown: ch.unknown,
+          successRate: ch.success_rate,
+          avgDurationMs: ch.avg_duration_ms,
+          durationSampleCount: ch.duration_sample_count,
+        }
+      },
+    )
+    return {
+      start: bucket.start,
+      endExclusive: bucket.end_exclusive,
+      label: bucket.label,
+      covered: bucket.covered,
+      total: bucket.total,
+      success: bucket.success,
+      failed: bucket.failed,
+      limited: bucket.limited,
+      unknown: bucket.unknown,
+      successRate: bucket.success_rate,
+      avgDurationMs: bucket.avg_duration_ms,
+      durationSampleCount: bucket.duration_sample_count,
+      byChannel,
+      channelDetails,
+    }
+  })
+
+  const channels: OverviewStatsChannelItem[] = parsed.channels.map((ch) => ({
+    channelId: ch.channel_id,
+    present: ch.present,
+    total: ch.total,
+    success: ch.success,
+    failed: ch.failed,
+    limited: ch.limited,
+    unknown: ch.unknown,
+    successRate: ch.success_rate,
+    avgDurationMs: ch.avg_duration_ms,
+    durationSampleCount: ch.duration_sample_count,
+    sharePercent: ch.share_percent,
+  }))
+
+  const models: OverviewStatsModelItem[] = parsed.models.map((m) => ({
+    model: m.model,
+    present: m.present,
+    isOther: m.is_other,
+    total: m.total,
+    success: m.success,
+    failed: m.failed,
+    limited: m.limited,
+    unknown: m.unknown,
+    successRate: m.success_rate,
+    avgDurationMs: m.avg_duration_ms,
+    durationSampleCount: m.duration_sample_count,
+    sharePercent: m.share_percent,
+  }))
+
+  const modelSeries: OverviewStatsModelSeries[] = parsed.model_series.map(
+    (s) => ({
+      model: s.model,
+      present: s.present,
+      isOther: s.is_other,
+      total: s.total,
+      points: [...s.points],
+    }),
+  )
+
+  return {
+    fetchedAt: meta.fetchedAt,
+    chartRange: meta.chartRange,
+    chartRangeLabel: meta.chartRangeLabel,
+    chartWindowDescription: meta.chartWindowDescription,
+    scope: 'derived',
+    rangeMode: parsed.range_mode,
+    granularity: parsed.granularity,
+    timezone: 'Asia/Shanghai',
+    from: parsed.from,
+    toExclusive: parsed.to_exclusive,
+    asOf: parsed.as_of,
+    coverage,
+    totals,
+    buckets,
+    channels,
+    models,
+    modelSeries,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 9. 实时监控解析（GET /api/monitor/realtime & /{call_id}）
+// ---------------------------------------------------------------------------
+
+const monitorStageNameSchema = z.enum([
+  'ingress',
+  'account_select',
+  'proxy_resolve',
+  'upstream_execute',
+  'result_save',
+])
+const monitorStageStatusSchema = z.enum(['started', 'ok', 'failed', 'skipped'])
+const monitorCountMapSchema = z.record(z.string(), nonNegIntSchema)
+
+const monitorStageEventWireSchema = z.object({
+  at: z.string(),
+  call_id: nonEmptyTrimmedStringSchema,
+  trace_id: z.string().optional(),
+  channel_id: z.string().optional(),
+  model: z.string().optional(),
+  stage: monitorStageNameSchema,
+  status: monitorStageStatusSchema.optional(),
+  elapsed_ms: nonNegIntSchema.optional(),
+})
+
+const monitorCallInfoWireSchema = z.object({
+  call_id: nonEmptyTrimmedStringSchema,
+  trace_id: z.string(),
+  request_id: z.string(),
+  endpoint: z.string(),
+  model: z.string(),
+  channel_id: z.string().optional(),
+  operation: z.string().optional(),
+  identity_id: z.string().optional(),
+  status: z.number().int().min(0).optional(),
+  error: z.string().optional(),
+  time: z.string().optional(),
+  started_at: z.string().optional(),
+  completed_at: z.string().optional(),
+  duration_ms: nonNegIntSchema.optional(),
+  active: z.boolean().optional(),
+  slow: z.boolean().optional(),
+  current_stage: monitorStageNameSchema.optional(),
+  stages: z.array(monitorStageEventWireSchema).optional(),
+})
+
+const monitorCapabilitiesWireSchema = z.object({
+  active_tracking: z.boolean(),
+  duration_tracking: z.boolean(),
+  stage_events: z.boolean(),
+  p95_latency: z.boolean(),
+  slow_threshold_ms: nonNegIntSchema,
+})
+
+const monitorWindowWireSchema = z.object({
+  completed: nonNegIntSchema,
+  completed_capacity: nonNegIntSchema,
+  active: nonNegIntSchema,
+  active_capacity: nonNegIntSchema,
+  active_truncated: z.boolean(),
+  events: nonNegIntSchema,
+  events_capacity: nonNegIntSchema,
+})
+
+const monitorSummaryWireSchema = z.object({
+  active: nonNegIntSchema,
+  completed: nonNegIntSchema,
+  total: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  rate_limited: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  success_rate: nullableFiniteNonNegNumberSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  p95_duration_ms: nullableFiniteNonNegNumberSchema,
+  duration_sample_count: nonNegIntSchema,
+  slow_count: nonNegIntSchema,
+  very_slow_count: nonNegIntSchema,
+  by_channel: monitorCountMapSchema,
+  by_operation: monitorCountMapSchema,
+  by_status: monitorCountMapSchema,
+  by_endpoint: monitorCountMapSchema,
+  by_model: monitorCountMapSchema,
+})
+
+export const monitorRealtimeResponseWireSchema = z.object({
+  updated_at: nonEmptyTrimmedStringSchema,
+  capabilities: monitorCapabilitiesWireSchema,
+  window: monitorWindowWireSchema,
+  summary: monitorSummaryWireSchema,
+  active: z.array(monitorCallInfoWireSchema),
+  recent: z.array(monitorCallInfoWireSchema),
+  slow: z.array(monitorCallInfoWireSchema),
+  events: z.array(monitorStageEventWireSchema),
+  total: nonNegIntSchema,
+  limit: posIntSchema,
+  offset: nonNegIntSchema,
+})
+
+export const monitorRealtimeDetailResponseWireSchema = z.object({
+  detail: monitorCallInfoWireSchema,
+})
+
+function projectMonitorStageEvent(
+  ev: z.infer<typeof monitorStageEventWireSchema>,
+): MonitorStageEvent {
+  const out: MonitorStageEvent = {
+    at: ev.at,
+    callId: ev.call_id.trim(),
+    stage: ev.stage,
+  }
+  if (ev.trace_id !== undefined) out.traceId = ev.trace_id
+  if (ev.channel_id !== undefined) out.channelId = ev.channel_id
+  if (ev.model !== undefined) out.model = ev.model
+  if (ev.status !== undefined) out.status = ev.status
+  if (ev.elapsed_ms !== undefined) out.elapsedMs = ev.elapsed_ms
+  return out
+}
+
+function projectMonitorCallInfo(
+  item: z.infer<typeof monitorCallInfoWireSchema>,
+): MonitorCallRecord {
+  const out: MonitorCallRecord = {
+    callId: item.call_id.trim(),
+    traceId: item.trace_id,
+    requestId: item.request_id,
+    endpoint: item.endpoint,
+    model: item.model,
+  }
+  if (item.channel_id !== undefined) out.channelId = item.channel_id
+  if (item.operation !== undefined) out.operation = item.operation
+  if (item.identity_id !== undefined) out.identityId = item.identity_id
+  if (item.status !== undefined) out.status = item.status
+  if (item.error !== undefined) {
+    out.error = sanitizeSafeErrorText(item.error) ?? ''
+  }
+  if (item.time !== undefined) out.time = item.time
+  if (item.started_at !== undefined) out.startedAt = item.started_at
+  if (item.completed_at !== undefined) out.completedAt = item.completed_at
+  if (item.duration_ms !== undefined) out.durationMs = item.duration_ms
+  if (item.active !== undefined) out.active = item.active
+  if (item.slow !== undefined) out.slow = item.slow
+  if (item.current_stage !== undefined) out.currentStage = item.current_stage
+  if (item.stages !== undefined) {
+    out.stages = item.stages.map(projectMonitorStageEvent)
+  }
+  return out
+}
+
+export function parseMonitorRealtimeResponse(
+  raw: unknown,
+  fetchedAt: string = new Date().toISOString(),
+): MonitorRealtimeSnapshot {
+  const parsed = monitorRealtimeResponseWireSchema.parse(raw)
+  return {
+    updatedAt: parsed.updated_at.trim(),
+    fetchedAt,
+    capabilities: {
+      activeTracking: parsed.capabilities.active_tracking,
+      durationTracking: parsed.capabilities.duration_tracking,
+      stageEvents: parsed.capabilities.stage_events,
+      p95Latency: parsed.capabilities.p95_latency,
+      slowThresholdMs: parsed.capabilities.slow_threshold_ms,
+    },
+    window: {
+      completed: parsed.window.completed,
+      completedCapacity: parsed.window.completed_capacity,
+      active: parsed.window.active,
+      activeCapacity: parsed.window.active_capacity,
+      activeTruncated: parsed.window.active_truncated,
+      events: parsed.window.events,
+      eventsCapacity: parsed.window.events_capacity,
+    },
+    summary: {
+      active: parsed.summary.active,
+      completed: parsed.summary.completed,
+      total: parsed.summary.total,
+      success: parsed.summary.success,
+      failed: parsed.summary.failed,
+      rateLimited: parsed.summary.rate_limited,
+      unknown: parsed.summary.unknown,
+      successRate: parsed.summary.success_rate,
+      avgDurationMs: parsed.summary.avg_duration_ms,
+      p95DurationMs: parsed.summary.p95_duration_ms,
+      durationSampleCount: parsed.summary.duration_sample_count,
+      slowCount: parsed.summary.slow_count,
+      verySlowCount: parsed.summary.very_slow_count,
+      byChannel: { ...parsed.summary.by_channel },
+      byOperation: { ...parsed.summary.by_operation },
+      byStatus: { ...parsed.summary.by_status },
+      byEndpoint: { ...parsed.summary.by_endpoint },
+      byModel: { ...parsed.summary.by_model },
+    },
+    active: parsed.active.map(projectMonitorCallInfo),
+    recent: parsed.recent.map(projectMonitorCallInfo),
+    slow: parsed.slow.map(projectMonitorCallInfo),
+    events: parsed.events.map(projectMonitorStageEvent),
+    total: parsed.total,
+    limit: parsed.limit,
+    offset: parsed.offset,
+  }
+}
+
+export function parseMonitorRealtimeDetailResponse(
+  raw: unknown,
+): MonitorCallRecord {
+  const parsed = monitorRealtimeDetailResponseWireSchema.parse(raw)
+  return projectMonitorCallInfo(parsed.detail)
+}
+
+// ---------------------------------------------------------------------------
+// 10. Opaque 账号 ID、完整分组/代理目录与渠道用量解析
+// ---------------------------------------------------------------------------
+
+const opaqueAccountIdsWireSchema = z
+  .object({
+    id_mode: z.literal('opaque'),
+    account_ids: z.array(nonEmptyTrimmedStringSchema),
+    total: nonNegIntSchema,
+    as_of: isoTimestampSchema,
+  })
+  .passthrough()
+  .superRefine((data, ctx) => {
+    if ('tokens' in data) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['tokens'],
+        message: 'id_mode=opaque 响应严禁包含 tokens 字段',
+      })
+    }
+    const seen = new Set<string>()
+    for (let i = 0; i < data.account_ids.length; i += 1) {
+      const id = data.account_ids[i]!.trim()
+      if (!id || looksLikeCredentialString(id)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['account_ids', i],
+          message: 'account_ids 中检测到非法或疑似凭据标识',
+        })
+      }
+      seen.add(id)
+    }
+    if (seen.size !== data.total) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['total'],
+        message: '去重后的 account_ids 数量与 total 不一致，拒绝不完整集合',
+      })
+    }
+  })
+
+export function parseOpaqueAccountIdsResponse(
+  raw: unknown,
+): OpaqueAccountIdsResult {
+  const parsed = opaqueAccountIdsWireSchema.parse(raw)
+  const uniqueIds = Array.from(
+    new Set(parsed.account_ids.map((id) => id.trim())),
+  )
+  return {
+    idMode: 'opaque',
+    accountIds: uniqueIds,
+    total: uniqueIds.length,
+    asOf: parsed.as_of,
+  }
+}
+
+const accountGroupDetailWireSchema = z.object({
+  id: nonEmptyTrimmedStringSchema,
+  name: z.string(),
+  proxy: z.string().optional(),
+  proxy_group_id: z.string().optional(),
+  enabled: z.boolean().optional(),
+  notes: z.string().optional(),
+  account_count: nonNegIntSchema.optional(),
+})
+
+function projectAccountGroupDetail(
+  raw: z.infer<typeof accountGroupDetailWireSchema>,
+): AccountGroupDetail {
+  const id = raw.id.trim()
+  const name = raw.name.trim() || id
+  const safeProxy = sanitizeDisplayProxy(raw.proxy) ?? ''
+  const rawProxyGroupId = asOptionalTrimmedString(raw.proxy_group_id) ?? ''
+  const proxyGroupId =
+    rawProxyGroupId && !looksLikeCredentialString(rawProxyGroupId)
+      ? rawProxyGroupId
+      : ''
+  const notes = sanitizeSafeOptionalText(raw.notes) ?? ''
+  return {
+    id,
+    name,
+    proxy: safeProxy,
+    proxyGroupId,
+    enabled: raw.enabled ?? true,
+    notes,
+    accountCount: raw.account_count ?? 0,
+  }
+}
+
+function parseProxyGroupOptions(rawList: unknown): ProxyGroupOption[] {
+  if (!Array.isArray(rawList)) return []
+  const out: ProxyGroupOption[] = []
+  const seen = new Set<string>()
+  for (const item of rawList) {
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue
+    const obj = item as Record<string, unknown>
+    const id = asOptionalTrimmedString(obj.id)
+    if (!id || looksLikeCredentialString(id) || seen.has(id)) continue
+    seen.add(id)
+    const rawName = sanitizeSafeOptionalText(obj.name) ?? id
+    const enabled = typeof obj.enabled === 'boolean' ? obj.enabled : true
+    const explicitCount = parseNonNegInt(obj.member_count)
+    const nodesCount = Array.isArray(obj.nodes) ? obj.nodes.length : null
+    const membersCount = Array.isArray(obj.members) ? obj.members.length : null
+    out.push({
+      id,
+      name: rawName,
+      enabled,
+      memberCount: explicitCount ?? nodesCount ?? membersCount ?? 0,
+    })
+  }
+  return out
+}
+
+const accountGroupsCatalogWireSchema = z.object({
+  groups: z.array(accountGroupDetailWireSchema),
+  proxy_groups: z.array(z.record(z.string(), z.unknown())).optional(),
+  generation: nonNegIntSchema.optional(),
+})
+
+export function parseAccountGroupsCatalogResponse(
+  raw: unknown,
+): AccountGroupsCatalog {
+  const parsed = accountGroupsCatalogWireSchema.parse(raw)
+  const out: AccountGroupsCatalog = {
+    groups: parsed.groups.map(projectAccountGroupDetail),
+    proxyGroups: parseProxyGroupOptions(parsed.proxy_groups),
+  }
+  if (parsed.generation !== undefined) {
+    out.generation = parsed.generation
+  }
+  return out
+}
+
+const usageCostWireSchema = z.object({
+  kind: z.string().optional(),
+  quota: z.number().finite().optional(),
+  credits: z.number().finite().optional(),
+  aggregated: z.boolean().optional(),
+})
+
+const channelUsageItemWireSchema = z.object({
+  id: z.string().optional(),
+  ts: z.number().finite().optional(),
+  trace_id: z.string().optional(),
+  channel: z.string().optional(),
+  account_id: z.string().optional(),
+  action: z.string().optional(),
+  model: z.string().optional(),
+  result: z.string().optional(),
+  upstream_id: z.string().optional(),
+  note: z.string().optional(),
+  attempt_seq: z.number().int().nullable().optional(),
+  elapsed_ms: z.number().int().nullable().optional(),
+  cost: usageCostWireSchema.optional(),
+})
+
+const channelUsageListWireSchema = z.object({
+  items: z.array(channelUsageItemWireSchema),
+  total: nonNegIntSchema,
+  limit: nonNegIntSchema,
+  offset: nonNegIntSchema,
+})
+
+export function parseChannelUsageResponse(raw: unknown): AccountUsageSnapshot {
+  const parsed = channelUsageListWireSchema.parse(raw)
+  const items: AccountUsageEntry[] = parsed.items.map((item, idx) => {
+    const entry: AccountUsageEntry = {
+      id: asOptionalTrimmedString(item.id) ?? `usage-${idx}`,
+      ts: typeof item.ts === 'number' && Number.isFinite(item.ts) ? item.ts : 0,
+      traceId: item.trace_id ?? '',
+      channel: item.channel ?? '',
+      accountId: item.account_id ?? '',
+      action: item.action ?? '',
+      model: item.model ?? '',
+      result: item.result ?? '',
+      upstreamId: item.upstream_id ?? '',
+    }
+    const safeNote = sanitizeSafeOptionalText(item.note)
+    if (safeNote !== undefined) entry.note = safeNote
+    if (item.attempt_seq !== undefined) entry.attemptSeq = item.attempt_seq
+    if (item.elapsed_ms !== undefined) entry.elapsedMs = item.elapsed_ms
+    if (item.cost !== undefined) {
+      entry.cost = {
+        ...(item.cost.kind !== undefined ? { kind: item.cost.kind } : {}),
+        ...(item.cost.quota !== undefined ? { quota: item.cost.quota } : {}),
+        ...(item.cost.credits !== undefined
+          ? { credits: item.cost.credits }
+          : {}),
+        ...(item.cost.aggregated !== undefined
+          ? { aggregated: item.cost.aggregated }
+          : {}),
+      }
+    }
+    return entry
+  })
+  return {
+    items,
+    total: parsed.total,
+    limit: parsed.limit,
+    offset: parsed.offset,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 11. 账号/分组写操作响应与通用任务解析（所有返回账号均经白名单脱敏投影）
+// ---------------------------------------------------------------------------
+
+const accountWriteMetaWireShape = {
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+}
+
+function toAccountRecordFromProjected(
+  item: ProjectedAdminAccount,
+): AccountRecord {
+  return {
+    id: item.id,
+    identifier: item.identifier,
+    channel: item.channel,
+    routeLine: item.routeLine,
+    sourceType: item.sourceType,
+    ...(item.accountType !== undefined ? { accountType: item.accountType } : {}),
+    ...(item.rawStatus !== undefined ? { rawStatus: item.rawStatus } : {}),
+    status: item.effectiveStatus,
+    reasonCode: item.reasonCode,
+    statusSummary: item.statusSummary,
+    statusReason: item.statusReason,
+    groupId: item.groupId,
+    group: item.groupName,
+    ...(item.proxy !== undefined ? { proxy: item.proxy } : {}),
+    ...(item.notes !== undefined ? { notes: item.notes } : {}),
+    hasAccessToken: item.hasAccessToken,
+    hasRefreshToken: item.hasRefreshToken,
+    hasSessionToken: item.hasSessionToken,
+    hasCookie: item.hasCookie,
+    meterKind: item.meterKind,
+    quotaState: item.quotaState,
+    quotaValue: item.quotaValue,
+    quota:
+      item.quota.kind === 'numeric'
+        ? {
+            kind: 'numeric',
+            unit: item.quota.unit,
+            remaining: item.quota.remaining,
+            label: item.quota.label,
+          }
+        : {
+            kind: item.quota.kind,
+            unit: item.quota.unit,
+            label: item.quota.label,
+          },
+    lastCheckedAt: item.lastCheckedAt,
+    lastUsedAt: item.lastUsedAt,
+    imageCooldownUntil: item.imageCooldownUntil,
+    uploadCooldownUntil: item.uploadCooldownUntil,
+    dailyImageCount: item.dailyImageCount,
+    verificationRequired: item.verificationRequired,
+  }
+}
+
+function projectAccountRecordList(
+  rawItems: Record<string, unknown>[],
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountRecord[] {
+  return rawItems.map((item, idx) =>
+    toAccountRecordFromProjected(
+      projectSingleAccount(item, idx, groupNameById),
+    ),
+  )
+}
+
+function sanitizeErrorsArray(errors: string[]): string[] {
+  const out: string[] = []
+  for (const rawErr of errors) {
+    const clean = sanitizeSafeErrorText(rawErr)
+    if (clean) out.push(clean)
+  }
+  return out
+}
+
+const accountCreateResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  added: nonNegIntSchema,
+  skipped: nonNegIntSchema,
+  refreshed: nonNegIntSchema,
+  refresh_deferred: z.boolean().optional(),
+  errors: z.array(z.string()),
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountCreateResponse(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountCreateBatchResult {
+  const parsed = accountCreateResponseWireSchema.parse(raw)
+  return {
+    added: parsed.added,
+    skipped: parsed.skipped,
+    refreshed: parsed.refreshed,
+    refreshDeferred: parsed.refresh_deferred === true,
+    errors: sanitizeErrorsArray(parsed.errors),
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountUpdateResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  item: z.record(z.string(), z.unknown()).nullable(),
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountUpdateResponse(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountUpdateResult {
+  const parsed = accountUpdateResponseWireSchema.parse(raw)
+  return {
+    item: parsed.item
+      ? toAccountRecordFromProjected(
+          projectSingleAccount(parsed.item, 0, groupNameById),
+        )
+      : null,
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountDeleteResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  removed: nonNegIntSchema,
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountDeleteResponse(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountDeleteResult {
+  const parsed = accountDeleteResponseWireSchema.parse(raw)
+  return {
+    removed: parsed.removed,
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountBatchUpdateResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  updated: nonNegIntSchema,
+  errors: z.array(z.string()),
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountBatchUpdateResponse(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountBatchUpdateResult {
+  const parsed = accountBatchUpdateResponseWireSchema.parse(raw)
+  return {
+    updated: parsed.updated,
+    errors: sanitizeErrorsArray(parsed.errors),
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountGroupBindResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  updated: nonNegIntSchema,
+  errors: z.array(z.string()),
+  group_id: z.string(),
+  groups: z.array(accountGroupDetailWireSchema),
+  proxy_groups: z.array(z.record(z.string(), z.unknown())),
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountGroupBindResponse(
+  raw: unknown,
+): AccountGroupBindResult {
+  const parsed = accountGroupBindResponseWireSchema.parse(raw)
+  const groups = parsed.groups.map(projectAccountGroupDetail)
+  const groupNameById = new Map(groups.map((g) => [g.id, g.name]))
+  return {
+    updated: parsed.updated,
+    errors: sanitizeErrorsArray(parsed.errors),
+    groupId: parsed.group_id,
+    groups,
+    proxyGroups: parseProxyGroupOptions(parsed.proxy_groups),
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountClearCooldownResponseWireSchema = z.object({
+  cleared: z.boolean(),
+  account_id: nonEmptyTrimmedStringSchema,
+  channel_id: z.string(),
+  is_codex: z.boolean(),
+  cleared_disk: z.boolean(),
+  cleared_pool: z.boolean(),
+  cleared_tracker: z.boolean(),
+  item: z.record(z.string(), z.unknown()).nullable(),
+})
+
+export function parseAccountClearCooldownResponse(
+  raw: unknown,
+  groupNameById?: ReadonlyMap<string, string> | Readonly<Record<string, string>>,
+): AccountClearCooldownResult {
+  const parsed = accountClearCooldownResponseWireSchema.parse(raw)
+  return {
+    cleared: parsed.cleared,
+    accountId: parsed.account_id.trim(),
+    channelId: parsed.channel_id,
+    isCodex: parsed.is_codex,
+    clearedDisk: parsed.cleared_disk,
+    clearedPool: parsed.cleared_pool,
+    clearedTracker: parsed.cleared_tracker,
+    item: parsed.item
+      ? toAccountRecordFromProjected(
+          projectSingleAccount(parsed.item, 0, groupNameById),
+        )
+      : null,
+  }
+}
+
+const accountRefreshOutcomeSchema = z.enum([
+  'updated',
+  'skipped',
+  'conflict',
+  'temporary_error',
+  'invalidated',
+])
+
+const accountRefreshItemWireSchema = z.object({
+  account_id: nonEmptyTrimmedStringSchema,
+  outcome: accountRefreshOutcomeSchema,
+  reason: z.string().optional(),
+  shared: z.boolean().optional(),
+  generation: nonNegIntSchema.optional(),
+})
+
+const accountRefreshResponseWireSchema = z.object({
+  status: z.literal('success'),
+  total: nonNegIntSchema,
+  updated: nonNegIntSchema,
+  skipped: nonNegIntSchema,
+  conflict: nonNegIntSchema,
+  invalidated: nonNegIntSchema,
+  temporary_error: nonNegIntSchema,
+  results: z.array(accountRefreshItemWireSchema),
+})
+
+export function parseAccountRefreshResponse(
+  raw: unknown,
+): AccountRefreshResult {
+  const parsed = accountRefreshResponseWireSchema.parse(raw)
+  return {
+    status: 'success',
+    total: parsed.total,
+    updated: parsed.updated,
+    skipped: parsed.skipped,
+    conflict: parsed.conflict,
+    invalidated: parsed.invalidated,
+    temporaryError: parsed.temporary_error,
+    results: parsed.results.map((item) => {
+      const safeReason =
+        item.reason !== undefined ? sanitizeSafeErrorText(item.reason) : null
+      return {
+        accountId: item.account_id.trim(),
+        outcome: item.outcome,
+        ...(safeReason ? { reason: safeReason } : {}),
+        ...(item.shared !== undefined ? { shared: item.shared } : {}),
+        ...(item.generation !== undefined
+          ? { generation: item.generation }
+          : {}),
+      }
+    }),
+  }
+}
+
+const accountProbeResponseWireSchema = z.object({
+  current_available: nonNegIntSchema,
+  current_quota: nonNegIntSchema,
+  estimated_available: nonNegIntSchema,
+  estimated_quota: nonNegIntSchema,
+  unconfirmed_available: nonNegIntSchema,
+  unknown_quota_count: nonNegIntSchema,
+  pool_freshness_seconds: finiteNonNegNumberSchema,
+  pool_last_checked_at: nullableIsoTimestampSchema,
+  pool_refreshed: nonNegIntSchema,
+  pool_refresh_errors: z.array(z.string()),
+  probed: z.object({
+    ok: nonNegIntSchema,
+    exhausted: nonNegIntSchema,
+    invalid: nonNegIntSchema,
+    unreachable: nonNegIntSchema,
+  }),
+  generation: nonNegIntSchema,
+  current_generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  degraded: z.boolean(),
+})
+
+export function parseAccountProbeResponse(raw: unknown): AccountProbeResult {
+  const parsed = accountProbeResponseWireSchema.parse(raw)
+  return {
+    currentAvailable: parsed.current_available,
+    currentQuota: parsed.current_quota,
+    estimatedAvailable: parsed.estimated_available,
+    estimatedQuota: parsed.estimated_quota,
+    unconfirmedAvailable: parsed.unconfirmed_available,
+    unknownQuotaCount: parsed.unknown_quota_count,
+    poolFreshnessSeconds: parsed.pool_freshness_seconds,
+    poolLastCheckedAt: parsed.pool_last_checked_at,
+    poolRefreshed: parsed.pool_refreshed,
+    poolRefreshErrors: sanitizeErrorsArray(parsed.pool_refresh_errors),
+    probed: {
+      ok: parsed.probed.ok,
+      exhausted: parsed.probed.exhausted,
+      invalid: parsed.probed.invalid,
+      unreachable: parsed.probed.unreachable,
+    },
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountGroupUpsertResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  group: accountGroupDetailWireSchema.optional(),
+  groups: z.array(accountGroupDetailWireSchema),
+  proxy_groups: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountGroupUpsertResponse(
+  raw: unknown,
+): AccountGroupSaveResult {
+  const parsed = accountGroupUpsertResponseWireSchema.parse(raw)
+  return {
+    group: parsed.group ? projectAccountGroupDetail(parsed.group) : null,
+    groups: parsed.groups.map(projectAccountGroupDetail),
+    proxyGroups: parseProxyGroupOptions(parsed.proxy_groups),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const accountGroupDeleteResponseWireSchema = z.object({
+  ...accountWriteMetaWireShape,
+  deleted: nonEmptyTrimmedStringSchema,
+  groups: z.array(accountGroupDetailWireSchema),
+  proxy_groups: z.array(z.record(z.string(), z.unknown())),
+  items: z.array(z.record(z.string(), z.unknown())),
+})
+
+export function parseAccountGroupDeleteResponse(
+  raw: unknown,
+): AccountGroupDeleteResult {
+  const parsed = accountGroupDeleteResponseWireSchema.parse(raw)
+  const groups = parsed.groups.map(projectAccountGroupDetail)
+  const groupNameById = new Map(groups.map((g) => [g.id, g.name]))
+  return {
+    deleted: parsed.deleted.trim(),
+    groups,
+    proxyGroups: parseProxyGroupOptions(parsed.proxy_groups),
+    items: projectAccountRecordList(parsed.items, groupNameById),
+    generation: parsed.generation,
+    currentGeneration: parsed.current_generation,
+    previousGeneration: parsed.previous_generation,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const taskStatusSchema = z.enum([
+  'queued',
+  'running',
+  'completed',
+  'failed',
+  'cancelled',
+])
+const taskTierSchema = z.enum(['light', 'heavy'])
+
+const taskSnapshotWireSchema = z.object({
+  task_id: nonEmptyTrimmedStringSchema,
+  task_type: z.string(),
+  type: z.string(),
+  tier: taskTierSchema,
+  status: taskStatusSchema,
+  progress: nonNegIntSchema,
+  total: nonNegIntSchema,
+  progress_id: z.string(),
+  client_task_id: z.string(),
+  current_batch_size: nonNegIntSchema,
+  current_batch_done: nonNegIntSchema,
+  batch_remaining: nonNegIntSchema,
+  cancel_requested: z.boolean(),
+  error: z.string(),
+  result: z.record(z.string(), z.unknown()).nullable(),
+  request_id: z.string().optional(),
+  trace_id: z.string().optional(),
+  created_at: z.string(),
+  updated_at: z.string(),
+})
+
+function projectTaskSnapshot(
+  task: z.infer<typeof taskSnapshotWireSchema>,
+): ConsoleTaskSnapshot {
+  return {
+    taskId: task.task_id.trim(),
+    taskType: task.task_type,
+    type: task.type,
+    tier: task.tier,
+    status: task.status,
+    progress: task.progress,
+    total: task.total,
+    progressId: task.progress_id,
+    clientTaskId: task.client_task_id,
+    currentBatchSize: task.current_batch_size,
+    currentBatchDone: task.current_batch_done,
+    batchRemaining: task.batch_remaining,
+    cancelRequested: task.cancel_requested,
+    error: sanitizeSafeErrorText(task.error) ?? '',
+    result: task.result,
+    ...(task.request_id !== undefined ? { requestId: task.request_id } : {}),
+    ...(task.trace_id !== undefined ? { traceId: task.trace_id } : {}),
+    createdAt: task.created_at,
+    updatedAt: task.updated_at,
+  }
+}
+
+const tasksListWireSchema = z.object({
+  tasks: z.array(taskSnapshotWireSchema),
+})
+
+export function parseTasksListResponse(raw: unknown): ConsoleTaskSnapshot[] {
+  const parsed = tasksListWireSchema.parse(raw)
+  return parsed.tasks.map(projectTaskSnapshot)
+}
+
+export function parseTaskSnapshotResponse(raw: unknown): ConsoleTaskSnapshot {
+  return projectTaskSnapshot(taskSnapshotWireSchema.parse(raw))
+}
+
+const taskCancelResponseWireSchema = z.object({
+  ok: z.literal(true),
+  task_id: nonEmptyTrimmedStringSchema,
+  status: taskStatusSchema,
+  cancel_requested: z.boolean(),
+  batch_remaining: nonNegIntSchema,
+  tier: taskTierSchema,
+})
+
+export function parseTaskCancelResponse(raw: unknown): ConsoleTaskCancelResult {
+  const parsed = taskCancelResponseWireSchema.parse(raw)
+  return {
+    ok: true,
+    taskId: parsed.task_id.trim(),
+    status: parsed.status,
+    cancelRequested: parsed.cancel_requested,
+    batchRemaining: parsed.batch_remaining,
+    tier: parsed.tier,
   }
 }

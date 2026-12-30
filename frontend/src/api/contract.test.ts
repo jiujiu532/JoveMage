@@ -90,12 +90,15 @@ afterEach(() => {
   }
 })
 
-describe('OpenAPI 3.1 contract metadata & HEAD invariants (10 paths / 18 ops)', () => {
-  it('declares all 10 canonical paths, 18 operations, 7 body-less HEAD operations, and 91 pending operations', () => {
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (28 paths / 48 ops)', () => {
+  it('declares all 28 canonical paths, 48 covered operations (F1=18, F2=30), 15 body-less HEAD operations, and 63 pending operations (F3/F4/F5 only)', () => {
     const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
       openapi: string
       paths: Record<string, Record<string, { responses?: Record<string, unknown> }>>
-      components: { responses: Record<string, Record<string, unknown>> }
+      components: {
+        responses: Record<string, Record<string, unknown>>
+        schemas: Record<string, Record<string, unknown>>
+      }
     }
     const pending = JSON.parse(readFileSync(PENDING_PATH, 'utf8')) as {
       schema_version: number
@@ -103,19 +106,37 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (10 paths / 18 ops)', 
       baseline_admin_operations: number
       covered_operations_count: number
       pending_operations_count: number
-      covered_phases: { F1: Array<{ method: string; path: string }> }
+      covered_phases: {
+        F1: Array<{ method: string; path: string }>
+        F2: Array<{ method: string; path: string }>
+      }
       pending: Array<{ method: string; path: string; phase: string }>
     }
 
     expect(spec.openapi).toBe('3.1.0')
-    expect(Object.keys(spec.paths)).toHaveLength(10)
+    expect(Object.keys(spec.paths)).toHaveLength(28)
     expect(pending.schema_version).toBe(1)
-    expect(pending.baseline_admin_paths).toBe(62)
-    expect(pending.baseline_admin_operations).toBe(109)
-    expect(pending.covered_operations_count).toBe(18)
-    expect(pending.pending_operations_count).toBe(91)
+    expect(pending.baseline_admin_paths).toBe(63)
+    expect(pending.baseline_admin_operations).toBe(111)
+    expect(pending.covered_operations_count).toBe(48)
+    expect(pending.pending_operations_count).toBe(63)
     expect(pending.covered_phases.F1).toHaveLength(18)
-    expect(pending.pending).toHaveLength(91)
+    expect(pending.covered_phases.F2).toHaveLength(30)
+    expect(pending.pending).toHaveLength(63)
+    expect(pending.pending.every((item) => ['F3', 'F4', 'F5'].includes(item.phase))).toBe(true)
+
+    // 核对 F2 关键扩展字段已写入 OpenAPI Schema
+    const poolSummaryProps = spec.components.schemas.AccountPoolSummaryResponse?.properties as Record<string, unknown>
+    const chSummaryProps = spec.components.schemas.ChannelAccountSummary?.properties as Record<string, unknown>
+    const accountItemProps = spec.components.schemas.AdminAccountWireItem?.properties as Record<string, unknown>
+    expect(poolSummaryProps).toHaveProperty('zero_quota_count')
+    expect(chSummaryProps).toHaveProperty('zero_quota_count')
+    expect(accountItemProps).toHaveProperty('meter_kind')
+    expect(accountItemProps).toHaveProperty('quota_state')
+    expect(accountItemProps).toHaveProperty('quota_value')
+    expect(spec.components.schemas).toHaveProperty('OverviewStatsResponse')
+    expect(spec.components.schemas).toHaveProperty('MonitorRealtimeResponse')
+    expect(spec.components.schemas).toHaveProperty('AccountIdsOpaqueResponse')
 
     const headPaths: string[] = []
     for (const [routePath, item] of Object.entries(spec.paths)) {
@@ -140,9 +161,17 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (10 paths / 18 ops)', 
     expect(headPaths.sort()).toEqual([
       '/api/account-groups',
       '/api/accounts',
+      '/api/accounts/ids',
       '/api/accounts/summary',
+      '/api/channel-usage',
       '/api/channels',
       '/api/logs',
+      '/api/monitor/realtime',
+      '/api/monitor/realtime/{call_id}',
+      '/api/overview/stats',
+      '/api/tasks',
+      '/api/tasks/{id}',
+      '/api/usage',
       '/auth/setup',
       '/auth/status',
     ])
@@ -899,7 +928,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F2' })
+    pending.pending.push({ method: 'GET', path: '/api/logs', phase: 'F3' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)
@@ -923,7 +952,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     pending.pending.push({
       method: 'GET',
       path: '/api/account-groups',
-      phase: 'F2',
+      phase: 'F3',
     })
     writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
@@ -931,6 +960,45 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const res = runCheckCli(copy)
     expect(res.status).not.toBe(0)
     expect(res.stderr).toContain('regression forbidden')
+  })
+
+  it('fails non-zero when a covered F2 operation regresses back to pending.json', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/overview/stats']?.get
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'GET',
+      path: '/api/overview/stats',
+      phase: 'F3',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('Covered F2 operation missing from admin.json (regression forbidden)')
+  })
+
+  it('fails non-zero when pending.json still contains a disallowed F2 phase entry', () => {
+    const copy = createTempContractCopy()
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    pending.pending[0]!.phase = 'F2'
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('must declare phase in F3|F4|F5')
   })
 
   it('fails non-zero when a HEAD operation declares response content', () => {

@@ -122,7 +122,7 @@ func TestP2App_ExternalMySQLAndPostgresWebSetupAndRestartLive(t *testing.T) {
 			}
 			bodyText := infoRec.Body.String()
 			t.Logf("%s /api/storage/info: %s", tc.backend, bodyText)
-			if !strings.Contains(bodyText, `"type":"`+tc.backend+`"`) || !strings.Contains(bodyText, `"business_storage_ready":true`) || !strings.Contains(bodyText, `"schema_version":4`) {
+			if !strings.Contains(bodyText, `"type":"`+tc.backend+`"`) || !strings.Contains(bodyText, `"business_storage_ready":true`) || !strings.Contains(bodyText, `"schema_version":5`) {
 				t.Fatalf("unexpected %s storage info: %s", tc.backend, bodyText)
 			}
 			if pass != "" && strings.Contains(bodyText, pass) {

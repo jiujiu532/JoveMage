@@ -272,6 +272,7 @@ function createRealBackendMock(initial: {
     total_credits: 420,
     unlimited_quota_count: 1,
     unknown_quota_count: 0,
+    zero_quota_count: 0,
   }
 
   const channelsBody = {
@@ -471,6 +472,246 @@ function createRealBackendMock(initial: {
         proxy_groups: [],
       })
     }
+    if (pathname === '/api/overview/stats') {
+      return jsonResponse({
+        scope: 'derived',
+        range_mode: '24h',
+        granularity: 'hour',
+        timezone: 'Asia/Shanghai',
+        from: '2026-12-28T18:00:00+08:00',
+        to_exclusive: '2026-12-29T18:00:00+08:00',
+        as_of: '2026-12-29T18:00:00+08:00',
+        coverage: {
+          status: 'ready',
+          complete: true,
+          generation: 1,
+          backfill_done: true,
+          backfill_progress_pct: 100,
+          watermark_at: '2026-12-29T18:00:00+08:00',
+          covered_from: '2026-12-28T18:00:00+08:00',
+          covered_to_exclusive: '2026-12-29T18:00:00+08:00',
+          log_dropped_count: 0,
+          log_uncertain_count: 0,
+          notice: '',
+        },
+        totals: {
+          total: 120,
+          success: 110,
+          failed: 6,
+          limited: 4,
+          unknown: 0,
+          success_rate: 91.7,
+          avg_duration_ms: 4200,
+          duration_sample_count: 120,
+          active_model_count: 2,
+          named_model_calls_total: 120,
+          unnamed_model_calls_total: 0,
+          named_channel_calls_total: 120,
+          unnamed_channel_calls_total: 0,
+        },
+        buckets: [
+          {
+            start: '2026-12-29T17:00:00+08:00',
+            end_exclusive: '2026-12-29T18:00:00+08:00',
+            label: '17:00',
+            covered: true,
+            total: 120,
+            success: 110,
+            failed: 6,
+            limited: 4,
+            unknown: 0,
+            success_rate: 91.7,
+            avg_duration_ms: 4200,
+            duration_sample_count: 120,
+            by_channel: { chatgpt: 80, vivify: 40 },
+          },
+        ],
+        channels: [
+          {
+            channel_id: 'chatgpt',
+            present: true,
+            total: 80,
+            success: 75,
+            failed: 3,
+            limited: 2,
+            unknown: 0,
+            success_rate: 93.8,
+            avg_duration_ms: 4500,
+            duration_sample_count: 80,
+            share_percent: 66.7,
+          },
+          {
+            channel_id: 'vivify',
+            present: true,
+            total: 40,
+            success: 35,
+            failed: 3,
+            limited: 2,
+            unknown: 0,
+            success_rate: 87.5,
+            avg_duration_ms: 3600,
+            duration_sample_count: 40,
+            share_percent: 33.3,
+          },
+        ],
+        models: [
+          {
+            model: 'gpt-image-2.6',
+            present: true,
+            is_other: false,
+            total: 80,
+            success: 75,
+            failed: 3,
+            limited: 2,
+            unknown: 0,
+            success_rate: 93.8,
+            avg_duration_ms: 4500,
+            duration_sample_count: 80,
+            share_percent: 66.7,
+          },
+          {
+            model: 'vivify-wan-2.7-image',
+            present: true,
+            is_other: false,
+            total: 40,
+            success: 35,
+            failed: 3,
+            limited: 2,
+            unknown: 0,
+            success_rate: 87.5,
+            avg_duration_ms: 3600,
+            duration_sample_count: 40,
+            share_percent: 33.3,
+          },
+        ],
+        model_series: [
+          {
+            model: 'gpt-image-2.6',
+            present: true,
+            is_other: false,
+            total: 80,
+            points: [80],
+          },
+          {
+            model: 'vivify-wan-2.7-image',
+            present: true,
+            is_other: false,
+            total: 40,
+            points: [40],
+          },
+        ],
+      })
+    }
+    if (pathname === '/api/monitor/realtime') {
+      return jsonResponse({
+        updated_at: '2026-12-29 18:00:00',
+        capabilities: {
+          active_tracking: true,
+          duration_tracking: true,
+          stage_events: true,
+          p95_latency: true,
+          slow_threshold_ms: 15000,
+        },
+        window: {
+          completed: 1,
+          completed_capacity: 1000,
+          active: 0,
+          active_capacity: 200,
+          active_truncated: false,
+          events: 1,
+          events_capacity: 200,
+        },
+        summary: {
+          total: 1,
+          active: 0,
+          completed: 1,
+          success: 1,
+          failed: 0,
+          rate_limited: 0,
+          unknown: 0,
+          success_rate: 100,
+          avg_duration_ms: 2150,
+          p95_duration_ms: 2150,
+          duration_sample_count: 1,
+          slow_count: 0,
+          very_slow_count: 0,
+          by_channel: { chatgpt: 1 },
+          by_operation: { generate: 1 },
+          by_status: { '200': 1 },
+          by_endpoint: { '/v1/images/generations': 1 },
+          by_model: { 'gpt-image-2.6': 1 },
+        },
+        active: [],
+        recent: [
+          {
+            call_id: 'call-f2-int-001',
+            trace_id: 'trace-f2-int-001',
+            request_id: 'req-f2-int-001',
+            time: '2026-12-29 17:59:55',
+            started_at: '2026-12-29 17:59:55',
+            completed_at: '2026-12-29 17:59:57',
+            endpoint: '/v1/images/generations',
+            channel_id: 'chatgpt',
+            operation: 'generate',
+            model: 'gpt-image-2.6',
+            status: 200,
+            duration_ms: 2150,
+            current_stage: 'result_save',
+          },
+        ],
+        slow: [],
+        events: [
+          {
+            call_id: 'call-f2-int-001',
+            trace_id: 'trace-f2-int-001',
+            channel_id: 'chatgpt',
+            model: 'gpt-image-2.6',
+            stage: 'result_save',
+            status: 'ok',
+            at: '2026-12-29 17:59:57',
+            elapsed_ms: 2150,
+          },
+        ],
+        total: 1,
+        limit: 100,
+        offset: 0,
+      })
+    }
+    if (pathname === '/api/monitor/realtime/call-f2-int-001') {
+      return jsonResponse({
+        detail: {
+          call_id: 'call-f2-int-001',
+          trace_id: 'trace-f2-int-001',
+          request_id: 'req-f2-int-001',
+          time: '2026-12-29 17:59:55',
+          started_at: '2026-12-29 17:59:55',
+          completed_at: '2026-12-29 17:59:57',
+          endpoint: '/v1/images/generations',
+          channel_id: 'chatgpt',
+          operation: 'generate',
+          model: 'gpt-image-2.6',
+          status: 200,
+          duration_ms: 2150,
+          current_stage: 'result_save',
+          stages: [
+            {
+              call_id: 'call-f2-int-001',
+              stage: 'ingress',
+              status: 'started',
+              at: '2026-12-29 17:59:55',
+              elapsed_ms: 0,
+            },
+            {
+              call_id: 'call-f2-int-001',
+              stage: 'result_save',
+              status: 'ok',
+              at: '2026-12-29 17:59:57',
+              elapsed_ms: 2150,
+            },
+          ],
+        },
+      })
+    }
     if (pathname === '/api/logs') {
       return jsonResponse({
         items: [],
@@ -568,15 +809,18 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
     await user.type(loginPw, 'MyStrongPass!99')
     await user.click(screen.getByRole('button', { name: /进入控制台/ }))
 
-    // 3. 概览展示真实号池与 SQL 汇总，无「模拟预览」入口
+    // 3. 概览展示真实号池与派生统计，无「模拟预览」入口且不扫描 /api/logs 明细
     const vivifyLimitedBtn = await screen.findByRole('button', {
       name: /Vivify\s*·\s*限流\s*1/,
     })
     expect(router.state.location.pathname).toBe('/')
     expect(screen.queryByText('模拟预览')).not.toBeInTheDocument()
     expect(
-      backend.requests.filter((r) => r.url.includes('/api/logs')).length,
+      backend.requests.filter((r) => r.url.includes('/api/overview/stats')).length,
     ).toBe(1)
+    expect(
+      backend.requests.filter((r) => r.url.includes('/api/logs')).length,
+    ).toBe(0)
 
     // 4. 下钻 Vivify · 限流 1 → 核对 1 / 2 / 0
     await user.click(vivifyLimitedBtn)
@@ -797,5 +1041,57 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
       })
     })
     appRetry.unmount()
+  })
+
+  it('F2 子路径 /jovemage/ 兼容旧 #/monitor 书签登录回跳，打开实时监控详情并安全退出', async () => {
+    const user = userEvent.setup()
+    const backend = createRealBackendMock({
+      installed: true,
+      authenticated: false,
+    })
+    const { router, history, unmount } = renderRealRouterApp(
+      ['/jovemage/#/monitor?secret=leak'],
+      backend.fetchMock as unknown as typeof fetch,
+      '/jovemage',
+    )
+
+    // 未登录重定向至 /login 并保留合法 /monitor 回跳目标（剔除泄露参数）
+    const pw = await screen.findByLabelText(/管理员密码/)
+    expect(router.state.location.pathname).toBe('/login')
+    expect(history.location.pathname).toBe('/jovemage/login')
+    expect(router.state.location.search).toEqual({ redirect: '/monitor' })
+
+    await user.type(pw, 'AdminPass!2026')
+    await user.click(screen.getByRole('button', { name: /进入控制台/ }))
+
+    // 登录后直达 /jovemage/monitor 且仅列表请求一次、不预拉详情
+    expect(
+      await screen.findByRole('heading', { name: '实时监控' }),
+    ).toBeInTheDocument()
+    expect(router.state.location.pathname).toBe('/monitor')
+    expect(history.location.pathname).toBe('/jovemage/monitor')
+    expect(
+      backend.requests.filter((r) => r.url.includes('/api/monitor/realtime/call-'))
+        .length,
+    ).toBe(0)
+
+    // 点击调用条目按需拉取详情并展示阶段时间线，Esc 关闭
+    const callBtn = await screen.findByRole('button', {
+      name: '查看调用 call-f2- 详情',
+    })
+    await user.click(callBtn)
+    const detailDialog = await screen.findByRole('dialog')
+    expect(within(detailDialog).getByText('call-f2-int-001')).toBeInTheDocument()
+    expect(
+      backend.requests.filter((r) =>
+        r.url.includes('/api/monitor/realtime/call-f2-int-001'),
+      ).length,
+    ).toBe(1)
+
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    unmount()
   })
 })

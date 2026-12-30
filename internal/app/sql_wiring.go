@@ -58,6 +58,7 @@ type sqlRuntimeBundle struct {
 	usageRepo        usage.UsageRepository
 	logsDomain       *logs.SQLLogsDomain
 	logsRepo         logs.LogRepository
+	callStats        *logs.CallStatsEngine
 	sqlCatalog       *media.SQLCatalog
 	gallery          *media.Gallery
 	remoteStorage    media.RemoteStorageClient
@@ -99,6 +100,9 @@ func (b *sqlRuntimeBundle) closePartial() {
 	if b.logsDomain != nil {
 		_ = b.logsDomain.Close(ctx)
 	}
+	if b.callStats != nil {
+		_ = b.callStats.Stop(ctx)
+	}
 }
 
 type sqlWiringDeps struct {
@@ -111,6 +115,7 @@ type sqlWiringDeps struct {
 	ProxyRegistry *proxy.GroupRegistry
 	AccountPool   *accounts.Pool
 	Logger        *observability.Logger
+	Calls         *observability.CallRecorder
 	Cooldown      *policy.CooldownTracker
 	Circuit       *policy.CircuitBreaker
 	Budget        *policy.RateBudget
@@ -327,6 +332,25 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 		deps.SQLStore.MarkDomainReady(storage.DomainLogs)
 	}
 	bundle.logsRepo = logsRepo
+
+	// 5.1 F2 派生调用统计增量聚合与概览查询引擎（共享 SQLStore，后台异步推进，绝不反压生图写入）。
+	if bundle.logsDomain != nil {
+		callStatsEngine, csErr := logs.NewCallStatsEngine(deps.SQLStore, bundle.logsDomain, logs.CallStatsConfig{})
+		if csErr != nil {
+			if !blocked {
+				bundle.closePartial()
+				return nil, fmt.Errorf("app: init call stats engine: %w", csErr)
+			}
+		} else {
+			bundle.logsDomain.SetOnBatchFlushed(callStatsEngine.NotifyNewLogs)
+			if !blocked {
+				callStatsEngine.Start(context.Background())
+			} else {
+				_ = callStatsEngine.PauseAndDrain(ctx)
+			}
+			bundle.callStats = callStatsEngine
+		}
+	}
 
 	// 6. 图库索引、标签、本地正式目录、私有暂存、缩略图缓存与 P4 WebDAV 副本/补传/保留期引擎。
 	remoteClient := deps.Opts.RemoteStorage
@@ -598,6 +622,8 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 		ipPolicyStore:   bundle.ipPolicyStore,
 		usageDomain:     bundle.usageDomain,
 		logsDomain:      bundle.logsDomain,
+		callStats:       bundle.callStats,
+		calls:           deps.Calls,
 		sqlCatalog:      bundle.sqlCatalog,
 		gallery:         bundle.gallery,
 		syncWorker:      bundle.syncWorker,
@@ -714,6 +740,8 @@ type sqlLogicBackupController struct {
 	ipPolicyStore   *auth.SQLIPPolicyStore
 	usageDomain     *usage.SQLUsageDomain
 	logsDomain      *logs.SQLLogsDomain
+	callStats       *logs.CallStatsEngine
+	calls           *observability.CallRecorder
 	sqlCatalog      *media.SQLCatalog
 	gallery         *media.Gallery
 	syncWorker      *media.MediaSyncWorker
@@ -907,6 +935,8 @@ func (c *sqlLogicBackupController) Restore(ctx context.Context, req httpapi.Logi
 			ResumeMediaWorkers:    c.resumeMediaWorkers,
 			PauseAndDrainLogs:     c.pauseAndDrainLogs,
 			ResumeLogs:            c.resumeLogs,
+			PauseCallStats:        c.pauseCallStats,
+			ResumeCallStats:       c.resumeCallStats,
 			ApplyBusinessSettings: c.applyBusinessSettings,
 			ReconcileLocalBlobs:   c.reconcileLocalBlobs,
 			ReloadAndVerify:       c.reloadAndVerify,
@@ -994,6 +1024,28 @@ func (c *sqlLogicBackupController) resumeLogs(_ context.Context) error {
 	return nil
 }
 
+func (c *sqlLogicBackupController) pauseCallStats(ctx context.Context) error {
+	if c == nil || c.callStats == nil {
+		return nil
+	}
+	return c.callStats.PauseAndDrain(ctx)
+}
+
+func (c *sqlLogicBackupController) resumeCallStats(_ context.Context) error {
+	if c == nil {
+		return nil
+	}
+	if c.store != nil && c.store.IsMaintenance() {
+		return nil
+	}
+	if c.callStats == nil {
+		return nil
+	}
+	c.callStats.Start(context.Background())
+	c.callStats.Resume()
+	return nil
+}
+
 func (c *sqlLogicBackupController) applyBusinessSettings(ctx context.Context, settings map[string]any) error {
 	if c == nil || c.configStore == nil {
 		return nil
@@ -1078,7 +1130,10 @@ func (c *sqlLogicBackupController) reloadAndVerify(ctx context.Context) error {
 			return fmt.Errorf("recover image tasks after restore: %w", err)
 		}
 	}
-	// 7. 全部域核验通过，确认 8 域就绪（包括从 rollback_failed 恢复安全快照的场景）。
+	// 7. 全部域核验通过，确认 8 域就绪（包括从 rollback_failed 恢复安全快照的场景），并重置进程内实时监控窗口。
+	if c.calls != nil {
+		c.calls.Reset()
+	}
 	if c.store != nil {
 		c.store.SetReadyDomains(storage.AllBusinessDomains...)
 	}

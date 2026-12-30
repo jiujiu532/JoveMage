@@ -187,7 +187,7 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 			s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled", "账号池尚未初始化", nil)
 			return
 		}
-		snap, found := s.Accounts.GetAccount(accountID)
+		snap, found := s.Accounts.GetAccountByStrictID(accountID)
 		if !found {
 			s.writeAccountsError(w, r, http.StatusNotFound, "not_found", "未找到指定账号", nil)
 			return
@@ -225,24 +225,13 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 }
 
 // projectClearedAdminAccount 生成清除冷却后的最新管理员投影（复用 AdminProjectAccounts + enrichAdminAccountRuntime），
-// 确保不包含明文代理密码、ID 与号池完全一致，且运行态冷却与状态字段均为最新值。
+// 确保不包含明文代理密码、ID 与号池完全一致，且运行态冷却、状态与显式计量字段（含无限额负值保护）均为最新值。
 func (s *Server) projectClearedAdminAccount(canonicalID string, updatedItem map[string]any) map[string]any {
-	applyLatestSnap := func(item map[string]any) map[string]any {
+	finalize := func(item map[string]any) map[string]any {
 		if item == nil {
 			return nil
 		}
-		if s != nil && s.Accounts != nil {
-			if latest, found := s.Accounts.GetAccount(canonicalID); found {
-				if id := latest.Identity(); id != "" {
-					item["id"] = id
-				}
-				if latest.Status != "" {
-					item["status"] = latest.Status
-				}
-				item["quota"] = latest.Quota
-				item["image_quota_unknown"] = latest.ImageQuotaUnknown
-			}
-		} else if canonicalID != "" {
+		if canonicalID != "" && cleanString(item["id"]) == "" {
 			item["id"] = canonicalID
 		}
 		return item
@@ -257,7 +246,7 @@ func (s *Server) projectClearedAdminAccount(canonicalID string, updatedItem map[
 		}
 		projected := []map[string]any{cloned}
 		s.enrichAdminAccountRuntime(projected, nil)
-		return applyLatestSnap(projected[0])
+		return finalize(projected[0])
 	}
 	if s != nil {
 		allAccounts, loadErr := s.loadAccountsForAPI(context.Background())
@@ -273,7 +262,7 @@ func (s *Server) projectClearedAdminAccount(canonicalID string, updatedItem map[
 				projected := storage.AdminProjectAccounts([]map[string]any{raw})
 				s.enrichAdminAccountRuntime(projected, []map[string]any{raw})
 				if len(projected) > 0 && projected[0] != nil {
-					return applyLatestSnap(projected[0])
+					return finalize(projected[0])
 				}
 			}
 		}
@@ -295,7 +284,7 @@ func (s *Server) projectClearedAdminAccount(canonicalID string, updatedItem map[
 			projected := storage.AdminProjectAccounts([]map[string]any{raw})
 			s.enrichAdminAccountRuntime(projected, []map[string]any{raw})
 			if len(projected) > 0 {
-				return applyLatestSnap(projected[0])
+				return finalize(projected[0])
 			}
 		}
 	}
@@ -325,6 +314,10 @@ func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Requ
 	if asTask {
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
 			"异步任务路径未启用", nil)
+		return
+	}
+	if _, _, valErr := input.ValidateBatchUpdateTargets(); valErr != nil {
+		s.writeAccountsUpdateError(w, r, valErr)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
@@ -368,6 +361,10 @@ func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) 
 	if asTask {
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
 			"异步任务路径未启用", nil)
+		return
+	}
+	if _, _, valErr := input.ValidateDeleteTargets(); valErr != nil {
+		s.writeAccountsUpdateError(w, r, valErr)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
@@ -599,11 +596,11 @@ func (s *Server) accountGroupExists(ctx context.Context, id string) (bool, error
 	return false, nil
 }
 
-// validateAccountProxy 校验 proxy 引用：profile:/group: 命名引用必须存在；masked
-// 值交给仓库 round-trip 处理；direct proxy 经 proxy.NormalizeProxyURL 规范化。
+// validateAccountProxy 校验 proxy 引用：空值/global 表示继承；direct 表示显式直连；
+// profile:/group: 命名引用必须存在；masked 值交给仓库 round-trip 处理；其余经 proxy.NormalizeProxyURL 规范化。
 func (s *Server) validateAccountProxy(ref string) error {
 	value := strings.TrimSpace(ref)
-	if value == "" || strings.EqualFold(value, "global") {
+	if value == "" || strings.EqualFold(value, "global") || strings.EqualFold(value, proxy.SourceDirect) {
 		return nil
 	}
 	// masked 值：精确相等→保留 raw；修改 host/scheme/port→仓库返回
@@ -793,28 +790,48 @@ func parseAccountCreateBody(r *http.Request) (accounts.AccountCreateInput, accou
 
 // parseAccountUpdateBody 解析 POST /api/accounts/update 请求体。指针字段区分「未传」
 // 与显式 null（null 视为未传，对齐 Python 的 `if value is not None`）。
-// 支持同时传 id（定位键）与 access_token（待更新的新值）实现原地替换，也支持单独传
-// access_token 作为定位键（完全向后兼容）；同时完整解析 refresh_token/session_token/cookie。
+// 支持 account_id 严格稳定 ID 定位（不回落至凭据匹配，空值拒绝 400），也保留旧版 id 与
+// access_token 向后兼容；当显式传入 account_id 或 id 且同时传 access_token 时视为原地替换新值。
 func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accounts.WriteMeta, error) {
 	var raw map[string]any
 	meta, err := readAccountDomainWriteBody(r, &raw)
 	if err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
+	accountIDPtr, err := optionalStringField(raw, "account_id")
+	if err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
+	accountID := ""
+	hasAccountID := false
+	if accountIDPtr != nil {
+		hasAccountID = true
+		accountID = *accountIDPtr
+		if accountID == "" {
+			return accounts.AccountUpdateInput{}, meta, fmt.Errorf("account_id 不能为空")
+		}
+	}
 	idVal, err := strictStringField(raw, "id")
 	if err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
+	}
+	if accountID != "" && idVal != "" && accountID != idVal {
+		return accounts.AccountUpdateInput{}, meta, fmt.Errorf("account_id 与 id 不能同时传入不同的值")
 	}
 	token, err := strictStringField(raw, "access_token")
 	if err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
 	input := accounts.AccountUpdateInput{
-		ID:          strings.TrimSpace(idVal),
-		AccessToken: strings.TrimSpace(token),
+		ID:           strings.TrimSpace(idVal),
+		AccountID:    accountID,
+		HasAccountID: hasAccountID,
 	}
-	// 当请求显式传入 id 定位账号，且同时传入了 access_token 字段时，将 access_token 视为原地更新值。
-	if input.ID != "" {
+	if !input.StrictIDMode() {
+		input.AccessToken = strings.TrimSpace(token)
+	}
+	// 当请求显式传入 account_id 或 id 定位账号，且同时传入了 access_token 字段时，将 access_token 视为原地更新值。
+	if input.AccountID != "" || input.ID != "" {
 		if newAccess, optErr := optionalStringField(raw, "access_token"); optErr != nil {
 			return accounts.AccountUpdateInput{}, meta, optErr
 		} else if newAccess != nil {
@@ -875,6 +892,12 @@ func parseAccountBatchUpdateBody(r *http.Request) (accounts.AccountBatchUpdateIn
 	if err != nil {
 		return accounts.AccountBatchUpdateInput{}, meta, false, err
 	}
+	accountIDs, err := strictStringSliceField(raw, "account_ids")
+	if err != nil {
+		return accounts.AccountBatchUpdateInput{}, meta, false, err
+	}
+	rawAccountIDsVal, hasAccountIDsKey := raw["account_ids"]
+	hasAccountIDs := hasAccountIDsKey && rawAccountIDsVal != nil
 	status, err := strictStringField(raw, "status")
 	if err != nil {
 		return accounts.AccountBatchUpdateInput{}, meta, false, err
@@ -891,9 +914,11 @@ func parseAccountBatchUpdateBody(r *http.Request) (accounts.AccountBatchUpdateIn
 		return accounts.AccountBatchUpdateInput{}, meta, false, err
 	}
 	return accounts.AccountBatchUpdateInput{
-		AccessTokens: tokens,
-		Status:       status,
-		Action:       action,
+		AccessTokens:  tokens,
+		AccountIDs:    accountIDs,
+		HasAccountIDs: hasAccountIDs,
+		Status:        status,
+		Action:        action,
 	}, meta, asTask, nil
 }
 
@@ -918,11 +943,21 @@ func parseAccountDeleteBody(r *http.Request) (accounts.AccountDeleteInput, accou
 	if err != nil {
 		return accounts.AccountDeleteInput{}, meta, false, err
 	}
+	accountIDs, err := strictStringSliceField(raw, "account_ids")
+	if err != nil {
+		return accounts.AccountDeleteInput{}, meta, false, err
+	}
+	rawAccountIDsVal, hasAccountIDsKey := raw["account_ids"]
+	hasAccountIDs := hasAccountIDsKey && rawAccountIDsVal != nil
 	asTask, err := strictBoolField(raw, "as_task", false)
 	if err != nil {
 		return accounts.AccountDeleteInput{}, meta, false, err
 	}
-	return accounts.AccountDeleteInput{Tokens: tokens}, meta, asTask, nil
+	return accounts.AccountDeleteInput{
+		Tokens:        tokens,
+		AccountIDs:    accountIDs,
+		HasAccountIDs: hasAccountIDs,
+	}, meta, asTask, nil
 }
 
 // optionalStringField 解析可选字符串字段：缺失/null 返回 nil；存在但类型非 string

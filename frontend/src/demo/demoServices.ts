@@ -1,8 +1,10 @@
 import type { QueryClient } from '@tanstack/react-query'
 import type {
   AccountDetailRecord,
+  AccountGroupsCatalog,
   AccountListQuery,
   AccountListResult,
+  AccountUsageSnapshot,
   AuthSession,
   ChannelCatalogSnapshot,
   ChartRange,
@@ -11,8 +13,14 @@ import type {
   DemoControlHandle,
   DemoControlState,
   DemoScenarioMode,
+  MonitorCallRecord,
+  MonitorRealtimeQuery,
+  MonitorRealtimeSnapshot,
   OverviewCallsSnapshot,
   OverviewPoolSnapshot,
+  OverviewStatsBucket,
+  OverviewStatsRange,
+  OverviewStatsSnapshot,
 } from '@/contracts/console'
 import {
   DEMO_ACCOUNT_DETAILS,
@@ -409,6 +417,258 @@ export function createDemoServices(
           return { ...found }
         },
         signal,
+      ),
+
+    getOverviewStats: (
+      chartRange: OverviewStatsRange,
+      signal?: AbortSignal,
+    ) =>
+      runSimulatedRead<OverviewStatsSnapshot>(
+        '历史调用统计',
+        () => {
+          const snapshotDay = DEMO_SNAPSHOT_AT.slice(0, 10)
+          const shiftDemoDay = (deltaDays: number) =>
+            new Date(Date.parse(`${snapshotDay}T00:00:00Z`) + deltaDays * 86_400_000)
+              .toISOString()
+              .slice(0, 10)
+          const compatRange: ChartRange =
+            chartRange === 'today'
+              ? { start: snapshotDay, end: snapshotDay }
+              : chartRange === '30d'
+                ? { start: shiftDemoDay(-29), end: snapshotDay }
+                : chartRange === '90d'
+                  ? { start: shiftDemoDay(-89), end: snapshotDay }
+                  : chartRange === 'this_month'
+                    ? { start: `${snapshotDay.slice(0, 7)}-01`, end: snapshotDay }
+                    : chartRange
+
+          const snap = computeOverviewSnapshot(allSummaries, compatRange)
+          const is24h = chartRange === '24h'
+          const buckets: OverviewStatsBucket[] = snap.callTrend.map((point) => ({
+            start: `${snapshotDay}T00:00:00+08:00`,
+            endExclusive: `${snapshotDay}T23:59:59+08:00`,
+            label: point.bucket,
+            covered: true,
+            total: point.total,
+            success: point.success,
+            failed: point.failedOrLimited,
+            limited: 0,
+            unknown: 0,
+            successRate:
+              point.total > 0
+                ? Math.round((point.success / point.total) * 1000) / 10
+                : null,
+            avgDurationMs: null,
+            durationSampleCount: 0,
+            byChannel: { ...point.channels },
+          }))
+
+          const success = snap.callTrend.reduce((sum, p) => sum + p.success, 0)
+          const failed = snap.callTrend.reduce(
+            (sum, p) => sum + p.failedOrLimited,
+            0,
+          )
+          const total = snap.totalCallsInRange
+
+          const channelTotals: Record<string, number> = {
+            chatgpt: 0,
+            vivify: 0,
+            igly: 0,
+          }
+          for (const point of snap.callTrend) {
+            channelTotals.chatgpt =
+              (channelTotals.chatgpt ?? 0) + point.channels.chatgpt
+            channelTotals.vivify =
+              (channelTotals.vivify ?? 0) + point.channels.vivify
+            channelTotals.igly = (channelTotals.igly ?? 0) + point.channels.igly
+          }
+
+          return {
+            fetchedAt: DEMO_SNAPSHOT_AT,
+            chartRange,
+            chartRangeLabel: snap.chartRangeLabel,
+            chartWindowDescription: snap.chartWindowDescription,
+            scope: 'derived',
+            rangeMode: is24h ? '24h' : buckets.length <= 1 ? 'day' : 'multi_day',
+            granularity: is24h || buckets.length <= 1 ? 'hour' : 'day',
+            timezone: 'Asia/Shanghai',
+            from: `${snapshotDay}T00:00:00+08:00`,
+            toExclusive: `${shiftDemoDay(1)}T00:00:00+08:00`,
+            asOf: `${snapshotDay}T13:20:00+08:00`,
+            coverage: {
+              status: 'ready',
+              complete: true,
+              generation: 1,
+              backfillDone: true,
+              backfillProgressPct: 100,
+              watermarkAt: `${snapshotDay}T13:20:00+08:00`,
+              coveredFrom: `${snapshotDay}T00:00:00+08:00`,
+              coveredToExclusive: `${shiftDemoDay(1)}T00:00:00+08:00`,
+              logDroppedCount: 0,
+              logUncertainCount: 0,
+              notice: '演示预览合成样本',
+            },
+            totals: {
+              total,
+              success,
+              failed,
+              limited: 0,
+              unknown: 0,
+              successRate:
+                total > 0 ? Math.round((success / total) * 1000) / 10 : null,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              activeModelCount: snap.modelShares.filter((m) => m.calls > 0).length,
+              namedModelCallsTotal: total,
+              unnamedModelCallsTotal: 0,
+              namedChannelCallsTotal: total,
+              unnamedChannelCallsTotal: 0,
+            },
+            buckets,
+            channels: (['chatgpt', 'vivify', 'igly'] as const).map((cid) => {
+              const chTotal = channelTotals[cid] ?? 0
+              return {
+                channelId: cid,
+                present: true,
+                total: chTotal,
+                success: chTotal,
+                failed: 0,
+                limited: 0,
+                unknown: 0,
+                successRate: chTotal > 0 ? 100 : null,
+                avgDurationMs: null,
+                durationSampleCount: 0,
+                sharePercent:
+                  total > 0 ? Math.round((chTotal / total) * 1000) / 10 : 0,
+              }
+            }),
+            models: snap.modelShares.map((m) => ({
+              model: m.model,
+              present: true,
+              isOther: false,
+              total: m.calls,
+              success: m.calls,
+              failed: 0,
+              limited: 0,
+              unknown: 0,
+              successRate: m.calls > 0 ? 100 : null,
+              avgDurationMs: null,
+              durationSampleCount: 0,
+              sharePercent: m.sharePercent,
+            })),
+            modelSeries: snap.modelShares.map((m) => ({
+              model: m.model,
+              present: true,
+              isOther: false,
+              total: m.calls,
+              points: buckets.map((_, idx) =>
+                idx === buckets.length - 1 ? m.calls : 0,
+              ),
+            })),
+          }
+        },
+        signal,
+      ),
+
+    getMonitorRealtime: (
+      query?: MonitorRealtimeQuery,
+      signal?: AbortSignal,
+    ) =>
+      runSimulatedRead<MonitorRealtimeSnapshot>(
+        '实时监控',
+        () => ({
+          updatedAt: DEMO_SNAPSHOT_AT,
+          fetchedAt: DEMO_SNAPSHOT_AT,
+          capabilities: {
+            activeTracking: true,
+            durationTracking: true,
+            stageEvents: true,
+            p95Latency: true,
+            slowThresholdMs: 15_000,
+          },
+          window: {
+            completed: 0,
+            completedCapacity: 1000,
+            active: 0,
+            activeCapacity: 256,
+            activeTruncated: false,
+            events: 0,
+            eventsCapacity: 500,
+          },
+          summary: {
+            active: 0,
+            completed: 0,
+            total: 0,
+            success: 0,
+            failed: 0,
+            rateLimited: 0,
+            unknown: 0,
+            successRate: null,
+            avgDurationMs: null,
+            p95DurationMs: null,
+            durationSampleCount: 0,
+            slowCount: 0,
+            verySlowCount: 0,
+            byChannel: {},
+            byOperation: {},
+            byStatus: {},
+            byEndpoint: {},
+            byModel: {},
+          },
+          active: [],
+          recent: [],
+          slow: [],
+          events: [],
+          total: 0,
+          limit: query?.limit ?? 100,
+          offset: query?.offset ?? 0,
+        }),
+        signal,
+      ),
+
+    getMonitorCallDetail: (callId: string, signal?: AbortSignal) =>
+      runSimulatedRead<MonitorCallRecord>(
+        '实时监控详情',
+        () => {
+          throw new Error(`演示预览中不存在调用 ${callId}。`)
+        },
+        signal,
+      ),
+
+    getAccountGroupsCatalog: (signal?: AbortSignal) =>
+      runSimulatedRead<AccountGroupsCatalog>(
+        '账号分组目录',
+        () => {
+          const counts = new Map<string, number>()
+          for (const item of allSummaries) {
+            counts.set(item.group, (counts.get(item.group) ?? 0) + 1)
+          }
+          return {
+            groups: Array.from(counts.entries()).map(([name, count]) => ({
+              id: name,
+              name,
+              proxy: '',
+              proxyGroupId: '',
+              enabled: true,
+              notes: '',
+              accountCount: count,
+            })),
+            proxyGroups: [],
+          }
+        },
+        signal,
+      ),
+
+    getAccountUsage: (_accountId: string, options) =>
+      runSimulatedRead<AccountUsageSnapshot>(
+        '账号用量',
+        () => ({
+          items: [],
+          total: 0,
+          limit: options?.limit ?? 200,
+          offset: options?.offset ?? 0,
+        }),
+        options?.signal,
       ),
   }
 

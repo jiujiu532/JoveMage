@@ -30,12 +30,14 @@ import (
 )
 
 const (
-	f1ExpectedAdminPaths      = 62
-	f1ExpectedAdminOperations = 109
-	f1ExpectedCoveredPaths    = 10
-	f1ExpectedCoveredOps      = 18
-	f1ExpectedCoveredHeadOps  = 7
-	f1ExpectedPendingOps      = 91
+	f1ExpectedAdminPaths      = 63
+	f1ExpectedAdminOperations = 111
+	f1ExpectedCoveredPaths    = 28
+	f1ExpectedCoveredOps      = 48
+	f1ExpectedCoveredF1Ops    = 18
+	f1ExpectedCoveredF2Ops    = 30
+	f1ExpectedCoveredHeadOps  = 15
+	f1ExpectedPendingOps      = 63
 )
 
 type openAPIOperationKey struct {
@@ -69,7 +71,6 @@ type f1PendingManifest struct {
 }
 
 var f1ValidPendingPhases = map[string]bool{
-	"F2": true,
 	"F3": true,
 	"F4": true,
 	"F5": true,
@@ -104,7 +105,8 @@ var f1OpenAPIPathItemMeta = map[string]bool{
 }
 
 // TestF1OpenAPIAdminRouteParityAndPartition 校验真实 Gin 管理端路由表与 frontend/openapi/{admin,pending}.json
-// 的完整划分一致性（零交叠、零遗漏、零虚构、尾斜杠按组配对、HEAD 无响应体、禁止 F1 覆盖退回 pending），
+// 的完整划分一致性（63 路径 / 111 操作，F1 18 + F2 30 = 48 已迁 / 63 待迁，15 个无体 HEAD，
+// 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止 F1/F2 覆盖退回 pending 且 pending 零 F2 残留），
 // 并对校验函数本身执行负向内存变异单测确保每条不变量均可捕获漂移。
 func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	srv := NewServer(Options{})
@@ -113,7 +115,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		t.Fatalf("extractCanonicalAdminRoutes failed: %v", err)
 	}
 
-	// 1. 核对真实 Gin 管理端路由基线：62 路径、109 操作（GET 33 / HEAD 33 / POST 36 / PATCH 1 / DELETE 6）。
+	// 1. 核对真实 Gin 管理端路由基线：63 路径、111 操作（GET 34 / HEAD 34 / POST 36 / PATCH 1 / DELETE 6）。
 	if len(actualPaths) != f1ExpectedAdminPaths {
 		t.Fatalf("actual admin path count = %d, want %d", len(actualPaths), f1ExpectedAdminPaths)
 	}
@@ -125,8 +127,8 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		methodCounts[op.Method]++
 	}
 	wantMethodCounts := map[string]int{
-		http.MethodGet:    33,
-		http.MethodHead:   33,
+		http.MethodGet:    34,
+		http.MethodHead:   34,
 		http.MethodPost:   36,
 		http.MethodPatch:  1,
 		http.MethodDelete: 6,
@@ -215,7 +217,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		pendingDoc["pending"] = append(pendingList, map[string]any{
 			"method": http.MethodGet,
 			"path":   "/api/logs",
-			"phase":  "F2",
+			"phase":  "F3",
 		})
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
@@ -228,8 +230,8 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		adminDoc := mustUnmarshalMap(t, adminRaw)
 		pendingDoc := mustUnmarshalMap(t, pendingRaw)
 
-		// 把 GET /api/channels 从 admin.json 静默退回 pending，同时维持并集=109、交集=空，
-		// 保留 covered_phases.F1 中的既有覆盖记录，验证禁止既有覆盖退回 pending。
+		// 把 GET /api/channels 从 admin.json 静默退回 pending，同时维持并集=111、交集=空，
+		// 保留 covered_phases.F1 中的既有覆盖记录，验证禁止既有 F1 覆盖退回 pending。
 		paths := adminDoc["paths"].(map[string]any)
 		channelsItem := paths["/api/channels"].(map[string]any)
 		delete(channelsItem, "get")
@@ -238,7 +240,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		pendingDoc["pending"] = append(pendingList, map[string]any{
 			"method": http.MethodGet,
 			"path":   "/api/channels",
-			"phase":  "F2",
+			"phase":  "F3",
 		})
 		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
 		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
@@ -246,6 +248,43 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "covered_phases.F1") {
 			t.Fatalf("expected covered_phases.F1 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_f2_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/overview/stats 从 admin.json 静默退回 pending，同时维持并集=111、交集=空，
+		// 验证禁止 F2 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		overviewItem := paths["/api/overview/stats"].(map[string]any)
+		delete(overviewItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/overview/stats",
+			"phase":  "F3",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.F2") {
+			t.Fatalf("expected covered_phases.F2 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/pending_with_f2_phase", func(t *testing.T) {
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+		pendingList := pendingDoc["pending"].([]any)
+		first := pendingList[0].(map[string]any)
+		first["phase"] = "F2"
+
+		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
+			t.Fatalf("expected invalid phase error when pending.json contains F2, got: %v", err)
 		}
 	})
 
@@ -316,6 +355,19 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		err := validateF1OpenAPIContract(actualOps, dupRaw, pendingRaw)
 		if err == nil || !strings.Contains(err.Error(), "duplicate") {
 			t.Fatalf("expected duplicate JSON key error in admin.json, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/dangling_local_ref", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		comps := adminDoc["components"].(map[string]any)
+		schemas := comps["schemas"].(map[string]any)
+		schemas["OkResponse"] = map[string]any{
+			"$ref": "#/components/schemas/NonExistentTargetSchema",
+		}
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), pendingRaw)
+		if err == nil || !strings.Contains(err.Error(), "unresolvable") {
+			t.Fatalf("expected unresolvable local $ref error, got: %v", err)
 		}
 	})
 }
@@ -413,7 +465,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 	if !strings.HasPrefix(version, "3.1.") {
 		return fmt.Errorf("admin.json openapi version = %q, want 3.1.x", version)
 	}
-	if err := checkNoRemoteRefs(adminDoc, "$"); err != nil {
+	if err := checkNoRemoteRefs(adminDoc, adminDoc, "$"); err != nil {
 		return fmt.Errorf("admin.json ref policy violation: %w", err)
 	}
 
@@ -486,7 +538,7 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 			return fmt.Errorf("pending.json pending[%d] invalid path %q: %w", i, item.Path, err)
 		}
 		if !f1ValidPendingPhases[item.Phase] {
-			return fmt.Errorf("pending.json pending[%d] (%s %s) invalid phase %q, want one of F2/F3/F4/F5", i, item.Method, item.Path, item.Phase)
+			return fmt.Errorf("pending.json pending[%d] (%s %s) invalid phase %q, want one of F3/F4/F5", i, item.Method, item.Path, item.Phase)
 		}
 		key := openAPIOperationKey{Method: item.Method, Path: item.Path}
 		if _, dup := pendingOps[key]; dup {
@@ -495,23 +547,40 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		pendingOps[key] = struct{}{}
 	}
 
-	coveredF1List, hasF1 := manifest.CoveredPhases["F1"]
-	if !hasF1 || len(coveredF1List) == 0 {
-		return fmt.Errorf("pending.json missing non-empty covered_phases.F1")
+	requiredCoveredPhases := []struct {
+		name      string
+		wantCount int
+	}{
+		{name: "F1", wantCount: f1ExpectedCoveredF1Ops},
+		{name: "F2", wantCount: f1ExpectedCoveredF2Ops},
 	}
-	coveredF1 := make(map[openAPIOperationKey]struct{}, len(coveredF1List))
-	for i, item := range coveredF1List {
-		if !f1ValidUpperHTTPMethods[item.Method] {
-			return fmt.Errorf("pending.json covered_phases.F1[%d] invalid method %q", i, item.Method)
+	coveredAll := make(map[openAPIOperationKey]struct{}, f1ExpectedCoveredOps)
+	coveredByPhase := make(map[string]map[openAPIOperationKey]struct{}, len(requiredCoveredPhases))
+
+	for _, phaseSpec := range requiredCoveredPhases {
+		list, hasPhase := manifest.CoveredPhases[phaseSpec.name]
+		if !hasPhase || len(list) == 0 {
+			return fmt.Errorf("pending.json missing non-empty covered_phases.%s", phaseSpec.name)
 		}
-		if err := validateCanonicalAdminPath(item.Path); err != nil {
-			return fmt.Errorf("pending.json covered_phases.F1[%d] invalid path %q: %w", i, item.Path, err)
+		phaseSet := make(map[openAPIOperationKey]struct{}, len(list))
+		for i, item := range list {
+			if !f1ValidUpperHTTPMethods[item.Method] {
+				return fmt.Errorf("pending.json covered_phases.%s[%d] invalid method %q", phaseSpec.name, i, item.Method)
+			}
+			if err := validateCanonicalAdminPath(item.Path); err != nil {
+				return fmt.Errorf("pending.json covered_phases.%s[%d] invalid path %q: %w", phaseSpec.name, i, item.Path, err)
+			}
+			key := openAPIOperationKey{Method: item.Method, Path: item.Path}
+			if _, dup := phaseSet[key]; dup {
+				return fmt.Errorf("pending.json duplicate covered_phases.%s operation %s", phaseSpec.name, key)
+			}
+			if _, dupAcross := coveredAll[key]; dupAcross {
+				return fmt.Errorf("pending.json duplicate covered operation across covered_phases: %s", key)
+			}
+			phaseSet[key] = struct{}{}
+			coveredAll[key] = struct{}{}
 		}
-		key := openAPIOperationKey{Method: item.Method, Path: item.Path}
-		if _, dup := coveredF1[key]; dup {
-			return fmt.Errorf("pending.json duplicate covered_phases.F1 operation %s", key)
-		}
-		coveredF1[key] = struct{}{}
+		coveredByPhase[phaseSpec.name] = phaseSet
 	}
 
 	// 1. 零交叠校验：admin ∩ pending == ∅。
@@ -526,20 +595,22 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		return fmt.Errorf("admin and pending overlap (%d): %s", len(overlaps), strings.Join(overlaps, ", "))
 	}
 
-	// 2. 防回归校验：covered_phases.F1 全部操作均必须存在于 admin.json，禁止退回 pending。
-	var regressed []string
-	for key := range coveredF1 {
-		if _, inAdmin := adminOps[key]; !inAdmin {
-			if _, inPending := pendingOps[key]; inPending {
-				regressed = append(regressed, key.String()+" (regressed to pending)")
-			} else {
-				regressed = append(regressed, key.String()+" (missing from admin.json)")
+	// 2. 防回归校验：covered_phases.F1 与 covered_phases.F2 全部操作均必须存在于 admin.json，禁止退回 pending。
+	for _, phaseSpec := range requiredCoveredPhases {
+		var regressed []string
+		for key := range coveredByPhase[phaseSpec.name] {
+			if _, inAdmin := adminOps[key]; !inAdmin {
+				if _, inPending := pendingOps[key]; inPending {
+					regressed = append(regressed, key.String()+" (regressed to pending)")
+				} else {
+					regressed = append(regressed, key.String()+" (missing from admin.json)")
+				}
 			}
 		}
-	}
-	if len(regressed) > 0 {
-		sort.Strings(regressed)
-		return fmt.Errorf("covered_phases.F1 regression detected (%d): %s", len(regressed), strings.Join(regressed, ", "))
+		if len(regressed) > 0 {
+			sort.Strings(regressed)
+			return fmt.Errorf("covered_phases.%s regression detected (%d): %s", phaseSpec.name, len(regressed), strings.Join(regressed, ", "))
+		}
 	}
 
 	// 3. 并集完整性校验：admin ∪ pending == 实际 Gin 管理端规范操作集合。
@@ -573,7 +644,14 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		return fmt.Errorf("fabricated/unknown operations not in Gin admin routes (%d): %s", len(fabricated), strings.Join(fabricated, ", "))
 	}
 
-	// 4. 校验 F1 精确基线规模与元数据字段一致。
+	// 4. 校验 admin.json 与 covered_phases 精确双向一致，防止未登记的已覆盖操作漂移。
+	for key := range adminOps {
+		if _, tracked := coveredAll[key]; !tracked {
+			return fmt.Errorf("admin.json operation %s is not tracked in pending.json covered_phases", key)
+		}
+	}
+
+	// 5. 校验 F1 + F2 精确基线规模与元数据字段一致。
 	if len(adminPaths) != f1ExpectedCoveredPaths {
 		return fmt.Errorf("admin.json path count = %d, want %d", len(adminPaths), f1ExpectedCoveredPaths)
 	}
@@ -586,8 +664,10 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 	if len(pendingOps) != f1ExpectedPendingOps {
 		return fmt.Errorf("pending.json pending operation count = %d, want %d", len(pendingOps), f1ExpectedPendingOps)
 	}
-	if len(coveredF1) != f1ExpectedCoveredOps {
-		return fmt.Errorf("pending.json covered_phases.F1 count = %d, want %d", len(coveredF1), f1ExpectedCoveredOps)
+	for _, phaseSpec := range requiredCoveredPhases {
+		if got := len(coveredByPhase[phaseSpec.name]); got != phaseSpec.wantCount {
+			return fmt.Errorf("pending.json covered_phases.%s count = %d, want %d", phaseSpec.name, got, phaseSpec.wantCount)
+		}
 	}
 	if manifest.BaselineAdminPaths != f1ExpectedAdminPaths {
 		return fmt.Errorf("pending.json baseline_admin_paths = %d, want %d", manifest.BaselineAdminPaths, f1ExpectedAdminPaths)
@@ -654,7 +734,7 @@ func checkHeadOperationHasNoContent(doc map[string]any, pathKey string, opObj ma
 	return nil
 }
 
-func checkNoRemoteRefs(v any, loc string) error {
+func checkNoRemoteRefs(root map[string]any, v any, loc string) error {
 	switch typed := v.(type) {
 	case map[string]any:
 		for k, val := range typed {
@@ -664,17 +744,51 @@ func checkNoRemoteRefs(v any, loc string) error {
 				if !ok || !strings.HasPrefix(refStr, "#/") {
 					return fmt.Errorf("non-local $ref %v at %s", val, childLoc)
 				}
+				if err := resolveLocalJSONPointer(root, refStr); err != nil {
+					return fmt.Errorf("unresolvable local $ref %q at %s: %w", refStr, childLoc, err)
+				}
 				continue
 			}
-			if err := checkNoRemoteRefs(val, childLoc); err != nil {
+			if k == "externalValue" {
+				return fmt.Errorf("externalValue is forbidden at %s", childLoc)
+			}
+			if err := checkNoRemoteRefs(root, val, childLoc); err != nil {
 				return err
 			}
 		}
 	case []any:
 		for i, item := range typed {
-			if err := checkNoRemoteRefs(item, fmt.Sprintf("%s[%d]", loc, i)); err != nil {
+			if err := checkNoRemoteRefs(root, item, fmt.Sprintf("%s[%d]", loc, i)); err != nil {
 				return err
 			}
+		}
+	}
+	return nil
+}
+
+func resolveLocalJSONPointer(root map[string]any, pointer string) error {
+	if !strings.HasPrefix(pointer, "#/") {
+		return fmt.Errorf("pointer must start with #/")
+	}
+	segs := strings.Split(pointer[2:], "/")
+	var cursor any = root
+	for _, rawSeg := range segs {
+		seg := strings.ReplaceAll(strings.ReplaceAll(rawSeg, "~1", "/"), "~0", "~")
+		switch node := cursor.(type) {
+		case map[string]any:
+			next, ok := node[seg]
+			if !ok {
+				return fmt.Errorf("missing segment %q", seg)
+			}
+			cursor = next
+		case []any:
+			idx, err := strconv.Atoi(seg)
+			if err != nil || idx < 0 || idx >= len(node) {
+				return fmt.Errorf("array index %q out of range", seg)
+			}
+			cursor = node[idx]
+		default:
+			return fmt.Errorf("cannot traverse segment %q on %T", seg, cursor)
 		}
 	}
 	return nil
@@ -1422,6 +1536,7 @@ func TestF1OpenAPIWireFormatAll18Operations(t *testing.T) {
 		assertNumberField(t, sumPayload, "total_credits", 69)
 		assertNumberField(t, sumPayload, "unlimited_quota_count", 1)
 		assertNumberField(t, sumPayload, "unknown_quota_count", 2)
+		assertNumberField(t, sumPayload, "zero_quota_count", 0)
 
 		byStatus := assertObjectField(t, sumPayload, "by_status")
 		assertNumberField(t, byStatus, "normal", 5)
@@ -1437,6 +1552,7 @@ func TestF1OpenAPIWireFormatAll18Operations(t *testing.T) {
 		assertNumberField(t, cgSummary, "quota_total", 15)
 		assertNumberField(t, cgSummary, "unlimited_quota_count", 1)
 		assertNumberField(t, cgSummary, "unknown_quota_count", 1)
+		assertNumberField(t, cgSummary, "zero_quota_count", 0)
 		assertKeyAbsent(t, cgSummary, "credits_total")
 
 		vivSummary := assertObjectField(t, byChannel, "vivify")
@@ -1445,6 +1561,7 @@ func TestF1OpenAPIWireFormatAll18Operations(t *testing.T) {
 		assertNumberField(t, vivSummary, "total", 2)
 		assertNumberField(t, vivSummary, "credits_total", 29)
 		assertNumberField(t, vivSummary, "unknown_quota_count", 0)
+		assertNumberField(t, vivSummary, "zero_quota_count", 0)
 		assertKeyAbsent(t, vivSummary, "quota_total")
 		assertKeyAbsent(t, vivSummary, "unlimited_quota_count")
 
@@ -1454,6 +1571,7 @@ func TestF1OpenAPIWireFormatAll18Operations(t *testing.T) {
 		assertNumberField(t, iglySummary, "total", 3)
 		assertNumberField(t, iglySummary, "credits_total", 40)
 		assertNumberField(t, iglySummary, "unknown_quota_count", 1)
+		assertNumberField(t, iglySummary, "zero_quota_count", 0)
 		assertKeyAbsent(t, iglySummary, "quota_total")
 		assertKeyAbsent(t, iglySummary, "unlimited_quota_count")
 
@@ -1507,6 +1625,11 @@ func TestF1OpenAPIWireFormatAll18Operations(t *testing.T) {
 			row := elem.(map[string]any)
 			assertStringField(t, row, "effective_status", "limited")
 			assertNonEmptyStringField(t, row, "reason_code")
+			assertNonEmptyStringField(t, row, "meter_kind")
+			assertNonEmptyStringField(t, row, "quota_state")
+			if _, exists := row["quota_value"]; !exists {
+				t.Fatalf("missing required key %q in account row %#v", "quota_value", row)
+			}
 			assertBoolPresent(t, row, "is_codex")
 			assertNumberPresent(t, row, "daily_image_count")
 			if row["id"] == "acc-cg-web-cooldown" {
@@ -1874,4 +1997,660 @@ func assertLogsFacetsAndStatsShape(t *testing.T, payload map[string]any) {
 	for _, metric := range []string{"total", "success", "failed", "limited", "image"} {
 		assertNumberPresent(t, stats, metric)
 	}
+}
+
+// ============================================================================
+// Wire-format contract tests for F2 additions & extensions
+// ============================================================================
+
+// TestF2OpenAPIWireFormatExtensions 通过隔离 httptest.NewRecorder() + 真实 Server.Handler()
+// 实测 F2 关键新增与扩展接口的响应头、状态码、JSON 线格式与 HEAD 零字节不变量：
+//   - GET|HEAD /api/overview/stats（401/400/503/200 完整派生统计结构）
+//   - GET|HEAD /api/monitor/realtime 与 GET|HEAD /api/monitor/realtime/{call_id}（在途/完成/慢请求/阶段/P95/404）
+//   - GET|HEAD /api/accounts/ids?id_mode=opaque（与 legacy 及 400 校验，零凭据/无 tokens 键）
+//   - GET /api/accounts/summary（含全池与分渠道 zero_quota_count）与 GET /api/accounts（meter_kind/quota_state/quota_value）
+func TestF2OpenAPIWireFormatExtensions(t *testing.T) {
+	t.Run("overview_stats_get_head_wire_format", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		const adminPass = "f2-overview-admin-pass-123"
+		if err := os.WriteFile(cfgPath, []byte(`{"auth-key":"`+adminPass+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		store, err := config.Load(config.LoadOptions{
+			Path:    cfgPath,
+			Version: "3.1.0-f2test",
+			Env:     testkit.CleanEnv(nil),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		// 1. Provider 未装配时返回 503 overview_stats_unavailable + Cache-Control: no-store，HEAD 0 字节。
+		unavailHandler := NewServer(Options{
+			Config:  store,
+			Logger:  observability.NewLogger(nil),
+			Storage: storage.Memory{},
+		}).Handler()
+		unavailCookie, _, _ := performF1AdminLogin(t, unavailHandler, adminPass, "10.88.0.1:42001")
+
+		assertUnauthenticatedGetAndHead(t, unavailHandler, "/api/overview/stats?range=24h")
+
+		unavailReq := httptest.NewRequest(http.MethodGet, "/api/overview/stats?range=24h", nil)
+		unavailReq.AddCookie(unavailCookie)
+		unavailRec := httptest.NewRecorder()
+		unavailHandler.ServeHTTP(unavailRec, unavailReq)
+		assertDetailError(t, unavailRec, http.StatusServiceUnavailable, "overview_stats_unavailable")
+		assertHeaderEquals(t, unavailRec, "Cache-Control", "no-store")
+
+		unavailHead := httptest.NewRequest(http.MethodHead, "/api/overview/stats?range=24h", nil)
+		unavailHead.AddCookie(unavailCookie)
+		unavailHeadRec := httptest.NewRecorder()
+		unavailHandler.ServeHTTP(unavailHeadRec, unavailHead)
+		assertHeadEmpty(t, unavailHeadRec, http.StatusServiceUnavailable)
+		assertHeaderEquals(t, unavailHeadRec, "Cache-Control", "no-store")
+
+		// 2. 注入受控 OverviewStatsProvider 验证 400 参数校验与 200 完整线格式。
+		pct100 := 100.0
+		rate80 := 80.0
+		avg1250 := 1250.5
+		wm := "2026-12-28T18:00:00+08:00"
+		covFrom := "2026-12-27T18:00:00+08:00"
+		covTo := "2026-12-28T18:00:00+08:00"
+		stubProvider := stubOverviewStatsProvider{
+			fn: func(_ context.Context, req logs.OverviewStatsRequest) (logs.OverviewStatsResponse, error) {
+				if req.RangeMode != logs.OverviewRangeMode24h {
+					return logs.OverviewStatsResponse{}, fmt.Errorf("unexpected range mode %q", req.RangeMode)
+				}
+				return logs.OverviewStatsResponse{
+					Scope:       logs.OverviewStatsScopeDerived,
+					RangeMode:   logs.OverviewRangeMode24h,
+					Granularity: logs.OverviewGranularityHour,
+					Timezone:    logs.OverviewStatsTimezone,
+					From:        covFrom,
+					ToExclusive: covTo,
+					AsOf:        "2026-12-28T18:00:12+08:00",
+					Coverage: logs.OverviewStatsCoverage{
+						Status:              storage.CallStatsStatusReady,
+						Complete:            true,
+						Generation:          2,
+						BackfillDone:        true,
+						BackfillProgressPct: &pct100,
+						WatermarkAt:         &wm,
+						CoveredFrom:         &covFrom,
+						CoveredToExclusive:  &covTo,
+						LogDroppedCount:     0,
+						LogUncertainCount:   0,
+						Notice:              "",
+					},
+					Totals: logs.OverviewStatsTotals{
+						Total:                    5,
+						Success:                  4,
+						Failed:                   1,
+						Limited:                  0,
+						Unknown:                  0,
+						SuccessRate:              &rate80,
+						AvgDurationMs:            &avg1250,
+						DurationSampleCount:      4,
+						ActiveModelCount:         1,
+						NamedModelCallsTotal:     5,
+						UnnamedModelCallsTotal:   0,
+						NamedChannelCallsTotal:   5,
+						UnnamedChannelCallsTotal: 0,
+					},
+					Buckets: []logs.OverviewStatsBucket{
+						{
+							Start:               "2026-12-28T17:00:00+08:00",
+							EndExclusive:        covTo,
+							Label:               "17:00",
+							Covered:             true,
+							Total:               5,
+							Success:             4,
+							Failed:              1,
+							Limited:             0,
+							Unknown:             0,
+							SuccessRate:         &rate80,
+							AvgDurationMs:       &avg1250,
+							DurationSampleCount: 4,
+							ByChannel: []logs.OverviewStatsBucketChannel{
+								{
+									ChannelID:           "chatgpt",
+									Present:             true,
+									Total:               5,
+									Success:             4,
+									Failed:              1,
+									Limited:             0,
+									Unknown:             0,
+									SuccessRate:         &rate80,
+									AvgDurationMs:       &avg1250,
+									DurationSampleCount: 4,
+								},
+							},
+						},
+					},
+					Channels: []logs.OverviewStatsChannelItem{
+						{
+							ChannelID:           "chatgpt",
+							Present:             true,
+							Total:               5,
+							Success:             4,
+							Failed:              1,
+							Limited:             0,
+							Unknown:             0,
+							SuccessRate:         &rate80,
+							AvgDurationMs:       &avg1250,
+							DurationSampleCount: 4,
+							SharePercent:        100.0,
+						},
+					},
+					Models: []logs.OverviewStatsModelItem{
+						{
+							Model:               "gpt-image-2.6",
+							Present:             true,
+							IsOther:             false,
+							Total:               5,
+							Success:             4,
+							Failed:              1,
+							Limited:             0,
+							Unknown:             0,
+							SuccessRate:         &rate80,
+							AvgDurationMs:       &avg1250,
+							DurationSampleCount: 4,
+							SharePercent:        100.0,
+						},
+					},
+					ModelSeries: []logs.OverviewStatsModelSeries{
+						{
+							Model:   "gpt-image-2.6",
+							Present: true,
+							IsOther: false,
+							Total:   5,
+							Points:  []int64{5},
+						},
+					},
+				}, nil
+			},
+		}
+
+		h := NewServer(Options{
+			Config:        store,
+			Logger:        observability.NewLogger(nil),
+			Storage:       storage.Memory{},
+			OverviewStats: stubProvider,
+		}).Handler()
+		cookie, _, _ := performF1AdminLogin(t, h, adminPass, "10.88.0.2:42002")
+
+		// 非法查询参数（缺失 / 互斥冲突）均返回 400 + no-store，HEAD 0 字节。
+		for _, tc := range []struct {
+			path     string
+			wantCode string
+		}{
+			{"/api/overview/stats", "missing_range"},
+			{"/api/overview/stats?range=7d", "invalid_range"},
+			{"/api/overview/stats?range=24h&start_date=2026-12-28&end_date=2026-12-28", "conflicting_range_params"},
+		} {
+			badReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			badReq.AddCookie(cookie)
+			badRec := httptest.NewRecorder()
+			h.ServeHTTP(badRec, badReq)
+			assertDetailError(t, badRec, http.StatusBadRequest, tc.wantCode)
+			assertHeaderEquals(t, badRec, "Cache-Control", "no-store")
+
+			badHead := httptest.NewRequest(http.MethodHead, tc.path, nil)
+			badHead.AddCookie(cookie)
+			badHeadRec := httptest.NewRecorder()
+			h.ServeHTTP(badHeadRec, badHead)
+			assertHeadEmpty(t, badHeadRec, http.StatusBadRequest)
+			assertHeaderEquals(t, badHeadRec, "Cache-Control", "no-store")
+		}
+
+		// 合法 GET /api/overview/stats?range=24h 核对全部契约字段。
+		okReq := httptest.NewRequest(http.MethodGet, "/api/overview/stats?range=24h", nil)
+		okReq.AddCookie(cookie)
+		okRec := httptest.NewRecorder()
+		h.ServeHTTP(okRec, okReq)
+		assertStatusAndJSONContentType(t, okRec, http.StatusOK)
+		assertHeaderEquals(t, okRec, "Cache-Control", "no-store")
+
+		payload := decodeJSONObject(t, okRec)
+		assertStringField(t, payload, "scope", "derived")
+		assertStringField(t, payload, "range_mode", "24h")
+		assertStringField(t, payload, "granularity", "hour")
+		assertStringField(t, payload, "timezone", "Asia/Shanghai")
+		assertNonEmptyStringField(t, payload, "from")
+		assertNonEmptyStringField(t, payload, "to_exclusive")
+		assertNonEmptyStringField(t, payload, "as_of")
+
+		cov := assertObjectField(t, payload, "coverage")
+		assertStringField(t, cov, "status", "ready")
+		assertBoolField(t, cov, "complete", true)
+		assertNumberField(t, cov, "generation", 2)
+		assertBoolField(t, cov, "backfill_done", true)
+		assertNumberField(t, cov, "backfill_progress_pct", 100)
+		assertStringField(t, cov, "watermark_at", wm)
+		assertStringField(t, cov, "covered_from", covFrom)
+		assertStringField(t, cov, "covered_to_exclusive", covTo)
+		assertNumberField(t, cov, "log_dropped_count", 0)
+		assertNumberField(t, cov, "log_uncertain_count", 0)
+		if _, exists := cov["notice"]; !exists {
+			t.Fatalf("coverage missing required key notice")
+		}
+
+		totals := assertObjectField(t, payload, "totals")
+		assertNumberField(t, totals, "total", 5)
+		assertNumberField(t, totals, "success", 4)
+		assertNumberField(t, totals, "failed", 1)
+		assertNumberField(t, totals, "limited", 0)
+		assertNumberField(t, totals, "unknown", 0)
+		assertNumberField(t, totals, "success_rate", 80)
+		assertNumberField(t, totals, "avg_duration_ms", 1250.5)
+		assertNumberField(t, totals, "duration_sample_count", 4)
+		assertNumberField(t, totals, "active_model_count", 1)
+		assertNumberField(t, totals, "named_model_calls_total", 5)
+		assertNumberField(t, totals, "unnamed_model_calls_total", 0)
+		assertNumberField(t, totals, "named_channel_calls_total", 5)
+		assertNumberField(t, totals, "unnamed_channel_calls_total", 0)
+
+		buckets := assertArrayField(t, payload, "buckets")
+		if len(buckets) != 1 {
+			t.Fatalf("buckets len = %d, want 1", len(buckets))
+		}
+		b0 := buckets[0].(map[string]any)
+		assertBoolField(t, b0, "covered", true)
+		assertArrayField(t, b0, "by_channel")
+		assertArrayField(t, payload, "channels")
+		assertArrayField(t, payload, "models")
+		series := assertArrayField(t, payload, "model_series")
+		if len(series) != 1 {
+			t.Fatalf("model_series len = %d, want 1", len(series))
+		}
+
+		// HEAD /api/overview/stats?range=24h -> 200 无响应体 + Cache-Control: no-store。
+		okHead := httptest.NewRequest(http.MethodHead, "/api/overview/stats?range=24h", nil)
+		okHead.AddCookie(cookie)
+		okHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(okHeadRec, okHead)
+		assertHeadEmpty(t, okHeadRec, http.StatusOK)
+		assertHeaderEquals(t, okHeadRec, "Cache-Control", "no-store")
+	})
+
+	t.Run("monitor_realtime_list_and_detail_get_head", func(t *testing.T) {
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		const adminPass = "f2-monitor-admin-pass-123"
+		if err := os.WriteFile(cfgPath, []byte(`{"auth-key":"`+adminPass+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		store, err := config.Load(config.LoadOptions{
+			Path:    cfgPath,
+			Version: "3.1.0-f2mon",
+			Env:     testkit.CleanEnv(nil),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		recorder := observability.NewCallRecorder()
+		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
+		recorder.SetClock(func() time.Time { return now })
+
+		// 1 条在途调用（含 2 条受控阶段事件）。
+		activeHandle, _ := recorder.Start(context.Background(), observability.CallInfo{
+			CallID:    "call-active-1",
+			TraceID:   "trace-active-1",
+			RequestID: "req-active-1",
+			Endpoint:  "/v1/images/generations",
+			Model:     "gpt-image-2.6",
+			ChannelID: "chatgpt",
+			Operation: "image_generate",
+		})
+		activeHandle.RecordStage(observability.StageIngress, observability.StageStatusOK)
+		activeHandle.RecordStage(observability.StageUpstreamExecute, observability.StageStatusStarted)
+
+		// 3 条已完成调用：慢成功(16000ms)、快失败(500ms)、限流(800ms)。
+		durSlow := int64(16000)
+		durFastFail := int64(500)
+		durLimited := int64(800)
+		recorder.RecordCompleted(observability.CallInfo{
+			CallID:     "call-slow-ok",
+			TraceID:    "trace-slow-ok",
+			RequestID:  "req-slow-ok",
+			Endpoint:   "/v1/images/generations",
+			Model:      "gpt-image-2.6",
+			ChannelID:  "chatgpt",
+			Operation:  "image_generate",
+			Status:     http.StatusOK,
+			DurationMs: &durSlow,
+		})
+		recorder.RecordCompleted(observability.CallInfo{
+			CallID:     "call-fast-fail",
+			TraceID:    "trace-fast-fail",
+			RequestID:  "req-fast-fail",
+			Endpoint:   "/v1/images/generations",
+			Model:      "vivify-wan-2.7-image",
+			ChannelID:  "vivify",
+			Operation:  "image_generate",
+			Status:     http.StatusInternalServerError,
+			DurationMs: &durFastFail,
+			Error:      "upstream failed",
+		})
+		recorder.RecordCompleted(observability.CallInfo{
+			CallID:     "call-rate-limited",
+			TraceID:    "trace-rate-limited",
+			RequestID:  "req-rate-limited",
+			Endpoint:   "/v1/images/generations",
+			Model:      "igly-flash",
+			ChannelID:  "igly",
+			Operation:  "image_generate",
+			Status:     http.StatusTooManyRequests,
+			DurationMs: &durLimited,
+		})
+
+		h := NewServer(Options{
+			Config:  store,
+			Logger:  observability.NewLogger(nil),
+			Calls:   recorder,
+			Storage: storage.Memory{},
+		}).Handler()
+		cookie, _, _ := performF1AdminLogin(t, h, adminPass, "10.88.0.3:42003")
+
+		assertUnauthenticatedGetAndHead(t, h, "/api/monitor/realtime")
+		assertUnauthenticatedGetAndHead(t, h, "/api/monitor/realtime/call-active-1")
+
+		// GET /api/monitor/realtime
+		listReq := httptest.NewRequest(http.MethodGet, "/api/monitor/realtime?limit=2&offset=0", nil)
+		listReq.AddCookie(cookie)
+		listRec := httptest.NewRecorder()
+		h.ServeHTTP(listRec, listReq)
+		assertStatusAndJSONContentType(t, listRec, http.StatusOK)
+		assertHeaderEquals(t, listRec, "Cache-Control", "no-store")
+
+		monPayload := decodeJSONObject(t, listRec)
+		assertNonEmptyStringField(t, monPayload, "updated_at")
+		assertNumberField(t, monPayload, "total", 3)
+		assertNumberField(t, monPayload, "limit", 2)
+		assertNumberField(t, monPayload, "offset", 0)
+
+		caps := assertObjectField(t, monPayload, "capabilities")
+		assertBoolField(t, caps, "active_tracking", true)
+		assertBoolField(t, caps, "duration_tracking", true)
+		assertBoolField(t, caps, "stage_events", true)
+		assertBoolField(t, caps, "p95_latency", true)
+		assertNumberField(t, caps, "slow_threshold_ms", float64(observability.DefaultSlowDurationThresholdMs))
+
+		win := assertObjectField(t, monPayload, "window")
+		assertNumberField(t, win, "completed", 3)
+		assertNumberField(t, win, "completed_capacity", float64(observability.DefaultCallCompletedCapacity))
+		assertNumberField(t, win, "active", 1)
+		assertNumberField(t, win, "active_capacity", float64(observability.DefaultCallActiveCapacity))
+		assertBoolField(t, win, "active_truncated", false)
+		assertNumberField(t, win, "events", 2)
+		assertNumberField(t, win, "events_capacity", float64(observability.DefaultStageEventCapacity))
+
+		summary := assertObjectField(t, monPayload, "summary")
+		assertNumberField(t, summary, "total", 3)
+		assertNumberField(t, summary, "active", 1)
+		assertNumberField(t, summary, "completed", 3)
+		assertNumberField(t, summary, "success", 1)
+		assertNumberField(t, summary, "failed", 1)
+		assertNumberField(t, summary, "rate_limited", 1)
+		assertNumberField(t, summary, "unknown", 0)
+		assertNumberPresent(t, summary, "success_rate")
+		assertNumberPresent(t, summary, "avg_duration_ms")
+		assertNumberField(t, summary, "p95_duration_ms", 16000)
+		assertNumberField(t, summary, "duration_sample_count", 3)
+		assertNumberField(t, summary, "slow_count", 1)
+		assertNumberField(t, summary, "very_slow_count", 0)
+		for _, mapKey := range []string{"by_channel", "by_operation", "by_status", "by_endpoint", "by_model"} {
+			assertObjectField(t, summary, mapKey)
+		}
+
+		activeArr := assertArrayField(t, monPayload, "active")
+		if len(activeArr) != 1 {
+			t.Fatalf("active len = %d, want 1", len(activeArr))
+		}
+		recentArr := assertArrayField(t, monPayload, "recent")
+		if len(recentArr) != 2 {
+			t.Fatalf("recent len = %d, want 2 (limit=2)", len(recentArr))
+		}
+		slowArr := assertArrayField(t, monPayload, "slow")
+		if len(slowArr) != 1 {
+			t.Fatalf("slow len = %d, want 1 (fast failure must not be slow)", len(slowArr))
+		}
+		eventsArr := assertArrayField(t, monPayload, "events")
+		if len(eventsArr) != 2 {
+			t.Fatalf("events len = %d, want 2", len(eventsArr))
+		}
+
+		// HEAD /api/monitor/realtime
+		listHead := httptest.NewRequest(http.MethodHead, "/api/monitor/realtime", nil)
+		listHead.AddCookie(cookie)
+		listHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(listHeadRec, listHead)
+		assertHeadEmpty(t, listHeadRec, http.StatusOK)
+		assertHeaderEquals(t, listHeadRec, "Cache-Control", "no-store")
+
+		// GET|HEAD /api/monitor/realtime/{call_id}（在途命中 + 404 已淘汰）
+		detailReq := httptest.NewRequest(http.MethodGet, "/api/monitor/realtime/call-active-1", nil)
+		detailReq.AddCookie(cookie)
+		detailRec := httptest.NewRecorder()
+		h.ServeHTTP(detailRec, detailReq)
+		assertStatusAndJSONContentType(t, detailRec, http.StatusOK)
+		assertHeaderEquals(t, detailRec, "Cache-Control", "no-store")
+		detailPayload := decodeJSONObject(t, detailRec)
+		detailObj := assertObjectField(t, detailPayload, "detail")
+		assertStringField(t, detailObj, "call_id", "call-active-1")
+		assertBoolField(t, detailObj, "active", true)
+		assertStringField(t, detailObj, "current_stage", observability.StageUpstreamExecute)
+		if stages := assertArrayField(t, detailObj, "stages"); len(stages) != 2 {
+			t.Fatalf("detail stages len = %d, want 2", len(stages))
+		}
+
+		detailHead := httptest.NewRequest(http.MethodHead, "/api/monitor/realtime/call-active-1", nil)
+		detailHead.AddCookie(cookie)
+		detailHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(detailHeadRec, detailHead)
+		assertHeadEmpty(t, detailHeadRec, http.StatusOK)
+		assertHeaderEquals(t, detailHeadRec, "Cache-Control", "no-store")
+
+		missingReq := httptest.NewRequest(http.MethodGet, "/api/monitor/realtime/evicted-call-999", nil)
+		missingReq.AddCookie(cookie)
+		missingRec := httptest.NewRecorder()
+		h.ServeHTTP(missingRec, missingReq)
+		assertStatusAndJSONContentType(t, missingRec, http.StatusNotFound)
+		assertHeaderEquals(t, missingRec, "Cache-Control", "no-store")
+		missingBody := decodeJSONObject(t, missingRec)
+		assertObjectField(t, missingBody, "detail")
+
+		missingHead := httptest.NewRequest(http.MethodHead, "/api/monitor/realtime/evicted-call-999", nil)
+		missingHead.AddCookie(cookie)
+		missingHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(missingHeadRec, missingHead)
+		assertHeadEmpty(t, missingHeadRec, http.StatusNotFound)
+		assertHeaderEquals(t, missingHeadRec, "Cache-Control", "no-store")
+	})
+
+	t.Run("accounts_ids_opaque_and_zero_quota_summary_wire_format", func(t *testing.T) {
+		fixedNow := time.Date(2026, 12, 28, 14, 0, 0, 0, time.UTC)
+		setAdminAccountsTestClock(t, func() time.Time { return fixedNow })
+
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		const adminPass = "f2-accounts-admin-pass-123"
+		if err := os.WriteFile(cfgPath, []byte(`{"auth-key":"`+adminPass+`"}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		store, err := config.Load(config.LoadOptions{
+			Path:    cfgPath,
+			Version: "3.1.0-f2acc",
+			Env:     testkit.CleanEnv(nil),
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		const secretToken = "eyJhbGciOiJSUzI1NiJ9.eyJzdWIiOiJmMi1zZWNyZXQifQ.secretSigXYZ"
+		const secretSession = "sess_f2_secret_never_in_opaque_ids"
+		rawAccounts := []map[string]any{
+			{
+				"id":                     "acc-f2-zero-confirmed",
+				"access_token":           secretToken,
+				"source_type":            "web",
+				"channel_id":             "chatgpt",
+				"status":                 "正常",
+				"quota":                  0,
+				"last_remote_checked_at": fixedNow.Add(-5 * time.Minute).Format(time.RFC3339),
+			},
+			{
+				"id":           "acc-f2-unlimited",
+				"access_token": "tok-f2-unlimited-secret",
+				"source_type":  "codex",
+				"channel_id":   "chatgpt",
+				"is_codex":     true,
+				"status":       "正常",
+				"quota":        -1,
+			},
+			{
+				"id":                  "acc-f2-unknown",
+				"access_token":        "tok-f2-unknown-secret",
+				"source_type":         "web",
+				"channel_id":          "chatgpt",
+				"status":              "正常",
+				"quota":               0,
+				"image_quota_unknown": true,
+			},
+			{
+				"id":                "acc-f2-viv-zero",
+				"session_token":     secretSession,
+				"source_type":       "vivify",
+				"channel_id":        "vivify",
+				"status":            "正常",
+				"remaining_credits": 0,
+			},
+			{
+				"id":           "acc-f2-demo-skip",
+				"access_token": "tok-f2-demo-secret",
+				"source_type":  "web",
+				"channel_id":   "chatgpt",
+				"status":       "正常",
+				"quota":        10,
+				"is_demo":      true,
+			},
+		}
+
+		pool := accounts.NewPoolFromRaw(rawAccounts, accounts.PoolConfig{
+			Concurrency: 2,
+			Now:         func() time.Time { return fixedNow },
+		})
+
+		h := NewServer(Options{
+			Config:   store,
+			Logger:   observability.NewLogger(nil),
+			Storage:  storage.Memory{Accounts: rawAccounts},
+			Channels: channels.Default(),
+			Accounts: pool,
+		}).Handler()
+		cookie, _, _ := performF1AdminLogin(t, h, adminPass, "10.88.0.4:42004")
+
+		// 1. GET /api/accounts/summary 核对全池及分渠道 zero_quota_count。
+		sumReq := httptest.NewRequest(http.MethodGet, "/api/accounts/summary", nil)
+		sumReq.AddCookie(cookie)
+		sumRec := httptest.NewRecorder()
+		h.ServeHTTP(sumRec, sumReq)
+		assertStatusAndJSONContentType(t, sumRec, http.StatusOK)
+		assertHeaderEquals(t, sumRec, "Cache-Control", "no-store")
+		sumPayload := decodeJSONObject(t, sumRec)
+		assertNumberField(t, sumPayload, "zero_quota_count", 2)
+		byCh := assertObjectField(t, sumPayload, "by_channel")
+		assertNumberField(t, assertObjectField(t, byCh, "chatgpt"), "zero_quota_count", 1)
+		assertNumberField(t, assertObjectField(t, byCh, "vivify"), "zero_quota_count", 1)
+
+		// 2. GET /api/accounts?status_mode=effective 核对显式 meter_kind / quota_state / quota_value。
+		listReq := httptest.NewRequest(http.MethodGet, "/api/accounts?status_mode=effective&page=1&page_size=20", nil)
+		listReq.AddCookie(cookie)
+		listRec := httptest.NewRecorder()
+		h.ServeHTTP(listRec, listReq)
+		assertStatusAndJSONContentType(t, listRec, http.StatusOK)
+		listPayload := decodeJSONObject(t, listRec)
+		byID := make(map[string]map[string]any)
+		for _, elem := range assertArrayField(t, listPayload, "items") {
+			row := elem.(map[string]any)
+			byID[assertNonEmptyStringField(t, row, "id")] = row
+		}
+		assertStringField(t, byID["acc-f2-zero-confirmed"], "meter_kind", "quota")
+		assertStringField(t, byID["acc-f2-zero-confirmed"], "quota_state", "known")
+		assertNumberField(t, byID["acc-f2-zero-confirmed"], "quota_value", 0)
+
+		assertStringField(t, byID["acc-f2-unlimited"], "meter_kind", "quota")
+		assertStringField(t, byID["acc-f2-unlimited"], "quota_state", "unlimited")
+		if val, exists := byID["acc-f2-unlimited"]["quota_value"]; !exists || val != nil {
+			t.Fatalf("unlimited account quota_value = %#v (exists=%v), want explicit null", val, exists)
+		}
+
+		assertStringField(t, byID["acc-f2-unknown"], "meter_kind", "quota")
+		assertStringField(t, byID["acc-f2-unknown"], "quota_state", "unknown")
+		if val, exists := byID["acc-f2-unknown"]["quota_value"]; !exists || val != nil {
+			t.Fatalf("unknown account quota_value = %#v (exists=%v), want explicit null", val, exists)
+		}
+
+		assertStringField(t, byID["acc-f2-viv-zero"], "meter_kind", "credits")
+		assertStringField(t, byID["acc-f2-viv-zero"], "quota_state", "known")
+		assertNumberField(t, byID["acc-f2-viv-zero"], "quota_value", 0)
+
+		// 3. GET|HEAD /api/accounts/ids?id_mode=opaque（未认证 401、非法 id_mode 400、成功 200 无 tokens 零凭据、HEAD 0 字节）。
+		assertUnauthenticatedGetAndHead(t, h, "/api/accounts/ids?id_mode=opaque")
+
+		badIDModeReq := httptest.NewRequest(http.MethodGet, "/api/accounts/ids?id_mode=bogus", nil)
+		badIDModeReq.AddCookie(cookie)
+		badIDModeRec := httptest.NewRecorder()
+		h.ServeHTTP(badIDModeRec, badIDModeReq)
+		assertDetailError(t, badIDModeRec, http.StatusBadRequest, "invalid_request")
+		assertHeaderEquals(t, badIDModeRec, "Cache-Control", "no-store")
+
+		badIDModeHead := httptest.NewRequest(http.MethodHead, "/api/accounts/ids?id_mode=bogus", nil)
+		badIDModeHead.AddCookie(cookie)
+		badIDModeHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(badIDModeHeadRec, badIDModeHead)
+		assertHeadEmpty(t, badIDModeHeadRec, http.StatusBadRequest)
+		assertHeaderEquals(t, badIDModeHeadRec, "Cache-Control", "no-store")
+
+		opaqueReq := httptest.NewRequest(http.MethodGet, "/api/accounts/ids?status_mode=effective&id_mode=opaque", nil)
+		opaqueReq.AddCookie(cookie)
+		opaqueRec := httptest.NewRecorder()
+		h.ServeHTTP(opaqueRec, opaqueReq)
+		assertStatusAndJSONContentType(t, opaqueRec, http.StatusOK)
+		assertHeaderEquals(t, opaqueRec, "Cache-Control", "no-store")
+		rawOpaqueBody := opaqueRec.Body.String()
+		if strings.Contains(rawOpaqueBody, secretToken) || strings.Contains(rawOpaqueBody, secretSession) {
+			t.Fatalf("opaque /api/accounts/ids leaked credentials: %s", rawOpaqueBody)
+		}
+		opaquePayload := decodeJSONObject(t, opaqueRec)
+		assertStringField(t, opaquePayload, "id_mode", "opaque")
+		assertKeyAbsent(t, opaquePayload, "tokens")
+		assertNumberField(t, opaquePayload, "total", 4)
+		assertRFC3339Field(t, opaquePayload, "as_of", fixedNow)
+		ids := assertStringSliceField(t, opaquePayload, "account_ids")
+		if len(ids) != 4 {
+			t.Fatalf("opaque account_ids len = %d, want 4 (demo excluded): %v", len(ids), ids)
+		}
+
+		opaqueHead := httptest.NewRequest(http.MethodHead, "/api/accounts/ids?status_mode=effective&id_mode=opaque", nil)
+		opaqueHead.AddCookie(cookie)
+		opaqueHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(opaqueHeadRec, opaqueHead)
+		assertHeadEmpty(t, opaqueHeadRec, http.StatusOK)
+		assertHeaderEquals(t, opaqueHeadRec, "Cache-Control", "no-store")
+
+		// 兼容验证 legacy 模式返回 {tokens, total, as_of} 且不含 id_mode / account_ids。
+		legacyReq := httptest.NewRequest(http.MethodGet, "/api/accounts/ids?status_mode=effective&id_mode=legacy", nil)
+		legacyReq.AddCookie(cookie)
+		legacyRec := httptest.NewRecorder()
+		h.ServeHTTP(legacyRec, legacyReq)
+		assertStatusAndJSONContentType(t, legacyRec, http.StatusOK)
+		legacyPayload := decodeJSONObject(t, legacyRec)
+		assertKeyAbsent(t, legacyPayload, "id_mode")
+		assertKeyAbsent(t, legacyPayload, "account_ids")
+		assertNumberField(t, legacyPayload, "total", 4)
+		assertStringSliceField(t, legacyPayload, "tokens")
+	})
 }

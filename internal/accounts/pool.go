@@ -206,6 +206,24 @@ func (p *Pool) GetAccount(idOrToken string) (AccountSnapshot, bool) {
 	return snap, true
 }
 
+// GetAccountByStrictID 仅按稳定不透明 account_id 精确查找单条账号快照副本，绝不回落匹配明文凭据。
+func (p *Pool) GetAccountByStrictID(accountID string) (AccountSnapshot, bool) {
+	if p == nil || p.repo == nil {
+		return AccountSnapshot{}, false
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	snap, ok := p.repo.GetByStrictID(accountID)
+	if !ok {
+		return AccountSnapshot{}, false
+	}
+	if _, tomb := p.tombstones[snap.Identity()]; tomb {
+		return AccountSnapshot{}, false
+	}
+	snap.InFlight = p.inflight[snap.Identity()]
+	return snap, true
+}
+
 func (p *Pool) Slots() []SlotView {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -594,9 +612,20 @@ func (p *Pool) ClearAccountCooldownNoPersist(accountID string) bool {
 	return changed
 }
 
-// clearAccountCooldownLocked 在持有 p.mu 时精确清理账号运行时阻塞态，并准确报告是否有实际状态变更。
+// clearAccountCooldownLocked 在持有 p.mu 时严格按稳定不透明 ID 精确清理账号运行时阻塞态，并准确报告是否有实际状态变更。
 func (p *Pool) clearAccountCooldownLocked(accountID string) (canonicalID string, changed bool, found bool) {
-	out, ok := p.repo.Apply(accountID, func(account AccountSnapshot) AccountSnapshot {
+	if p == nil || p.repo == nil {
+		return "", false, false
+	}
+	targetSnap, exists := p.repo.GetByStrictID(accountID)
+	if !exists {
+		return "", false, false
+	}
+	targetID := targetSnap.Identity()
+	if _, tomb := p.tombstones[targetID]; tomb {
+		return "", false, false
+	}
+	out, ok := p.repo.Apply(targetID, func(account AccountSnapshot) AccountSnapshot {
 		if !account.ImageCooldownUntil.IsZero() || !account.ImageCooldownSetAt.IsZero() {
 			account.ImageCooldownUntil = time.Time{}
 			account.ImageCooldownSetAt = time.Time{}

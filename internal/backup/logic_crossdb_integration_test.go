@@ -744,7 +744,7 @@ func TestP3CrossDBRestoreMatrix3x3Live(t *testing.T) {
 				}
 				archivePath := filepath.Join(srcBackupDir, summary.FileName)
 
-				if summary.AppVersion != crossDBAppVersion || summary.SchemaVersion != 4 ||
+				if summary.AppVersion != crossDBAppVersion || summary.SchemaVersion != storage.CurrentSchemaVersion ||
 					summary.IncludeImages != includeImages || summary.Encrypted != encrypt {
 					t.Fatal("unexpected backup version or options")
 				}
@@ -770,7 +770,7 @@ func TestP3CrossDBRestoreMatrix3x3Live(t *testing.T) {
 					t.Fatalf("backup.InspectLogicArchive(%s): %v", name, err)
 				}
 				if !preview.TargetIsBlank || preview.TargetInstanceID != origDstInst || preview.Encrypted != encrypt ||
-					preview.Manifest.AppVersion != crossDBAppVersion || preview.Manifest.SchemaVersion != 4 ||
+					preview.Manifest.AppVersion != crossDBAppVersion || preview.Manifest.SchemaVersion != storage.CurrentSchemaVersion ||
 					preview.Manifest.IncludeImages != includeImages {
 					t.Fatalf("unexpected target, manifest version, or archive options for %s", name)
 				}
@@ -801,7 +801,7 @@ func TestP3CrossDBRestoreMatrix3x3Live(t *testing.T) {
 
 				verifyCrossDBState(t, dst, name, imgRel, imgBytes, includeImages)
 				dst.reopen(t, original)
-				if dst.store.InstanceID() != origDstInst || dst.store.SchemaVersion() != 4 || dst.store.BackendName() != dstSpec.backend {
+				if dst.store.InstanceID() != origDstInst || dst.store.SchemaVersion() != storage.CurrentSchemaVersion || dst.store.BackendName() != dstSpec.backend {
 					t.Fatal("reopened target identity mismatch")
 				}
 				if !dst.cfg.VerifyAdminPassword("crossdb-admin-dst-"+name+"-2026") || dst.cfg.VerifyAdminPassword("crossdb-admin-src-"+name+"-2026") {

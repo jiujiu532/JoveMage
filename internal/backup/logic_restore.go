@@ -62,14 +62,16 @@ type LogicInspectOptions struct {
 	StagingBaseDir     string
 }
 
-// LogicRestoreHooks 以依赖倒置方式衔接运行时排空、日志暂停/恢复、业务配置切换、
-// 本地图片对账与内存仓储热重载，避免 internal/backup 与上层业务包循环依赖。
+// LogicRestoreHooks 以依赖倒置方式衔接运行时排空、日志与派生统计工作器暂停/恢复、
+// 业务配置切换、本地图片对账与内存仓储热重载，避免 internal/backup 与上层业务包循环依赖。
 type LogicRestoreHooks struct {
 	DrainInFlight         func(ctx context.Context) error
 	PauseMediaWorkers     func(ctx context.Context) error
 	ResumeMediaWorkers    func(ctx context.Context) error
 	PauseAndDrainLogs     func(ctx context.Context) error
 	ResumeLogs            func(ctx context.Context) error
+	PauseCallStats        func(ctx context.Context) error
+	ResumeCallStats       func(ctx context.Context) error
 	ApplyBusinessSettings func(ctx context.Context, settings map[string]any) error
 	ReconcileLocalBlobs   func(ctx context.Context) (available, missing int, err error)
 	ReloadAndVerify       func(ctx context.Context) error
@@ -295,6 +297,8 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 
 	logsPaused := false
 	logsResumed := false
+	callStatsPaused := false
+	callStatsResumed := false
 	mediaWorkersPaused := false
 	mediaWorkersResumed := false
 
@@ -327,6 +331,10 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 			_ = opts.Hooks.ResumeLogs(cleanCtx)
 			logsResumed = true
 		}
+		if callStatsPaused && !callStatsResumed && opts.Hooks.ResumeCallStats != nil {
+			_ = opts.Hooks.ResumeCallStats(cleanCtx)
+			callStatsResumed = true
+		}
 		if mediaWorkersPaused && !mediaWorkersResumed && opts.Hooks.ResumeMediaWorkers != nil {
 			_ = opts.Hooks.ResumeMediaWorkers(cleanCtx)
 			mediaWorkersResumed = true
@@ -334,7 +342,7 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 		return LogicRestoreResult{}, cause
 	}
 
-	// 第 4 步：排空在途生图任务、暂停 WebDAV 补传/保留期工作器并排空 Q6 异步日志写入队列。
+	// 第 4 步：排空在途生图任务、暂停派生调用统计与 WebDAV 补传/保留期工作器并排空 Q6 异步日志写入队列。
 	drainTimeout := opts.DrainTimeout
 	if drainTimeout <= 0 {
 		drainTimeout = defaultDrainTimeout
@@ -344,6 +352,14 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 		if drainErr := opts.Hooks.DrainInFlight(drainCtx); drainErr != nil {
 			cancelDrain()
 			return abortBeforeSwitch(fmt.Errorf("%w: in-flight task drain failed: %v", ErrDrainTimeout, drainErr))
+		}
+	}
+	if opts.Hooks.PauseCallStats != nil {
+		// 先置标记：若 PauseCallStats 内部排空超时返回错误，abortBeforeSwitch（非锁定态且清锁成功）可可靠恢复统计工作器。
+		callStatsPaused = true
+		if statsErr := opts.Hooks.PauseCallStats(drainCtx); statsErr != nil {
+			cancelDrain()
+			return abortBeforeSwitch(fmt.Errorf("%w: call stats drain failed: %v", ErrDrainTimeout, statsErr))
 		}
 	}
 	if opts.Hooks.PauseMediaWorkers != nil {
@@ -474,11 +490,16 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 		rbCtx, cancelRB := context.WithTimeout(context.Background(), defaultRestoreSQLTimeout)
 		defer cancelRB()
 
-		// 若日志或媒体工作器已恢复，回滚写库前再次暂停排空，防旧批次串写。
+		// 若日志、派生统计或媒体工作器已恢复，回滚写库前再次暂停排空，防旧批次串写。
 		if logsResumed && opts.Hooks.PauseAndDrainLogs != nil {
 			_ = opts.Hooks.PauseAndDrainLogs(rbCtx)
 			logsPaused = true
 			logsResumed = false
+		}
+		if callStatsResumed && opts.Hooks.PauseCallStats != nil {
+			_ = opts.Hooks.PauseCallStats(rbCtx)
+			callStatsPaused = true
+			callStatsResumed = false
 		}
 		if mediaWorkersResumed && opts.Hooks.PauseMediaWorkers != nil {
 			_ = opts.Hooks.PauseMediaWorkers(rbCtx)
@@ -603,6 +624,10 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 			_ = opts.Hooks.ResumeLogs(rbCtx)
 			logsResumed = true
 		}
+		if callStatsPaused && !callStatsResumed && opts.Hooks.ResumeCallStats != nil {
+			_ = opts.Hooks.ResumeCallStats(rbCtx)
+			callStatsResumed = true
+		}
 		if mediaWorkersPaused && !mediaWorkersResumed && opts.Hooks.ResumeMediaWorkers != nil {
 			_ = opts.Hooks.ResumeMediaWorkers(rbCtx)
 			mediaWorkersResumed = true
@@ -681,11 +706,15 @@ func RestoreLogicArchive(ctx context.Context, opts LogicRestoreOptions) (LogicRe
 		}
 	}
 
-	// 第 10 步：核验全部通过，落盘 idle、移除本地标记并解除维护模式，再恢复后台媒体补传/保留工作器。
+	// 第 10 步：核验全部通过，落盘 idle、移除本地标记并解除维护模式，再依次恢复派生统计与后台媒体工作器。
 	if err := clearRestoreState(ctx, opts.DataDir, opts.Store); err != nil {
 		return rollbackAfterSwitch(fmt.Errorf("backup: failed to finalize idle restore state: %w", err))
 	}
 	opts.Store.SetMaintenance(false, "")
+	if callStatsPaused && !callStatsResumed && opts.Hooks.ResumeCallStats != nil {
+		_ = opts.Hooks.ResumeCallStats(ctx)
+		callStatsResumed = true
+	}
 	if mediaWorkersPaused && !mediaWorkersResumed && opts.Hooks.ResumeMediaWorkers != nil {
 		_ = opts.Hooks.ResumeMediaWorkers(ctx)
 		mediaWorkersResumed = true
@@ -1525,7 +1554,13 @@ func applyStagedSQLSwitchInternal(ctx context.Context, store *storage.SQLStore, 
 		}
 		restoredCounts["dedup_facts"] = backupDedupCount
 
-		// 3. 清空全部 12 张业务表（严禁触碰 jovemage_install_meta 与 jm_restore_state）。
+		// 3. 在替换源日志前于同一事务内使派生调用统计失效（清空 jm_call_stats 并原子推进 generation/revision），
+		// 彻底阻断恢复或回滚后旧代统计暴露。
+		if _, err := store.InvalidateCallStatsTx(tx, time.Now().UTC().UnixMilli()); err != nil {
+			return fmt.Errorf("invalidate call stats: %w", err)
+		}
+
+		// 4. 清空全部 12 张业务表（严禁触碰 jovemage_install_meta 与 jm_restore_state）。
 		clearTables := []string{
 			storage.TableMediaSyncJobs,
 			storage.TableGalleryTags,
@@ -1727,12 +1762,16 @@ var visibleBusinessTablesClearOrder = []string{
 }
 
 // rollbackBlankTargetTables 在空白目标 SQL 切换后失败回滚时，于同一原子事务内：
-//  1. 清空全部 10 张可见业务表；
-//  2. 将 jm_dedup_facts 精确还原为切换前的 preSwitchDedupFacts 快照（清除失败归档新带入行，绝不丢失目标原有 Q5 防重事实）。
+//  1. 先使派生调用统计失效（清空 jm_call_stats 并切换代次，阻断回滚后旧代统计暴露）；
+//  2. 清空全部 11 张可见业务表；
+//  3. 将 jm_dedup_facts 精确还原为切换前的 preSwitchDedupFacts 快照（清除失败归档新带入行，绝不丢失目标原有 Q5 防重事实）。
 func rollbackBlankTargetTables(ctx context.Context, store *storage.SQLStore, preSwitchDedupFacts []storage.DedupFactRow) error {
 	sqlCtx, cancelSQL := withRestoreSQLTimeout(ctx)
 	defer cancelSQL()
 	return store.WithTx(sqlCtx, func(tx *gorm.DB) error {
+		if _, err := store.InvalidateCallStatsTx(tx, time.Now().UTC().UnixMilli()); err != nil {
+			return fmt.Errorf("invalidate call stats on blank rollback: %w", err)
+		}
 		for _, tbl := range visibleBusinessTablesClearOrder {
 			if err := tx.Exec("DELETE FROM " + tbl).Error; err != nil {
 				return err

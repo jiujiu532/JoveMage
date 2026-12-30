@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Activity,
   Check,
   ChevronRight,
   KeyRound,
@@ -36,22 +37,25 @@ import { cn } from '@/lib/utils'
 import { ScenarioMenu } from './ScenarioMenu'
 import { ThemeControl } from './ThemeControl'
 
+export type ConsoleNavPath = '/' | '/monitor' | '/accounts'
+
 export interface ConsoleShellProps {
-  currentPath: '/' | '/accounts'
+  currentPath: ConsoleNavPath
   pageTitle: string
-  onNavigate: (to: '/' | '/accounts') => void
+  onNavigate: (to: ConsoleNavPath) => void
   onLogout: () => void | Promise<void>
   onPasswordChanged?: () => void
-  resolveHref?: (to: '/' | '/accounts') => string
+  resolveHref?: (to: ConsoleNavPath) => string
   children: React.ReactNode
 }
 
 const NAV_ITEMS = [
   { to: '/', label: '概览', icon: LayoutDashboard },
+  { to: '/monitor', label: '实时监控', icon: Activity },
   { to: '/accounts', label: '账号管理', icon: Users },
 ] as const
 
-function defaultResolveHref(to: '/' | '/accounts'): string {
+function defaultResolveHref(to: ConsoleNavPath): string {
   const basePath = getRouterBasePath()
   if (basePath === '/') return to
   return to === '/' ? `${basePath}/` : `${basePath}${to}`
@@ -265,7 +269,7 @@ export function ConsoleShell({
 
   const handleNavClick = (
     event: React.MouseEvent<HTMLAnchorElement>,
-    to: '/' | '/accounts',
+    to: ConsoleNavPath,
   ) => {
     if (
       event.button !== 0 ||
