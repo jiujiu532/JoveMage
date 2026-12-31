@@ -602,7 +602,7 @@ describe('LogsPage 页签切换与冷开隔离', () => {
     })
     expect(ctx.dataSource.listSystemLogs).not.toHaveBeenCalled()
     expect(ctx.dataSource.listRuntimeLogs).not.toHaveBeenCalled()
-    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('日志管理 · 图片任务')
+    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('图片任务')
     expect(ctx.container.querySelectorAll('select')).toHaveLength(0)
   })
 
@@ -613,7 +613,7 @@ describe('LogsPage 页签切换与冷开隔离', () => {
     await waitFor(() => {
       expect(ctx.dataSource.listSystemLogs).toHaveBeenCalledTimes(1)
     })
-    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('日志管理 · 系统日志')
+    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('系统日志')
     // 零原生 <select> 与零原生 <input type="date">
     expect(ctx.container.querySelectorAll('select')).toHaveLength(0)
     expect(ctx.container.querySelectorAll('input[type="date"]')).toHaveLength(0)
@@ -623,7 +623,7 @@ describe('LogsPage 页签切换与冷开隔离', () => {
       expect(ctx.dataSource.listRuntimeLogs).toHaveBeenCalledTimes(1)
     })
     expect(ctx.onUpdateLogsUrlSearch).not.toHaveBeenCalled()
-    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('日志管理 · 运行日志')
+    expect(ctx.onPageTitleChange).toHaveBeenCalledWith('运行日志')
 
     await user.click(screen.getByRole('button', { name: '图片任务' }))
     expect(ctx.onNavigateToTasks).toHaveBeenCalledTimes(1)
@@ -663,8 +663,12 @@ describe('SystemLogsPanel 核心业务约束', () => {
     expect(statsBar).toHaveTextContent(/失败\s*20/)
     expect(statsBar).toHaveTextContent(/限流\s*8/)
     expect(statsBar).toHaveTextContent(/生图\s*128/)
-    expect(statsBar).toHaveTextContent('SQL 全集')
-    expect(statsBar).toHaveTextContent('还有后续页')
+    // 已删除 Row 2 统计胶囊后方孤立的 ⓘ 信息按钮
+    expect(
+      within(statsBar).queryByRole('button', {
+        name: '查看统计与分面口径说明',
+      }),
+    ).not.toBeInTheDocument()
   })
 
   it('SQL 读取 503 失败诚实展示错误态，绝不显示为空集', async () => {
@@ -835,11 +839,12 @@ describe('SystemLogsPanel 核心业务约束', () => {
       screen.queryByTestId('system-logs-bulk-dock'),
     ).not.toBeInTheDocument()
 
-    // 全选本页只应选中 1 条真实 ID，此时按需浮现 .dk-bulk-dock
+    // 全选本页只应选中 1 条真实 ID，此时按需浮现固定居中画布的 BulkActionDock（.dk-bulk-dock）
     await user.click(screen.getByRole('checkbox', { name: '全选本页可删日志' }))
     const bulkDock = await screen.findByTestId('system-logs-bulk-dock')
+    expect(bulkDock.querySelector('.dk-bulk-dock')).not.toBeNull()
     const batchBtn = within(bulkDock).getByRole('button', {
-      name: '删除已选 (1)',
+      name: '删除',
     })
     await user.click(batchBtn)
 
@@ -1028,6 +1033,44 @@ describe('SystemLogsPanel 核心业务约束', () => {
     })
   })
 
+  it('系统日志空态保留表头并渲染 EmptyState；详情抽屉支持本页翻阅与 CollapsibleErrorBar', async () => {
+    const user = userEvent.setup()
+
+    // 1. 空态保留吸顶表头，并居中渲染 EmptyState(variant="table")
+    const emptyCtx = renderLogsPage(
+      {},
+      {
+        listSystemLogs: vi.fn(async () =>
+          makeSystemLogsResponse([], { total: 0, hasMore: false }),
+        ),
+      },
+    )
+    expect(await screen.findByText('暂无系统日志')).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: '时间（UTC+8）' }),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="empty-state"][data-variant="table"]'),
+    ).not.toBeNull()
+    emptyCtx.unmount()
+
+    // 2. 详情抽屉顶栏 1/2 连续翻阅，切换至失败日志展示 CollapsibleErrorBar
+    renderLogsPage()
+    await user.click(
+      await screen.findByRole('button', { name: '查看日志详情 log-1' }),
+    )
+    const drawer = await screen.findByTestId('log-detail-drawer')
+    expect(within(drawer).getByText('1/2')).toBeInTheDocument()
+
+    await user.click(
+      within(drawer).getByRole('button', { name: '下一条 (Alt+↓)' }),
+    )
+    expect(within(drawer).getByText('2/2')).toBeInTheDocument()
+    expect(
+      drawer.querySelector('[data-slot="collapsible-error-bar"]'),
+    ).not.toBeNull()
+  })
+
   it('DawmUI v4.4 工具栏：零原生日期输入、CalendarDateRangePicker、更多筛选 Popover 与浮动批处理栏 Esc 清选', async () => {
     const user = userEvent.setup()
     const ctx = renderLogsPage()
@@ -1049,11 +1092,21 @@ describe('SystemLogsPanel 核心业务约束', () => {
       )
     })
 
-    // 2. 更多筛选 Popover 收纳接口/模型/账号 ID，包含 account_id 说明并回显计数
-    await user.click(screen.getByRole('button', { name: '更多筛选条件' }))
+    // 2. 更多筛选 Popover 收纳「日志类型 / 接口 / 模型 / 账号 ID」，包含账号编号说明并回显计数徽标
+    expect(
+      screen.queryByRole('combobox', { name: '筛选日志类型' }),
+    ).not.toBeInTheDocument()
+    const moreFilterTrigger = screen.getByRole('button', {
+      name: '更多筛选条件',
+    })
+    expect(moreFilterTrigger).toHaveTextContent('更多筛选')
+    await user.click(moreFilterTrigger)
     const morePanel = await screen.findByLabelText('更多筛选条件面板')
     expect(
-      within(morePanel).getByText('按服务端 account_id 匹配（非邮箱）'),
+      within(morePanel).getByRole('combobox', { name: '筛选日志类型' }),
+    ).toBeInTheDocument()
+    expect(
+      within(morePanel).getByText('按账号编号匹配（非邮箱）'),
     ).toBeInTheDocument()
     await user.click(
       within(morePanel).getByRole('combobox', { name: '筛选模型' }),
@@ -1068,6 +1121,9 @@ describe('SystemLogsPanel 核心业务约束', () => {
       )
     })
     await user.keyboard('{Escape}')
+    expect(
+      screen.getByTestId('system-logs-more-filter-badge'),
+    ).toHaveTextContent('1')
 
     // 3. 视图列显隐菜单（TableColumnMenu）可隐藏/恢复列，锁定列禁用取消
     await user.click(screen.getByRole('button', { name: '自定义显示列' }))
@@ -1113,11 +1169,17 @@ describe('SystemLogsPanel 核心业务约束', () => {
 // ---------------------------------------------------------------------------
 
 describe('RuntimeLogsPanel 核心业务约束', () => {
-  it('呈现真实内存来源与 1000 条上限；锁定滚动仅停跟随顶部不停刷新；导出当前窗口', async () => {
+  it('单行工具栏无摆设来源下拉与孤立信息钮；深色终端视口零行号复制、结构化 JSON 展开、复制日志与智能跟随', async () => {
     writeRuntimeLogsLimitPreference(300)
     const user = userEvent.setup()
     const scrollToSpy = vi.fn()
     Element.prototype.scrollTo = scrollToSpy
+
+    const writeTextMock = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    })
 
     const createObjUrlSpy = vi
       .spyOn(URL, 'createObjectURL')
@@ -1127,43 +1189,146 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
       .mockImplementation(() => {})
     vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
 
-    const listRuntimeMock = vi.fn(async () => makeRuntimeLogsResponse())
+    const listRuntimeMock = vi.fn(async () =>
+      makeRuntimeLogsResponse({
+        items: [
+          {
+            id: 'rt-2',
+            time: '2026-12-30 16:00:05',
+            level: 'error',
+            message: 'upstream timeout on chatgpt web',
+            source: 'memory',
+          },
+          {
+            id: 'rt-json',
+            time: '2026-12-30 16:00:03',
+            level: 'info',
+            message: JSON.stringify({
+              event: 'image.generate.done',
+              channel: 'chatgpt',
+              elapsed_ms: 1840,
+            }),
+            source: 'memory',
+          },
+        ],
+        total: 2,
+      }),
+    )
     renderLogsPage(
       { activeTab: 'runtime' },
       { listRuntimeLogs: listRuntimeMock },
     )
 
-    expect(await screen.findByText('upstream timeout on chatgpt web')).toBeInTheDocument()
+    expect(
+      await screen.findByText('upstream timeout on chatgpt web'),
+    ).toBeInTheDocument()
     expect(listRuntimeMock).toHaveBeenCalledWith(
       expect.objectContaining({ limit: 300, source: 'memory' }),
       expect.any(AbortSignal),
     )
     expect(readRuntimeLogsLimitPreference()).toBe(300)
 
-    const meta = screen.getByTestId('runtime-logs-meta')
-    expect(meta).toHaveTextContent(/缓冲上限\s*1000/)
-    expect(meta).toHaveTextContent(/命中\s*2/)
-    expect(meta).toHaveTextContent(/展示\s*2/)
+    // 已删除只有 1 项的摆设下拉 [内存日志 ⌄] 与孤立 ⓘ 提示按钮
+    expect(
+      screen.queryByRole('combobox', { name: '运行日志来源' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: '查看运行日志窗口说明' }),
+    ).not.toBeInTheDocument()
 
-    // 校验 .dk-logline 零行号复制结构与错误语义底色
+    // 深色终端容器 .dk-log-console 与底部 28px 终端状态脚条
+    const consoleBox = screen.getByTestId('runtime-log-console')
+    expect(consoleBox).toHaveClass('dk-log-console')
+    const meta = screen.getByTestId('runtime-logs-meta')
+    expect(meta).toHaveTextContent(
+      '内存环形缓冲 · 命中 2 / 展示 2（上限 1,000）',
+    )
+    expect(screen.getByTestId('runtime-logs-follow-status')).toHaveTextContent(
+      '跟随最新',
+    )
+
+    // 右侧具备自动刷新 StretchSwitch 与复制按钮
+    expect(
+      screen.getByRole('switch', { name: '自动刷新' }),
+    ).toBeInTheDocument()
+    const copyBtn = screen.getByRole('button', { name: '复制运行日志' })
+    await user.click(copyBtn)
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1)
+    })
+    const copiedPayload = writeTextMock.mock.calls[0]?.[0] as string
+    expect(copiedPayload).toContain('upstream timeout on chatgpt web')
+    expect(copiedPayload).not.toMatch(/^1\s/m)
+
+    // 校验 .dk-logline 零行号复制结构与级别属性
     const firstLine = document.querySelector(
       '[data-runtime-log-id="rt-2"]',
     ) as HTMLElement | null
     expect(firstLine).not.toBeNull()
     expect(firstLine).toHaveClass('dk-logline')
     expect(firstLine).toHaveAttribute('data-line', '1')
+    expect(firstLine).toHaveAttribute('data-level', 'error')
+
+    // 结构化 JSON 日志自动提取 event 与紧凑 key=value，点击可原地展开/收起格式化 JSON
+    const jsonLine = document.querySelector(
+      '[data-runtime-log-id="rt-json"]',
+    ) as HTMLElement | null
+    expect(jsonLine).not.toBeNull()
+    expect(jsonLine).toHaveAttribute('data-expandable', 'true')
+    expect(within(jsonLine!).getByText('image.generate.done')).toBeInTheDocument()
+    expect(within(jsonLine!).getByText('channel')).toBeInTheDocument()
+    expect(within(jsonLine!).getByText('chatgpt')).toBeInTheDocument()
+    expect(
+      screen.queryByTestId('runtime-log-json-rt-json'),
+    ).not.toBeInTheDocument()
+
+    await user.click(
+      within(jsonLine!).getByRole('button', { name: '展开格式化 JSON' }),
+    )
+    const expandedPre = await screen.findByTestId('runtime-log-json-rt-json')
+    expect(expandedPre).toHaveTextContent('"event": "image.generate.done"')
+    expect(expandedPre).toHaveTextContent('"elapsed_ms": 1840')
+
+    await user.click(
+      within(jsonLine!).getByRole('button', { name: '收起格式化 JSON' }),
+    )
+    expect(
+      screen.queryByTestId('runtime-log-json-rt-json'),
+    ).not.toBeInTheDocument()
 
     // 默认跟随顶部
     expect(scrollToSpy).toHaveBeenCalledWith({ top: 0 })
     scrollToSpy.mockClear()
 
-    // 开启「锁定滚动」后手动刷新：仍然发请求，但不滚回顶部
-    await user.click(screen.getByRole('button', { name: '锁定滚动' }))
+    // 模拟用户向下滚动查看历史日志（scrollTop > 24）-> 自动暂停跟随并更新底部状态脚条与「回到最新」按钮
+    const viewport = screen.getByRole('region', { name: '运行日志输出窗口' })
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      writable: true,
+      value: 120,
+    })
+    fireEvent.scroll(viewport)
+    const jumpBtn = await screen.findByRole('button', {
+      name: /回到最新/,
+    })
+    expect(jumpBtn).toBeInTheDocument()
+    expect(screen.getByTestId('runtime-logs-follow-status')).toHaveTextContent(
+      '已暂停置顶跟随',
+    )
+
+    // 暂停跟随状态下手动刷新：仍然发请求，但不强制滚回顶部
     await user.click(screen.getByRole('button', { name: '刷新运行日志' }))
     await waitFor(() => {
       expect(listRuntimeMock).toHaveBeenCalledTimes(2)
     })
     expect(scrollToSpy).not.toHaveBeenCalled()
+
+    // 点击「回到最新」立即滚回顶部并恢复跟随
+    await user.click(jumpBtn)
+    expect(scrollToSpy).toHaveBeenCalledWith({ top: 0 })
+    expect(screen.getByTestId('runtime-logs-follow-status')).toHaveTextContent(
+      '跟随最新',
+    )
 
     // 搜索关键词高亮 <mark>
     const rtSearch = screen.getByLabelText('运行日志关键词搜索')
@@ -1212,8 +1377,8 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
     })
     expect(listRuntimeMock).toHaveBeenCalledTimes(1)
 
-    // 开启 8 秒自动刷新
-    fireEvent.click(screen.getByRole('button', { name: '自动刷新' }))
+    // 开启 8 秒自动刷新（04-18 StretchSwitch）
+    fireEvent.click(screen.getByRole('switch', { name: '自动刷新' }))
 
     // 推进 8s 触发第 2 次请求（挂起中）
     await act(async () => {
@@ -1275,7 +1440,7 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
     await act(async () => {
       await Promise.resolve()
     })
-    fireEvent.click(screen.getByRole('button', { name: '自动刷新' }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动刷新' }))
     await act(async () => {
       vi.advanceTimersByTime(8000)
       await Promise.resolve()
@@ -1484,18 +1649,37 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
       'runtime',
     )
     // 验证页签仅挂载在 ConsoleShell 页头 .dk-seg-page，正文 logs-page 无重复内联页签
-    const pageHeaderSeg = document.querySelector(
-      '.dk-page-header .dk-seg-page',
+    const pageHeader = document.querySelector(
+      '.dk-page-header',
     ) as HTMLElement | null
-    expect(pageHeaderSeg).not.toBeNull()
-    expect(
-      within(pageHeaderSeg!).getByRole('group', { name: '日志管理视图切换' }),
-    ).toBeInTheDocument()
+    expect(pageHeader).not.toBeNull()
+    const headerSeg = within(pageHeader!).getByRole('group', {
+      name: '日志管理视图切换',
+    })
+    expect(headerSeg).toHaveClass('dk-seg-page')
     expect(
       within(screen.getByTestId('logs-page')).queryByRole('group', {
         name: '日志管理视图切换',
       }),
     ).not.toBeInTheDocument()
+    // 校验 /logs 运行日志下三级面包屑与标题，点击面包屑「日志管理」切回系统日志
+    expect(
+      screen.getByRole('heading', { level: 1, name: '运行日志' }),
+    ).toBeInTheDocument()
+    const breadcrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(breadcrumb).getByText('运维')).toBeInTheDocument()
+    expect(within(breadcrumb).getByText('运行日志')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    fireEvent.click(within(breadcrumb).getByRole('link', { name: '日志管理' }))
+    expect(
+      await screen.findByRole('heading', { level: 1, name: '系统日志' }),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('logs-page')).toHaveAttribute(
+      'data-active-tab',
+      'system',
+    )
     // 已一次性消费清空
     expect(consumePendingLogsSubTab(3)).toBeUndefined()
 
@@ -1674,7 +1858,8 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
 
     expect(await screen.findByText('待删敏感日志摘要')).toBeInTheDocument()
     await user.click(screen.getByRole('checkbox', { name: '选择日志 log-ph-2' }))
-    await user.click(screen.getByRole('button', { name: '删除已选 (1)' }))
+    const bulkDock = await screen.findByTestId('system-logs-bulk-dock')
+    await user.click(within(bulkDock).getByRole('button', { name: '删除' }))
     const confirmDialog = await screen.findByRole('dialog')
     await user.click(
       within(confirmDialog).getByRole('button', { name: '确认删除' }),
@@ -1726,7 +1911,7 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
     ).toBeInTheDocument()
 
     // 开启 8s 自动刷新并进入第 2 次在途请求
-    fireEvent.click(screen.getByRole('button', { name: '自动刷新' }))
+    fireEvent.click(screen.getByRole('switch', { name: '自动刷新' }))
     await act(async () => {
       vi.advanceTimersByTime(8000)
       await Promise.resolve()

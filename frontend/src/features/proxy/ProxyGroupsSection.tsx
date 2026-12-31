@@ -1,9 +1,10 @@
+import * as React from 'react'
 import {
   AlertTriangle,
   Layers,
   Loader2,
+  MoreVertical,
   Pencil,
-  Power,
   RefreshCw,
   Trash2,
 } from 'lucide-react'
@@ -13,9 +14,16 @@ import type {
   ProxyPublicNodeHealth,
 } from '@/contracts/console'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card } from '@/components/ui/card'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import { cn } from '@/lib/utils'
 import {
   formatConcurrencyLabel,
@@ -57,14 +65,16 @@ function summarizeGroupConcurrency(group: ProxyGroupRecord): string {
   const hasUnlimited = limits.some((v) => v === 0)
   const positive = limits.filter((v) => v > 0)
   if (hasUnlimited && positive.length === 0) {
-    return '全部 0（不限并发）'
+    return '全部不限并发'
   }
   const minPos = positive.length > 0 ? Math.min(...positive) : 0
   const maxPos = positive.length > 0 ? Math.max(...positive) : 0
   if (hasUnlimited) {
     return `含不限并发 · 其余 ${minPos === maxPos ? minPos : `${minPos}–${maxPos}`}`
   }
-  return minPos === maxPos ? `单节点 ${minPos} 并发` : `单节点 ${minPos}–${maxPos} 并发`
+  return minPos === maxPos
+    ? `单节点 ${minPos} 并发`
+    : `单节点 ${minPos}–${maxPos} 并发`
 }
 
 function findPublicNodeHealth(
@@ -76,6 +86,114 @@ function findPublicNodeHealth(
   const group = aggregate.groups.find((g) => g.id === groupId)
   if (!group) return null
   return group.nodes.find((n) => n.id === nodeId) ?? null
+}
+
+function ProxyGroupRowMoreMenu({
+  group,
+  disabled,
+  isDeleting,
+  onEditGroup,
+  onDeleteGroup,
+}: {
+  group: ProxyGroupRecord
+  disabled: boolean
+  isDeleting: boolean
+  onEditGroup: (group: ProxyGroupRecord, triggerEl: HTMLElement | null) => void
+  onDeleteGroup: (
+    group: ProxyGroupRecord,
+    triggerEl: HTMLElement | null,
+  ) => void
+}) {
+  const [open, setOpen] = React.useState(false)
+  const triggerRef = React.useRef<HTMLButtonElement | null>(null)
+  const openingModalRef = React.useRef(false)
+
+  const handleOpenModalAction = (
+    action: (target: ProxyGroupRecord, triggerEl: HTMLElement | null) => void,
+  ) => {
+    openingModalRef.current = true
+    // 先将焦点显式移回常驻触发按钮，避免 Popover 卸载导致菜单项成为 detached 节点，
+    // 同时配合 onCloseAutoFocus 阻断关闭后的焦点回抢，保证弹窗/确认框焦点稳定。
+    triggerRef.current?.focus({ preventScroll: true })
+    setOpen(false)
+    action(group, triggerRef.current)
+  }
+
+  return (
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (nextOpen) {
+          openingModalRef.current = false
+        }
+        setOpen(nextOpen)
+      }}
+    >
+      <PopoverTrigger asChild>
+        <Button
+          ref={triggerRef}
+          variant="ghost"
+          size="icon-sm"
+          disabled={disabled}
+          aria-busy={isDeleting || undefined}
+          aria-label={`代理组 ${group.name} 更多操作`}
+          title="更多操作"
+        >
+          {isDeleting ? (
+            <Loader2
+              className="size-3.5 animate-spin"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          ) : (
+            <MoreVertical
+              className="size-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+          )}
+        </Button>
+      </PopoverTrigger>
+      <PopoverContent
+        align="end"
+        sideOffset={4}
+        aria-label={`代理组 ${group.name} 操作菜单`}
+        className="w-36 p-1"
+        onCloseAutoFocus={(event) => {
+          if (openingModalRef.current) {
+            event.preventDefault()
+            openingModalRef.current = false
+          }
+        }}
+      >
+        <button
+          type="button"
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors outline-none hover:bg-[var(--elevated)] focus-visible:bg-[var(--elevated)]"
+          onClick={() => handleOpenModalAction(onEditGroup)}
+        >
+          <Pencil
+            className="size-3.5 text-[var(--muted-foreground)]"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <span>编辑代理组</span>
+        </button>
+        <button
+          type="button"
+          aria-label={`删除代理组 ${group.name}`}
+          className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--err-text)] transition-colors outline-none hover:bg-[var(--err-soft)] focus-visible:bg-[var(--err-soft)]"
+          onClick={() => handleOpenModalAction(onDeleteGroup)}
+        >
+          <Trash2
+            className="size-3.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
+          <span>删除</span>
+        </button>
+      </PopoverContent>
+    </Popover>
+  )
 }
 
 export function ProxyGroupsSection({
@@ -102,56 +220,40 @@ export function ProxyGroupsSection({
   const disabledReason = !canWrite
     ? null
     : error
-      ? '代理组列表读取失败，已禁用编辑、启停与删除操作，请先重试读取。'
+      ? '代理组列表读取失败，已暂停编辑、启停与删除操作，请先重试读取。'
       : !loading && !hasValidGen
-        ? '服务端未返回有效的 proxy 域版本号（generation），已禁用代理组写操作，请刷新后重试。'
+        ? '服务端未返回有效的代理配置版本号，已暂停代理组写操作，请刷新后重试。'
         : null
 
   return (
-    <Card
-      aria-labelledby="proxy-groups-heading"
-      className="min-w-0 overflow-hidden"
-    >
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-5 py-3.5">
-        <div className="min-w-0">
-          <div className="flex flex-wrap items-center gap-2">
-            <h2
-              id="proxy-groups-heading"
-              className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]"
-            >
-              代理组与节点
-            </h2>
-            <span className="text-[12px] text-[var(--muted-foreground)] num-tabular">
-              共 {groups.length} 组
-            </span>
-          </div>
-          <p className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
-            按完整代理组原子维护节点、并发上限（0–10000，0 不限）与调度策略；删除受引用保护。
-          </p>
-        </div>
-
-        {error && (
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void onRetryRead()}
-          >
-            <RefreshCw className="size-3.5" aria-hidden="true" />
-            <span>重试读取</span>
-          </Button>
-        )}
-      </div>
-
-      {disabledReason && (
+    <div aria-label="代理组与节点面板" className="flex min-w-0 flex-1 flex-col">
+      {(error || disabledReason) && (
         <div
           role="alert"
-          className="flex items-start gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
+          className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
         >
-          <AlertTriangle
-            className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-            aria-hidden="true"
-          />
-          <span>{disabledReason}</span>
+          <div className="flex min-w-0 items-start gap-2">
+            <AlertTriangle
+              className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>{disabledReason ?? error}</span>
+          </div>
+          {error && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => void onRetryRead()}
+            >
+              <RefreshCw
+                className="size-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>重试读取</span>
+            </Button>
+          )}
         </div>
       )}
 
@@ -177,6 +279,7 @@ export function ProxyGroupsSection({
                     ? 'text-[var(--status-limited)]'
                     : 'text-[var(--status-info)]',
               )}
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span className="break-words">{notice.message}</span>
@@ -204,21 +307,13 @@ export function ProxyGroupsSection({
           <div className="console-skeleton h-20 rounded-lg" />
         </div>
       ) : groups.length === 0 ? (
-        <div
-          aria-label="代理组空状态"
-          className="flex flex-col items-center justify-center px-5 py-10 text-center"
-        >
-          <Layers
-            className="size-7 text-[var(--subtle-foreground)]"
-            aria-hidden="true"
-          />
-          <p className="mt-2.5 text-[13.5px] font-medium text-[var(--foreground)]">
-            暂无代理组
-          </p>
-          <p className="mt-1 max-w-sm text-[12px] text-[var(--muted-foreground)]">
-            使用页面右上角“新建代理组”创建出口组并添加节点，创建后可绑定至默认出口、备用出口或账号分组。
-          </p>
-        </div>
+        <EmptyState
+          variant="table"
+          tone="neutral"
+          icon={<Layers strokeWidth={1.75} />}
+          title="暂无代理组"
+          description="点击右上角「新建代理组」创建多节点出口组，创建后可绑定至默认出口、备用出口或账号分组。"
+        />
       ) : (
         <ul
           aria-label="代理组列表"
@@ -229,6 +324,11 @@ export function ProxyGroupsSection({
             const isToggling = togglingGroupId === group.id
             const isDeleting = deletingGroupId === group.id
             const rowBusy = isToggling || isDeleting
+            const strategyText =
+              group.strategy === 'time_window' ||
+              group.rotationIntervalMinutes > 0
+                ? `${formatStrategyLabel(group.strategy)} · ${group.rotationIntervalMinutes} 分钟`
+                : formatStrategyLabel(group.strategy)
 
             return (
               <li
@@ -236,31 +336,24 @@ export function ProxyGroupsSection({
                 data-group-id={group.id}
                 className="min-w-0 space-y-2.5 px-5 py-4"
               >
-                {/* 代理组头行与操作 */}
+                {/* 代理组头行与收口操作 */}
                 <div className="flex flex-col gap-2.5 sm:flex-row sm:items-start sm:justify-between">
                   <div className="min-w-0 flex-1 space-y-1">
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="truncate text-[14px] font-semibold text-[var(--foreground)]">
                         {group.name}
                       </span>
-                      <code className="font-mono-tech rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--muted-foreground)]">
-                        {group.id}
-                      </code>
                       <Badge variant={group.enabled ? 'normal' : 'disabled'}>
                         {group.enabled ? '已启用' : '已停用'}
                       </Badge>
-                      <Badge variant="info">
-                        {formatStrategyLabel(group.strategy)}
-                        {(group.strategy === 'time_window' ||
-                          group.rotationIntervalMinutes > 0) &&
-                          ` · ${group.rotationIntervalMinutes} 分钟`}
-                      </Badge>
                     </div>
 
-                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-1 text-[12px] text-[var(--muted-foreground)] num-tabular">
+                    <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--muted-foreground)] tabular-nums">
                       <span>
-                        启用 {enabledNodes}/{group.nodes.length}
+                        启用 {enabledNodes}/{group.nodes.length} 节点
                       </span>
+                      <span aria-hidden="true">·</span>
+                      <span>{strategyText}</span>
                       <span aria-hidden="true">·</span>
                       <span>{summarizeGroupConcurrency(group)}</span>
                       {group.notes && (
@@ -274,65 +367,48 @@ export function ProxyGroupsSection({
                     </div>
                   </div>
 
-                  <div className="flex shrink-0 flex-wrap items-center gap-1.5">
-                    <Button
-                      variant="outline"
+                  <div className="flex shrink-0 items-center gap-1.5">
+                    <StretchSwitch
                       size="sm"
+                      checked={group.enabled}
+                      pending={isToggling}
+                      disabled={writeDisabled || rowBusy}
+                      aria-busy={isToggling || undefined}
+                      aria-label={`${group.enabled ? '停用' : '启用'}代理组 ${group.name}`}
+                      title={group.enabled ? '停用代理组' : '启用代理组'}
+                      onCheckedChange={() => onToggleGroup(group)}
+                    />
+
+                    <Button
+                      variant="ghost"
+                      size="icon-sm"
                       disabled={writeDisabled || rowBusy}
                       aria-label={`编辑代理组 ${group.name}`}
+                      title="编辑代理组"
                       onClick={(event) =>
                         onEditGroup(group, event.currentTarget)
                       }
                     >
-                      <Pencil className="size-3.5" aria-hidden="true" />
-                      <span>编辑</span>
+                      <Pencil
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </Button>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
+                    <ProxyGroupRowMoreMenu
+                      group={group}
                       disabled={writeDisabled || rowBusy}
-                      aria-busy={isToggling}
-                      aria-label={`${group.enabled ? '停用' : '启用'}代理组 ${group.name}`}
-                      onClick={() => onToggleGroup(group)}
-                    >
-                      {isToggling ? (
-                        <Loader2
-                          className="size-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Power className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>{group.enabled ? '停用' : '启用'}</span>
-                    </Button>
-
-                    <Button
-                      variant="destructive"
-                      size="sm"
-                      disabled={writeDisabled || rowBusy}
-                      aria-busy={isDeleting}
-                      aria-label={`删除代理组 ${group.name}`}
-                      onClick={(event) =>
-                        onDeleteGroup(group, event.currentTarget)
-                      }
-                    >
-                      {isDeleting ? (
-                        <Loader2
-                          className="size-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>删除</span>
-                    </Button>
+                      isDeleting={isDeleting}
+                      onEditGroup={onEditGroup}
+                      onDeleteGroup={onDeleteGroup}
+                    />
                   </div>
                 </div>
 
-                {/* 组内节点缩进平铺行（无嵌套卡片边框） */}
+                {/* 组内节点缩进平铺行（零嵌套圆角框，脱敏地址支持微复制） */}
                 {group.nodes.length > 0 && (
-                  <div className="ml-2 divide-y divide-[var(--border)]/60 border-l-2 border-[var(--border)] pl-3.5">
+                  <div className="ml-1.5 divide-y divide-[var(--border)]/60 border-l-2 border-[var(--border)] pl-3.5">
                     {group.nodes.map((node) => {
                       const health = findPublicNodeHealth(
                         aggregate,
@@ -343,7 +419,7 @@ export function ProxyGroupsSection({
                       return (
                         <div
                           key={node.id}
-                          className="flex flex-col gap-1.5 py-2 text-[12px] first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
+                          className="group flex flex-col gap-1.5 py-2 text-[12px] first:pt-1 last:pb-1 sm:flex-row sm:items-center sm:justify-between"
                         >
                           <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                             <span
@@ -358,11 +434,20 @@ export function ProxyGroupsSection({
                             <span className="font-medium text-[var(--foreground)]">
                               {node.name || node.id}
                             </span>
-                            <span
-                              className="font-mono-tech min-w-0 truncate text-[11.5px] text-[var(--muted-foreground)]"
-                              title={maskedUrl}
-                            >
-                              {maskedUrl || '—'}
+                            <span className="dk-copyable min-w-0">
+                              <span
+                                className="font-mono min-w-0 truncate text-[11.5px] text-[var(--muted-foreground)]"
+                                title={maskedUrl}
+                              >
+                                {maskedUrl || '—'}
+                              </span>
+                              {maskedUrl ? (
+                                <MicroCopyButton
+                                  value={maskedUrl}
+                                  label={`复制节点 ${node.name || node.id} 脱敏地址`}
+                                  copiedText="已复制脱敏地址"
+                                />
+                              ) : null}
                             </span>
                             {!node.enabled && (
                               <Badge
@@ -374,10 +459,10 @@ export function ProxyGroupsSection({
                             )}
                           </div>
 
-                          <div className="flex shrink-0 flex-wrap items-center gap-2">
+                          <div className="flex shrink-0 flex-wrap items-center gap-2 tabular-nums">
                             <span
                               className={cn(
-                                'text-[11.5px] num-tabular',
+                                'text-[11.5px]',
                                 node.imageConcurrencyLimit === 0
                                   ? 'font-medium text-[var(--status-info)]'
                                   : 'text-[var(--muted-foreground)]',
@@ -390,7 +475,7 @@ export function ProxyGroupsSection({
 
                             {health && health.lastLatencyMs !== null && (
                               <span
-                                className="text-[11.5px] text-[var(--muted-foreground)] num-tabular"
+                                className="text-[11.5px] text-[var(--muted-foreground)]"
                                 title="只读历史观测延迟（非主动测速）"
                               >
                                 {health.lastLatencyMs} ms
@@ -416,6 +501,6 @@ export function ProxyGroupsSection({
           })}
         </ul>
       )}
-    </Card>
+    </div>
   )
 }

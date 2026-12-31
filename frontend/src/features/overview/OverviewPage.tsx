@@ -1,39 +1,35 @@
-import { Suspense, lazy, useMemo, useState } from 'react'
+import { Suspense, lazy, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import {
-  AlertTriangle,
-  ArrowRight,
-  Ban,
-  CircleCheck,
-  CircleMinus,
-  Clock,
-  HeartPulse,
-  Info,
-} from 'lucide-react'
-import { Badge, type BadgeProps } from '@/components/ui/badge'
+import { AlertTriangle, ArrowRight, Info } from 'lucide-react'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
+import type { ConsoleNavPath } from '@/components/layout/ConsoleShell'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { RefreshButton } from '@/components/ui/refresh-button'
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip'
 import type {
   ChannelOverviewItem,
   ChartRange,
-  OverviewCallsScope,
   OverviewStatsRange,
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import type { AccountChannel, AccountEffectiveStatus } from '@/lib/routes'
-import { cn } from '@/lib/utils'
 import { ChannelDetails } from './ChannelDetails'
 import {
   DateRangePicker,
   formatRangeLabel,
   getUtc8TodayDay,
 } from './DateRangePicker'
-import { OverviewAnalysisTables } from './OverviewAnalysisTables'
 import type { TrendChartStyle } from './OverviewCharts'
 import { OverviewMetrics } from './OverviewMetrics'
+import { OVERVIEW_RECENT_OPS_QUERY_ROOT } from './RecentOpsCard'
 import {
   formatUtc8DateTime,
   formatUtc8ShortTime,
@@ -49,24 +45,10 @@ export interface OverviewPageProps {
     channel?: AccountChannel
     status?: AccountEffectiveStatus
   }) => void
+  /** 可选控制台路由导航回调（用于「近期异常与待核验」快捷入口直达） */
+  onNavigate?: (to: ConsoleNavPath) => void
   /** 仅测试注入固定 UTC+8 当日；生产环境默认动态计算 UTC+8 当日 */
   todayDay?: string
-}
-
-function getTopBarScopeBadge(scope: OverviewCallsScope): {
-  label: string
-  variant: NonNullable<BadgeProps['variant']>
-} | null {
-  switch (scope) {
-    case 'sql':
-      return { label: 'SQL 汇总', variant: 'info' }
-    case 'window':
-      return { label: '窗口样本（非全区间）', variant: 'limited' }
-    case 'unavailable':
-      return { label: '口径不可用', variant: 'abnormal' }
-    default:
-      return null
-  }
 }
 
 function toLegacyChartRange(
@@ -90,230 +72,13 @@ function toLegacyChartRange(
 function ChartSkeleton() {
   return (
     <div
-      className="grid grid-cols-1 gap-[12px] lg:grid-cols-12"
+      className="grid grid-cols-1 gap-3 lg:grid-cols-12"
       aria-busy="true"
       aria-label="正在加载图表"
     >
       <Card className="console-skeleton h-[312px] lg:col-span-8" />
       <Card className="console-skeleton h-[312px] lg:col-span-4" />
     </div>
-  )
-}
-
-function channelRibbonSummary(item: ChannelOverviewItem): {
-  detail: string
-  targetStatus?: AccountEffectiveStatus
-  dotClass: string
-  chipClass: string
-} {
-  if (item.healthStatus === 'empty' || item.counts.total === 0) {
-    return {
-      detail: '无账号',
-      dotClass: 'bg-[var(--status-disabled-bar)]',
-      chipClass:
-        'border-[var(--border)] bg-[var(--canvas)]/70 text-[var(--muted-foreground)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)]',
-    }
-  }
-  if (item.healthStatus === 'disabled') {
-    return {
-      detail: '全部禁用',
-      targetStatus: 'disabled',
-      dotClass: 'bg-[var(--status-disabled-bar)]',
-      chipClass:
-        'border-[var(--status-disabled-border)] bg-[var(--status-disabled-bg)]/55 text-[var(--muted-foreground)] hover:bg-[var(--status-disabled-bg)]',
-    }
-  }
-  if (item.counts.abnormal > 0 || item.healthStatus === 'attention') {
-    const parts = [`${item.counts.abnormal} 异常`]
-    if (item.counts.limited > 0) parts.push(`${item.counts.limited} 限流`)
-    return {
-      detail: parts.join(' · '),
-      targetStatus: 'abnormal',
-      dotClass: 'bg-[var(--status-abnormal-bar)]',
-      chipClass:
-        'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/55 text-[var(--foreground)] hover:bg-[var(--status-abnormal-bg)]',
-    }
-  }
-  if (item.counts.limited > 0 || item.healthStatus === 'degraded') {
-    return {
-      detail: `${item.counts.limited} 限流`,
-      targetStatus: 'limited',
-      dotClass: 'bg-[var(--status-limited-bar)]',
-      chipClass:
-        'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/55 text-[var(--foreground)] hover:bg-[var(--status-limited-bg)]',
-    }
-  }
-  return {
-    detail: `${item.counts.normal}/${item.counts.total} 可用`,
-    dotClass: 'bg-[var(--status-normal-bar)]',
-    chipClass:
-      'border-[var(--border)] bg-[var(--canvas)]/70 text-[var(--foreground)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)]',
-  }
-}
-
-function HealthRibbon({
-  snapshotAt,
-  channels,
-  onDrilldownAccounts,
-}: {
-  snapshotAt: string
-  channels: ChannelOverviewItem[]
-  onDrilldownAccounts: OverviewPageProps['onDrilldownAccounts']
-}) {
-  const problemChannels = channels.filter(
-    (item) =>
-      item.healthStatus === 'attention' || item.healthStatus === 'degraded',
-  )
-  const healthyChannels = channels.filter(
-    (item) => item.healthStatus === 'healthy',
-  )
-  const hasAbnormal = channels.some((item) => item.healthStatus === 'attention')
-  const hasDegraded = problemChannels.length > 0
-  const allDisabled =
-    channels.length > 0 &&
-    channels.every((item) => item.healthStatus === 'disabled')
-  const allInactive =
-    channels.length === 0 ||
-    channels.every(
-      (item) =>
-        item.healthStatus === 'empty' || item.healthStatus === 'disabled',
-    )
-
-  const summaryBadge: {
-    variant: NonNullable<BadgeProps['variant']>
-    icon: typeof CircleCheck
-    text: string
-  } = hasAbnormal
-    ? {
-        variant: 'abnormal',
-        icon: AlertTriangle,
-        text: `${problemChannels.length}/${channels.length} 渠道需关注`,
-      }
-    : hasDegraded
-      ? {
-          variant: 'limited',
-          icon: AlertTriangle,
-          text: `${problemChannels.length}/${channels.length} 渠道需关注`,
-        }
-      : allDisabled
-        ? {
-            variant: 'disabled',
-            icon: Ban,
-            text: '全部已禁用',
-          }
-        : allInactive
-          ? {
-              variant: 'neutral',
-              icon: CircleMinus,
-              text: '暂无活跃账号',
-            }
-          : healthyChannels.length < channels.length
-            ? {
-                variant: 'normal',
-                icon: CircleCheck,
-                text: `${healthyChannels.length}/${channels.length} 渠道可用`,
-              }
-            : {
-                variant: 'normal',
-                icon: CircleCheck,
-                text: `${channels.length} 个渠道运行健康`,
-              }
-
-  const SummaryIcon = summaryBadge.icon
-
-  // 渠道超过 6 个时仅展露需关注渠道并折叠其余汇总，避免细带膨胀换行。
-  const visibleChannels =
-    channels.length <= 6
-      ? channels
-      : (problemChannels.length > 0 ? problemChannels : channels).slice(0, 4)
-  const visibleSet = new Set(visibleChannels.map((item) => item.channel))
-  const hiddenChannels =
-    channels.length > 6
-      ? channels.filter((item) => !visibleSet.has(item.channel))
-      : []
-  const hiddenCount = hiddenChannels.length
-  const hiddenAllHealthy =
-    hiddenCount > 0 &&
-    hiddenChannels.every((item) => item.healthStatus === 'healthy')
-
-  return (
-    <Card className="flex flex-wrap items-center gap-2 px-3.5 py-2 text-[12px] num-tabular">
-      <span className="inline-flex items-center gap-1.5 font-medium text-[var(--foreground)]">
-        <HeartPulse
-          size={14}
-          className={cn(
-            'shrink-0',
-            hasAbnormal
-              ? 'text-[var(--status-abnormal)]'
-              : hasDegraded
-                ? 'text-[var(--status-limited)]'
-                : allDisabled || allInactive
-                  ? 'text-[var(--status-disabled)]'
-                  : 'text-[var(--status-normal-bar)]',
-          )}
-          aria-hidden="true"
-        />
-        <span>渠道健康</span>
-      </span>
-
-      <span className="h-3.5 w-px bg-[var(--border)]" aria-hidden="true" />
-
-      <Badge
-        variant={summaryBadge.variant}
-        className="h-6 rounded-full px-2.5 text-[11.5px]"
-      >
-        <SummaryIcon size={12} aria-hidden="true" />
-        <span>{summaryBadge.text}</span>
-      </Badge>
-
-      <div className="flex flex-wrap items-center gap-1.5">
-        {visibleChannels.map((item) => {
-          const meta = channelRibbonSummary(item)
-          return (
-            <button
-              key={item.channel}
-              type="button"
-              aria-label={`健康摘要：${item.label} ${meta.detail}`}
-              onClick={() =>
-                onDrilldownAccounts(
-                  meta.targetStatus
-                    ? { channel: item.channel, status: meta.targetStatus }
-                    : { channel: item.channel },
-                )
-              }
-              className={cn(
-                'inline-flex h-6 cursor-pointer items-center gap-1.5 rounded-full border px-2.5 text-[11.5px] leading-none transition-colors',
-                meta.chipClass,
-              )}
-            >
-              <span
-                className={cn('size-1.5 shrink-0 rounded-full', meta.dotClass)}
-                aria-hidden="true"
-              />
-              <span className="font-medium">{item.label}</span>
-              <span className="text-[var(--muted-foreground)]">
-                {meta.detail}
-              </span>
-            </button>
-          )
-        })}
-        {hiddenCount > 0 && (
-          <span className="inline-flex h-6 items-center rounded-full border border-[var(--border)] bg-[var(--canvas)]/70 px-2.5 text-[11.5px] text-[var(--muted-foreground)]">
-            {hiddenAllHealthy
-              ? `其余 ${hiddenCount} 个渠道健康`
-              : `其余 ${hiddenCount} 个渠道`}
-          </span>
-        )}
-      </div>
-
-      <span
-        className="ml-auto inline-flex items-center gap-1 text-[11.5px] text-[var(--muted-foreground)]"
-        title={`号池快照 · ${snapshotAt}`}
-      >
-        <Clock size={12} aria-hidden="true" />
-        <span>号池快照 · {formatUtc8ShortTime(snapshotAt)}</span>
-      </span>
-    </Card>
   )
 }
 
@@ -331,15 +96,15 @@ function QueryErrorAlert({
   return (
     <Card
       role="alert"
-      className="flex items-center gap-3 border-[var(--status-limited-border)] p-3"
+      className="flex items-center gap-3 border-[var(--status-limited-border)] px-3.5 py-2.5"
     >
       <AlertTriangle
-        size={16}
-        className="shrink-0 text-[var(--status-limited)]"
+        className="size-4 shrink-0 text-[var(--status-limited)]"
+        strokeWidth={1.75}
         aria-hidden="true"
       />
       <div className="min-w-0 flex-1 text-[13px]">
-        <h2 className="font-medium">{heading}</h2>
+        <h2 className="font-medium text-[var(--foreground)]">{heading}</h2>
         <p className="text-[12px] text-[var(--muted-foreground)]">{message}</p>
       </div>
       <Button
@@ -354,15 +119,23 @@ function QueryErrorAlert({
   )
 }
 
+/**
+ * 概览数据看板（对齐 JoverReg 四段式标准骨架）：
+ * - 第一段：单行紧凑控制条（DateRangePicker + 动态重置 + ⓘ 口径说明 | RefreshIconButton + 账号管理）；
+ * - 第二段：严格 5 列等宽 KPI 整条 + 账号健康胶囊细带；
+ * - 第三段：8:4 调用趋势与聚合模型/渠道圆环占比排行卡；
+ * - 第四段：1:1 渠道状态（账号/余额切换）与「近期异常与待核验」运维快捷卡。
+ */
 export function OverviewPage({
   onDrilldownAccounts,
+  onNavigate,
   todayDay,
 }: OverviewPageProps) {
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
+  const rangeTriggerRef = useRef<HTMLButtonElement | null>(null)
 
-  // 具备 getOverviewStats 时一律走派生聚合统计；仅注入旧 getOverviewCalls 的兼容场景走旧读取通道。
   const useDerivedStats = typeof dataSource.getOverviewStats === 'function'
   const resolvedTodayDay = todayDay ?? getUtc8TodayDay()
   const defaultRange: OverviewStatsRange = useDerivedStats
@@ -383,6 +156,8 @@ export function OverviewPage({
   const effectiveRange: OverviewStatsRange =
     !useDerivedStats && chartRange === '24h' ? defaultRange : chartRange
   const rangeCacheKey = serializeOverviewStatsRangeKey(effectiveRange)
+  const defaultRangeKey = serializeOverviewStatsRangeKey(defaultRange)
+  const isNonDefaultRange = rangeCacheKey !== defaultRangeKey
   const legacyChartRange = useMemo(
     () => toLegacyChartRange(effectiveRange, resolvedTodayDay),
     [effectiveRange, resolvedTodayDay],
@@ -475,6 +250,9 @@ export function OverviewPage({
     poolQuery.isFetching ||
     channelsQuery.isFetching ||
     activeAnalyticsQuery.isFetching
+  const isRefreshStale =
+    (poolQuery.isError && Boolean(pool)) ||
+    (activeAnalyticsQuery.isError && hasAnalyticsData)
 
   const showInitialSkeleton = useDelayedLoading(
     session.authenticated &&
@@ -490,9 +268,6 @@ export function OverviewPage({
     150,
   )
 
-  const topCoverageBadge = stats ? getCoverageBadgeMeta(stats.coverage) : null
-  const topLegacyScopeBadge =
-    !useDerivedStats && calls ? getTopBarScopeBadge(calls.scope) : null
   const activeRangeLabel = formatRangeLabel(effectiveRange, {
     todayDay: resolvedTodayDay,
     supportsRolling24h: useDerivedStats,
@@ -503,11 +278,41 @@ export function OverviewPage({
     : null
   const statsCutoffTimestamp =
     stats?.coverage.watermarkAt ?? stats?.asOf ?? null
+  const showDegradedCoveragePill = Boolean(
+    stats && (stats.coverage.status !== 'ready' || !stats.coverage.complete),
+  )
+  const degradedCoverageBadge = showDegradedCoveragePill && stats
+    ? getCoverageBadgeMeta(stats.coverage)
+    : null
   const hasQueueLossWarning = Boolean(
     stats &&
       (stats.coverage.logDroppedCount > 0 ||
         stats.coverage.logUncertainCount > 0),
   )
+
+  const scopeInfoLines = useMemo(() => {
+    const lines: string[] = []
+    if (stats) {
+      if (statsBoundaryText && statsBoundaryText !== '—') {
+        lines.push(`统计窗口：${statsBoundaryText}`)
+      }
+      if (statsCutoffTimestamp) {
+        const prefix = stats.coverage.watermarkAt ? '统计截止' : '统计刷新'
+        lines.push(
+          `${prefix}：${formatUtc8DateTime(statsCutoffTimestamp, { includeSeconds: true })} (UTC+8)`,
+        )
+      }
+      lines.push('口径：按已记录调用聚合，未覆盖时段断开不补零')
+    } else if (calls) {
+      if (calls.chartWindowDescription) {
+        lines.push(`统计窗口：${calls.chartWindowDescription}`)
+      }
+      if (calls.fetchedAt) {
+        lines.push(`最近刷新：${formatUtc8ShortTime(calls.fetchedAt)} (UTC+8)`)
+      }
+    }
+    return lines
+  }, [stats, statsBoundaryText, statsCutoffTimestamp, calls])
 
   const analyticsErrorAlert = activeAnalyticsQuery.isError ? (
     <QueryErrorAlert
@@ -527,11 +332,15 @@ export function OverviewPage({
   ) : null
 
   return (
-    <div className="space-y-[12px]">
-      {/* 第一段：DawmUI 单行紧凑控制条 */}
-      <Card className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+    <div className="flex w-full min-w-0 flex-col gap-3">
+      {/* 第一段：单行紧凑控制条（时间范围 + 动态恢复默认 + ⓘ 口径说明 | 棘轮刷新 + 账号管理） */}
+      <div
+        data-slot="overview-control-bar"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-[var(--elevation-sm)]"
+      >
         <div className="flex min-w-0 flex-wrap items-center gap-2">
           <DateRangePicker
+            triggerRef={rangeTriggerRef}
             todayDay={resolvedTodayDay}
             supportsRolling24h={useDerivedStats}
             value={effectiveRange}
@@ -541,87 +350,90 @@ export function OverviewPage({
             }}
           />
 
-          {topCoverageBadge && (
+          <ClearFiltersButton
+            visible={isNonDefaultRange}
+            dataSlot="overview-filter-reset"
+            label="恢复默认时间范围"
+            focusAfterClearRef={rangeTriggerRef}
+            onClear={() => {
+              queryClient.setQueryData(rangeKey, defaultRange)
+              setChartRange(defaultRange)
+            }}
+          />
+
+          {degradedCoverageBadge && (
             <Badge
-              variant={topCoverageBadge.variant}
+              variant={degradedCoverageBadge.variant}
               className="h-6 rounded-full px-2.5 text-[11px]"
             >
-              {topCoverageBadge.label}
-            </Badge>
-          )}
-          {topLegacyScopeBadge && (
-            <Badge
-              variant={topLegacyScopeBadge.variant}
-              className="h-6 rounded-full px-2.5 text-[11px]"
-            >
-              {topLegacyScopeBadge.label}
+              {degradedCoverageBadge.label}
             </Badge>
           )}
 
-          {statsBoundaryText && (
-            <span
-              className="truncate text-[12px] text-[var(--muted-foreground)] num-tabular"
-              title={`统计窗口（左闭右开）：${statsBoundaryText}`}
-            >
-              {statsBoundaryText}
-            </span>
-          )}
-          {!stats && calls?.chartWindowDescription && (
-            <span className="hidden truncate text-[12px] text-[var(--muted-foreground)] num-tabular xl:inline">
-              {calls.chartWindowDescription}
-            </span>
-          )}
-
-          {stats && statsCutoffTimestamp && (
-            <span
-              className="inline-flex items-center gap-1 text-[11.5px] text-[var(--muted-foreground)] num-tabular"
-              title={
-                stats.coverage.watermarkAt
-                  ? `统计截止 · ${formatUtc8DateTime(stats.coverage.watermarkAt, { includeSeconds: true })} (UTC+8)｜查询时间 · ${formatUtc8DateTime(stats.asOf, { includeSeconds: true })} (UTC+8)`
-                  : `统计水位未就绪｜查询时间 · ${formatUtc8DateTime(stats.asOf, { includeSeconds: true })} (UTC+8)`
-              }
-            >
-              <Clock size={12} aria-hidden="true" />
-              <span>
-                {stats.coverage.watermarkAt ? '统计截止' : '统计刷新'} ·{' '}
-                {formatUtc8ShortTime(statsCutoffTimestamp)}
-              </span>
-            </span>
-          )}
-          {!stats && calls?.fetchedAt && (
-            <span
-              className="inline-flex items-center gap-1 text-[11.5px] text-[var(--muted-foreground)] num-tabular"
-              title={`调用统计 · ${calls.fetchedAt}`}
-            >
-              <Clock size={12} aria-hidden="true" />
-              <span>调用统计 · {formatUtc8ShortTime(calls.fetchedAt)}</span>
-            </span>
+          {scopeInfoLines.length > 0 && (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button
+                  type="button"
+                  aria-label="统计口径说明"
+                  className="inline-flex size-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors outline-none hover:bg-[var(--elevated)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+                >
+                  <Info
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                </button>
+              </TooltipTrigger>
+              <TooltipContent
+                side="bottom"
+                align="start"
+                className="max-w-xs space-y-1 py-2 text-[11.5px] leading-relaxed font-normal num-tabular"
+              >
+                {scopeInfoLines.map((line) => (
+                  <div key={line}>{line}</div>
+                ))}
+              </TooltipContent>
+            </Tooltip>
           )}
         </div>
 
         <div className="ml-auto flex items-center gap-2">
-          <RefreshButton
+          <RefreshIconButton
+            fetching={isAnyFetching}
+            stale={isRefreshStale}
             label="刷新概览"
-            disabled={isAnyFetching || !session.authenticated}
-            onRefresh={() =>
-              Promise.allSettled([
+            disabled={!session.authenticated}
+            onRefresh={async () => {
+              const results = await Promise.allSettled([
                 poolQuery.refetch(),
                 channelsQuery.refetch(),
                 activeAnalyticsQuery.refetch(),
               ])
-            }
+              void queryClient.invalidateQueries({
+                queryKey: [
+                  OVERVIEW_RECENT_OPS_QUERY_ROOT,
+                  session.sessionEpoch,
+                ],
+              })
+              return results
+            }}
           />
           <Button
             size="sm"
             variant="primary"
-            className="h-9 gap-1.5 px-3 text-[12.5px]"
+            className="h-8 gap-1.5 rounded-lg px-3 text-[12.5px]"
             onClick={() => onDrilldownAccounts({})}
           >
             <span>账号池管理</span>
-            <ArrowRight size={13} aria-hidden="true" />
+            <ArrowRight
+              className="size-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           </Button>
         </div>
-      </Card>
+      </div>
 
       {poolQuery.isError && (
         <QueryErrorAlert
@@ -653,7 +465,7 @@ export function OverviewPage({
           <div
             data-testid="overview-skeleton"
             aria-busy="true"
-            className="space-y-[12px]"
+            className="space-y-3"
           >
             <Card className="console-skeleton h-[92px]" />
             <Card className="console-skeleton h-[42px]" />
@@ -669,24 +481,15 @@ export function OverviewPage({
 
       {hasAnyData && (
         <>
-          {/* 第二段：无缝 5 列 KPI 整条 + 紧贴渠道健康胶囊细带 */}
-          <div className="space-y-[10px]">
-            <OverviewMetrics
-              pool={pool}
-              poolFailed={poolQuery.isError && !pool}
-              channels={mergedChannels}
-              stats={stats}
-              calls={calls}
-              onDrilldownAccounts={onDrilldownAccounts}
-            />
-            {pool && (
-              <HealthRibbon
-                snapshotAt={pool.snapshotAt}
-                channels={mergedChannels}
-                onDrilldownAccounts={onDrilldownAccounts}
-              />
-            )}
-          </div>
+          {/* 第二段：严格 5 列等宽 KPI 整条 + 账号健康胶囊细带 */}
+          <OverviewMetrics
+            pool={pool}
+            poolFailed={poolQuery.isError && !pool}
+            channels={mergedChannels}
+            stats={stats}
+            calls={calls}
+            onDrilldownAccounts={onDrilldownAccounts}
+          />
 
           {analyticsErrorAlert}
 
@@ -696,26 +499,25 @@ export function OverviewPage({
               className="flex items-start gap-2.5 border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/30 px-3.5 py-2.5 text-[12px] num-tabular"
             >
               <Info
-                size={15}
-                className="mt-0.5 shrink-0 text-[var(--status-limited)]"
+                className="mt-0.5 size-3.5 shrink-0 text-[var(--status-limited)]"
+                strokeWidth={1.75}
                 aria-hidden="true"
               />
               <p className="leading-relaxed text-[var(--foreground)]">
-                异步日志队列提示：当前统计周期内检测到日志队列丢弃{' '}
+                日志记录提示：所选区间内检测到{' '}
                 <strong>
                   {stats.coverage.logDroppedCount.toLocaleString('zh-CN')}
                 </strong>{' '}
-                条
+                条记录未能完整入库
                 {stats.coverage.logUncertainCount > 0
-                  ? `、提交状态不明 ${stats.coverage.logUncertainCount.toLocaleString('zh-CN')} 条`
+                  ? `（含 ${stats.coverage.logUncertainCount.toLocaleString('zh-CN')} 条状态未确认）`
                   : ''}
-                ；概览数值反映已落库的<strong>已记录调用</strong>
-                ，不等同于无损全量流水或计费账本。
+                ，概览统计仅反映已记录调用。
               </p>
             </Card>
           )}
 
-          {/* 第三段：8:4 调用趋势与模型占比 */}
+          {/* 第三段：8:4 调用趋势与模型/渠道占比 */}
           {hasAnalyticsData ? (
             <Suspense fallback={<ChartSkeleton />}>
               <OverviewCharts
@@ -736,22 +538,14 @@ export function OverviewPage({
             ))
           )}
 
-          {/* 第四段：模型排行与分渠道调用分析（紧随趋势区，不挤占首屏 8:4 重心） */}
-          {stats && (
-            <OverviewAnalysisTables
-              stats={stats}
-              channelCatalogMap={channelCatalogMap}
-              onDrilldownAccounts={onDrilldownAccounts}
-            />
-          )}
-
-          {/* 第五段：1:1 渠道账号与渠道余额吸顶双栏明细 */}
+          {/* 第四段：1:1 渠道状态（账号/余额切换）与「近期异常与待核验」运维快捷卡 */}
           {pool && (
             <ChannelDetails
               channels={mergedChannels}
               stats={stats}
               calls={calls}
               onDrilldownAccounts={onDrilldownAccounts}
+              onNavigate={onNavigate}
             />
           )}
         </>

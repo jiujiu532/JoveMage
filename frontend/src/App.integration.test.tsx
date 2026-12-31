@@ -2478,7 +2478,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       await within(focusedRegion).findByText('task-f4-succeeded-001'),
     ).toBeInTheDocument()
     expect(
-      await within(focusedRegion).findByText(/图 #1（index=0）/),
+      await within(focusedRegion).findByText('图 #1'),
     ).toBeInTheDocument()
 
     const lightbox = await screen.findByRole('dialog')

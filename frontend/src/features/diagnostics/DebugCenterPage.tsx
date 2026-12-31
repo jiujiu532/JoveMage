@@ -3,6 +3,7 @@ import {
   AlertCircle,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Copy,
   Download,
   ExternalLink,
@@ -12,21 +13,29 @@ import {
   Loader2,
   Play,
   ShieldAlert,
+  SlidersHorizontal,
   Sparkles,
   StopCircle,
   Wand2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { isAbortError, toConsoleErrorInfo } from '@/api/http'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
+import { EmptyState } from '@/components/console/EmptyState'
 import {
   PrivateMediaImage,
   buildCopyablePrivateMediaLink,
   downloadPrivateMedia,
 } from '@/components/console/PrivateMediaImage'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
-import { RefreshButton } from '@/components/ui/refresh-button'
+import {
+  Popover,
+  PopoverContent,
+  PopoverTrigger,
+} from '@/components/ui/popover'
 import {
   SearchableSelect,
   type SearchableSelectOption,
@@ -87,7 +96,6 @@ import {
   formatCatalogLineTitle,
   formatElapsedMs,
   formatLineDisplayName,
-  lineStatusBadgeVariant,
   lineStatusLabel,
   pickDefaultDiagnosticSelection,
   probeLocalImageDimensions,
@@ -172,6 +180,7 @@ function DebugCenterWorkspace({
   const [quality, setQuality] = React.useState<string>(OPTIONAL_SELECT_DEFAULT)
   const [responseFormat, setResponseFormat] =
     React.useState<DiagnosticResponseFormat>('b64_json')
+  const [paramsPopoverOpen, setParamsPopoverOpen] = React.useState(false)
   const [confirmQuotaConsumption, setConfirmQuotaConsumption] =
     React.useState<boolean>(false)
 
@@ -386,6 +395,7 @@ function DebugCenterWorkspace({
       submittingRef.current = false
       setIsSubmitting(false)
       setDownloadingIndex(null)
+      setParamsPopoverOpen(false)
       setConfirmQuotaConsumption(false)
       setLastResult(null)
       setLastFailure(null)
@@ -815,6 +825,7 @@ function DebugCenterWorkspace({
     // 提交触发瞬间立即上锁并自动重置耗额勾选，防双击及后续误提
     submittingRef.current = true
     setIsSubmitting(true)
+    setParamsPopoverOpen(false)
     setConfirmQuotaConsumption(false)
     setLastResult(null)
     setLastFailure(null)
@@ -868,15 +879,6 @@ function DebugCenterWorkspace({
 
   const handleAbortWaiting = () => {
     submitAbortRef.current?.abort()
-  }
-
-  const handleCopyTaskId = async (taskId: string) => {
-    const ok = await copyTextToClipboard(taskId)
-    if (ok) {
-      toast.success(`已复制任务 ID：${taskId}`)
-    } else {
-      toast.error('复制失败，请手动选中复制任务 ID')
-    }
   }
 
   const handleCopyPrivateLink = async (
@@ -969,22 +971,50 @@ function DebugCenterWorkspace({
     return models.map((m) => ({ value: m, label: m, disabled: false }))
   }, [currentChannelGroup?.models, selectedModel])
 
+  const sizeSummaryLabel = React.useMemo(() => {
+    if (size === OPTIONAL_SELECT_DEFAULT) return '默认尺寸'
+    return (
+      DIAGNOSTIC_SIZE_OPTIONS.find((opt) => opt.value === size)?.label ?? size
+    )
+  }, [size])
+
+  const qualitySummaryLabel = React.useMemo(() => {
+    if (quality === OPTIONAL_SELECT_DEFAULT) return '默认画质'
+    const matched = DIAGNOSTIC_QUALITY_OPTIONS.find(
+      (opt) => opt.value === quality,
+    )?.label
+    return matched ? `画质 ${matched}` : quality
+  }, [quality])
+
+  const responseFormatSummaryLabel = React.useMemo(
+    () =>
+      DIAGNOSTIC_RESPONSE_FORMAT_OPTIONS.find(
+        (opt) => opt.value === responseFormat,
+      )?.label ?? '内联 Base64',
+    [responseFormat],
+  )
+
+  const hasCustomParams =
+    size !== OPTIONAL_SELECT_DEFAULT ||
+    quality !== OPTIONAL_SELECT_DEFAULT ||
+    responseFormat !== 'b64_json'
+
   return (
     <div
       data-testid="debug-center-page"
       className="min-w-0 space-y-4"
     >
       {/* ================================================================= */}
-      {/* 第一层：四线路实时能力带（无外层大卡片，画布直出标题栏 + 4 张单层卡） */}
+      {/* 第一层：单行紧凑四线路能力胶囊条（悬停查看账号/编辑/模型详情）      */}
       {/* ================================================================= */}
       <section
         aria-label="四线路实时能力带"
-        className="space-y-3"
+        className="space-y-2.5"
       >
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
-              实时模型目录与四线路能力
+        <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2 shadow-[var(--elevation-sm)]">
+          <div className="flex shrink-0 items-center gap-1.5">
+            <h2 className="text-[12.5px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
+              四线路能力
             </h2>
             <Tooltip>
               <TooltipTrigger asChild>
@@ -994,42 +1024,153 @@ function DebugCenterWorkspace({
                   data-testid="catalog-line-routing-info"
                   className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
                 >
-                  <Info className="size-3.5" aria-hidden="true" />
+                  <Info
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                 </button>
               </TooltipTrigger>
               <TooltipContent
                 side="bottom"
-                className="max-w-[320px] font-normal leading-relaxed"
+                className="max-w-[300px] font-normal leading-relaxed"
               >
-                点击线路仅预选渠道与模型，实际执行线路以服务端响应{' '}
-                <code className="font-mono-tech text-[11.5px]">line_id</code>{' '}
-                为准，不承诺固定 Web / Codex。
+                点击线路仅预选渠道与模型，实际执行线路以服务端调度结果为准，不承诺固定
+                Web / Codex。
               </TooltipContent>
             </Tooltip>
-            <Badge
-              variant={
-                catalogError
-                  ? 'abnormal'
-                  : catalogView.hasAnyAvailableModel
-                    ? 'normal'
-                    : 'neutral'
-              }
-              className="num-tabular"
-            >
-              {catalogError
-                ? '目录加载失败'
-                : catalogLoading && !catalogLoaded
-                  ? '读取目录中…'
-                  : catalogView.hasAnyAvailableModel
-                    ? `实时可用 ${catalogView.runtimeImageModels.size} 个模型`
-                    : '暂无实时可用模型'}
-            </Badge>
+            <span className="num-tabular text-[11.5px] text-[var(--muted-foreground)]">
+              {catalogError ? (
+                <span className="font-medium text-[var(--status-abnormal)]">
+                  目录加载失败
+                </span>
+              ) : catalogLoading && !catalogLoaded ? (
+                '读取目录中…'
+              ) : catalogView.hasAnyAvailableModel ? (
+                <>
+                  可用{' '}
+                  <strong className="font-semibold text-[var(--foreground)]">
+                    {catalogView.runtimeImageModels.size}
+                  </strong>{' '}
+                  模型
+                </>
+              ) : (
+                '暂无可用模型'
+              )}
+            </span>
           </div>
 
-          <div className="flex shrink-0 items-center gap-1.5">
-            <RefreshButton
+          <span
+            aria-hidden="true"
+            className="hidden h-4 w-px shrink-0 bg-[var(--border)] md:block"
+          />
+
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+            {catalogView.lines.length > 0 ? (
+              catalogView.lines.map((line) => {
+                const chGroup = catalogView.channels.find(
+                  (c) => c.channelId === line.channelId,
+                )
+                const hasSelectableModel = Boolean(
+                  chGroup?.enabled && chGroup.models.length > 0,
+                )
+                const isSelectedChannel = selectedChannel === line.channelId
+                const isSelectedModelInLine =
+                  isSelectedChannel &&
+                  selectedModel.length > 0 &&
+                  line.models.includes(selectedModel)
+                const isActiveCard =
+                  isSelectedModelInLine &&
+                  (preselectedLineHint === null ||
+                    preselectedLineHint === line.lineId)
+                const statusDotClass =
+                  line.status === 'ready'
+                    ? 'bg-[var(--status-normal)]'
+                    : line.status === 'unavailable'
+                      ? 'bg-[var(--status-limited)]'
+                      : line.status === 'disabled'
+                        ? 'bg-[var(--status-disabled)]'
+                        : 'bg-[var(--muted-foreground)]/45'
+
+                return (
+                  <Tooltip key={`${line.channelId}:${line.lineId}`}>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        disabled={isSubmitting}
+                        data-testid={`catalog-line-${line.channelId}-${line.lineId}`}
+                        data-active={isActiveCard ? 'true' : undefined}
+                        onClick={() => handleSelectCatalogLine(line)}
+                        className={cn(
+                          'inline-flex h-8 max-w-full cursor-pointer items-center gap-1.5 rounded-lg border px-2.5 text-[12px] transition-colors outline-none',
+                          'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-60',
+                          isActiveCard
+                            ? 'border-[var(--primary)] bg-[var(--primary-soft)]/70 text-[var(--foreground)]'
+                            : 'border-[var(--border)] bg-[var(--canvas)]/60 text-[var(--foreground)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)]',
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-2 shrink-0 rounded-full',
+                            statusDotClass,
+                          )}
+                        />
+                        <span className="truncate font-medium">
+                          {formatCatalogLineTitle(line)}
+                        </span>
+                        <span className="num-tabular shrink-0 text-[11px] text-[var(--muted-foreground)]">
+                          {line.status === 'ready'
+                            ? `${line.models.length} 模型`
+                            : lineStatusLabel(line.status)}
+                        </span>
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent
+                      side="bottom"
+                      className="max-w-[300px] space-y-1 text-[11.5px] font-normal leading-relaxed"
+                    >
+                      <div className="flex items-center justify-between gap-3 font-medium">
+                        <span>{formatCatalogLineTitle(line)}</span>
+                        <span>{lineStatusLabel(line.status)}</span>
+                      </div>
+                      <div className="num-tabular text-[var(--muted-foreground)]">
+                        可用账号 {line.availableAccounts} /{' '}
+                        {line.configuredAccounts} ·{' '}
+                        {line.supportsEdit ? '文生图 + 编辑' : '仅文生图'}
+                      </div>
+                      <div className="font-mono-tech break-words text-[11px]">
+                        {hasSelectableModel
+                          ? line.models.join('、')
+                          : '无实时可用模型'}
+                      </div>
+                      {!line.wired && (
+                        <div className="text-[var(--status-limited)]">
+                          当前线路尚未完成接线
+                        </div>
+                      )}
+                    </TooltipContent>
+                  </Tooltip>
+                )
+              })
+            ) : catalogLoaded && !catalogError ? (
+              <span className="text-[12px] text-[var(--muted-foreground)]">
+                实时目录未返回可用线路，请确认渠道配置后刷新。
+              </span>
+            ) : null}
+          </div>
+
+          <div className="flex shrink-0 items-center">
+            <RefreshIconButton
+              compact
+              fetching={catalogLoading}
+              stale={Boolean(catalogError)}
               label="刷新目录"
-              disabled={!authenticated || catalogLoading || isSubmitting}
+              disabled={
+                !authenticated ||
+                isSubmitting ||
+                (catalogLoading && !catalogLoaded)
+              }
               onRefresh={handleRefreshCatalogs}
             />
           </div>
@@ -1044,6 +1185,7 @@ function DebugCenterWorkspace({
             <div className="flex min-w-0 items-center gap-2">
               <AlertCircle
                 className="size-4 shrink-0 text-[var(--status-abnormal)]"
+                strokeWidth={1.75}
                 aria-hidden="true"
               />
               <span>
@@ -1062,95 +1204,6 @@ function DebugCenterWorkspace({
             </Button>
           </div>
         )}
-
-        {/* 四线路单层卡片网格（零卡套卡） */}
-        {catalogView.lines.length > 0 ? (
-          <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 xl:grid-cols-4">
-            {catalogView.lines.map((line) => {
-              const chGroup = catalogView.channels.find(
-                (c) => c.channelId === line.channelId,
-              )
-              const hasSelectableModel = Boolean(
-                chGroup?.enabled && chGroup.models.length > 0,
-              )
-              const isSelectedChannel = selectedChannel === line.channelId
-              const isSelectedModelInLine =
-                isSelectedChannel &&
-                selectedModel.length > 0 &&
-                line.models.includes(selectedModel)
-              const isActiveCard =
-                isSelectedModelInLine &&
-                (preselectedLineHint === null ||
-                  preselectedLineHint === line.lineId)
-
-              return (
-                <button
-                  key={`${line.channelId}:${line.lineId}`}
-                  type="button"
-                  disabled={isSubmitting}
-                  data-testid={`catalog-line-${line.channelId}-${line.lineId}`}
-                  onClick={() => handleSelectCatalogLine(line)}
-                  className={cn(
-                    'flex min-w-0 flex-col gap-2 rounded-xl border p-3.5 text-left shadow-[var(--shadow-sm)] transition-colors cursor-pointer disabled:cursor-not-allowed disabled:opacity-60',
-                    isActiveCard
-                      ? 'border-[var(--primary)] bg-[var(--primary-soft)]/55'
-                      : 'border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-strong)] hover:bg-[var(--elevated)]/65',
-                  )}
-                >
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="truncate text-[13px] font-semibold text-[var(--foreground)]">
-                      {formatCatalogLineTitle(line)}
-                    </span>
-                    <Badge variant={lineStatusBadgeVariant(line.status)}>
-                      {lineStatusLabel(line.status)}
-                    </Badge>
-                  </div>
-
-                  <div className="flex flex-wrap items-center justify-between gap-1.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                    <span>
-                      可用账号{' '}
-                      <strong className="font-semibold text-[var(--foreground)]">
-                        {line.availableAccounts}
-                      </strong>{' '}
-                      / {line.configuredAccounts}
-                    </span>
-                    <Badge
-                      variant={line.supportsEdit ? 'primary' : 'neutral'}
-                      className="h-[20px] px-1.5 text-[11px]"
-                    >
-                      {line.supportsEdit ? '文生图 + 编辑' : '仅文生图'}
-                    </Badge>
-                  </div>
-
-                  <div className="flex min-w-0 items-center justify-between gap-2 text-[11px] text-[var(--muted-foreground)]">
-                    <span
-                      className={cn(
-                        'truncate',
-                        hasSelectableModel && 'font-mono-tech',
-                      )}
-                    >
-                      {hasSelectableModel
-                        ? line.models.slice(0, 2).join(', ') +
-                          (line.models.length > 2
-                            ? ` +${line.models.length - 2}`
-                            : '')
-                        : '无实时可用模型'}
-                    </span>
-                    {!line.wired && (
-                      <span className="shrink-0 text-[var(--status-limited)]">
-                        未接线
-                      </span>
-                    )}
-                  </div>
-                </button>
-              )
-            })}
-          </div>
-        ) : catalogLoaded && !catalogError ? (
-          <div className="rounded-xl border border-[var(--border)] bg-[var(--card)] px-4 py-5 text-[12.5px] text-[var(--muted-foreground)] shadow-[var(--shadow-sm)]">
-            实时目录未返回任何可用线路。请确认后端渠道配置后点击「刷新目录」。
-          </div>
-        ) : null}
       </section>
 
       {/* ================================================================= */}
@@ -1160,7 +1213,7 @@ function DebugCenterWorkspace({
         {/* 左栏：单图诊断请求表单 */}
         <section
           aria-label="单图诊断请求表单"
-          className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
+          className="min-w-0 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--elevation-sm)]"
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <div>
@@ -1168,11 +1221,7 @@ function DebugCenterWorkspace({
                 单图诊断请求
               </h2>
               <p className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
-                参数仅驻留当前页面内存，按{' '}
-                <code className="font-mono-tech text-[11.5px] text-[var(--foreground)]">
-                  admin_diagnostic
-                </code>{' '}
-                独立统计。
+                每次仅生成 1 张并独立统计，输入参数仅在当前页面会话有效。
               </p>
             </div>
             <Badge variant="neutral">单张生成</Badge>
@@ -1188,6 +1237,7 @@ function DebugCenterWorkspace({
               <div className="flex min-w-0 items-start gap-2">
                 <AlertTriangle
                   className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                  strokeWidth={1.75}
                   aria-hidden="true"
                 />
                 <span>{selectionCheck.reason}</span>
@@ -1222,7 +1272,7 @@ function DebugCenterWorkspace({
             noValidate
             className="space-y-4"
           >
-            {/* 渠道与模型选择（全用 Radix Select，零原生 <select>） */}
+            {/* L1 核心：渠道与模型选择（全用 Radix Select，零原生 <select>） */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="min-w-0 space-y-1.5">
                 <label className="block text-[12.5px] font-medium text-[var(--foreground)]">
@@ -1288,7 +1338,7 @@ function DebugCenterWorkspace({
               </div>
             </div>
 
-            {/* 操作模式切换（SegmentedControl） */}
+            {/* L1 核心：操作模式切换（SegmentedControl） */}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <span className="text-[12.5px] font-medium text-[var(--foreground)]">
@@ -1296,8 +1346,8 @@ function DebugCenterWorkspace({
                 </span>
                 <span className="text-[11.5px] text-[var(--muted-foreground)]">
                   {currentChannelSupportsEdit
-                    ? '当前渠道支持文生图与 1–16 张参考图编辑'
-                    : '当前渠道仅支持文生图（参考图编辑已禁用）'}
+                    ? '支持文生图与 1–16 张参考图编辑'
+                    : '当前渠道仅支持文生图'}
                 </span>
               </div>
               <div className="flex flex-wrap items-center gap-2">
@@ -1341,7 +1391,7 @@ function DebugCenterWorkspace({
               />
             )}
 
-            {/* 提示词（含实时 UTF-8 字节计数 / 32 KiB 上限） */}
+            {/* L1 核心：提示词（含实时 UTF-8 字节计数 / 32 KiB 上限） */}
             <div className="space-y-1.5">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <label
@@ -1394,84 +1444,167 @@ function DebugCenterWorkspace({
               )}
             </div>
 
-            {/* 可选参数：尺寸 / 画质 / 返回格式（全用 Radix Select，零原生 <select>） */}
-            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-              <div className="min-w-0 space-y-1.5">
-                <label className="block text-[12px] font-medium text-[var(--foreground)]">
-                  尺寸（可选）
-                </label>
-                <Select
-                  value={size}
-                  disabled={isSubmitting}
-                  onValueChange={(next) => {
-                    setSize(next)
-                    resetQuotaConfirmation()
-                  }}
+            {/* L2 渐进披露：低频可选参数（尺寸 / 画质 / 返回格式）收敛为摘要胶囊 + Popover */}
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Popover
+                open={paramsPopoverOpen}
+                onOpenChange={setParamsPopoverOpen}
+              >
+                <PopoverTrigger asChild>
+                  <button
+                    type="button"
+                    disabled={isSubmitting}
+                    aria-label="生成参数设置"
+                    data-testid="diagnostic-params-trigger"
+                    data-filtered={hasCustomParams ? 'true' : undefined}
+                    className={cn(
+                      'inline-flex h-8 max-w-full cursor-pointer items-center gap-2 rounded-lg border px-2.5 text-[12px] transition-colors outline-none',
+                      'focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] disabled:cursor-not-allowed disabled:opacity-50',
+                      hasCustomParams
+                        ? 'border-[var(--primary)]/45 bg-[var(--primary-soft)]/55 text-[var(--foreground)] hover:border-[var(--primary)]'
+                        : 'border-[var(--border)] bg-[var(--canvas)]/60 text-[var(--foreground)] hover:border-[var(--border-strong)] hover:bg-[var(--hover)]',
+                    )}
+                  >
+                    <SlidersHorizontal
+                      className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span className="truncate">
+                      参数：{sizeSummaryLabel} · {qualitySummaryLabel} ·{' '}
+                      {responseFormatSummaryLabel}
+                    </span>
+                    <ChevronDown
+                      className={cn(
+                        'size-3.5 shrink-0 text-[var(--muted-foreground)] transition-transform duration-150',
+                        paramsPopoverOpen && 'rotate-180',
+                      )}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </button>
+                </PopoverTrigger>
+                <PopoverContent
+                  align="start"
+                  sideOffset={6}
+                  aria-label="生成参数设置面板"
+                  className="w-[300px] space-y-3 p-3.5"
                 >
-                  <SelectTrigger aria-label="尺寸" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DIAGNOSTIC_SIZE_OPTIONS.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                  <div className="flex items-center justify-between gap-2 border-b border-[var(--border)] pb-2">
+                    <span className="text-[12.5px] font-semibold text-[var(--foreground)]">
+                      生成参数微调
+                    </span>
+                    {hasCustomParams && (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSize(OPTIONAL_SELECT_DEFAULT)
+                          setQuality(OPTIONAL_SELECT_DEFAULT)
+                          setResponseFormat('b64_json')
+                          resetQuotaConfirmation()
+                        }}
+                        className="cursor-pointer text-[11.5px] font-medium text-[var(--primary-text)] hover:underline"
+                      >
+                        恢复默认
+                      </button>
+                    )}
+                  </div>
 
-              <div className="min-w-0 space-y-1.5">
-                <label className="block text-[12px] font-medium text-[var(--foreground)]">
-                  画质（可选）
-                </label>
-                <Select
-                  value={quality}
-                  disabled={isSubmitting}
-                  onValueChange={(next) => {
-                    setQuality(next)
-                    resetQuotaConfirmation()
-                  }}
-                >
-                  <SelectTrigger aria-label="画质" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DIAGNOSTIC_QUALITY_OPTIONS.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                  <div className="space-y-2.5">
+                    <div className="min-w-0 space-y-1">
+                      <label className="block text-[12px] font-medium text-[var(--foreground)]">
+                        尺寸（可选）
+                      </label>
+                      <Select
+                        value={size}
+                        disabled={isSubmitting}
+                        onValueChange={(next) => {
+                          setSize(next)
+                          resetQuotaConfirmation()
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          filtered={size !== OPTIONAL_SELECT_DEFAULT}
+                          aria-label="尺寸"
+                          className="w-full"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {DIAGNOSTIC_SIZE_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
 
-              <div className="min-w-0 space-y-1.5">
-                <label className="block text-[12px] font-medium text-[var(--foreground)]">
-                  返回格式
-                </label>
-                <Select
-                  value={responseFormat}
-                  disabled={isSubmitting}
-                  onValueChange={(next) => {
-                    if (next === 'b64_json' || next === 'url') {
-                      setResponseFormat(next)
-                      resetQuotaConfirmation()
-                    }
-                  }}
-                >
-                  <SelectTrigger aria-label="返回格式" className="w-full">
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectContent>
-                    {DIAGNOSTIC_RESPONSE_FORMAT_OPTIONS.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
-                      </SelectItem>
-                    ))}
-                  </SelectContent>
-                </Select>
-              </div>
+                    <div className="min-w-0 space-y-1">
+                      <label className="block text-[12px] font-medium text-[var(--foreground)]">
+                        画质（可选）
+                      </label>
+                      <Select
+                        value={quality}
+                        disabled={isSubmitting}
+                        onValueChange={(next) => {
+                          setQuality(next)
+                          resetQuotaConfirmation()
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          filtered={quality !== OPTIONAL_SELECT_DEFAULT}
+                          aria-label="画质"
+                          className="w-full"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {DIAGNOSTIC_QUALITY_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+
+                    <div className="min-w-0 space-y-1">
+                      <label className="block text-[12px] font-medium text-[var(--foreground)]">
+                        返回格式
+                      </label>
+                      <Select
+                        value={responseFormat}
+                        disabled={isSubmitting}
+                        onValueChange={(next) => {
+                          if (next === 'b64_json' || next === 'url') {
+                            setResponseFormat(next)
+                            resetQuotaConfirmation()
+                          }
+                        }}
+                      >
+                        <SelectTrigger
+                          size="sm"
+                          filtered={responseFormat !== 'b64_json'}
+                          aria-label="返回格式"
+                          className="w-full"
+                        >
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectContent>
+                          {DIAGNOSTIC_RESPONSE_FORMAT_OPTIONS.map((opt) => (
+                            <SelectItem key={opt.value} value={opt.value}>
+                              {opt.label}
+                            </SelectItem>
+                          ))}
+                        </SelectContent>
+                      </Select>
+                    </div>
+                  </div>
+                </PopoverContent>
+              </Popover>
             </div>
 
             {/* 显式耗额确认勾选（无内嵌框，细线分隔；修改任一参数、编辑文件或提交后立即自动重置） */}
@@ -1490,6 +1623,7 @@ function DebugCenterWorkspace({
                   <span className="inline-flex items-center gap-1.5">
                     <AlertTriangle
                       className="size-3.5 shrink-0 text-[var(--status-limited)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                     <span>
@@ -1506,7 +1640,11 @@ function DebugCenterWorkspace({
             {/* 图片尺寸探测提示 */}
             {isProbingAnyFile && (
               <p className="flex items-center gap-1.5 text-[12px] text-[var(--muted-foreground)]">
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                <Loader2
+                  className="size-3.5 animate-spin"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 正在解析本地参考图/蒙版像素尺寸，完成后即可提交…
               </p>
             )}
@@ -1521,7 +1659,11 @@ function DebugCenterWorkspace({
                     size="sm"
                     onClick={handleAbortWaiting}
                   >
-                    <StopCircle className="size-3.5" aria-hidden="true" />
+                    <StopCircle
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                     <span>中止本地等待</span>
                   </Button>
                 )}
@@ -1552,13 +1694,18 @@ function DebugCenterWorkspace({
                   <>
                     <Loader2
                       className="size-4 animate-spin"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                     <span>诊断执行中…</span>
                   </>
                 ) : (
                   <>
-                    <Play className="size-3.5" aria-hidden="true" />
+                    <Play
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                     <span>发起单图诊断</span>
                   </>
                 )}
@@ -1571,15 +1718,19 @@ function DebugCenterWorkspace({
         <section
           aria-label="本次诊断结果区"
           data-testid="diagnostic-result-panel"
-          className="flex min-w-0 flex-col rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
+          className="flex min-w-0 flex-col rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--elevation-sm)]"
         >
           <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
             <h2 className="text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]">
-              本次诊断结果与核对指引
+              本次诊断结果
             </h2>
             {lastResult && (
               <Badge variant="normal">
-                <CheckCircle2 className="size-3" aria-hidden="true" />
+                <CheckCircle2
+                  className="size-3"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 诊断成功
               </Badge>
             )}
@@ -1605,6 +1756,7 @@ function DebugCenterWorkspace({
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-10 text-center">
               <Loader2
                 className="size-7 animate-spin text-[var(--primary)]"
+                strokeWidth={1.75}
                 aria-hidden="true"
               />
               <div className="space-y-1">
@@ -1612,162 +1764,19 @@ function DebugCenterWorkspace({
                   正在调用上游执行单图诊断（最长等待 1200 秒）…
                 </p>
                 <p className="text-[12px] text-[var(--muted-foreground)]">
-                  请求已锁定单飞防连点；请勿刷新页面或重复提交，以免造成重复扣费。
+                  已锁定防重提交，请勿刷新页面或重复点击。
                 </p>
               </div>
             </div>
           ) : lastResult ? (
             <div className="space-y-4">
-              {/* 实际执行线路显著提示（单层无卡套卡） */}
+              {/* 主角置顶：生成大图与高频操作栏 */}
               <div
-                data-testid="diagnostic-actual-line-banner"
-                className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] pb-3"
+                data-testid="diagnostic-hero-result"
+                className="space-y-3"
               >
-                <div className="min-w-0 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--foreground)]">
-                    <span>
-                      实际执行线路：
-                      {formatLineDisplayName(
-                        lastResult.channelId,
-                        lastResult.lineId,
-                      )}
-                    </span>
-                    <Badge variant="info" className="font-mono-tech">
-                      line_id: {lastResult.lineId}
-                    </Badge>
-                    {lastResult.replayed && (
-                      <Badge variant="limited">幂等重放</Badge>
-                    )}
-                  </div>
-                  {preselectedLineHint &&
-                    preselectedLineHint !== lastResult.lineId && (
-                      <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                        提示：此前预选了 {formatRouteLineLabel(preselectedLineHint)}{' '}
-                        线路，服务端实际调度至{' '}
-                        <code className="font-mono-tech text-[var(--foreground)]">
-                          {lastResult.lineId}
-                        </code>{' '}
-                        执行。
-                      </p>
-                    )}
-                </div>
-
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={!onOpenTaskDetail}
-                    onClick={() => onOpenTaskDetail?.(lastResult.taskId)}
-                    className="h-7 px-2.5 text-[11.5px]"
-                  >
-                    <ExternalLink className="size-3.5" aria-hidden="true" />
-                    <span>查看任务详情</span>
-                  </Button>
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    disabled={
-                      !onOpenTaskInGallery ||
-                      (lastResult.savedRels.length === 0 &&
-                        lastResult.images.length === 0)
-                    }
-                    onClick={() => onOpenTaskInGallery?.(lastResult.taskId, 0)}
-                    className="h-7 px-2.5 text-[11.5px]"
-                  >
-                    <Images className="size-3.5" aria-hidden="true" />
-                    <span>在图库中定位</span>
-                  </Button>
-                </div>
-              </div>
-
-              {/* 脱敏元数据网格（扁平无嵌套框） */}
-              <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 text-[12px] sm:grid-cols-2">
-                <div className="sm:col-span-2">
-                  <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                    权威任务 ID
-                  </dt>
-                  <dd className="mt-0.5 flex items-center gap-1.5">
-                    <code className="font-mono-tech break-all text-[12px] font-semibold text-[var(--foreground)]">
-                      {lastResult.taskId}
-                    </code>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="复制任务 ID"
-                      onClick={() => void handleCopyTaskId(lastResult.taskId)}
-                      className="size-6 shrink-0"
-                    >
-                      <Copy className="size-3" aria-hidden="true" />
-                    </Button>
-                  </dd>
-                </div>
-
-                <div>
-                  <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                    渠道 / 实际线路
-                  </dt>
-                  <dd className="mt-0.5 font-medium text-[var(--foreground)]">
-                    {lastResult.channelId} /{' '}
-                    <code className="font-mono-tech">{lastResult.lineId}</code>
-                  </dd>
-                </div>
-
-                <div>
-                  <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                    模型 / 模式
-                  </dt>
-                  <dd className="mt-0.5 font-mono-tech text-[var(--foreground)]">
-                    {lastResult.model} · {lastResult.operation}
-                  </dd>
-                </div>
-
-                <div>
-                  <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                    耗时 / 重放标识
-                  </dt>
-                  <dd className="mt-0.5 num-tabular text-[var(--foreground)]">
-                    {formatElapsedMs(lastResult.elapsedMs)} ·{' '}
-                    {lastResult.replayed ? '重放命中' : '新执行'}
-                  </dd>
-                </div>
-
-                <div>
-                  <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                    出口代理来源
-                  </dt>
-                  <dd
-                    className={cn(
-                      'mt-0.5 text-[var(--foreground)]',
-                      lastResult.proxySource && 'font-mono-tech',
-                    )}
-                  >
-                    {lastResult.proxySource || '—'}
-                  </dd>
-                </div>
-
-                {lastResult.savedRels.length > 0 && (
-                  <div className="sm:col-span-2">
-                    <dt className="text-[11.5px] text-[var(--muted-foreground)]">
-                      已落盘相对路径
-                    </dt>
-                    <dd className="mt-1 space-y-1">
-                      {lastResult.savedRels.map((rel) => (
-                        <code
-                          key={rel}
-                          className="font-mono-tech block break-all rounded bg-[var(--card)] px-2 py-1 text-[11.5px] text-[var(--foreground)]"
-                        >
-                          {rel}
-                        </code>
-                      ))}
-                    </dd>
-                  </div>
-                )}
-              </dl>
-
-              {/* 返回产物预览列表 */}
-              {lastResult.images.length > 0 ? (
-                <div className="space-y-3">
-                  {lastResult.images.map((img, idx) => {
+                {lastResult.images.length > 0 ? (
+                  lastResult.images.map((img, idx) => {
                     const fallbackRel =
                       img.rel ?? lastResult.savedRels[idx] ?? ''
                     const fallbackLogicalPath = fallbackRel
@@ -1793,7 +1802,7 @@ function DebugCenterWorkspace({
                     return (
                       <div
                         key={`${lastResult.taskId}-img-${idx}`}
-                        className="space-y-2.5 border-t border-[var(--border)] pt-3"
+                        className="space-y-2.5"
                       >
                         {hasPrivateSource ? (
                           <PrivateMediaImage
@@ -1804,15 +1813,15 @@ function DebugCenterWorkspace({
                             kind="original"
                             lazy={false}
                             alt={`单图诊断产物 #${idx + 1}`}
-                            className="aspect-square max-h-[340px] w-full rounded-lg border border-[var(--border)]"
+                            className="aspect-square max-h-[360px] w-full rounded-lg bg-[#14171d]"
                           />
                         ) : safeInlineDataUrl ? (
-                          <div className="flex max-h-[340px] w-full items-center justify-center overflow-hidden rounded-lg border border-[var(--border)] bg-[var(--elevated)]/60">
+                          <div className="flex max-h-[360px] w-full items-center justify-center overflow-hidden rounded-lg bg-[#14171d]">
                             <img
                               src={safeInlineDataUrl}
                               alt={`单图诊断内联产物 #${idx + 1}`}
                               draggable={false}
-                              className="max-h-[340px] w-full object-contain"
+                              className="max-h-[360px] w-full object-contain"
                             />
                           </div>
                         ) : (
@@ -1822,6 +1831,7 @@ function DebugCenterWorkspace({
                           >
                             <ShieldAlert
                               className="size-4 shrink-0"
+                              strokeWidth={1.75}
                               aria-hidden="true"
                             />
                             <span>
@@ -1830,25 +1840,7 @@ function DebugCenterWorkspace({
                           </div>
                         )}
 
-                        <div className="flex flex-wrap items-center gap-2">
-                          {hasPrivateSource && (
-                            <Button
-                              variant="outline"
-                              size="sm"
-                              disabled={!copyableLink}
-                              onClick={() =>
-                                void handleCopyPrivateLink(
-                                  img.url,
-                                  fallbackLogicalPath || undefined,
-                                )
-                              }
-                              className="h-7 px-2.5 text-[11.5px]"
-                            >
-                              <Copy className="size-3.5" aria-hidden="true" />
-                              <span>复制私图链接</span>
-                            </Button>
-                          )}
-
+                        <div className="flex flex-wrap items-center gap-1.5">
                           <Button
                             variant="outline"
                             size="sm"
@@ -1867,7 +1859,11 @@ function DebugCenterWorkspace({
                             }
                             className="h-7 px-2.5 text-[11.5px]"
                           >
-                            <Download className="size-3.5" aria-hidden="true" />
+                            <Download
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
                             <span>
                               {downloadingIndex === idx
                                 ? '下载中…'
@@ -1876,6 +1872,28 @@ function DebugCenterWorkspace({
                                   : '下载本地图'}
                             </span>
                           </Button>
+
+                          {hasPrivateSource && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={!copyableLink}
+                              onClick={() =>
+                                void handleCopyPrivateLink(
+                                  img.url,
+                                  fallbackLogicalPath || undefined,
+                                )
+                              }
+                              className="h-7 px-2.5 text-[11.5px]"
+                            >
+                              <Copy
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                              <span>复制私图链接</span>
+                            </Button>
+                          )}
 
                           <Button
                             variant="outline"
@@ -1886,9 +1904,32 @@ function DebugCenterWorkspace({
                             }
                             className="h-7 px-2.5 text-[11.5px]"
                           >
-                            <Images className="size-3.5" aria-hidden="true" />
+                            <Images
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
                             <span>在图库中定位</span>
                           </Button>
+
+                          {idx === 0 && (
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              disabled={!onOpenTaskDetail}
+                              onClick={() =>
+                                onOpenTaskDetail?.(lastResult.taskId)
+                              }
+                              className="h-7 px-2.5 text-[11.5px]"
+                            >
+                              <ExternalLink
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                              <span>查看任务详情</span>
+                            </Button>
+                          )}
                         </div>
 
                         {img.revisedPrompt && (
@@ -1903,13 +1944,162 @@ function DebugCenterWorkspace({
                         )}
                       </div>
                     )
-                  })}
+                  })
+                ) : (
+                  <div className="space-y-2.5 py-4 text-center">
+                    <p className="text-[12px] text-[var(--muted-foreground)]">
+                      本次响应未附带内联或私图预览条目，请查看任务详情核对已落盘产物。
+                    </p>
+                    <div className="flex flex-wrap items-center justify-center gap-1.5">
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!onOpenTaskDetail}
+                        onClick={() => onOpenTaskDetail?.(lastResult.taskId)}
+                        className="h-7 px-2.5 text-[11.5px]"
+                      >
+                        <ExternalLink
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>查看任务详情</span>
+                      </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={
+                          !onOpenTaskInGallery ||
+                          lastResult.savedRels.length === 0
+                        }
+                        onClick={() =>
+                          onOpenTaskInGallery?.(lastResult.taskId, 0)
+                        }
+                        className="h-7 px-2.5 text-[11.5px]"
+                      >
+                        <Images
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>在图库中定位</span>
+                      </Button>
+                    </div>
+                  </div>
+                )}
+              </div>
+
+              {/* 元信息与实际线路下置为清爽 divide-y 分段 */}
+              <div
+                data-testid="diagnostic-result-meta"
+                className="divide-y divide-[var(--border)] border-t border-[var(--border)]"
+              >
+                <div
+                  data-testid="diagnostic-actual-line-banner"
+                  className="space-y-0.5 py-3"
+                >
+                  <div className="flex flex-wrap items-center gap-2 text-[12.5px] font-semibold text-[var(--foreground)]">
+                    <span>
+                      实际执行线路：
+                      {formatLineDisplayName(
+                        lastResult.channelId,
+                        lastResult.lineId,
+                      )}
+                    </span>
+                    {lastResult.replayed && (
+                      <Badge variant="limited">幂等重放</Badge>
+                    )}
+                  </div>
+                  {preselectedLineHint &&
+                    preselectedLineHint !== lastResult.lineId && (
+                      <p className="text-[11.5px] text-[var(--muted-foreground)]">
+                        提示：此前预选了{' '}
+                        {formatRouteLineLabel(preselectedLineHint)}{' '}
+                        线路，服务端实际调度至{' '}
+                        <span className="font-medium text-[var(--foreground)]">
+                          {formatLineDisplayName(
+                            lastResult.channelId,
+                            lastResult.lineId,
+                          )}
+                        </span>{' '}
+                        执行。
+                      </p>
+                    )}
                 </div>
-              ) : (
-                <p className="border-t border-[var(--border)] py-5 text-center text-[12px] text-[var(--muted-foreground)]">
-                  本次响应未附带内联或私图预览条目，请点击上方「查看任务详情」核对落盘产物。
-                </p>
-              )}
+
+                <dl className="grid grid-cols-1 gap-x-4 gap-y-2.5 pt-3 text-[12px] sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <dt className="text-[11.5px] text-[var(--muted-foreground)]">
+                      任务 ID
+                    </dt>
+                    <dd className="dk-copyable mt-0.5 inline-flex max-w-full items-center gap-1.5">
+                      <code className="font-mono-tech break-all text-[12px] font-semibold text-[var(--foreground)]">
+                        {lastResult.taskId}
+                      </code>
+                      <MicroCopyButton
+                        value={lastResult.taskId}
+                        label="复制任务 ID"
+                        copiedText={`已复制任务 ID：${lastResult.taskId}`}
+                      />
+                    </dd>
+                  </div>
+
+                  <div>
+                    <dt className="text-[11.5px] text-[var(--muted-foreground)]">
+                      模型 / 模式
+                    </dt>
+                    <dd className="mt-0.5 text-[var(--foreground)]">
+                      <span className="font-mono-tech">{lastResult.model}</span>{' '}
+                      ·{' '}
+                      {lastResult.operation === 'edit'
+                        ? '参考图编辑'
+                        : '文生图'}
+                    </dd>
+                  </div>
+
+                  <div>
+                    <dt className="text-[11.5px] text-[var(--muted-foreground)]">
+                      耗时 / 执行状态
+                    </dt>
+                    <dd className="num-tabular mt-0.5 text-[var(--foreground)]">
+                      {formatElapsedMs(lastResult.elapsedMs)} ·{' '}
+                      {lastResult.replayed ? '幂等重放' : '新执行'}
+                    </dd>
+                  </div>
+
+                  <div>
+                    <dt className="text-[11.5px] text-[var(--muted-foreground)]">
+                      出口代理来源
+                    </dt>
+                    <dd
+                      className={cn(
+                        'mt-0.5 text-[var(--foreground)]',
+                        lastResult.proxySource && 'font-mono-tech',
+                      )}
+                    >
+                      {lastResult.proxySource || '—'}
+                    </dd>
+                  </div>
+
+                  {lastResult.savedRels.length > 0 && (
+                    <div className="sm:col-span-2">
+                      <dt className="text-[11.5px] text-[var(--muted-foreground)]">
+                        已保存路径
+                      </dt>
+                      <dd className="mt-1 space-y-1">
+                        {lastResult.savedRels.map((rel) => (
+                          <code
+                            key={rel}
+                            className="font-mono-tech block break-all rounded bg-[var(--canvas)]/70 px-2 py-1 text-[11.5px] text-[var(--foreground)]"
+                          >
+                            {rel}
+                          </code>
+                        ))}
+                      </dd>
+                    </div>
+                  )}
+                </dl>
+              </div>
             </div>
           ) : lastFailure ? (
             <div className="space-y-3.5" data-testid="diagnostic-failure-box">
@@ -1929,11 +2119,13 @@ function DebugCenterWorkspace({
                   lastFailure.category === 'local_timeout_or_network' ? (
                     <AlertTriangle
                       className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                   ) : (
                     <AlertCircle
                       className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                   )}
@@ -2037,7 +2229,11 @@ function DebugCenterWorkspace({
                       pendingWorkspaceRef.current?.expandAndScrollIntoView()
                     }
                   >
-                    <ShieldAlert className="size-3.5" aria-hidden="true" />
+                    <ShieldAlert
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                     <span>展开待核验工作区核对</span>
                   </Button>
                   <Button
@@ -2046,27 +2242,25 @@ function DebugCenterWorkspace({
                     disabled={!onNavigateToImageTasks}
                     onClick={() => onNavigateToImageTasks?.()}
                   >
-                    <ExternalLink className="size-3.5" aria-hidden="true" />
+                    <ExternalLink
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                     <span>前往图片任务列表核对</span>
                   </Button>
                 </div>
               </div>
             </div>
           ) : (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2.5 px-4 py-10 text-center">
-              <ImageIcon
-                className="size-7 text-[var(--muted-foreground)] opacity-70"
-                aria-hidden="true"
-              />
-              <div className="space-y-1">
-                <p className="text-[13px] font-medium text-[var(--foreground)]">
-                  尚未发起本次单图诊断
-                </p>
-                <p className="max-w-[360px] text-[12px] text-[var(--muted-foreground)]">
-                  在左侧选择实时可用渠道与模型、填写提示词并手动勾选耗额确认后，点击「发起单图诊断」；刷新或重新访问页面绝不会自动生图。
-                </p>
-              </div>
-            </div>
+            <EmptyState
+              variant="fill"
+              framed={false}
+              tone="neutral"
+              icon={<ImageIcon strokeWidth={1.75} />}
+              title="尚未发起单图诊断"
+              description="在左侧选择渠道与模型、填写提示词并确认额度消耗后，即可发起单图测试。"
+            />
           )}
         </section>
       </div>

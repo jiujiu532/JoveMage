@@ -14,6 +14,7 @@ import {
 import type { ApiKeyRecord } from '@/contracts/console'
 import { formatUtc8DateTime } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -55,20 +56,33 @@ function KeyStatusBadge({ enabled }: { enabled: boolean }) {
   if (enabled) {
     return (
       <Badge variant="normal">
-        <CheckCircle2 className="h-[13px] w-[13px] shrink-0" aria-hidden="true" />
+        <CheckCircle2
+          className="h-[13px] w-[13px] shrink-0"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
         <span>已启用</span>
       </Badge>
     )
   }
   return (
     <Badge variant="disabled">
-      <CircleDashed className="h-[13px] w-[13px] shrink-0" aria-hidden="true" />
+      <CircleDashed
+        className="h-[13px] w-[13px] shrink-0"
+        strokeWidth={1.75}
+        aria-hidden="true"
+      />
       <span>已禁用</span>
     </Badge>
   )
 }
 
-function KeyAuthBadges({
+/**
+ * 克制化的渠道 / 线路授权展示：
+ * 仅异常态「历史零授权」使用红标 Badge，其余渠道以清爽排版文字展示，
+ * 避免每行叠加 4–5 枚彩色胶囊造成视觉噪声。
+ */
+function KeyAuthSummary({
   item,
   channelLabelMap,
 }: {
@@ -79,33 +93,53 @@ function KeyAuthBadges({
   const showRoute = isChatgptAllowedByRecord(item)
   const routeMode = normalizeRouteMode(item.allowedRoutes)
 
-  return (
-    <div className="flex flex-wrap items-center gap-1">
-      {mode === 'all' && <Badge variant="primary">全部渠道</Badge>}
-      {mode === 'legacy_none' && (
-        <Badge
-          variant="abnormal"
-          title="历史零授权：原授权渠道已全部下线，当前不可调用任何渠道"
-        >
-          <AlertTriangle className="h-3 w-3 shrink-0" aria-hidden="true" />
-          <span>历史零授权</span>
-        </Badge>
-      )}
-      {mode === 'selected' &&
-        (item.allowedChannels ?? []).map((ch) => (
-          <Badge key={ch} variant="info">
-            {resolveChannelDisplayName(ch, channelLabelMap)}
-          </Badge>
-        ))}
+  if (mode === 'legacy_none') {
+    return (
+      <Badge
+        variant="abnormal"
+        title="历史零授权：原授权渠道已全部下线，当前不可调用任何渠道"
+      >
+        <AlertTriangle
+          className="h-3 w-3 shrink-0"
+          strokeWidth={1.75}
+          aria-hidden="true"
+        />
+        <span>历史零授权</span>
+      </Badge>
+    )
+  }
 
-      {showRoute && (
-        <Badge
-          variant={routeMode === 'auto' ? 'neutral' : 'limited'}
-          title={`ChatGPT 执行线路：${formatRouteModeLabel(routeMode)}`}
-        >
-          {formatRouteModeLabel(routeMode)}
-        </Badge>
-      )}
+  const channelText =
+    mode === 'all'
+      ? '全部渠道'
+      : (item.allowedChannels ?? [])
+          .map((ch) => resolveChannelDisplayName(ch, channelLabelMap))
+          .join(' · ')
+
+  return (
+    <div className="flex flex-wrap items-center gap-1.5 text-[12.5px]">
+      <span
+        className="truncate font-medium text-[var(--foreground)]"
+        title={channelText}
+      >
+        {channelText}
+      </span>
+      {showRoute &&
+        (routeMode === 'auto' ? (
+          <span
+            className="text-[11.5px] text-[var(--muted-foreground)]"
+            title="ChatGPT 执行线路：自动分流"
+          >
+            · 自动分流
+          </span>
+        ) : (
+          <span
+            className="inline-flex h-[20px] items-center rounded bg-[var(--elevated)] px-1.5 text-[11px] font-medium text-[var(--muted-foreground)] whitespace-nowrap"
+            title={`ChatGPT 执行线路：${formatRouteModeLabel(routeMode)}`}
+          >
+            {formatRouteModeLabel(routeMode)}
+          </span>
+        ))}
     </div>
   )
 }
@@ -166,7 +200,11 @@ function KeyRowMoreMenu({
           aria-label={`更多操作 ${item.name}`}
           className="size-7 hover:text-[var(--foreground)]"
         >
-          <MoreHorizontal className="size-3.5" aria-hidden="true" />
+          <MoreHorizontal
+            className="size-3.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -189,6 +227,7 @@ function KeyRowMoreMenu({
         >
           <KeyRound
             className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <span>轮换密钥</span>
@@ -202,7 +241,11 @@ function KeyRowMoreMenu({
           onClick={() => handleOpenConfirmAction(onRequestDelete)}
           className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--status-abnormal)] transition-colors hover:bg-[var(--status-abnormal-bg)] disabled:cursor-not-allowed disabled:opacity-50"
         >
-          <Trash2 className="size-3.5 shrink-0" aria-hidden="true" />
+          <Trash2
+            className="size-3.5 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <span>删除密钥</span>
         </button>
       </PopoverContent>
@@ -235,58 +278,46 @@ export function KeysTable({
     (showUsage ? 1 : 0) +
     (showActivity ? 1 : 0)
 
+  const thClass =
+    'h-9 bg-[var(--card)] px-2.5 text-[12px] font-medium tracking-wide whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]'
+
   return (
     <table className="w-full shrink-0 border-separate border-spacing-0 text-left">
-      <thead>
+      <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[inset_0_-1px_0_var(--border)]">
         <tr>
-          <th
-            scope="col"
-            className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-3 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-          >
+          <th scope="col" className={cn(thClass, 'px-3')}>
             密钥名称 / 前缀
           </th>
-          <th
-            scope="col"
-            className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-          >
+          <th scope="col" className={thClass}>
             状态
           </th>
           {showAuth && (
-            <th
-              scope="col"
-              className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-            >
+            <th scope="col" className={thClass}>
               渠道 / 线路授权
             </th>
           )}
           {showIp && (
-            <th
-              scope="col"
-              className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-            >
+            <th scope="col" className={thClass}>
               单钥 IP 限制
             </th>
           )}
           {showUsage && (
             <th
               scope="col"
-              title="按密钥历史累计调用次数（非图片张数，也非当页合计）"
-              className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
+              title="按密钥历史累计调用次数"
+              className={thClass}
             >
               累计调用统计
             </th>
           )}
           {showActivity && (
-            <th
-              scope="col"
-              className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-            >
+            <th scope="col" className={thClass}>
               最近使用 / 轮换
             </th>
           )}
           <th
             scope="col"
-            className="sticky top-0 right-0 z-20 h-9 w-[108px] border-b border-l border-[var(--border)] bg-[var(--elevated)] px-2 text-center text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] [border-left-style:dashed]"
+            className="dk-col-pin h-9 w-[104px] bg-[var(--card)] px-2 text-center text-[12px] font-medium tracking-wide whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)] [thead_&]:bg-[var(--card)]"
           >
             操作
           </th>
@@ -297,16 +328,24 @@ export function KeysTable({
         {isInitialLoading
           ? showSkeleton &&
             Array.from({ length: 5 }, (_, idx) => (
-              <tr key={`key-skel-${idx}`} aria-hidden="true">
+              <tr
+                key={`key-skel-${idx}`}
+                data-skeleton="true"
+                aria-hidden="true"
+                className="dk-sticky-row h-10 [&:not(:last-child)>td]:border-b"
+              >
                 {Array.from({ length: colCount }, (__, colIdx) => (
                   <td
                     key={`col-${colIdx}`}
-                    className="h-14 border-b border-[var(--border)] px-3"
+                    className={cn(
+                      'h-10 border-[var(--border)] px-3 align-middle',
+                      colIdx === colCount - 1 && 'dk-col-pin px-2 text-center',
+                    )}
                   >
                     <div
                       className={cn(
-                        'console-skeleton h-4 rounded',
-                        colIdx === colCount - 1 ? 'mx-auto w-20' : 'w-3/4',
+                        'console-skeleton h-3.5 rounded',
+                        colIdx === colCount - 1 ? 'mx-auto w-16' : 'w-3/4',
                       )}
                     />
                   </td>
@@ -325,40 +364,45 @@ export function KeysTable({
                 <tr
                   key={item.id}
                   data-key-row={item.id}
-                  className="group/row transition-colors hover:bg-[var(--hover)] [&:not(:last-child)>td]:border-b"
+                  className="dk-sticky-row transition-colors [&:not(:last-child)>td]:border-b"
                 >
-                  <td className="border-[var(--border)] px-3 py-2.5 align-middle">
+                  <td className="border-[var(--border)] px-3 py-1.5 align-middle">
                     <div className="min-w-[160px] max-w-[260px] space-y-0.5">
                       <div
-                        className="truncate text-[13px] font-medium text-[var(--foreground)]"
+                        className="truncate text-[13px] leading-snug font-medium text-[var(--foreground)]"
                         title={item.name}
                       >
                         {item.name}
                       </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted-foreground)]">
+                      <div className="dk-copyable text-[11px] leading-none text-[var(--muted-foreground)]">
                         <code
-                          className="font-mono-tech rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
+                          className="font-mono-tech shrink-0 rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]"
                           title={`密钥前缀：${item.keyPrefix}`}
                         >
                           {item.keyPrefix}
                         </code>
                         <span
-                          className="font-mono-tech max-w-[132px] truncate text-[11px] text-[var(--subtle-foreground)]"
-                          title={`稳定 ID：${item.id}`}
+                          className="font-mono-tech max-w-[120px] truncate text-[11px] text-[var(--subtle-foreground)]"
+                          title={`密钥 ID：${item.id}`}
                         >
                           {item.id}
                         </span>
+                        <MicroCopyButton
+                          value={item.id}
+                          label={`复制密钥 ID ${item.id}`}
+                          copiedText="已复制密钥 ID"
+                        />
                       </div>
                     </div>
                   </td>
 
-                  <td className="border-[var(--border)] px-2.5 py-2.5 align-middle">
+                  <td className="border-[var(--border)] px-2.5 py-1.5 align-middle">
                     <KeyStatusBadge enabled={item.enabled} />
                   </td>
 
                   {showAuth && (
-                    <td className="max-w-[240px] border-[var(--border)] px-2.5 py-2.5 align-middle">
-                      <KeyAuthBadges
+                    <td className="max-w-[240px] border-[var(--border)] px-2.5 py-1.5 align-middle">
+                      <KeyAuthSummary
                         item={item}
                         channelLabelMap={channelLabelMap}
                       />
@@ -366,7 +410,7 @@ export function KeysTable({
                   )}
 
                   {showIp && (
-                    <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
+                    <td className="border-[var(--border)] px-2.5 py-1.5 align-middle whitespace-nowrap">
                       <span
                         title={ipTitle}
                         className={cn(
@@ -379,6 +423,7 @@ export function KeysTable({
                         {hasIpRules && (
                           <Shield
                             className="size-3.5 shrink-0 text-[var(--primary-text)]"
+                            strokeWidth={1.75}
                             aria-hidden="true"
                           />
                         )}
@@ -388,12 +433,12 @@ export function KeysTable({
                   )}
 
                   {showUsage && (
-                    <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
+                    <td className="border-[var(--border)] px-2.5 py-1.5 align-middle whitespace-nowrap">
                       <div
-                        className="space-y-0.5 num-tabular"
-                        title="累计调用统计（按密钥历史累计调用次数，非图片张数或当页合计）"
+                        className="leading-tight num-tabular"
+                        title="按密钥历史累计调用次数"
                       >
-                        <div className="text-[13px] font-semibold text-[var(--foreground)]">
+                        <div className="text-[12.5px] font-semibold text-[var(--foreground)]">
                           {item.usageSummary.totalCalls} 次
                         </div>
                         <div className="text-[11px] text-[var(--muted-foreground)]">
@@ -405,15 +450,15 @@ export function KeysTable({
                   )}
 
                   {showActivity && (
-                    <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
-                      <div className="space-y-0.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                    <td className="border-[var(--border)] px-2.5 py-1.5 align-middle whitespace-nowrap">
+                      <div className="text-[11.5px] leading-tight text-[var(--muted-foreground)] num-tabular">
                         <div>使用：{lastUsedDisplay}</div>
                         <div>轮换：{rotatedDisplay}</div>
                       </div>
                     </td>
                   )}
 
-                  <td className="sticky right-0 z-[2] border-l border-[var(--border)] bg-[var(--card)] px-2 py-2 align-middle text-center transition-colors [border-left-style:dashed] group-hover/row:bg-[var(--elevated)]">
+                  <td className="dk-col-pin border-[var(--border)] px-2 py-1.5 align-middle text-center">
                     {/* DawmUI 操作列上限：2 高频直露图标（编辑 + 启停）+ 1 更多菜单（轮换 / 删除） */}
                     <div className="inline-flex items-center justify-center gap-0.5">
                       <Tooltip>
@@ -431,9 +476,17 @@ export function KeysTable({
                             className="size-7 hover:text-[var(--primary-text)]"
                           >
                             {canManage ? (
-                              <Pencil className="size-3.5" aria-hidden="true" />
+                              <Pencil
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
                             ) : (
-                              <Eye className="size-3.5" aria-hidden="true" />
+                              <Eye
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
                             )}
                           </Button>
                         </TooltipTrigger>
@@ -461,7 +514,11 @@ export function KeysTable({
                                 : 'hover:text-[var(--status-normal)]',
                             )}
                           >
-                            <Power className="size-3.5" aria-hidden="true" />
+                            <Power
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
                           </Button>
                         </TooltipTrigger>
                         <TooltipContent side="bottom">

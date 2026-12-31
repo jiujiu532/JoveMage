@@ -562,6 +562,18 @@ function renderProxyHarness(options?: HarnessOptions) {
   }
 }
 
+async function openMoreMenuAndDelete(
+  user: ReturnType<typeof userEvent.setup>,
+  moreButtonName: string,
+  deleteItemName: string,
+) {
+  await user.click(screen.getByRole('button', { name: moreButtonName }))
+  const deleteItem = await screen.findByRole('button', {
+    name: deleteItemName,
+  })
+  await user.click(deleteItem)
+}
+
 async function selectRadixOption(
   user: ReturnType<typeof userEvent.setup>,
   triggerLabel: string,
@@ -571,6 +583,15 @@ async function selectRadixOption(
   await user.click(trigger)
   const option = await screen.findByRole('option', { name: optionName })
   await user.click(option)
+}
+
+async function switchProxyListTab(
+  user: ReturnType<typeof userEvent.setup>,
+  tab: 'groups' | 'profiles',
+) {
+  const seg = screen.getByRole('group', { name: '代理列表分类' })
+  const pattern = tab === 'groups' ? /^代理组与节点/ : /^命名代理配置/
+  await user.click(within(seg).getByRole('button', { name: pattern }))
 }
 
 describe('proxyHelpers pure validations', () => {
@@ -690,42 +711,85 @@ describe('proxyHelpers pure validations', () => {
 })
 
 describe('ProxyPage', () => {
-  it('渲染扁平三层单卡片结构、分离统计胶囊、零原生 select、数据源缺写方法时禁用写控件且不显示伪造演示横幅', async () => {
+  it('方案 A：全宽左对齐 + 顶部紧凑出口卡（2 列并排+卡头 StatPills）+ 下方 2-Tab 唯一主列表卡，缺写方法时禁用写控件', async () => {
+    const user = userEvent.setup()
     const { container, spies } = renderProxyHarness({
       readOnlyDataSource: true,
     })
 
     await screen.findByText('时间窗出口组')
-    expect(screen.getByText('默认与备用出口配置')).toBeInTheDocument()
-    expect(screen.getByText('代理组与节点')).toBeInTheDocument()
-    expect(screen.getByText('命名代理配置')).toBeInTheDocument()
-    // 彻底移除演示/只读预览横幅
+    expect(
+      screen.getByRole('heading', { name: '默认与备用出口配置', level: 2 }),
+    ).toBeInTheDocument()
+    // 彻底移除演示/只读预览横幅、顶部裸飘状态操作栏、4 格运行态条与孤立 InfoTip
     expect(screen.queryByText(/只读预览模式/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText('代理状态摘要与操作栏'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByLabelText('代理运行态只读状态条'),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: '出口配置说明' }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.queryByRole('button', { name: '备用出口说明' }),
+    ).not.toBeInTheDocument()
 
-    // 顶部独立统计胶囊（DawmUI StatPills，数字零等宽字族）
+    // 修复中轴错位：全宽左对齐，不再使用 max-w-[920px] mx-auto 居中容器
+    const workspace = screen.getByLabelText('代理管理工作区')
+    expect(workspace.className).not.toContain('max-w-[920px]')
+    expect(workspace.className).not.toContain('mx-auto')
+
+    // 清理底层 JSON/协议字段名与内部实现话术
+    expect(screen.queryByText(/（proxy）/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/（fallback_proxy）/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/profile:legacy-corp/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/no_proxy:/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/按完整代理组原子维护/)).not.toBeInTheDocument()
+
+    // 上半部卡头右侧紧凑只读 StatPills（当前生效 / 参考并发 / 代理池）
     const statGroup = screen.getByRole('group', { name: '代理状态汇总' })
-    expect(within(statGroup).getByText('默认出口')).toBeInTheDocument()
-    expect(within(statGroup).getByText('备用出口')).toBeInTheDocument()
-    expect(within(statGroup).getByText('代理组')).toBeInTheDocument()
-    expect(within(statGroup).getByText('1/1')).toBeInTheDocument()
-    expect(within(statGroup).getByText('节点')).toBeInTheDocument()
-    expect(within(statGroup).getByText('1/2')).toBeInTheDocument()
+    expect(within(statGroup).getByText('当前生效')).toBeInTheDocument()
+    expect(within(statGroup).getByText('直连')).toBeInTheDocument()
+    expect(within(statGroup).getByText('参考并发')).toBeInTheDocument()
+    expect(within(statGroup).getByText('30 并发')).toBeInTheDocument()
+    expect(within(statGroup).getByText('代理池')).toBeInTheDocument()
+    expect(within(statGroup).getByText('1 组 · 1 命名')).toBeInTheDocument()
     expect(statGroup.querySelectorAll('.font-mono-tech').length).toBe(0)
 
-    // 反嵌套结构断言：运行态条、代理组列表、节点子清单与命名配置列表均无嵌套圆角边框盒
-    const runtimeStrip = screen.getByLabelText('代理运行态只读状态条')
-    expect(runtimeStrip.classList.contains('rounded-lg')).toBe(false)
-    expect(runtimeStrip.classList.contains('border')).toBe(false)
-    expect(runtimeStrip.classList.contains('border-b')).toBe(true)
+    // 出口表单采用 2 列并排网格（grid-cols-1 lg:grid-cols-2）
+    const egressForm = screen.getByRole('form', {
+      name: '默认与备用出口设置表单',
+    })
+    expect(egressForm.querySelector('.lg\\:grid-cols-2')).not.toBeNull()
 
+    // 下半部唯一主列表卡：左侧 .dk-seg 2-Tab 分段切换，右侧仅放当前 Tab 主按钮 + 刷新图标
+    const listSeg = screen.getByRole('group', { name: '代理列表分类' })
+    expect(listSeg).toHaveAttribute('data-slot', 'segmented-control')
+    expect(
+      within(listSeg).getByRole('button', { name: '代理组与节点 1' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    expect(
+      within(listSeg).getByRole('button', { name: '命名代理配置 1' }),
+    ).toHaveAttribute('aria-pressed', 'false')
+
+    expect(
+      screen.getByRole('button', { name: '刷新代理配置' }),
+    ).toHaveAttribute('data-slot', 'refresh-icon-button')
+    expect(
+      screen.getByRole('button', { name: /新建代理组/ }),
+    ).toBeDisabled()
+    expect(
+      screen.queryByRole('button', { name: /新建命名配置/ }),
+    ).not.toBeInTheDocument()
+
+    // 反嵌套结构断言：代理组列表与节点子清单均无嵌套圆角边框盒与粉红 destructive 按钮墙
     const groupsList = screen.getByRole('list', { name: '代理组列表' })
     expect(groupsList.classList.contains('rounded-xl')).toBe(false)
     expect(groupsList.classList.contains('border')).toBe(false)
     expect(groupsList.querySelector('.rounded-lg.border')).toBeNull()
-
-    const profilesList = screen.getByRole('list', { name: '命名代理配置列表' })
-    expect(profilesList.classList.contains('rounded-xl')).toBe(false)
-    expect(profilesList.classList.contains('border')).toBe(false)
+    expect(groupsList.querySelector('[data-variant="destructive"]')).toBeNull()
 
     // 零可见原生 <select>（Radix Select 仅在 <form> 内挂 aria-hidden 隐藏桥接节点）
     expect(
@@ -733,26 +797,44 @@ describe('ProxyPage', () => {
     ).toBe(0)
     expect(
       screen.getByRole('combobox', { name: '默认出口模式' }),
-    ).toBeInTheDocument()
+    ).toBeDisabled()
     expect(
       screen.getByRole('combobox', { name: '备用出口模式' }),
-    ).toBeInTheDocument()
+    ).toBeDisabled()
 
-    // 全部写入口安全禁用
+    // 无未保存改动时不挂载底部 DirtySaveBar
     expect(
-      screen.getByRole('button', { name: /新建代理组/ }),
-    ).toBeDisabled()
+      screen.queryByRole('button', { name: /保存出口配置/ }),
+    ).not.toBeInTheDocument()
+
+    // 代理组 Tab 全部写入口安全禁用
     expect(
-      screen.getByRole('button', { name: /新建命名配置/ }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole('button', { name: /保存出口配置/ }),
+      screen.getByRole('switch', { name: /停用代理组 时间窗出口组/ }),
     ).toBeDisabled()
     expect(
       screen.getByRole('button', { name: /编辑代理组 时间窗出口组/ }),
     ).toBeDisabled()
     expect(
-      screen.getByRole('button', { name: /删除代理组 时间窗出口组/ }),
+      screen.getByRole('button', { name: /代理组 时间窗出口组 更多操作/ }),
+    ).toBeDisabled()
+
+    // 切换至「命名代理配置」Tab：主按钮切为「新建命名配置」且禁用，展示命名配置列表
+    await switchProxyListTab(user, 'profiles')
+    expect(
+      screen.queryByRole('button', { name: /新建代理组/ }),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /新建命名配置/ }),
+    ).toBeDisabled()
+
+    const profilesList = screen.getByRole('list', { name: '命名代理配置列表' })
+    expect(profilesList.classList.contains('rounded-xl')).toBe(false)
+    expect(profilesList.classList.contains('border')).toBe(false)
+    expect(
+      profilesList.querySelector('[data-variant="destructive"]'),
+    ).toBeNull()
+    expect(
+      screen.getByRole('switch', { name: /停用命名配置 历史公司出口/ }),
     ).toBeDisabled()
     expect(
       screen.getByRole('button', { name: /编辑命名配置 历史公司出口/ }),
@@ -772,22 +854,23 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByText('时间窗出口组')
-    // 主卡片头不展示冗余版本胶囊；仅版本无效时在对应区域弹出告警
+    // 主卡片头不展示冗余版本胶囊；当前代理组 Tab 版本正常故无版本缺失告警
     expect(screen.queryByText('settings 域 · v0')).not.toBeInTheDocument()
     expect(screen.queryByText('proxy 域 · v0')).not.toBeInTheDocument()
     expect(
-      screen.getByText(
-        /服务端未返回有效的 proxy 域版本号（generation），已禁用命名配置写操作/,
-      ),
-    ).toBeInTheDocument()
-    expect(
-      screen.queryByText(/服务端未返回有效的 settings 版本号/),
+      screen.queryByText(/服务端未返回有效的出口配置版本号/),
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByText(/已禁用代理组写操作/),
+      screen.queryByText(/已暂停代理组写操作/),
     ).not.toBeInTheDocument()
 
-    // 命名配置 generation=null 禁写，绝不伪造 0
+    // 切至命名代理配置 Tab：generation=null 展示告警并禁写，绝不伪造 0
+    await switchProxyListTab(user, 'profiles')
+    expect(
+      screen.getByText(
+        /服务端未返回有效的代理配置版本号，已暂停命名配置写操作/,
+      ),
+    ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: /新建命名配置/ }),
     ).toBeDisabled()
@@ -795,9 +878,10 @@ describe('ProxyPage', () => {
       screen.getByRole('button', { name: /编辑命名配置 历史公司出口/ }),
     ).toBeDisabled()
 
-    // 代理组 generation=0 允许写入并发送 expectedGeneration=0
+    // 切回代理组 Tab：generation=0 允许写入并通过 StretchSwitch 发送 expectedGeneration=0
+    await switchProxyListTab(user, 'groups')
     await user.click(
-      screen.getByRole('button', { name: '停用代理组 时间窗出口组' }),
+      screen.getByRole('switch', { name: '停用代理组 时间窗出口组' }),
     )
     await waitFor(() => {
       expect(spies.saveProxyGroup).toHaveBeenCalledTimes(1)
@@ -810,8 +894,9 @@ describe('ProxyPage', () => {
       rotationIntervalMinutes: 15,
     })
 
-    // settings generation=0 允许单独写入备用出口，不混用 proxy 域版本
-    await selectRadixOption(user, '备用出口模式', '明确直连 (direct)')
+    // settings generation=0 允许单独写入备用出口（通过底部悬浮 DirtySaveBar 提交），不混用 proxy 域版本
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('settings v0')).toBeInTheDocument()
@@ -908,7 +993,7 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByRole('combobox', { name: '默认出口模式' })
-    await selectRadixOption(user, '默认出口模式', '明确直连 (direct)')
+    await selectRadixOption(user, '默认出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dialog = await screen.findByRole('dialog')
     await user.click(within(dialog).getByRole('button', { name: '确认保存' }))
@@ -981,7 +1066,7 @@ describe('ProxyPage', () => {
 
     await screen.findByText('时间窗出口组')
     // 管理员仅修改备用出口为 direct
-    await selectRadixOption(user, '备用出口模式', '明确直连 (direct)')
+    await selectRadixOption(user, '备用出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dialog1 = await screen.findByRole('dialog')
     await user.click(within(dialog1).getByRole('button', { name: '确认保存' }))
@@ -1062,20 +1147,27 @@ describe('ProxyPage', () => {
     await screen.findByText('时间窗出口组')
 
     // 先在 Layer 1 制造未保存草稿，验证代理组保存不会覆盖 Layer 1 草稿
-    await selectRadixOption(user, '备用出口模式', '明确直连 (direct)')
-    expect(screen.getByText('未保存改动')).toBeInTheDocument()
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
 
     // 打开新建代理组弹窗
     await user.click(screen.getByRole('button', { name: /新建代理组/ }))
     const dialog = await screen.findByRole('dialog')
+    // 弹窗内启用开关升级为 StretchSwitch（role="switch"）
+    expect(
+      within(dialog).getByRole('switch', { name: '启用该代理组' }),
+    ).toHaveAttribute('aria-checked', 'true')
 
     await user.type(within(dialog).getByLabelText('代理组 ID'), 'egress-window')
     await user.type(within(dialog).getByLabelText('代理组名称'), '测试新建组')
 
-    // 添加节点 -> 默认并发显式为 30
+    // 添加节点 -> 默认并发显式为 30，节点启用开关为 StretchSwitch
     await user.click(within(dialog).getByRole('button', { name: '添加节点' }))
     const concInput1 = within(dialog).getByLabelText('节点 1 并发上限')
     expect(concInput1).toHaveValue('30')
+    expect(
+      within(dialog).getByRole('switch', { name: '启用节点 1' }),
+    ).toHaveAttribute('aria-checked', 'true')
 
     // 输入含 [REDACTED] 的新节点地址 + 非法并发 10001 -> 本地拦截，0 提交
     const urlInput1 = within(dialog).getByLabelText('节点 1 地址')
@@ -1131,7 +1223,7 @@ describe('ProxyPage', () => {
       queryKey: ['account-groups-catalog'],
     })
     // Layer 1 未保存草稿仍然完整保留！
-    expect(screen.getByText('未保存改动')).toBeInTheDocument()
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
   })
 
   it('Layer 2 编辑既有代理组：未改遮罩节点保留 ID 与原值，409 版本冲突保稿对比并允许显式按新版本重提', async () => {
@@ -1264,17 +1356,21 @@ describe('ProxyPage', () => {
     await screen.findByText('时间窗出口组')
 
     // 1. 409 reference_conflict -> 提示先解绑，保留行
-    await user.click(
-      screen.getByRole('button', { name: '删除代理组 时间窗出口组' }),
+    await openMoreMenuAndDelete(
+      user,
+      '代理组 时间窗出口组 更多操作',
+      '删除代理组 时间窗出口组',
     )
     const dlg1 = await screen.findByRole('dialog')
     await user.click(within(dlg1).getByRole('button', { name: '确认删除' }))
-    expect(await screen.findByText(/409 reference_conflict/)).toBeInTheDocument()
+    expect(await screen.findByText(/仍被.*引用，无法删除/)).toBeInTheDocument()
     expect(screen.getByText('时间窗出口组')).toBeInTheDocument()
 
     // 2. 503 reference_check_failed -> 中止删除并保留行
-    await user.click(
-      screen.getByRole('button', { name: '删除代理组 时间窗出口组' }),
+    await openMoreMenuAndDelete(
+      user,
+      '代理组 时间窗出口组 更多操作',
+      '删除代理组 时间窗出口组',
     )
     const dlg2 = await screen.findByRole('dialog')
     await user.click(within(dlg2).getByRole('button', { name: '确认删除' }))
@@ -1283,8 +1379,10 @@ describe('ProxyPage', () => {
 
     // 3. 404 not_found -> 提示已不存在并刷新列表
     const callsBefore404 = spies.listProxyGroups.mock.calls.length
-    await user.click(
-      screen.getByRole('button', { name: '删除代理组 时间窗出口组' }),
+    await openMoreMenuAndDelete(
+      user,
+      '代理组 时间窗出口组 更多操作',
+      '删除代理组 时间窗出口组',
     )
     const dlg3 = await screen.findByRole('dialog')
     await user.click(within(dlg3).getByRole('button', { name: '确认删除' }))
@@ -1310,6 +1408,8 @@ describe('ProxyPage', () => {
       overrides: { deleteProxyProfile: deleteProfileSpy },
     })
 
+    await screen.findByText('时间窗出口组')
+    await switchProxyListTab(user, 'profiles')
     await screen.findByText('历史公司出口')
 
     // 编辑命名配置：修改含 [REDACTED] URL 本地拦截
@@ -1348,8 +1448,10 @@ describe('ProxyPage', () => {
     })
 
     // 删除命中 409 reference_conflict -> 保留条目
-    await user.click(
-      screen.getByRole('button', { name: '删除命名配置 历史公司出口' }),
+    await openMoreMenuAndDelete(
+      user,
+      '命名配置 历史公司出口 更多操作',
+      '删除命名配置 历史公司出口',
     )
     const confirmDlg = await screen.findByRole('dialog')
     await user.click(within(confirmDlg).getByRole('button', { name: '确认删除' }))
@@ -1417,13 +1519,13 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByText('时间窗出口组')
-    const toggleBtn = screen.getByRole('button', {
+    const toggleSwitch = screen.getByRole('switch', {
       name: '停用代理组 时间窗出口组',
     })
 
     // 连续快速点击两次 -> 仅 1 次请求
-    fireEvent.click(toggleBtn)
-    fireEvent.click(toggleBtn)
+    fireEvent.click(toggleSwitch)
+    fireEvent.click(toggleSwitch)
     expect(saveSpy).toHaveBeenCalledTimes(1)
 
     // 结算为 outcomeUnknown -> 锁定组写操作并提示刷新核对
@@ -1442,7 +1544,7 @@ describe('ProxyPage', () => {
       await screen.findByText(/无法确认服务端是否已写入；已锁定重复提交/),
     ).toBeInTheDocument()
     expect(
-      screen.getByRole('button', { name: '停用代理组 时间窗出口组' }),
+      screen.getByRole('switch', { name: '停用代理组 时间窗出口组' }),
     ).toBeDisabled()
     expect(saveSpy).toHaveBeenCalledTimes(1)
   })
@@ -1471,8 +1573,8 @@ describe('ProxyPage', () => {
     await screen.findByText('时间窗出口组')
 
     // 1. Layer 1 进入脏态后手动刷新，服务端数据已变化但绝不覆写草稿与冻结基线
-    await selectRadixOption(user, '备用出口模式', '明确直连 (direct)')
-    expect(screen.getByText('未保存改动')).toBeInTheDocument()
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
     setServerSettings(
       makeDefaultSettings({
         proxy: 'direct',
@@ -1486,7 +1588,7 @@ describe('ProxyPage', () => {
       expect(spies.getProxySettings.mock.calls.length).toBeGreaterThanOrEqual(2)
     })
     // 仍保留未保存草稿，且提交确认弹窗仍携带冻结的 v10 基线而非后台新读到的 v11
-    expect(screen.getByText('未保存改动')).toBeInTheDocument()
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
 
     // 2. 提交命中 409 idempotency_conflict -> 明确提示且绝不自动换键重放
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
@@ -1496,7 +1598,7 @@ describe('ProxyPage', () => {
       within(confirmSave).getByRole('button', { name: '确认保存' }),
     )
     expect(
-      await screen.findByText(/409 idempotency_conflict/),
+      await screen.findByText(/请求已处理或与此前提交内容不一致/),
     ).toBeInTheDocument()
     expect(updateSpy).toHaveBeenCalledTimes(1)
     expect(updateSpy.mock.calls[0]![0]).toMatchObject({
@@ -1504,8 +1606,8 @@ describe('ProxyPage', () => {
       fallbackProxy: 'direct',
     })
 
-    // 重置 Layer 1 草稿后测试 Layer 2 脏弹窗关闭与顶层 Esc 分层处理
-    await user.click(screen.getByRole('button', { name: /重置草稿/ }))
+    // 放弃 Layer 1 草稿后测试 Layer 2 脏弹窗关闭与顶层 Esc 分层处理
+    await user.click(screen.getByRole('button', { name: '放弃更改' }))
 
     const editBtn = screen.getByRole('button', {
       name: '编辑代理组 时间窗出口组',
@@ -1562,7 +1664,7 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByRole('combobox', { name: '默认出口模式' })
-    await selectRadixOption(user, '默认出口模式', '明确直连 (direct)')
+    await selectRadixOption(user, '默认出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dlg = await screen.findByRole('dialog')
     await user.click(within(dlg).getByRole('button', { name: '确认保存' }))
@@ -1590,7 +1692,9 @@ describe('ProxyPage', () => {
 
     // 新会话干净无脏态标记
     await screen.findByRole('combobox', { name: '默认出口模式' })
-    expect(screen.queryByText('未保存改动')).not.toBeInTheDocument()
+    expect(
+      screen.queryByText(/有 \d+ 项出口配置未保存/),
+    ).not.toBeInTheDocument()
   })
 
   it('Layer 1 HTTP 200 后回读读取失败显示独立警告且不自动重发', async () => {
@@ -1634,7 +1738,7 @@ describe('ProxyPage', () => {
     })
 
     await screen.findByRole('combobox', { name: '默认出口模式' })
-    await selectRadixOption(user, '默认出口模式', '明确直连 (direct)')
+    await selectRadixOption(user, '默认出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dlg = await screen.findByRole('dialog')
     await user.click(within(dlg).getByRole('button', { name: '确认保存' }))
@@ -1733,7 +1837,7 @@ describe('ProxyPage', () => {
     expect(
       within(groupDialog).queryByLabelText('代理组版本冲突对比'),
     ).not.toBeInTheDocument()
-    expect(within(groupDialog).getByText('proxy 域 · v3')).toBeInTheDocument()
+    expect(within(groupDialog).getByText('v3')).toBeInTheDocument()
     const saveGroupBtn = within(groupDialog).getByRole('button', {
       name: '保存代理组',
     })
@@ -1805,6 +1909,8 @@ describe('ProxyPage', () => {
       },
     })
 
+    await screen.findByText('时间窗出口组')
+    await switchProxyListTab(user, 'profiles')
     await screen.findByText('历史公司出口')
     await user.click(
       screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
@@ -1827,12 +1933,12 @@ describe('ProxyPage', () => {
     )
 
     expect(
-      await within(profileDialog).findByText(/409 idempotency_conflict/),
+      await within(profileDialog).findByText(/请求已处理或与此前提交内容不一致/),
     ).toBeInTheDocument()
     expect(
       within(profileDialog).queryByLabelText('命名代理配置版本冲突对比'),
     ).not.toBeInTheDocument()
-    expect(within(profileDialog).getByText('proxy 域 · v4')).toBeInTheDocument()
+    expect(within(profileDialog).getByText('v4')).toBeInTheDocument()
     expect(
       within(profileDialog).getByRole('button', { name: '保存命名配置' }),
     ).not.toBeDisabled()
@@ -1889,7 +1995,7 @@ describe('ProxyPage', () => {
     expect(
       within(editDlg).queryByLabelText('代理组版本冲突对比'),
     ).not.toBeInTheDocument()
-    expect(within(editDlg).getByText('proxy 域 · v6')).toBeInTheDocument()
+    expect(within(editDlg).getByText('v6')).toBeInTheDocument()
     const unlockedSaveBtn = within(editDlg).getByRole('button', {
       name: '保存代理组',
     })
@@ -2032,6 +2138,8 @@ describe('ProxyPage', () => {
       },
     })
 
+    await screen.findByText('时间窗出口组')
+    await switchProxyListTab(user, 'profiles')
     await screen.findByText('历史公司出口')
     await user.click(
       screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
@@ -2204,7 +2312,7 @@ describe('ProxyPage', () => {
       })
 
       await screen.findByRole('combobox', { name: '备用出口模式' })
-      await selectRadixOption(user, '备用出口模式', '明确直连 (direct)')
+      await selectRadixOption(user, '备用出口模式', '明确直连')
       await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
       const egressDlg = await screen.findByRole('dialog')
       await user.click(within(egressDlg).getByRole('button', { name: '确认保存' }))
@@ -2218,9 +2326,14 @@ describe('ProxyPage', () => {
         await screen.findByText(/settings refresh failed/),
       ).toBeInTheDocument()
       expect(document.body.textContent).not.toContain('egresspass')
-      expect(screen.getByText('未保存改动')).toBeInTheDocument()
+      expect(
+        screen.getByText('出口提交结果未知，已锁定保存，请先刷新核对'),
+      ).toBeInTheDocument()
       expect(
         screen.getByRole('button', { name: /保存出口配置/ }),
+      ).toBeDisabled()
+      expect(
+        screen.getByRole('button', { name: '放弃更改' }),
       ).toBeDisabled()
       egressUnknownHarness.unmount()
 
@@ -2301,6 +2414,8 @@ describe('ProxyPage', () => {
         },
       })
 
+      await screen.findByText('时间窗出口组')
+      await switchProxyListTab(user, 'profiles')
       await screen.findByText('历史公司出口')
       await user.click(
         screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
@@ -2334,5 +2449,211 @@ describe('ProxyPage', () => {
     } finally {
       process.off('unhandledRejection', onUnhandledRejection)
     }
+  })
+
+  it('DawmUI v4.4 升级校验：2-Tab 唯一居中空态（消除多空卡堆叠），MicroCopyButton 仅复制脱敏地址，弹窗内 StretchSwitch 真实联动提交', async () => {
+    const user = userEvent.setup()
+
+    // 1. 两个列表皆空时，当前仅渲染唯一一个 EmptyState variant="table" tone="neutral"，切换 Tab 后同样唯一
+    const emptyHarness = renderProxyHarness({
+      groups: { generation: 1, groups: [] },
+      profiles: { generation: 1, profiles: [] },
+    })
+    await screen.findByText('暂无代理组')
+    expect(screen.queryByText('暂无命名代理配置')).not.toBeInTheDocument()
+    let emptyStates = emptyHarness.container.querySelectorAll(
+      '[data-slot="empty-state"]',
+    )
+    expect(emptyStates.length).toBe(1)
+    expect(emptyStates[0]).toHaveAttribute('data-variant', 'table')
+    expect(emptyStates[0]).toHaveAttribute('data-tone', 'neutral')
+    expect(emptyStates[0]!.className).not.toContain('border-dashed')
+
+    await switchProxyListTab(user, 'profiles')
+    await screen.findByText('暂无命名代理配置')
+    expect(screen.queryByText('暂无代理组')).not.toBeInTheDocument()
+    emptyStates = emptyHarness.container.querySelectorAll(
+      '[data-slot="empty-state"]',
+    )
+    expect(emptyStates.length).toBe(1)
+    expect(emptyStates[0]).toHaveAttribute('data-variant', 'table')
+    expect(emptyStates[0]).toHaveAttribute('data-tone', 'neutral')
+    emptyHarness.unmount()
+
+    // 2. MicroCopyButton 仅复制脱敏地址；弹窗内 StretchSwitch 切换可真实提交 enabled=false
+    const writeText = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+    const { spies } = renderProxyHarness()
+    await screen.findByText('时间窗出口组')
+
+    await user.click(
+      screen.getByRole('button', { name: '复制节点 带口令节点 脱敏地址' }),
+    )
+    expect(writeText).toHaveBeenCalledWith(
+      'http://[REDACTED]@proxy-a.example.com:8080',
+    )
+
+    await switchProxyListTab(user, 'profiles')
+    await screen.findByText('历史公司出口')
+    await user.click(
+      screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
+    )
+    const profileDialog = await screen.findByRole('dialog')
+    const profileSwitch = within(profileDialog).getByRole('switch', {
+      name: '启用该命名配置',
+    })
+    expect(profileSwitch).toHaveAttribute('aria-checked', 'true')
+    await user.click(profileSwitch)
+    expect(profileSwitch).toHaveAttribute('aria-checked', 'false')
+
+    await user.click(
+      within(profileDialog).getByRole('button', { name: '保存命名配置' }),
+    )
+    await waitFor(() => {
+      expect(spies.saveProxyProfile).toHaveBeenCalledTimes(1)
+    })
+    expect(spies.saveProxyProfile.mock.calls[0]![0]).toMatchObject({
+      id: 'legacy-corp',
+      enabled: false,
+      expectedGeneration: 2,
+    })
+  })
+
+  it('T2-W1 / T2-W2 / T2-W3 / T2-N3: 未知结果锁禁用放弃更改、校验错禁保存与拦截 Ctrl+S、409 重载失败显「放弃草稿」、更多菜单去 role=menu', async () => {
+    const user = userEvent.setup()
+
+    // 1. T2-W2: 校验错误态禁用 DirtySaveBar 保存按钮、显示校验错误文案并拦截 Ctrl+S，同时 Ctrl+Shift+S 不触发保存
+    const valHarness = renderProxyHarness()
+    await screen.findByRole('combobox', { name: '默认出口模式' })
+    await selectRadixOption(user, '默认出口模式', '自定义代理地址')
+    const customInput = await screen.findByLabelText('默认出口自定义代理地址')
+    await user.clear(customInput)
+    await user.type(customInput, 'not-a-valid-proxy-url')
+
+    // Ctrl+Shift+S 不触发保存确认弹窗
+    await user.keyboard('{Control>}{Shift>}s{/Shift}{/Control}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 点击保存触发本地校验错误 -> DirtySaveBar 保存按钮禁用并切换错误文案
+    await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
+    expect(
+      await screen.findByText('存在代理校验错误，请修正后再保存'),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('button', { name: /保存出口配置/ }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: '放弃更改' }),
+    ).not.toBeDisabled()
+
+    // 存在校验错误时 Ctrl+S 被拦截，不弹出确认保存弹窗
+    await user.keyboard('{Control>}s{/Control}')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 修正为合法地址后错误清除、保存钮恢复可用
+    await user.clear(customInput)
+    await user.type(customInput, 'http://127.0.0.1:7890')
+    expect(
+      screen.getByRole('button', { name: /保存出口配置/ }),
+    ).not.toBeDisabled()
+
+    // T2-W3: 代理组与命名配置更多菜单不使用 role="menu" / role="menuitem"
+    await user.click(
+      screen.getByRole('button', { name: '代理组 时间窗出口组 更多操作' }),
+    )
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument()
+    expect(screen.queryByRole('menuitem')).not.toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', { name: '删除代理组 时间窗出口组' }),
+    ).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    valHarness.unmount()
+
+    // 2. T2-W1: 结果未知锁定时「放弃更改」同样禁用，禁止绕过未核验锁，须先点「刷新并核对状态」
+    let unknownReads = 0
+    const unknownHarness = renderProxyHarness({
+      overrides: {
+        getProxySettings: vi.fn(async () => {
+          unknownReads += 1
+          return makeDefaultSettings({
+            generation: 4 + (unknownReads > 1 ? 1 : 0),
+          })
+        }),
+        updateProxySettings: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'network_unknown',
+            code: 'request_timeout',
+            message: 'timeout',
+            outcomeUnknown: true,
+          })
+        }),
+      },
+    })
+    await screen.findByRole('combobox', { name: '备用出口模式' })
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
+    const confirmDlg = await screen.findByRole('dialog')
+    await user.click(
+      within(confirmDlg).getByRole('button', { name: '确认保存' }),
+    )
+
+    await screen.findByRole('button', { name: '刷新并核对状态' })
+    expect(
+      screen.getByRole('button', { name: /保存出口配置/ }),
+    ).toBeDisabled()
+    expect(
+      screen.getByRole('button', { name: '放弃更改' }),
+    ).toBeDisabled()
+
+    await user.click(screen.getByRole('button', { name: '刷新并核对状态' }))
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('button', { name: '刷新并核对状态' }),
+      ).not.toBeInTheDocument()
+    })
+    unknownHarness.unmount()
+
+    // 3. T2-N3: 409 冲突且重载失败时，按钮文案为「放弃草稿」而非「放弃草稿并加载最新」
+    let conflictReads = 0
+    const reloadFailHarness = renderProxyHarness({
+      overrides: {
+        getProxySettings: vi.fn(async () => {
+          conflictReads += 1
+          if (conflictReads === 1) return makeDefaultSettings({ generation: 4 })
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: 503,
+            code: 'config_unavailable',
+            message: 'reload failed',
+          })
+        }),
+        updateProxySettings: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'generation_conflict',
+            message: 'conflict',
+            conflictGeneration: 5,
+          })
+        }),
+      },
+    })
+    await screen.findByRole('combobox', { name: '备用出口模式' })
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
+    const cDlg = await screen.findByRole('dialog')
+    await user.click(within(cDlg).getByRole('button', { name: '确认保存' }))
+
+    const conflictBox = await screen.findByLabelText('出口配置版本冲突对比')
+    expect(
+      within(conflictBox).getByRole('button', { name: '放弃草稿' }),
+    ).toBeInTheDocument()
+    expect(
+      within(conflictBox).queryByRole('button', { name: '放弃草稿并加载最新' }),
+    ).not.toBeInTheDocument()
+    reloadFailHarness.unmount()
   })
 })

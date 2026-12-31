@@ -1,6 +1,12 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
-import { AlertTriangle, Clock, Info, RefreshCw } from 'lucide-react'
+import { AlertTriangle, Info, RefreshCw } from 'lucide-react'
 import { isAbortError } from '@/api/http'
+import {
+  CollapsibleErrorBar,
+  CopyIconButton,
+} from '@/components/console/CollapsibleErrorBar'
+import { DrawerPagerNav } from '@/components/console/DrawerPagerNav'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -13,6 +19,7 @@ import type { MonitorCallRecord } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useDrawerPager } from '@/hooks/useDrawerPager'
 import { cn } from '@/lib/utils'
 import {
   DEFAULT_SLOW_THRESHOLD_MS,
@@ -33,6 +40,10 @@ export interface MonitorDetailDrawerProps {
   callId: string | null
   isMobile: boolean
   slowThresholdMs?: number
+  /** 当前所打开列表的有序 Call ID 集合，用于支持 Alt+↑/↓ 连续翻阅 */
+  orderedIds?: readonly string[]
+  /** 通过翻阅控件或快捷键切换目标调用时的回调 */
+  onSelectCall?: (nextCallId: string) => void
   triggerElementRef: React.RefObject<HTMLElement | null>
   fallbackAnchorRef: React.RefObject<HTMLElement | null>
   onClose: () => void
@@ -128,17 +139,20 @@ function stageDotColor(status?: string): string {
   }
 }
 
+const EMPTY_ORDERED_IDS: readonly string[] = []
+
 /**
- * 单次实时调用详情抽屉：
+ * 单次实时调用详情抽屉（扁平 divide-y 分层、支持 Alt+↑/↓ 连续翻阅与折叠错误诊断栏）：
  * - 仅在管理员点击某条记录/阶段事件时才按需请求 `getMonitorCallDetail(callId, signal)`；
  * - 404 时温和提示「该请求已离开当前内存监控窗口（不代表持久日志已被删除）」；
- * - 关闭后（Esc / 按钮）精准回焦原触发按钮，原行被淘汰时回焦可见列表锚点或页面标题；
- * - 会话退出或代次切换时立即中止请求并关闭抽屉。
+ * - 关闭后（Esc / 顶角按钮）精准回焦原触发按钮，原行被淘汰时回焦可见列表锚点或页面标题。
  */
 export function MonitorDetailDrawer({
   callId,
   isMobile,
   slowThresholdMs = DEFAULT_SLOW_THRESHOLD_MS,
+  orderedIds = EMPTY_ORDERED_IDS,
+  onSelectCall,
   triggerElementRef,
   fallbackAnchorRef,
   onClose,
@@ -161,6 +175,14 @@ export function MonitorDetailDrawer({
   const handledCloseFocusRef = useRef(false)
   const requestSeqRef = useRef(0)
   const controllerRef = useRef<AbortController | null>(null)
+
+  const pager = useDrawerPager({
+    open: isOpen,
+    activeId: callId,
+    orderedIds,
+    onSelect: (nextId) => onSelectCall?.(nextId),
+    shortcutDisabled: !onSelectCall,
+  })
 
   useLayoutEffect(() => {
     if (callId) {
@@ -300,15 +322,18 @@ export function MonitorDetailDrawer({
         }}
       >
         <div className="border-b border-[var(--border)] px-5 py-4 pr-12">
-          <DialogTitle className="flex flex-wrap items-center gap-2">
-            <span>调用监控详情</span>
-            {callId && (
-              <span className="font-mono-tech text-[13px] font-medium text-[var(--muted-foreground)]">
-                {shortCallId(callId)}
-              </span>
-            )}
-          </DialogTitle>
-          <DialogDescription className="mt-1 flex flex-wrap items-center gap-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <DialogTitle className="flex min-w-0 flex-wrap items-center gap-2 text-[16px]">
+              <span>调用详情</span>
+              {callId && (
+                <span className="font-mono-tech text-[12.5px] font-medium text-[var(--muted-foreground)]">
+                  {shortCallId(callId)}
+                </span>
+              )}
+            </DialogTitle>
+            <DrawerPagerNav pager={pager} />
+          </div>
+          <DialogDescription className="mt-1.5 flex flex-wrap items-center gap-1.5">
             {record ? (
               <>
                 {record.active ? (
@@ -321,32 +346,32 @@ export function MonitorDetailDrawer({
                   )
                 )}
                 <Badge variant="neutral">
-                  阶段：{resolveRecordStageLabel(record)}
+                  {resolveRecordStageLabel(record)}
                 </Badge>
                 {isSlow && <Badge variant="limited">慢请求</Badge>}
               </>
             ) : (
-              <span>仅查看当前进程内存窗口内的调用元数据与阶段轨迹</span>
+              <span>查看当前请求的调用信息与阶段轨迹</span>
             )}
           </DialogDescription>
         </div>
 
-        <div className="console-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4">
+        <div className="console-scroll flex-1 overflow-y-auto px-5 pb-6">
           {state.status === 'loading' ? (
             showSkeleton ? (
-              <div className="space-y-4" aria-hidden="true">
-                <div className="space-y-2.5 rounded-xl border border-[var(--border)] p-4">
-                  {Array.from({ length: 7 }).map((_, idx) => (
-                    <div
-                      key={`monitor-detail-sk-${idx}`}
-                      className="flex items-center justify-between gap-4"
-                    >
-                      <div className="h-3.5 w-20 rounded console-skeleton" />
-                      <div className="h-3.5 w-44 rounded console-skeleton" />
-                    </div>
-                  ))}
-                </div>
-                <div className="h-32 rounded-xl console-skeleton" />
+              <div
+                className="divide-y divide-[var(--border)]/60 py-2"
+                aria-hidden="true"
+              >
+                {Array.from({ length: 7 }).map((_, idx) => (
+                  <div
+                    key={`monitor-detail-sk-${idx}`}
+                    className="flex items-center justify-between gap-4 py-2.5"
+                  >
+                    <div className="console-skeleton h-3.5 w-20 rounded" />
+                    <div className="console-skeleton h-3.5 w-44 rounded" />
+                  </div>
+                ))}
               </div>
             ) : (
               <div
@@ -359,108 +384,137 @@ export function MonitorDetailDrawer({
             <div
               role="status"
               data-testid="monitor-detail-not-found"
-              className="flex flex-col gap-2.5 rounded-xl border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] p-4 text-[var(--foreground)]"
+              className="mt-4 space-y-3 border-l-2 border-[var(--status-limited-bar)] py-1 pl-3.5 text-[var(--foreground)]"
             >
-              <div className="flex items-center gap-2 font-semibold text-[var(--status-limited)]">
-                <Info className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--status-limited)]">
+                <Info
+                  className="size-4 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 <span>请求已离开当前内存监控窗口</span>
               </div>
               <p className="text-[12.5px] leading-relaxed text-[var(--foreground)]">
                 {state.message}
               </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                内存监控仅保留最近 1000 条已完成调用；若该请求早已被新请求挤出窗口或服务曾重启，请前往持久日志检索完整历史记录。
+              <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
+                实时监控仅保留最近 1000 条已完成记录；如需查阅更早的完整记录，请前往日志管理检索。
               </p>
               {callId && (
-                <div className="rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[12px] text-[var(--muted-foreground)]">
-                  Call ID：
+                <div className="flex items-center gap-1.5 text-[12px] text-[var(--muted-foreground)]">
+                  <span>Call ID：</span>
                   <span className="font-mono-tech break-all text-[var(--foreground)]">
                     {callId}
                   </span>
+                  <CopyIconButton
+                    value={callId}
+                    label="复制 Call ID"
+                    copiedText="已复制 Call ID"
+                  />
                 </div>
               )}
             </div>
           ) : state.status === 'error' ? (
             <div
               role="alert"
-              className="flex flex-col items-start gap-3 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] p-4 text-[var(--foreground)]"
+              className="mt-4 space-y-3 border-l-2 border-[var(--status-abnormal-bar)] py-1 pl-3.5 text-[var(--foreground)]"
             >
-              <div className="flex items-center gap-2 font-semibold text-[var(--status-abnormal)]">
-                <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
+              <div className="flex items-center gap-2 text-[13px] font-semibold text-[var(--status-abnormal)]">
+                <AlertTriangle
+                  className="size-4 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 <span>调用详情读取失败</span>
               </div>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
+              <p className="text-[12.5px] text-[var(--muted-foreground)]">
                 {state.message}
               </p>
               {callId && supportsDetailApi && activeKey && (
                 <Button
-                  variant="outline"
+                  variant="secondary"
                   size="sm"
                   onClick={() => setRetryNonce((prev) => prev + 1)}
                 >
-                  <RefreshCw className="h-3.5 w-3.5" aria-hidden="true" />
+                  <RefreshCw
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   <span>重试读取</span>
                 </Button>
               )}
             </div>
           ) : record ? (
-            <>
+            <div className="divide-y divide-[var(--border)]">
               {record.error && record.error.trim().length > 0 && (
-                <section
-                  aria-label="脱敏错误摘要"
-                  className="space-y-1.5 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-3"
-                >
-                  <div className="flex items-center gap-1.5 text-[12px] font-semibold text-[var(--status-abnormal)]">
-                    <AlertTriangle
-                      className="h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>脱敏错误摘要</span>
-                  </div>
-                  <p className="break-words font-mono-tech text-[12px] leading-relaxed text-[var(--foreground)]">
-                    {record.error}
-                  </p>
-                </section>
+                <div className="py-3.5">
+                  <CollapsibleErrorBar
+                    title="错误摘要"
+                    summary={record.error}
+                    detail={record.error}
+                    copyValue={record.error}
+                    copyLabel="复制错误信息"
+                    resetKey={record.callId}
+                  />
+                </div>
               )}
 
-              <dl className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)] text-[13px]">
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+              {/* 基本元数据（扁平 divide-y，无多余嵌套边框盒） */}
+              <dl className="divide-y divide-[var(--border)]/60 py-1 text-[13px]">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     Call ID
                   </dt>
-                  <dd className="break-all font-mono-tech text-[12px] text-[var(--foreground)]">
-                    {record.callId}
+                  <dd className="flex min-w-0 items-center gap-1.5">
+                    <span className="font-mono-tech min-w-0 break-all text-[12px] text-[var(--foreground)]">
+                      {record.callId}
+                    </span>
+                    <CopyIconButton
+                      value={record.callId}
+                      label="复制 Call ID"
+                      copiedText="已复制 Call ID"
+                    />
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     Trace ID
                   </dt>
-                  <dd className="break-all font-mono-tech text-[12px] text-[var(--foreground)]">
-                    {record.traceId || '—'}
+                  <dd className="flex min-w-0 items-center gap-1.5">
+                    <span className="font-mono-tech min-w-0 break-all text-[12px] text-[var(--foreground)]">
+                      {record.traceId || '—'}
+                    </span>
+                    {record.traceId ? (
+                      <CopyIconButton
+                        value={record.traceId}
+                        label="复制 Trace ID"
+                        copiedText="已复制 Trace ID"
+                      />
+                    ) : null}
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     Request ID
                   </dt>
-                  <dd className="break-all font-mono-tech text-[12px] text-[var(--foreground)]">
+                  <dd className="font-mono-tech break-all text-[12px] text-[var(--foreground)]">
                     {record.requestId || '—'}
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
-                    端点
+                    接口路径
                   </dt>
-                  <dd className="break-all font-mono-tech text-[12px] text-[var(--foreground)]">
+                  <dd className="font-mono-tech break-all text-[12px] text-[var(--foreground)]">
                     {record.endpoint || '—'}
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     渠道 / 操作
                   </dt>
@@ -470,16 +524,16 @@ export function MonitorDetailDrawer({
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     模型
                   </dt>
-                  <dd className="break-all font-mono-tech text-[12px] text-[var(--foreground)]">
+                  <dd className="font-mono-tech break-all text-[12px] text-[var(--foreground)]">
                     {record.model || '未知'}
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     调用状态
                   </dt>
@@ -501,7 +555,7 @@ export function MonitorDetailDrawer({
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     开始时间
                   </dt>
@@ -510,7 +564,7 @@ export function MonitorDetailDrawer({
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     完成时间
                   </dt>
@@ -519,7 +573,7 @@ export function MonitorDetailDrawer({
                   </dd>
                 </div>
 
-                <div className="grid grid-cols-1 gap-1 px-3.5 py-2.5 sm:grid-cols-[108px_1fr] sm:gap-3">
+                <div className="grid grid-cols-1 gap-1 py-2.5 sm:grid-cols-[100px_1fr] sm:items-center sm:gap-3">
                   <dt className="text-[12px] text-[var(--muted-foreground)]">
                     端到端耗时
                   </dt>
@@ -537,63 +591,60 @@ export function MonitorDetailDrawer({
                 </div>
               </dl>
 
-              <section
-                aria-label="阶段时间线"
-                className="space-y-2.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)] p-3.5"
-              >
-                <div className="flex items-center justify-between gap-2">
-                  <h3 className="text-[13px] font-semibold text-[var(--foreground)]">
+              {/* 阶段时间线（扁平 divide-y 行，零嵌套卡片盒） */}
+              <section aria-label="阶段时间线" className="pt-4">
+                <div className="mb-2 flex items-baseline justify-between gap-2">
+                  <h3 className="text-section-title text-[var(--foreground)]">
                     阶段时间线
                   </h3>
-                  <Badge variant="neutral">{stages.length} 条事件</Badge>
+                  <span className="text-[12px] text-[var(--muted-foreground)] tabular-nums">
+                    {stages.length} 条
+                  </span>
                 </div>
 
                 {stages.length === 0 ? (
-                  <p className="text-[12px] text-[var(--muted-foreground)]">
-                    暂无阶段事件记录（当前请求未采集到阶段轨迹，不进行阶段推算）。
-                  </p>
+                  <EmptyState
+                    variant="quiet"
+                    tone="neutral"
+                    framed={false}
+                    className="border-0 bg-transparent px-0 py-3"
+                    title="暂无阶段轨迹记录"
+                    description="当前请求未采集到阶段事件。"
+                  />
                 ) : (
-                  <ol className="space-y-2">
+                  <ol className="divide-y divide-[var(--border)]/60">
                     {stages.map((ev, index) => {
                       const evMeta = getStageStatusBadgeMeta(ev.status)
                       return (
                         <li
                           key={`${ev.stage}-${ev.at}-${index}`}
-                          className="relative flex items-start gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[12px]"
+                          className="flex items-center justify-between gap-3 py-2.5 text-[12.5px]"
                         >
-                          <span
-                            className={cn(
-                              'mt-1.5 size-2 shrink-0 rounded-full',
-                              stageDotColor(ev.status),
-                            )}
-                            aria-hidden="true"
-                          />
-                          <div className="min-w-0 flex-1 space-y-1">
-                            <div className="flex flex-wrap items-center justify-between gap-1.5">
-                              <div className="flex flex-wrap items-center gap-1.5">
-                                <span className="font-medium text-[var(--foreground)]">
-                                  {formatStageLabel(ev.stage)}
-                                </span>
-                                <Badge
-                                  variant={evMeta.variant}
-                                  className="h-[19px] px-1.5 text-[10.5px]"
-                                >
-                                  {evMeta.label}
-                                </Badge>
-                              </div>
-                              <span className="font-mono-tech text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                                {formatDurationMs(ev.elapsedMs)}
-                              </span>
-                            </div>
-                            <div className="flex items-center gap-1 text-[11px] text-[var(--muted-foreground)] num-tabular">
-                              <Clock
-                                className="h-3 w-3 shrink-0"
-                                aria-hidden="true"
-                              />
-                              <span title={ev.at}>
-                                {formatMonitorTime(ev.at)}
-                              </span>
-                            </div>
+                          <div className="flex min-w-0 items-center gap-2">
+                            <span
+                              className={cn(
+                                'size-2 shrink-0 rounded-full',
+                                stageDotColor(ev.status),
+                              )}
+                              aria-hidden="true"
+                            />
+                            <span className="truncate font-medium text-[var(--foreground)]">
+                              {formatStageLabel(ev.stage)}
+                            </span>
+                            <Badge
+                              variant={evMeta.variant}
+                              className="h-[19px] px-1.5 text-[10.5px]"
+                            >
+                              {evMeta.label}
+                            </Badge>
+                          </div>
+                          <div className="flex shrink-0 items-center gap-3 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                            <span className="font-mono-tech text-[var(--foreground)]">
+                              {formatDurationMs(ev.elapsedMs)}
+                            </span>
+                            <span title={ev.at}>
+                              {formatMonitorTime(ev.at)}
+                            </span>
                           </div>
                         </li>
                       )
@@ -601,14 +652,8 @@ export function MonitorDetailDrawer({
                   </ol>
                 )}
               </section>
-            </>
+            </div>
           ) : null}
-        </div>
-
-        <div className="flex items-center justify-end border-t border-[var(--border)] px-5 py-3">
-          <Button variant="outline" size="sm" onClick={onClose}>
-            关闭
-          </Button>
         </div>
       </DialogContent>
     </Dialog>

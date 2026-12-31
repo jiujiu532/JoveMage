@@ -1,14 +1,6 @@
 import * as React from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
-import {
-  AlertCircle,
-  Clock,
-  Eye,
-  EyeOff,
-  Info,
-  Loader2,
-  LockKeyhole,
-} from 'lucide-react'
+import { AlertCircle, Clock, Info, Loader2 } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { ThemeControl } from '@/components/layout/ThemeControl'
@@ -16,6 +8,7 @@ import { BrandMark } from '@/components/ui/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { PasswordEyeButton } from '@/components/ui/password-eye-button'
 import { ConsoleServiceError } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
@@ -217,171 +210,156 @@ export function LoginPage({ redirectTo, onLoginSuccess }: LoginPageProps) {
   }
 
   return (
-    <div className="flex min-h-dvh flex-col bg-[var(--canvas)] text-[var(--foreground)]">
-      {/* 顶部轻栏：保持极简，仅提供主题切换 */}
-      <header className="flex h-14 shrink-0 items-center justify-end gap-3 px-4 sm:px-6">
+    <main className="relative flex min-h-svh w-full items-center justify-center bg-[var(--background)] px-4 py-10 text-[var(--foreground)]">
+      {/* 右上角轻量悬浮主题切换按钮 */}
+      <div className="absolute top-4 right-4 sm:top-5 sm:right-6">
         <ThemeControl />
-      </header>
+      </div>
 
-      <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-6">
-        <Card className="w-full max-w-[400px] border-[var(--border)] bg-[var(--card)] p-6 shadow-[var(--shadow-md)]">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <BrandMark size={32} />
-              <div className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate text-[16px] font-semibold tracking-[-0.02em] text-[var(--foreground)]">
-                  JoveMage
-                </span>
-                <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--muted-foreground)]">
-                  v{__APP_VERSION__}
-                </span>
-              </div>
+      <Card className="w-full max-w-[380px] rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-[var(--shadow-md)]">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] shadow-[var(--elevation-sm)]"
+            >
+              <BrandMark size={20} />
+            </span>
+            <h1 className="text-page-title tracking-[-0.02em] text-[var(--foreground)]">
+              JoveMage
+            </h1>
+            <span className="font-mono-tech ml-auto shrink-0 text-[11px] font-medium text-[var(--muted-foreground)]">
+              v{__APP_VERSION__}
+            </span>
+          </div>
+          <p className="text-[13px] leading-relaxed text-[var(--muted-foreground)]">
+            输入管理员密码进入控制台
+          </p>
+        </div>
+
+        {sessionNotice && (
+          <div
+            role="status"
+            aria-live="polite"
+            className="mt-4 flex items-start gap-2 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--status-info)]"
+          >
+            <Info
+              className="mt-0.5 size-3.5 shrink-0"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>{sessionNotice}</span>
+          </div>
+        )}
+
+        <form onSubmit={handleFormSubmit} noValidate className="mt-5 space-y-4">
+          <div className="space-y-1.5">
+            <label
+              htmlFor="login-password"
+              className="block text-[13px] font-medium text-[var(--foreground)]"
+            >
+              管理员密码
+            </label>
+
+            <div className="relative flex items-center">
+              <Input
+                id="login-password"
+                type={showPassword ? 'text' : 'password'}
+                autoComplete="off"
+                autoCapitalize="off"
+                autoCorrect="off"
+                spellCheck={false}
+                placeholder="请输入管理员密码"
+                readOnly={submitting}
+                aria-busy={submitting}
+                aria-invalid={Boolean(errorMessage)}
+                aria-describedby={
+                  errorMessage ? 'login-password-error' : undefined
+                }
+                className="h-9 rounded-lg pr-9"
+                {...passwordField}
+                onChange={(event) => {
+                  if (authError) {
+                    setAuthError(null)
+                  }
+                  void registerPasswordOnChange(event)
+                }}
+                ref={(element) => {
+                  registerPasswordRef(element)
+                  passwordInputRef.current = element
+                }}
+              />
+
+              <PasswordEyeButton
+                revealed={showPassword}
+                disabled={submitting}
+                showLabel="显示密码"
+                hideLabel="隐藏密码"
+                onToggle={() => setShowPassword((prev) => !prev)}
+                className="absolute right-1.5"
+              />
             </div>
           </div>
 
-          <div className="mt-5">
-            <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
-              管理员登录
-            </h1>
-            <p className="mt-1 text-[13px] leading-relaxed text-[var(--muted-foreground)]">
-              验证身份后进入控制台，查看渠道运行状态与账号详情。
-            </p>
-          </div>
-
-          {sessionNotice && (
+          {errorMessage && (
             <div
-              role="status"
+              id="login-password-error"
+              role="alert"
               aria-live="polite"
-              className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--status-info)]"
+              className={
+                isWarningToneError
+                  ? 'flex items-start gap-2 rounded-xl border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-limited)]'
+                  : 'flex items-start gap-2 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]'
+              }
             >
-              <Info
-                className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                aria-hidden="true"
-              />
-              <span>{sessionNotice}</span>
+              {isWarningToneError ? (
+                <Clock
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              ) : (
+                <AlertCircle
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+              )}
+              <span className="num-tabular">{errorMessage}</span>
             </div>
           )}
 
-          <form
-            onSubmit={handleFormSubmit}
-            noValidate
-            className="mt-5 space-y-4"
+          <Button
+            type="submit"
+            variant="primary"
+            disabled={submitting || isRateLimited}
+            className="mt-0.5 h-9 w-full rounded-lg font-medium"
           >
-            <div className="space-y-1.5">
-              <label
-                htmlFor="login-password"
-                className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--foreground)]"
-              >
-                <LockKeyhole
-                  className="h-3.5 w-3.5 text-[var(--muted-foreground)]"
+            {submitting ? (
+              <>
+                <Loader2
+                  className="size-4 animate-spin"
+                  strokeWidth={1.75}
                   aria-hidden="true"
                 />
-                <span>管理员密码</span>
-              </label>
-
-              <div className="relative">
-                <Input
-                  id="login-password"
-                  type={showPassword ? 'text' : 'password'}
-                  autoComplete="off"
-                  autoCapitalize="off"
-                  autoCorrect="off"
-                  spellCheck={false}
-                  placeholder="请输入管理员密码"
-                  readOnly={submitting}
-                  aria-busy={submitting}
-                  aria-invalid={Boolean(errorMessage)}
-                  aria-describedby={
-                    errorMessage ? 'login-password-error' : undefined
-                  }
-                  className="h-10 pr-10 text-[14px]"
-                  {...passwordField}
-                  onChange={(event) => {
-                    if (authError) {
-                      setAuthError(null)
-                    }
-                    void registerPasswordOnChange(event)
-                  }}
-                  ref={(element) => {
-                    registerPasswordRef(element)
-                    passwordInputRef.current = element
-                  }}
-                />
-
-                <button
-                  type="button"
-                  onClick={() => setShowPassword((prev) => !prev)}
-                  aria-label={showPassword ? '隐藏密码' : '显示密码'}
-                  aria-pressed={showPassword}
-                  className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-                >
-                  {showPassword ? (
-                    <EyeOff className="h-4 w-4" aria-hidden="true" />
-                  ) : (
-                    <Eye className="h-4 w-4" aria-hidden="true" />
-                  )}
-                </button>
-              </div>
-            </div>
-
-            {errorMessage && (
-              <div
-                id="login-password-error"
-                role="alert"
-                aria-live="polite"
-                className={
-                  isWarningToneError
-                    ? 'flex items-start gap-2 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-limited)]'
-                    : 'flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]'
-                }
-              >
-                {isWarningToneError ? (
-                  <Clock
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                ) : (
-                  <AlertCircle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                )}
-                <span className="num-tabular">{errorMessage}</span>
-              </div>
+                <span>正在进入...</span>
+              </>
+            ) : isRateLimited ? (
+              <span className="num-tabular">
+                请在 {rateLimitRemaining} 秒后重试
+              </span>
+            ) : (
+              <span>进入控制台</span>
             )}
+          </Button>
 
-            <Button
-              type="submit"
-              variant="primary"
-              size="lg"
-              disabled={submitting || isRateLimited}
-              className="w-full"
-            >
-              {submitting ? (
-                <>
-                  <Loader2
-                    className="h-4 w-4 animate-spin"
-                    aria-hidden="true"
-                  />
-                  <span>正在进入...</span>
-                </>
-              ) : isRateLimited ? (
-                <span className="num-tabular">
-                  请在 {rateLimitRemaining} 秒后重试
-                </span>
-              ) : (
-                <span>进入控制台</span>
-              )}
-            </Button>
-
-            {safeTarget !== '/' && (
-              <p className="text-center text-[12px] text-[var(--muted-foreground)]">
-                登录成功后将自动返回原目标页面
-              </p>
-            )}
-          </form>
-        </Card>
-      </main>
-    </div>
+          {safeTarget !== '/' && (
+            <p className="text-center text-[12px] text-[var(--muted-foreground)]">
+              登录成功后将自动返回原目标页面
+            </p>
+          )}
+        </form>
+      </Card>
+    </main>
   )
 }

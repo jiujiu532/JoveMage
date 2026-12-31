@@ -294,15 +294,26 @@ export function areEgressFieldsEqual<M extends string>(
   )
 }
 
+export function countEgressDirtyFields(
+  base: Pick<ProxySettingsSnapshot, 'proxy' | 'fallbackProxy'>,
+  draft: EgressFormDraft,
+): number {
+  const baseDraft = parseEgressFormDraft(base)
+  let count = 0
+  if (!areEgressFieldsEqual(baseDraft.defaultEgress, draft.defaultEgress)) {
+    count += 1
+  }
+  if (!areEgressFieldsEqual(baseDraft.fallbackEgress, draft.fallbackEgress)) {
+    count += 1
+  }
+  return count
+}
+
 export function isEgressFormDirty(
   base: Pick<ProxySettingsSnapshot, 'proxy' | 'fallbackProxy'>,
   draft: EgressFormDraft,
 ): boolean {
-  const baseDraft = parseEgressFormDraft(base)
-  return (
-    !areEgressFieldsEqual(baseDraft.defaultEgress, draft.defaultEgress) ||
-    !areEgressFieldsEqual(baseDraft.fallbackEgress, draft.fallbackEgress)
-  )
+  return countEgressDirtyFields(base, draft) > 0
 }
 
 export type SerializeEgressFieldResult =
@@ -531,7 +542,7 @@ export function formatEgressDisplayLabel(
   }
   const lower = trimmed.toLowerCase()
   if (lower === 'direct') {
-    return '明确直连 (direct)'
+    return '明确直连'
   }
   if (lower.startsWith('group:')) {
     const gid = trimmed.slice('group:'.length).trim()
@@ -694,7 +705,7 @@ export function classifyProxyError(
       return {
         kind: 'idempotency_conflict',
         message:
-          '幂等键冲突（409 idempotency_conflict）：同一幂等键已被不同请求内容占用，系统不会自动更换幂等键重放，请先刷新核对最新状态。',
+          '请求已处理或与此前提交内容不一致，系统不会自动重放，请先刷新后核对最新状态。',
         conflictGeneration: null,
         outcomeUnknown: false,
         code,
@@ -706,7 +717,7 @@ export function classifyProxyError(
       return {
         kind: 'reference_conflict',
         message:
-          '目标对象仍被账号、账号分组、默认出口、备用出口或运行态配置引用（409 reference_conflict），请先解除所有引用后再删除；系统不会自动解绑或回退直连。',
+          '仍被账号、账号分组、默认出口、备用出口或其他配置引用，无法删除；请先解除所有引用后再试，系统不会自动解绑或回退直连。',
         conflictGeneration: null,
         outcomeUnknown: false,
         code,

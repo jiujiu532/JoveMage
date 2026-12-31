@@ -1,6 +1,7 @@
 import * as React from 'react'
 import {
   AlertTriangle,
+  Layers,
   Loader2,
   Plus,
   RefreshCw,
@@ -18,9 +19,9 @@ import type {
 } from '@/contracts/console'
 import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -35,6 +36,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   DEFAULT_NODE_CONCURRENCY,
   MASKED_URL_VALIDATION_ERROR,
@@ -739,14 +741,18 @@ const ProxyGroupEditorModalBody = React.forwardRef<
               ? '新建代理组'
               : `编辑代理组 · ${editorSession.baseGroup?.name ?? draft.id}`}
           </DialogTitle>
-          <Badge variant="neutral" className="h-5 px-1.5 text-[11px]">
-            proxy 域 · v{activeGeneration}
+          <Badge
+            variant="neutral"
+            data-generation={activeGeneration}
+            className="h-5 px-1.5 text-[11px] tabular-nums"
+          >
+            v{activeGeneration}
           </Badge>
         </div>
         <DialogDescription className="mt-1">
           {editorSession.mode === 'create'
-            ? '创建新代理组并配置调度策略与节点；新建节点默认并发上限为 30（0 表示不限）。'
-            : '整组保存代理组配置与节点列表；未修改节点将保留稳定 ID 与已保存口令，未改动字段不会被静默重置。'}
+            ? '配置调度策略与代理节点；新建节点默认并发上限为 30（0 表示不限）。'
+            : '保存代理组配置与节点列表；未修改节点自动保留原凭据。'}
         </DialogDescription>
       </div>
 
@@ -756,386 +762,436 @@ const ProxyGroupEditorModalBody = React.forwardRef<
           editorSession.mode === 'create' ? '新建代理组表单' : '编辑代理组表单'
         }
         onSubmit={handleFormSubmit}
-        className="console-scroll flex-1 space-y-4 overflow-y-auto px-5 py-4"
+        className="console-scroll flex-1 divide-y divide-[var(--border)] overflow-y-auto px-5"
       >
-        {/* 未知结果锁定横幅 */}
-        {outcomeUnknownLocked && (
-          <div
-            role="alert"
-            className="space-y-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-2">
-                <ShieldAlert
-                  className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-                  aria-hidden="true"
-                />
-                <span>
-                  本次保存结果未知，已锁定再次提交；请先刷新代理组列表核对是否已落盘。
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={refreshingUnknown}
-                onClick={() => void handleRefreshAfterUnknown()}
+        {/* 未知结果锁定横幅 / 冲突 / 告警区 */}
+        {(outcomeUnknownLocked ||
+          conflictState ||
+          (deletedTargetMaskedUrlsBlocked && !conflictState && !outcomeUnknownLocked) ||
+          (formAlert && !conflictState && !outcomeUnknownLocked)) && (
+          <div className="space-y-3 py-4">
+            {/* 未知结果锁定横幅 */}
+            {outcomeUnknownLocked && (
+              <div
+                role="alert"
+                className="space-y-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px]"
               >
-                <RefreshCw
-                  className={
-                    refreshingUnknown ? 'size-3.5 animate-spin' : 'size-3.5'
-                  }
-                  aria-hidden="true"
-                />
-                <span>{refreshingUnknown ? '刷新中…' : '刷新列表核对'}</span>
-              </Button>
-            </div>
-            {unknownRefreshError && (
-              <p className="border-t border-[var(--status-abnormal-border)]/70 pt-2 text-[var(--status-abnormal)]">
-                {unknownRefreshError}
-              </p>
-            )}
-          </div>
-        )}
-
-        {/* 409 版本冲突对比面板 */}
-        {conflictState && (
-          <div
-            role="alert"
-            aria-label="代理组版本冲突对比"
-            className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-medium text-[var(--foreground)]">
-                  检测到 proxy 域版本冲突（提交基于 v
-                  {conflictState.previousGeneration}
-                  {conflictState.latestSnapshot &&
-                  isValidGeneration(conflictState.latestSnapshot.generation)
-                    ? ` → 服务端最新 v${conflictState.latestSnapshot.generation}`
-                    : conflictState.conflictGenerationHint !== null
-                      ? ` → 服务端 v${conflictState.conflictGenerationHint}`
-                      : ''}
-                  ）
-                </p>
-                <p className="text-[var(--muted-foreground)]">
-                  您的整组草稿已保留，系统不会静默合并不同节点或策略。请核对服务端最新状态后手动选择操作。
-                </p>
-              </div>
-            </div>
-
-            {conflictState.reloadError ? (
-              <div className="rounded-md border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2">
-                {conflictState.reloadError}
-              </div>
-            ) : conflictState.serverGroup ? (
-              <div className="grid grid-cols-1 gap-2 rounded-md border border-[var(--border)] bg-[var(--card)] p-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
-                    服务端最新状态
-                  </p>
-                  <p>
-                    名称：{conflictState.serverGroup.name}（
-                    {conflictState.serverGroup.enabled ? '已启用' : '已停用'}）
-                  </p>
-                  <p>
-                    策略：{formatStrategyLabel(conflictState.serverGroup.strategy)}
-                    （轮换 {conflictState.serverGroup.rotationIntervalMinutes}{' '}
-                    分钟）
-                  </p>
-                  <p className="num-tabular">
-                    节点数：{conflictState.serverGroup.nodes.length} 个（启用{' '}
-                    {
-                      conflictState.serverGroup.nodes.filter((n) => n.enabled)
-                        .length
-                    }{' '}
-                    个）
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <ShieldAlert
+                      className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      本次保存结果未知，已锁定再次提交；请先刷新代理组列表核对是否已落盘。
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={refreshingUnknown}
+                    onClick={() => void handleRefreshAfterUnknown()}
+                  >
+                    <RefreshCw
+                      className={
+                        refreshingUnknown ? 'size-3.5 animate-spin' : 'size-3.5'
+                      }
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>{refreshingUnknown ? '刷新中…' : '刷新列表核对'}</span>
+                  </Button>
                 </div>
-
-                <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
-                  <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
-                    你的待提交草稿
-                  </p>
-                  <p>
-                    名称：{draft.name || '—'}（
-                    {draft.enabled ? '已启用' : '已停用'}）
-                  </p>
-                  <p>
-                    策略：{formatStrategyLabel(draft.strategy)}（轮换{' '}
-                    {draft.rotationText || '0'} 分钟）
-                  </p>
-                  <p className="num-tabular">
-                    节点数：{draft.nodes.length} 个（启用{' '}
-                    {draft.nodes.filter((n) => n.enabled).length} 个）
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="rounded-md border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--muted-foreground)]">
-                  {editorSession.mode === 'edit'
-                    ? '该代理组在服务端已被其他操作删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
-                    : '服务端 proxy 域版本号已更新，当前尚未存在同名 ID 代理组，可确认后以最新版本继续提交。'}
-                </p>
-                {deletedTargetMaskedUrlsBlocked && (
-                  <p className="rounded-md border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[var(--status-abnormal)]">
-                    原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请将所有含遮罩节点替换为完整新代理地址后再提交，或选择放弃并关闭。
+                {unknownRefreshError && (
+                  <p className="border-t border-[var(--status-abnormal-border)]/70 pt-2 text-[var(--status-abnormal)]">
+                    {unknownRefreshError}
                   </p>
                 )}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                onClick={handleDiscardAndLoadLatest}
+            {/* 409 版本冲突对比面板 */}
+            {conflictState && (
+              <div
+                role="alert"
+                aria-label="代理组版本冲突对比"
+                className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
               >
-                放弃草稿并加载最新
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={
-                  saving ||
-                  outcomeUnknownLocked ||
-                  deletedTargetMaskedUrlsBlocked ||
-                  !conflictState.latestSnapshot ||
-                  !isValidGeneration(conflictState.latestSnapshot.generation)
-                }
-                onClick={handleConflictResubmit}
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-[var(--foreground)] tabular-nums">
+                      检测到代理组版本冲突（提交基于 v
+                      {conflictState.previousGeneration}
+                      {conflictState.latestSnapshot &&
+                      isValidGeneration(conflictState.latestSnapshot.generation)
+                        ? ` → 服务端最新 v${conflictState.latestSnapshot.generation}`
+                        : conflictState.conflictGenerationHint !== null
+                          ? ` → 服务端 v${conflictState.conflictGenerationHint}`
+                          : ''}
+                      ）
+                    </p>
+                    <p className="text-[var(--muted-foreground)]">
+                      您的整组草稿已保留，系统不会静默合并不同节点或策略。请核对服务端最新状态后手动选择操作。
+                    </p>
+                  </div>
+                </div>
+
+                {conflictState.reloadError ? (
+                  <div className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
+                    {conflictState.reloadError}
+                  </div>
+                ) : conflictState.serverGroup ? (
+                  <div className="grid grid-cols-1 gap-3 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2.5 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
+                        服务端最新状态
+                      </p>
+                      <p>
+                        名称：{conflictState.serverGroup.name}（
+                        {conflictState.serverGroup.enabled ? '已启用' : '已停用'}
+                        ）
+                      </p>
+                      <p>
+                        策略：
+                        {formatStrategyLabel(conflictState.serverGroup.strategy)}
+                        （轮换 {conflictState.serverGroup.rotationIntervalMinutes}{' '}
+                        分钟）
+                      </p>
+                      <p className="tabular-nums">
+                        节点数：{conflictState.serverGroup.nodes.length} 个（启用{' '}
+                        {
+                          conflictState.serverGroup.nodes.filter((n) => n.enabled)
+                            .length
+                        }{' '}
+                        个）
+                      </p>
+                    </div>
+
+                    <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
+                      <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
+                        你的待提交草稿
+                      </p>
+                      <p>
+                        名称：{draft.name || '—'}（
+                        {draft.enabled ? '已启用' : '已停用'}）
+                      </p>
+                      <p>
+                        策略：{formatStrategyLabel(draft.strategy)}（轮换{' '}
+                        {draft.rotationText || '0'} 分钟）
+                      </p>
+                      <p className="tabular-nums">
+                        节点数：{draft.nodes.length} 个（启用{' '}
+                        {draft.nodes.filter((n) => n.enabled).length} 个）
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 text-[var(--muted-foreground)]">
+                      {editorSession.mode === 'edit'
+                        ? '该代理组在服务端已被其他操作删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
+                        : '服务端代理配置版本号已更新，当前尚未存在同名 ID 代理组，可确认后以最新版本继续提交。'}
+                    </p>
+                    {deletedTargetMaskedUrlsBlocked && (
+                      <p className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
+                        原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请将所有含遮罩节点替换为完整新代理地址后再提交，或选择放弃并关闭。
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={saving}
+                    onClick={handleDiscardAndLoadLatest}
+                  >
+                    放弃草稿并加载最新
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={
+                      saving ||
+                      outcomeUnknownLocked ||
+                      deletedTargetMaskedUrlsBlocked ||
+                      !conflictState.latestSnapshot ||
+                      !isValidGeneration(conflictState.latestSnapshot.generation)
+                    }
+                    onClick={handleConflictResubmit}
+                  >
+                    以最新版本重新提交我的草稿
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {/* 服务端已删除目标且草稿仍含遮罩口令时的持久阻断提示 */}
+            {deletedTargetMaskedUrlsBlocked &&
+              !conflictState &&
+              !outcomeUnknownLocked && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px] text-[var(--foreground)]"
+                >
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请将相关节点替换为完整新代理地址后再保存，或取消关闭。
+                  </span>
+                </div>
+              )}
+
+            {/* 常规表单错误提示 */}
+            {formAlert && !conflictState && !outcomeUnknownLocked && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px] text-[var(--foreground)]"
               >
-                以最新版本重新提交我的草稿
-              </Button>
-            </div>
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{formAlert}</span>
+              </div>
+            )}
           </div>
         )}
 
-        {/* 服务端已删除目标且草稿仍含遮罩口令时的持久阻断提示 */}
-        {deletedTargetMaskedUrlsBlocked &&
-          !conflictState &&
-          !outcomeUnknownLocked && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px] text-[var(--foreground)]"
-            >
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-                aria-hidden="true"
+        {/* 基础信息分组 */}
+        <div className="space-y-4 py-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-group-id"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                代理组 ID
+                <span className="ml-1 font-normal text-[var(--muted-foreground)]">
+                  {editorSession.mode === 'create' ? '（可选）' : '（只读）'}
+                </span>
+              </label>
+              <Input
+                id="proxy-group-id"
+                aria-label="代理组 ID"
+                value={draft.id}
+                disabled={editorSession.mode === 'edit' || saving}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="留空按名称生成，例如 egress-us"
+                className="font-mono text-[12.5px]"
+                onChange={(event) => {
+                  setFormAlert(null)
+                  setFieldErrors((prev) => ({ ...prev, id: undefined }))
+                  applyDraft({ ...draft, id: event.target.value })
+                }}
               />
-              <span>
-                原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请将相关节点替换为完整新代理地址后再保存，或取消关闭。
+              {fieldErrors.id && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  {fieldErrors.id}
+                </p>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-group-name"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                代理组名称
+              </label>
+              <Input
+                id="proxy-group-name"
+                aria-label="代理组名称"
+                value={draft.name}
+                disabled={saving}
+                placeholder="例如：美西主力出口组"
+                onChange={(event) => {
+                  setFormAlert(null)
+                  setFieldErrors((prev) => ({ ...prev, name: undefined }))
+                  applyDraft({ ...draft, name: event.target.value })
+                }}
+              />
+              {fieldErrors.name && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  {fieldErrors.name}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-group-strategy"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                调度策略
+              </label>
+              <Select
+                value={draft.strategy}
+                disabled={saving}
+                onValueChange={(value) => {
+                  setFormAlert(null)
+                  applyDraft({
+                    ...draft,
+                    strategy: value as ProxyGroupStrategy,
+                  })
+                }}
+              >
+                <SelectTrigger
+                  id="proxy-group-strategy"
+                  aria-label="代理组调度策略"
+                  className="w-full"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {PROXY_STRATEGY_OPTIONS.map((opt) => (
+                    <SelectItem key={opt.value} value={opt.value}>
+                      {opt.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-group-rotation"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                轮换间隔（分钟，0–{MAX_ROTATION_MINUTES}）
+              </label>
+              <Input
+                id="proxy-group-rotation"
+                aria-label="轮换间隔分钟"
+                inputMode="decimal"
+                value={draft.rotationText}
+                disabled={saving}
+                placeholder="0"
+                className="tabular-nums"
+                onChange={(event) => {
+                  setFormAlert(null)
+                  setFieldErrors((prev) => ({ ...prev, rotation: undefined }))
+                  applyDraft({ ...draft, rotationText: event.target.value })
+                }}
+              />
+              {fieldErrors.rotation && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  {fieldErrors.rotation}
+                </p>
+              )}
+            </div>
+          </div>
+
+          <div className="space-y-1.5">
+            <label
+              htmlFor="proxy-group-notes"
+              className="block text-[12.5px] font-medium text-[var(--foreground)]"
+            >
+              备注
+              <span className="ml-1 font-normal text-[var(--muted-foreground)]">
+                （可选）
               </span>
-            </div>
-          )}
-
-        {/* 常规表单错误提示 */}
-        {formAlert && !conflictState && !outcomeUnknownLocked && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px] text-[var(--foreground)]"
-          >
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-              aria-hidden="true"
-            />
-            <span>{formAlert}</span>
-          </div>
-        )}
-
-        {/* 基础字段 */}
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
-            <label
-              htmlFor="proxy-group-id"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              代理组 ID{editorSession.mode === 'create' ? '（可选）' : '（稳定只读）'}
             </label>
             <Input
-              id="proxy-group-id"
-              aria-label="代理组 ID"
-              value={draft.id}
-              disabled={editorSession.mode === 'edit' || saving}
-              autoComplete="off"
-              spellCheck={false}
-              placeholder="留空按名称生成，例如 egress-us"
-              className="font-mono-tech text-[12.5px]"
-              onChange={(event) => {
-                setFormAlert(null)
-                setFieldErrors((prev) => ({ ...prev, id: undefined }))
-                applyDraft({ ...draft, id: event.target.value })
-              }}
+              id="proxy-group-notes"
+              aria-label="代理组备注"
+              value={draft.notes}
+              disabled={saving}
+              placeholder="说明机房位置、适用渠道或维护备注"
+              onChange={(event) =>
+                applyDraft({ ...draft, notes: event.target.value })
+              }
             />
-            {fieldErrors.id && (
-              <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-                {fieldErrors.id}
-              </p>
-            )}
           </div>
 
-          <div className="space-y-1">
-            <label
-              htmlFor="proxy-group-name"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              代理组名称（必填）
-            </label>
-            <Input
-              id="proxy-group-name"
-              aria-label="代理组名称"
-              value={draft.name}
-              disabled={saving}
-              placeholder="例如：美西主力出口组"
-              onChange={(event) => {
-                setFormAlert(null)
-                setFieldErrors((prev) => ({ ...prev, name: undefined }))
-                applyDraft({ ...draft, name: event.target.value })
-              }}
-            />
-            {fieldErrors.name && (
-              <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-                {fieldErrors.name}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="space-y-1">
-            <label
-              htmlFor="proxy-group-strategy"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              调度策略
-            </label>
-            <Select
-              value={draft.strategy}
-              disabled={saving}
-              onValueChange={(value) => {
-                setFormAlert(null)
-                applyDraft({
-                  ...draft,
-                  strategy: value as ProxyGroupStrategy,
-                })
-              }}
-            >
-              <SelectTrigger
-                id="proxy-group-strategy"
-                aria-label="代理组调度策略"
-                className="w-full"
+          <div className="flex items-center justify-between gap-4 pt-1">
+            <div className="min-w-0">
+              <label
+                htmlFor="proxy-group-enabled"
+                className="block cursor-pointer text-[13px] font-medium text-[var(--foreground)]"
               >
-                <SelectValue />
-              </SelectTrigger>
-              <SelectContent>
-                {PROXY_STRATEGY_OPTIONS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="proxy-group-rotation"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              轮换间隔（分钟，0–{MAX_ROTATION_MINUTES}）
-            </label>
-            <Input
-              id="proxy-group-rotation"
-              aria-label="轮换间隔分钟"
-              inputMode="decimal"
-              value={draft.rotationText}
-              disabled={saving}
-              placeholder="0"
-              className="num-tabular"
-              onChange={(event) => {
-                setFormAlert(null)
-                setFieldErrors((prev) => ({ ...prev, rotation: undefined }))
-                applyDraft({ ...draft, rotationText: event.target.value })
-              }}
-            />
-            {fieldErrors.rotation && (
-              <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-                {fieldErrors.rotation}
+                启用该代理组
+              </label>
+              <p className="text-[12px] text-[var(--muted-foreground)]">
+                停用后该代理组不会被调度选中。
               </p>
-            )}
+            </div>
+            <StretchSwitch
+              id="proxy-group-enabled"
+              checked={draft.enabled}
+              disabled={saving}
+              aria-label="启用该代理组"
+              onCheckedChange={(checked) =>
+                applyDraft({ ...draft, enabled: checked })
+              }
+            />
           </div>
-
-          <div className="flex items-end">
-            <label className="inline-flex h-9 w-full cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-[12.5px] text-[var(--foreground)] select-none">
-              <Checkbox
-                checked={draft.enabled}
-                disabled={saving}
-                aria-label="启用该代理组"
-                onCheckedChange={(checked) =>
-                  applyDraft({ ...draft, enabled: checked === true })
-                }
-              />
-              <span>启用该代理组</span>
-            </label>
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label
-            htmlFor="proxy-group-notes"
-            className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-          >
-            备注（可选）
-          </label>
-          <Input
-            id="proxy-group-notes"
-            aria-label="代理组备注"
-            value={draft.notes}
-            disabled={saving}
-            placeholder="说明机房位置、适用渠道或维护备注"
-            onChange={(event) =>
-              applyDraft({ ...draft, notes: event.target.value })
-            }
-          />
         </div>
 
         {/* 组内节点列表 */}
         <section
           aria-label="组内代理节点列表"
-          className="space-y-2.5 border-t border-[var(--border)] pt-4"
+          className="space-y-3 py-4"
         >
           <div className="flex flex-wrap items-center justify-between gap-2">
             <div>
-              <h3 className="text-[13px] font-semibold text-[var(--foreground)]">
+              <h3 className="text-[13.5px] font-semibold text-[var(--foreground)] tabular-nums">
                 代理节点（{draft.nodes.length}）
               </h3>
-              <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                单节点并发上限支持 0–{MAX_NODE_CONCURRENCY}（0 表示不限并发，新建默认{' '}
-                {DEFAULT_NODE_CONCURRENCY}）；含已遮罩口令的节点保留原值可继续复用原凭据。
+              <p className="text-[12px] text-[var(--muted-foreground)]">
+                单节点并发支持 0–{MAX_NODE_CONCURRENCY}（0 不限，新节点默认{' '}
+                {DEFAULT_NODE_CONCURRENCY}）。
               </p>
             </div>
             <Button
-              variant="secondary"
+              variant="outline"
               size="sm"
               disabled={saving}
               onClick={handleAddNode}
             >
-              <Plus className="size-3.5" aria-hidden="true" />
+              <Plus
+                className="size-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
               <span>添加节点</span>
             </Button>
           </div>
 
           {draft.nodes.length === 0 ? (
-            <div className="rounded-lg border border-dashed border-[var(--border-strong)] px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
-              当前代理组尚无节点，点击上方“添加节点”添加出口节点。
-            </div>
+            <EmptyState
+              variant="table"
+              tone="neutral"
+              icon={<Layers strokeWidth={1.75} />}
+              title="暂无代理节点"
+              description="点击上方「添加节点」配置出口地址，新建节点默认并发上限为 30。"
+              className="min-h-32 py-6"
+            />
           ) : (
-            <div className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)]/60">
+            <div className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
               {draft.nodes.map((node, idx) => {
                 const nodeErr = fieldErrors.nodes[node.clientKey]
                 const isMaskedExisting =
@@ -1148,19 +1204,14 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                 return (
                   <div
                     key={node.clientKey}
-                    className="space-y-2.5 p-3.5"
+                    className="space-y-3 py-4 first:pt-3.5 last:pb-1"
                     data-node-index={idx}
                   >
                     <div className="flex flex-wrap items-center justify-between gap-2">
                       <div className="flex flex-wrap items-center gap-2">
-                        <span className="text-[12px] font-semibold text-[var(--foreground)] num-tabular">
+                        <span className="text-[12.5px] font-semibold text-[var(--foreground)] tabular-nums">
                           节点 #{idx + 1}
                         </span>
-                        {node.id && (
-                          <span className="font-mono-tech text-[11px] text-[var(--muted-foreground)]">
-                            {node.id}
-                          </span>
-                        )}
                         {parsedConc.ok && (
                           <Badge
                             variant={
@@ -1173,39 +1224,46 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2">
-                        <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--foreground)] select-none">
-                          <Checkbox
+                      <div className="flex items-center gap-2.5">
+                        <div className="inline-flex items-center gap-2">
+                          <span className="text-[12px] text-[var(--muted-foreground)]">
+                            {node.enabled ? '启用' : '停用'}
+                          </span>
+                          <StretchSwitch
+                            size="sm"
                             checked={node.enabled}
                             disabled={saving}
                             aria-label={`启用节点 ${idx + 1}`}
                             onCheckedChange={(checked) =>
                               handleUpdateNode(node.clientKey, {
-                                enabled: checked === true,
+                                enabled: checked,
                               })
                             }
                           />
-                          <span>启用</span>
-                        </label>
+                        </div>
                         <Button
-                          variant="ghost"
+                          variant="danger-ghost"
                           size="sm"
                           disabled={saving}
                           aria-label={`移除节点 ${idx + 1}`}
                           onClick={() => handleRemoveNode(node.clientKey)}
-                          className="h-7 px-2 text-[var(--status-abnormal)] hover:bg-[var(--status-abnormal-bg)]"
+                          className="h-7 px-2"
                         >
-                          <Trash2 className="size-3.5" aria-hidden="true" />
+                          <Trash2
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
                           <span>移除</span>
                         </Button>
                       </div>
                     </div>
 
-                    <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-12">
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                       <div className="space-y-1 sm:col-span-4">
                         <label
                           htmlFor={`node-name-${node.clientKey}`}
-                          className="block text-[11.5px] text-[var(--muted-foreground)]"
+                          className="block text-[12px] text-[var(--muted-foreground)]"
                         >
                           节点名称
                         </label>
@@ -1226,9 +1284,9 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                       <div className="space-y-1 sm:col-span-5">
                         <label
                           htmlFor={`node-url-${node.clientKey}`}
-                          className="block text-[11.5px] text-[var(--muted-foreground)]"
+                          className="block text-[12px] text-[var(--muted-foreground)]"
                         >
-                          代理地址（必填）
+                          代理地址
                         </label>
                         <Input
                           id={`node-url-${node.clientKey}`}
@@ -1238,7 +1296,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                           autoComplete="off"
                           spellCheck={false}
                           placeholder="http://host:8080 或 socks5h://user:pass@host:1080"
-                          className="font-mono-tech text-[12px]"
+                          className="font-mono text-[12px]"
                           onChange={(event) =>
                             handleUpdateNode(node.clientKey, {
                               url: event.target.value,
@@ -1249,7 +1307,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                           !isTargetDeletedOnServer &&
                           node.url.trim() === node.originalUrl?.trim() && (
                             <p className="text-[11px] text-[var(--muted-foreground)]">
-                              保留原脱敏地址将沿用已保存口令；修改地址请输入完整新 URL。
+                              保留原脱敏地址将沿用已存口令；修改请填写完整新地址。
                             </p>
                           )}
                         {isTargetDeletedOnServer &&
@@ -1275,7 +1333,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                       <div className="space-y-1 sm:col-span-3">
                         <label
                           htmlFor={`node-conc-${node.clientKey}`}
-                          className="block text-[11.5px] text-[var(--muted-foreground)]"
+                          className="block text-[12px] text-[var(--muted-foreground)]"
                         >
                           生图并发上限
                         </label>
@@ -1286,7 +1344,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                           value={node.concurrencyText}
                           disabled={saving}
                           placeholder="30（0 不限）"
-                          className="num-tabular"
+                          className="tabular-nums"
                           onChange={(event) =>
                             handleUpdateNode(node.clientKey, {
                               concurrencyText: event.target.value,
@@ -1307,7 +1365,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                     <div className="space-y-1">
                       <label
                         htmlFor={`node-notes-${node.clientKey}`}
-                        className="block text-[11.5px] text-[var(--muted-foreground)]"
+                        className="block text-[12px] text-[var(--muted-foreground)]"
                       >
                         节点备注（可选）
                       </label>
@@ -1355,7 +1413,11 @@ const ProxyGroupEditorModalBody = React.forwardRef<
           aria-busy={saving}
         >
           {saving && (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <Loader2
+              className="size-3.5 animate-spin"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           )}
           <span>
             {saving

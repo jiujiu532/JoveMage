@@ -89,6 +89,12 @@ function LogsRouteComponent() {
   }
 
   const handleNavigate = (to: ConsoleNavPath) => {
+    if (to === '/logs' && activeSubTab !== 'system') {
+      setManualSubTab({
+        sessionEpoch: session.sessionEpoch,
+        subTab: 'system',
+      })
+    }
     navigateFromConsoleNav(navigate, to)
   }
 

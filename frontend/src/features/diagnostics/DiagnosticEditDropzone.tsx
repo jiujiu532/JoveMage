@@ -183,6 +183,7 @@ export function DiagnosticEditDropzone({
         <div className="flex min-w-0 items-center gap-2">
           <ImagePlus
             className="size-4 shrink-0 text-[var(--primary)]"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <span className="text-[13px] font-semibold text-[var(--foreground)]">
@@ -261,6 +262,7 @@ export function DiagnosticEditDropzone({
       >
         <Upload
           className="size-4 text-[var(--muted-foreground)]"
+          strokeWidth={1.75}
           aria-hidden="true"
         />
         <p className="text-[12.5px] font-medium text-[var(--foreground)]">
@@ -339,6 +341,7 @@ export function DiagnosticEditDropzone({
                           <span className="inline-flex items-center gap-1">
                             <Loader2
                               className="size-3 animate-spin"
+                              strokeWidth={1.75}
                               aria-hidden="true"
                             />
                             探测尺寸中…
@@ -368,7 +371,11 @@ export function DiagnosticEditDropzone({
                       title="置顶为首图 (#1)"
                       onClick={() => onMoveImage(idx, 0)}
                     >
-                      <ArrowUpToLine className="size-3.5" aria-hidden="true" />
+                      <ArrowUpToLine
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </Button>
                     <Button
                       variant="ghost"
@@ -378,7 +385,11 @@ export function DiagnosticEditDropzone({
                       title="上移一位"
                       onClick={() => onMoveImage(idx, idx - 1)}
                     >
-                      <ArrowUp className="size-3.5" aria-hidden="true" />
+                      <ArrowUp
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </Button>
                     <Button
                       variant="ghost"
@@ -388,18 +399,25 @@ export function DiagnosticEditDropzone({
                       title="下移一位"
                       onClick={() => onMoveImage(idx, idx + 1)}
                     >
-                      <ArrowDown className="size-3.5" aria-hidden="true" />
+                      <ArrowDown
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </Button>
                     <Button
-                      variant="ghost"
+                      variant="danger-ghost"
                       size="icon-sm"
                       disabled={disabled}
                       aria-label={`移除参考图 #${idx + 1}`}
                       title="移除该参考图"
                       onClick={() => onRemoveImage(item.localId)}
-                      className="text-[var(--status-abnormal)] hover:bg-[var(--status-abnormal-bg)]"
                     >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      <Trash2
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
                     </Button>
                   </div>
                 </div>
@@ -416,6 +434,7 @@ export function DiagnosticEditDropzone({
                       >
                         <AlertCircle
                           className="mt-0.5 size-3.5 shrink-0"
+                          strokeWidth={1.75}
                           aria-hidden="true"
                         />
                         <span>{err.message}</span>
@@ -458,6 +477,7 @@ export function DiagnosticEditDropzone({
           <div className="flex min-w-0 items-center gap-2">
             <Layers
               className="size-4 shrink-0 text-[var(--muted-foreground)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span className="text-[13px] font-semibold text-[var(--foreground)]">
@@ -468,7 +488,11 @@ export function DiagnosticEditDropzone({
             <div className="flex items-center gap-1.5">
               {maskMatchesPrimary && (
                 <Badge variant="normal">
-                  <CheckCircle2 className="size-3" aria-hidden="true" />
+                  <CheckCircle2
+                    className="size-3"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   与首图尺寸一致
                 </Badge>
               )}
@@ -482,11 +506,11 @@ export function DiagnosticEditDropzone({
                 替换蒙版
               </Button>
               <Button
-                variant="ghost"
+                variant="danger-ghost"
                 size="sm"
                 disabled={disabled}
                 onClick={() => onSetMask(null)}
-                className="h-7 px-2 text-[11.5px] text-[var(--status-abnormal)]"
+                className="h-7 px-2 text-[11.5px]"
               >
                 移除蒙版
               </Button>

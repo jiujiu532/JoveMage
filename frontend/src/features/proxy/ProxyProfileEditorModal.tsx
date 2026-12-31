@@ -11,7 +11,6 @@ import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -19,6 +18,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   MASKED_URL_VALIDATION_ERROR,
   classifyProxyError,
@@ -578,13 +578,16 @@ const ProxyProfileEditorModalBody = React.forwardRef<
               ? '新建命名代理配置'
               : `编辑命名代理配置 · ${editorSession.baseProfile?.name ?? draft.id}`}
           </DialogTitle>
-          <Badge variant="neutral" className="h-5 px-1.5 text-[11px]">
-            proxy 域 · v{activeGeneration}
+          <Badge
+            variant="neutral"
+            data-generation={activeGeneration}
+            className="h-5 px-1.5 text-[11px] tabular-nums"
+          >
+            v{activeGeneration}
           </Badge>
         </div>
         <DialogDescription className="mt-1">
-          维护供历史 <code className="font-mono-tech">profile:&lt;id&gt;</code>{' '}
-          引用使用的命名代理条目；保留原脱敏地址可沿用已存口令。
+          维护可复用的单地址命名代理条目；保留原脱敏地址将沿用已存口令。
         </DialogDescription>
       </div>
 
@@ -599,289 +602,326 @@ const ProxyProfileEditorModalBody = React.forwardRef<
           event.preventDefault()
           void submitWithGeneration(activeGeneration)
         }}
-        className="console-scroll flex-1 space-y-3.5 overflow-y-auto px-5 py-4"
+        className="console-scroll flex-1 divide-y divide-[var(--border)] overflow-y-auto px-5"
       >
-        {outcomeUnknownLocked && (
-          <div
-            role="alert"
-            className="space-y-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px]"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex min-w-0 items-start gap-2">
-                <ShieldAlert
-                  className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-                  aria-hidden="true"
-                />
-                <span>
-                  本次保存结果未知，已锁定再次提交；请先刷新列表核对是否已落盘。
-                </span>
-              </div>
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={refreshingUnknown}
-                onClick={() => void handleRefreshAfterUnknown()}
+        {(outcomeUnknownLocked ||
+          conflictState ||
+          (deletedTargetMaskedUrlBlocked &&
+            !conflictState &&
+            !outcomeUnknownLocked) ||
+          (formAlert && !conflictState && !outcomeUnknownLocked)) && (
+          <div className="space-y-3 py-4">
+            {outcomeUnknownLocked && (
+              <div
+                role="alert"
+                className="space-y-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px]"
               >
-                <RefreshCw
-                  className={
-                    refreshingUnknown ? 'size-3.5 animate-spin' : 'size-3.5'
-                  }
-                  aria-hidden="true"
-                />
-                <span>{refreshingUnknown ? '刷新中…' : '刷新列表核对'}</span>
-              </Button>
-            </div>
-            {unknownRefreshError && (
-              <p className="border-t border-[var(--status-abnormal-border)]/70 pt-2 text-[var(--status-abnormal)]">
-                {unknownRefreshError}
-              </p>
-            )}
-          </div>
-        )}
-
-        {conflictState && (
-          <div
-            role="alert"
-            aria-label="命名代理配置版本冲突对比"
-            className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
-          >
-            <div className="flex items-start gap-2">
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-                aria-hidden="true"
-              />
-              <div className="min-w-0 space-y-0.5">
-                <p className="font-medium text-[var(--foreground)]">
-                  检测到 proxy 域版本冲突（提交基于 v
-                  {conflictState.previousGeneration}
-                  {conflictState.latestSnapshot &&
-                  isValidGeneration(conflictState.latestSnapshot.generation)
-                    ? ` → 服务端最新 v${conflictState.latestSnapshot.generation}`
-                    : conflictState.conflictGenerationHint !== null
-                      ? ` → 服务端 v${conflictState.conflictGenerationHint}`
-                      : ''}
-                  ）
-                </p>
-                <p className="text-[var(--muted-foreground)]">
-                  草稿已保留，请核对服务端最新内容后选择重新提交或放弃草稿。
-                </p>
-              </div>
-            </div>
-
-            {conflictState.reloadError ? (
-              <div className="rounded-md border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2">
-                {conflictState.reloadError}
-              </div>
-            ) : conflictState.serverProfile ? (
-              <div className="grid grid-cols-1 gap-2 rounded-md border border-[var(--border)] bg-[var(--card)] p-3 sm:grid-cols-2">
-                <div className="space-y-1">
-                  <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
-                    服务端最新
-                  </p>
-                  <p>
-                    名称：{conflictState.serverProfile.name}（
-                    {conflictState.serverProfile.enabled ? '已启用' : '已停用'}）
-                  </p>
-                  <p className="font-mono-tech break-all text-[11.5px]">
-                    {maskProxyUrlForDisplay(conflictState.serverProfile.proxy) ||
-                      '—'}
-                  </p>
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 items-start gap-2">
+                    <ShieldAlert
+                      className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>
+                      本次保存结果未知，已锁定再次提交；请先刷新列表核对是否已落盘。
+                    </span>
+                  </div>
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={refreshingUnknown}
+                    onClick={() => void handleRefreshAfterUnknown()}
+                  >
+                    <RefreshCw
+                      className={
+                        refreshingUnknown ? 'size-3.5 animate-spin' : 'size-3.5'
+                      }
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>{refreshingUnknown ? '刷新中…' : '刷新列表核对'}</span>
+                  </Button>
                 </div>
-                <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
-                  <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
-                    你的草稿
-                  </p>
-                  <p>
-                    名称：{draft.name || '—'}（
-                    {draft.enabled ? '已启用' : '已停用'}）
-                  </p>
-                  <p className="font-mono-tech break-all text-[11.5px]">
-                    {maskProxyUrlForDisplay(draft.proxy) || '—'}
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="space-y-2">
-                <p className="rounded-md border border-[var(--border)] bg-[var(--card)] px-3 py-2 text-[var(--muted-foreground)]">
-                  {editorSession.mode === 'edit'
-                    ? '该命名代理配置已在服务端被删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
-                    : '服务端 proxy 域版本号已更新，可确认后以最新版本继续提交。'}
-                </p>
-                {deletedTargetMaskedUrlBlocked && (
-                  <p className="rounded-md border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[var(--status-abnormal)]">
-                    原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请输入完整新代理地址后再提交，或选择放弃并关闭。
+                {unknownRefreshError && (
+                  <p className="border-t border-[var(--status-abnormal-border)]/70 pt-2 text-[var(--status-abnormal)]">
+                    {unknownRefreshError}
                   </p>
                 )}
               </div>
             )}
 
-            <div className="flex flex-wrap items-center justify-end gap-2">
-              <Button
-                variant="outline"
-                size="sm"
-                disabled={saving}
-                onClick={handleDiscardAndLoadLatest}
+            {conflictState && (
+              <div
+                role="alert"
+                aria-label="命名代理配置版本冲突对比"
+                className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
               >
-                放弃草稿并加载最新
-              </Button>
-              <Button
-                variant="primary"
-                size="sm"
-                disabled={
-                  saving ||
-                  outcomeUnknownLocked ||
-                  deletedTargetMaskedUrlBlocked ||
-                  !conflictState.latestSnapshot ||
-                  !isValidGeneration(conflictState.latestSnapshot.generation)
-                }
-                onClick={handleConflictResubmit}
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <div className="min-w-0 space-y-0.5">
+                    <p className="font-medium text-[var(--foreground)] tabular-nums">
+                      检测到命名配置版本冲突（提交基于 v
+                      {conflictState.previousGeneration}
+                      {conflictState.latestSnapshot &&
+                      isValidGeneration(conflictState.latestSnapshot.generation)
+                        ? ` → 服务端最新 v${conflictState.latestSnapshot.generation}`
+                        : conflictState.conflictGenerationHint !== null
+                          ? ` → 服务端 v${conflictState.conflictGenerationHint}`
+                          : ''}
+                      ）
+                    </p>
+                    <p className="text-[var(--muted-foreground)]">
+                      草稿已保留，请核对服务端最新内容后选择重新提交或放弃草稿。
+                    </p>
+                  </div>
+                </div>
+
+                {conflictState.reloadError ? (
+                  <div className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
+                    {conflictState.reloadError}
+                  </div>
+                ) : conflictState.serverProfile ? (
+                  <div className="grid grid-cols-1 gap-3 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2.5 sm:grid-cols-2">
+                    <div className="space-y-1">
+                      <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
+                        服务端最新
+                      </p>
+                      <p>
+                        名称：{conflictState.serverProfile.name}（
+                        {conflictState.serverProfile.enabled
+                          ? '已启用'
+                          : '已停用'}
+                        ）
+                      </p>
+                      <p className="font-mono break-all text-[11.5px]">
+                        {maskProxyUrlForDisplay(
+                          conflictState.serverProfile.proxy,
+                        ) || '—'}
+                      </p>
+                    </div>
+                    <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
+                      <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
+                        你的草稿
+                      </p>
+                      <p>
+                        名称：{draft.name || '—'}（
+                        {draft.enabled ? '已启用' : '已停用'}）
+                      </p>
+                      <p className="font-mono break-all text-[11.5px]">
+                        {maskProxyUrlForDisplay(draft.proxy) || '—'}
+                      </p>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="space-y-2">
+                    <p className="border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 text-[var(--muted-foreground)]">
+                      {editorSession.mode === 'edit'
+                        ? '该命名代理配置已在服务端被删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
+                        : '服务端代理配置版本号已更新，可确认后以最新版本继续提交。'}
+                    </p>
+                    {deletedTargetMaskedUrlBlocked && (
+                      <p className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
+                        原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请输入完整新代理地址后再提交，或选择放弃并关闭。
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-end gap-2">
+                  <Button
+                    variant="outline"
+                    size="sm"
+                    disabled={saving}
+                    onClick={handleDiscardAndLoadLatest}
+                  >
+                    放弃草稿并加载最新
+                  </Button>
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    disabled={
+                      saving ||
+                      outcomeUnknownLocked ||
+                      deletedTargetMaskedUrlBlocked ||
+                      !conflictState.latestSnapshot ||
+                      !isValidGeneration(conflictState.latestSnapshot.generation)
+                    }
+                    onClick={handleConflictResubmit}
+                  >
+                    以最新版本重新提交我的草稿
+                  </Button>
+                </div>
+              </div>
+            )}
+
+            {deletedTargetMaskedUrlBlocked &&
+              !conflictState &&
+              !outcomeUnknownLocked && (
+                <div
+                  role="alert"
+                  className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px]"
+                >
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>
+                    原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请输入完整新代理地址后再保存，或取消关闭。
+                  </span>
+                </div>
+              )}
+
+            {formAlert && !conflictState && !outcomeUnknownLocked && (
+              <div
+                role="alert"
+                className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px]"
               >
-                以最新版本重新提交我的草稿
-              </Button>
-            </div>
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{formAlert}</span>
+              </div>
+            )}
           </div>
         )}
 
-        {deletedTargetMaskedUrlBlocked &&
-          !conflictState &&
-          !outcomeUnknownLocked && (
-            <div
-              role="alert"
-              className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px]"
-            >
-              <AlertTriangle
-                className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-                aria-hidden="true"
+        {/* 基础标识与地址 */}
+        <div className="space-y-4 py-4">
+          <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-profile-id"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                配置 ID
+                <span className="ml-1 font-normal text-[var(--muted-foreground)]">
+                  {editorSession.mode === 'create' ? '（可选）' : '（只读）'}
+                </span>
+              </label>
+              <Input
+                id="proxy-profile-id"
+                aria-label="命名配置 ID"
+                value={draft.id}
+                disabled={editorSession.mode === 'edit' || saving}
+                autoComplete="off"
+                spellCheck={false}
+                placeholder="留空按名称生成，例如 corp-proxy"
+                className="font-mono text-[12.5px]"
+                onChange={(event) => {
+                  setFormAlert(null)
+                  setFieldErrors((prev) => ({ ...prev, id: undefined }))
+                  applyDraft({ ...draft, id: event.target.value })
+                }}
               />
-              <span>
-                原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请输入完整新代理地址后再保存，或取消关闭。
-              </span>
+              {fieldErrors.id && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  {fieldErrors.id}
+                </p>
+              )}
             </div>
-          )}
 
-        {formAlert && !conflictState && !outcomeUnknownLocked && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2.5 text-[12px]"
-          >
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
-              aria-hidden="true"
-            />
-            <span>{formAlert}</span>
+            <div className="space-y-1.5">
+              <label
+                htmlFor="proxy-profile-name"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                配置名称
+              </label>
+              <Input
+                id="proxy-profile-name"
+                aria-label="命名配置名称"
+                value={draft.name}
+                disabled={saving}
+                placeholder="例如：公司出口代理"
+                onChange={(event) => {
+                  setFormAlert(null)
+                  setFieldErrors((prev) => ({ ...prev, name: undefined }))
+                  applyDraft({ ...draft, name: event.target.value })
+                }}
+              />
+              {fieldErrors.name && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  {fieldErrors.name}
+                </p>
+              )}
+            </div>
           </div>
-        )}
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-          <div className="space-y-1">
+          <div className="space-y-1.5">
             <label
-              htmlFor="proxy-profile-id"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              htmlFor="proxy-profile-url"
+              className="block text-[12.5px] font-medium text-[var(--foreground)]"
             >
-              配置 ID{editorSession.mode === 'create' ? '（可选）' : '（稳定只读）'}
+              代理地址
             </label>
             <Input
-              id="proxy-profile-id"
-              aria-label="命名配置 ID"
-              value={draft.id}
-              disabled={editorSession.mode === 'edit' || saving}
+              id="proxy-profile-url"
+              aria-label="命名配置代理地址"
+              value={draft.proxy}
+              disabled={saving}
               autoComplete="off"
               spellCheck={false}
-              placeholder="留空按名称生成，例如 corp-proxy"
-              className="font-mono-tech text-[12.5px]"
+              placeholder="http://host:3128 或 socks5h://user:pass@host:1080"
+              className="font-mono text-[12.5px]"
               onChange={(event) => {
                 setFormAlert(null)
-                setFieldErrors((prev) => ({ ...prev, id: undefined }))
-                applyDraft({ ...draft, id: event.target.value })
+                setFieldErrors((prev) => ({ ...prev, proxy: undefined }))
+                applyDraft({ ...draft, proxy: event.target.value })
               }}
             />
-            {fieldErrors.id && (
-              <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-                {fieldErrors.id}
-              </p>
-            )}
-          </div>
-
-          <div className="space-y-1">
-            <label
-              htmlFor="proxy-profile-name"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-            >
-              配置名称（必填）
-            </label>
-            <Input
-              id="proxy-profile-name"
-              aria-label="命名配置名称"
-              value={draft.name}
-              disabled={saving}
-              placeholder="例如：公司出口代理"
-              onChange={(event) => {
-                setFormAlert(null)
-                setFieldErrors((prev) => ({ ...prev, name: undefined }))
-                applyDraft({ ...draft, name: event.target.value })
-              }}
-            />
-            {fieldErrors.name && (
-              <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-                {fieldErrors.name}
-              </p>
-            )}
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <label
-            htmlFor="proxy-profile-url"
-            className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-          >
-            代理地址（必填）
-          </label>
-          <Input
-            id="proxy-profile-url"
-            aria-label="命名配置代理地址"
-            value={draft.proxy}
-            disabled={saving}
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="http://host:3128 或 socks5h://user:pass@host:1080"
-            className="font-mono-tech text-[12.5px]"
-            onChange={(event) => {
-              setFormAlert(null)
-              setFieldErrors((prev) => ({ ...prev, proxy: undefined }))
-              applyDraft({ ...draft, proxy: event.target.value })
-            }}
-          />
-          {isMaskedExisting &&
-            !isTargetDeletedOnServer &&
-            draft.proxy.trim() === draft.originalProxy?.trim() && (
-              <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                保留原脱敏地址将沿用已保存口令；如需更改请完整输入新代理地址。
-              </p>
-            )}
-          {isTargetDeletedOnServer &&
-            containsMaskedProxyToken(draft.proxy) &&
-            !fieldErrors.proxy && (
+            {isMaskedExisting &&
+              !isTargetDeletedOnServer &&
+              draft.proxy.trim() === draft.originalProxy?.trim() && (
+                <p className="text-[11.5px] text-[var(--muted-foreground)]">
+                  保留原脱敏地址将沿用已存口令；如需更改请完整输入新代理地址。
+                </p>
+              )}
+            {isTargetDeletedOnServer &&
+              containsMaskedProxyToken(draft.proxy) &&
+              !fieldErrors.proxy && (
+                <p
+                  role="alert"
+                  className="text-[11.5px] text-[var(--status-abnormal)]"
+                >
+                  原命名配置已在服务端被删除，已遮罩口令无法复用，请输入完整新代理地址。
+                </p>
+              )}
+            {fieldErrors.proxy && (
               <p
                 role="alert"
                 className="text-[11.5px] text-[var(--status-abnormal)]"
               >
-                原命名配置已在服务端被删除，已遮罩口令无法复用，请输入完整新代理地址。
+                {fieldErrors.proxy}
               </p>
             )}
-          {fieldErrors.proxy && (
-            <p role="alert" className="text-[11.5px] text-[var(--status-abnormal)]">
-              {fieldErrors.proxy}
-            </p>
-          )}
+          </div>
         </div>
 
-        <div className="grid grid-cols-1 gap-3 sm:grid-cols-[1fr_auto] sm:items-end">
-          <div className="space-y-1">
+        {/* 附加选项与启用状态 */}
+        <div className="space-y-4 py-4">
+          <div className="space-y-1.5">
             <label
               htmlFor="proxy-profile-noproxy"
-              className="block text-[12px] font-medium text-[var(--muted-foreground)]"
+              className="block text-[12.5px] font-medium text-[var(--foreground)]"
             >
-              No-Proxy 跳过列表（可选，兼容保留）
+              直连跳过地址
+              <span className="ml-1 font-normal text-[var(--muted-foreground)]">
+                （可选）
+              </span>
             </label>
             <Input
               id="proxy-profile-noproxy"
@@ -891,43 +931,57 @@ const ProxyProfileEditorModalBody = React.forwardRef<
               autoComplete="off"
               spellCheck={false}
               placeholder="localhost,127.0.0.1"
-              className="font-mono-tech text-[12.5px]"
+              className="font-mono text-[12.5px]"
               onChange={(event) =>
                 applyDraft({ ...draft, noProxy: event.target.value })
               }
             />
           </div>
 
-          <label className="inline-flex h-9 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-[12.5px] text-[var(--foreground)] select-none">
-            <Checkbox
+          <div className="space-y-1.5">
+            <label
+              htmlFor="proxy-profile-notes"
+              className="block text-[12.5px] font-medium text-[var(--foreground)]"
+            >
+              备注
+              <span className="ml-1 font-normal text-[var(--muted-foreground)]">
+                （可选）
+              </span>
+            </label>
+            <Input
+              id="proxy-profile-notes"
+              aria-label="命名配置备注"
+              value={draft.notes}
+              disabled={saving}
+              placeholder="说明用途或线路备注"
+              onChange={(event) =>
+                applyDraft({ ...draft, notes: event.target.value })
+              }
+            />
+          </div>
+
+          <div className="flex items-center justify-between gap-4 pt-1">
+            <div className="min-w-0">
+              <label
+                htmlFor="proxy-profile-enabled"
+                className="block cursor-pointer text-[13px] font-medium text-[var(--foreground)]"
+              >
+                启用该命名配置
+              </label>
+              <p className="text-[12px] text-[var(--muted-foreground)]">
+                停用后不会作为活跃出口使用。
+              </p>
+            </div>
+            <StretchSwitch
+              id="proxy-profile-enabled"
               checked={draft.enabled}
               disabled={saving}
               aria-label="启用该命名配置"
               onCheckedChange={(checked) =>
-                applyDraft({ ...draft, enabled: checked === true })
+                applyDraft({ ...draft, enabled: checked })
               }
             />
-            <span>启用配置</span>
-          </label>
-        </div>
-
-        <div className="space-y-1">
-          <label
-            htmlFor="proxy-profile-notes"
-            className="block text-[12px] font-medium text-[var(--muted-foreground)]"
-          >
-            备注（可选）
-          </label>
-          <Input
-            id="proxy-profile-notes"
-            aria-label="命名配置备注"
-            value={draft.notes}
-            disabled={saving}
-            placeholder="历史引用或用途备注"
-            onChange={(event) =>
-              applyDraft({ ...draft, notes: event.target.value })
-            }
-          />
+          </div>
         </div>
       </form>
 
@@ -954,7 +1008,11 @@ const ProxyProfileEditorModalBody = React.forwardRef<
           aria-busy={saving}
         >
           {saving && (
-            <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+            <Loader2
+              className="size-3.5 animate-spin"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
           )}
           <span>
             {saving

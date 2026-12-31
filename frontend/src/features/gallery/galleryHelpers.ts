@@ -415,7 +415,7 @@ export function classifyGalleryError(
       return {
         kind: 'maintenance',
         message:
-          '系统当前处于维护模式（503 maintenance_mode），已暂停写操作与后台轮询；请待维护结束后先刷新核对最新状态。',
+          '系统当前处于维护模式，已暂停写操作与后台轮询；请待维护结束后先刷新核对最新状态。',
         outcomeUnknown: false,
       }
     }

@@ -13,11 +13,11 @@ export const PopoverContent = React.forwardRef<
   <PopoverPrimitive.Portal>
     <PopoverPrimitive.Content
       ref={ref}
+      data-slot="popover-content"
       align={align}
       sideOffset={sideOffset}
       className={cn(
-        'z-[65] w-72 rounded-xl border border-[var(--border-strong)] bg-[var(--popover)] p-3 text-[var(--foreground)] shadow-[var(--shadow-md)] outline-none',
-        'origin-[var(--radix-popover-content-transform-origin)] data-[state=open]:animate-[dk-pop-in_160ms_var(--dk-ease)_both] data-[state=closed]:animate-[dk-pop-out_120ms_ease-in_both]',
+        'z-[65] w-72 origin-[var(--radix-popover-content-transform-origin)] rounded-xl border border-[var(--border-strong)] bg-[var(--popover)] p-3 text-[var(--popover-foreground)] shadow-[var(--elevation-pop)] outline-none dark:border-white/[0.10] dark:ring-1 dark:ring-inset dark:ring-white/[0.04]',
         className,
       )}
       {...props}

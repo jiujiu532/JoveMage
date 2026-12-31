@@ -5,25 +5,25 @@ import {
   CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   Eye,
   FileSearch,
-  FunnelX,
   RotateCcw,
-  Search,
   ShieldAlert,
   X,
   XCircle,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { isAbortError, toConsoleErrorInfo } from '@/api/http'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { StatPills } from '@/components/console/StatPills'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   Select,
   SelectContent,
@@ -31,11 +31,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import type {
   ConsoleErrorInfo,
   PendingVerificationConsoleAction,
@@ -57,7 +52,6 @@ import { cn } from '@/lib/utils'
 import {
   PENDING_CHANNEL_FILTER_OPTIONS,
   PENDING_REASON_MAX_LENGTH,
-  copyTextToClipboard,
   formatElapsedMs,
   formatLineDisplayName,
   formatPendingSourceLabel,
@@ -117,6 +111,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
   const isMobile = useIsMobileViewport()
 
   const sectionRef = React.useRef<HTMLElement | null>(null)
+  const taskIdInputRef = React.useRef<HTMLInputElement | null>(null)
   const mountedRef = React.useRef(true)
   const sessionEpochRef = React.useRef(sessionEpoch)
   const consumedInitialHandoffRef = React.useRef(false)
@@ -879,15 +874,6 @@ export const PendingVerificationsWorkspace = React.forwardRef<
     }
   }
 
-  const handleCopyTaskId = async (taskId: string) => {
-    const ok = await copyTextToClipboard(taskId)
-    if (ok) {
-      toast.success(`已复制任务 ID：${taskId}`)
-    } else {
-      toast.error('复制失败，请手动选中复制任务 ID')
-    }
-  }
-
   const renderActionButtons = (row: PendingVerificationListItem) => {
     const hasToken = row.resolutionToken.trim().length > 0
     const isOrphanDedup = row.source === 'dedup_fact'
@@ -904,7 +890,11 @@ export const PendingVerificationsWorkspace = React.forwardRef<
             title="孤立防重事实没有可见任务详情"
             className="h-7 px-2 text-[11.5px]"
           >
-            <FileSearch className="size-3.5" aria-hidden="true" />
+            <FileSearch
+              className="size-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             <span>无可见任务详情</span>
           </Button>
         ) : (
@@ -915,20 +905,24 @@ export const PendingVerificationsWorkspace = React.forwardRef<
             onClick={() => onOpenTaskDetail?.(row.taskId)}
             className="h-7 px-2 text-[11.5px]"
           >
-            <Eye className="size-3.5" aria-hidden="true" />
+            <Eye className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>查看任务详情</span>
           </Button>
         )}
 
         <Button
-          variant="destructive"
+          variant="danger-ghost"
           size="sm"
           disabled={resolveDisabled}
           onClick={() => handleOpenResolveConfirm(row, 'confirm_failed')}
           aria-label={`确认失败 ${row.taskId}`}
           className="h-7 px-2 text-[11.5px]"
         >
-          <XCircle className="size-3.5" aria-hidden="true" />
+          <XCircle
+            className="size-3.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <span>确认失败</span>
         </Button>
 
@@ -940,7 +934,11 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           aria-label={`允许重试 ${row.taskId}`}
           className="h-7 px-2 text-[11.5px]"
         >
-          <RotateCcw className="size-3.5" aria-hidden="true" />
+          <RotateCcw
+            className="size-3.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <span>允许重试</span>
         </Button>
       </div>
@@ -952,7 +950,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
       ref={sectionRef}
       aria-label="待核验条件裁决工作区"
       data-testid="pending-verifications-workspace"
-      className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]"
+      className="overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--elevation-sm)]"
     >
       {/* 独立折叠/展开头部 */}
       <div className="flex flex-wrap items-center justify-between gap-2 px-4 py-3">
@@ -966,16 +964,19 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           {expanded ? (
             <ChevronDown
               className="size-4 shrink-0 text-[var(--muted-foreground)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
           ) : (
             <ChevronRight
               className="size-4 shrink-0 text-[var(--muted-foreground)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
           )}
           <ShieldAlert
             className="size-4 shrink-0 text-[var(--status-limited)]"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <div className="min-w-0">
@@ -994,12 +995,11 @@ export const PendingVerificationsWorkspace = React.forwardRef<
               >
                 {lastKnownTotal !== null
                   ? `待核验 ${lastKnownTotal} 条`
-                  : '按需展开核查'}
+                  : '按需展开'}
               </Badge>
-              <Badge variant="neutral">仅开放确认失败 / 允许重试</Badge>
             </div>
             <p className="mt-0.5 text-[12px] text-[var(--muted-foreground)]">
-              独立于单图诊断表单：用于核查受理不明或恢复未决记录（含图片任务与孤立防重事实），核验条件令牌仅驻留当前页面内存且不展示。
+              核查受理不明或恢复未决记录，仅开放「确认失败」与「允许重试」条件裁决。
             </p>
           </div>
         </button>
@@ -1021,7 +1021,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           id="pending-verifications-panel"
           className="border-t border-[var(--border)]"
         >
-          {/* DawmUI 卡片内扁平工具栏条（细线分隔，左筛选 + 28px 独立 StatPills，右刷新） */}
+          {/* DawmUI 卡片内扁平工具栏条（Row 1 弹性精确任务号 + 渠道筛选 + FunnelX；Row 2 StatPills + 刷新） */}
           <div
             role="region"
             aria-label="待核验筛选与工具栏"
@@ -1029,66 +1029,38 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           >
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-                <form
-                  onSubmit={handleApplyTaskId}
-                  className="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-initial"
-                >
-                  <div className="relative min-w-[180px] flex-1 sm:w-[260px] sm:flex-initial">
-                    <Search
-                      className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                      aria-hidden="true"
-                    />
-                    <Input
-                      value={taskIdDraft}
-                      disabled={loading || resolving}
-                      aria-label="精确任务 ID 筛选"
-                      aria-invalid={taskIdDraftError !== null}
-                      placeholder="精确任务号（区分大小写）"
-                      spellCheck={false}
-                      autoComplete="off"
-                      onChange={(event) => {
-                        setTaskIdDraft(event.target.value)
-                        if (taskIdDraftError) setTaskIdDraftError(null)
-                      }}
-                      className={cn(
-                        'h-8 pl-8 pr-7 text-[12px] placeholder:font-sans',
-                        taskIdDraft && 'font-mono-tech',
-                        taskIdDraftError && 'border-[var(--status-abnormal)]',
-                      )}
-                    />
-                    {(taskIdDraft || appliedTaskId) && (
-                      <button
-                        type="button"
-                        disabled={loading || resolving}
-                        aria-label="清除精确任务 ID"
-                        onClick={handleClearTaskId}
-                        className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)] disabled:cursor-not-allowed disabled:opacity-50"
-                      >
-                        <X className="size-3.5" aria-hidden="true" />
-                      </button>
-                    )}
-                  </div>
+                <ExpandableSearchInput
+                  asForm
+                  value={taskIdDraft}
+                  onChange={(next) => {
+                    setTaskIdDraft(next)
+                    if (taskIdDraftError) setTaskIdDraftError(null)
+                  }}
+                  onSubmit={() => handleApplyTaskId()}
+                  onClear={handleClearTaskId}
+                  inputRef={taskIdInputRef}
+                  disabled={loading || resolving}
+                  placeholder="精确任务号，回车查询"
+                  ariaLabel="精确任务 ID 筛选"
+                  clearLabel="清除精确任务 ID"
+                  className={cn(
+                    taskIdDraft && '[&_input]:font-mono-tech',
+                    taskIdDraftError &&
+                      '[&_input]:border-[var(--status-abnormal)]',
+                  )}
+                />
 
-                  <Button
-                    type="submit"
-                    variant="secondary"
-                    size="sm"
-                    disabled={loading || resolving}
-                    className="h-8 shrink-0 px-2.5 text-[12px]"
-                  >
-                    查询
-                  </Button>
-                </form>
-
-                <div className="w-[128px] shrink-0">
+                <div className="w-[132px] shrink-0">
                   <Select
                     value={channel}
                     disabled={loading || resolving}
                     onValueChange={handleChannelChange}
                   >
                     <SelectTrigger
+                      size="sm"
+                      filtered={channel !== 'all'}
                       aria-label="待核验渠道筛选"
-                      className="h-8 text-[12.5px]"
+                      className="w-full"
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -1102,34 +1074,22 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                   </Select>
                 </div>
 
-                <div className="size-8 shrink-0">
-                  {hasActiveFilters && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-sm"
-                          disabled={loading || resolving}
-                          aria-label="清除全部筛选"
-                          onClick={handleResetAllFilters}
-                          className="size-8 text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
-                        >
-                          <FunnelX className="size-4" aria-hidden="true" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">
-                        清除全部筛选
-                      </TooltipContent>
-                    </Tooltip>
-                  )}
-                </div>
+                <ClearFiltersButton
+                  visible={hasActiveFilters}
+                  disabled={loading || resolving}
+                  onClear={handleResetAllFilters}
+                  label="清除全部筛选"
+                  focusAfterClearRef={taskIdInputRef}
+                />
               </div>
 
               <div className="flex shrink-0 items-center gap-1.5">
-                <RefreshButton
+                <RefreshIconButton
+                  compact
+                  fetching={loading}
+                  stale={snapshotStale}
                   label="刷新待核验列表"
-                  disabled={!authenticated || loading || resolving}
+                  disabled={!authenticated || resolving}
                   onRefresh={handleManualRefresh}
                 />
               </div>
@@ -1154,30 +1114,23 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                     ? `快照时间（UTC+8）：${formatUtc8DateTime(asOf, { includeSeconds: true })}`
                     : undefined
                 }
-                className="flex flex-wrap items-center gap-2"
+                className="flex flex-wrap items-center gap-2.5"
               >
-                {hasLoadedOnce ? (
-                  <>
-                    <StatPills
-                      items={[
-                        {
-                          id: 'pending-total',
-                          label: '待核验',
-                          value: total,
-                          tone: 'primary',
-                        },
-                      ]}
-                      ariaLabel="待核验数量统计"
-                    />
-                    {asOf && (
-                      <span className="inline-flex h-7 items-center rounded-full border border-[var(--border)] bg-[var(--elevated)]/70 px-2.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                        快照 {formatUtc8ShortTime(asOf)}
-                      </span>
-                    )}
-                  </>
-                ) : (
-                  <span className="inline-flex h-7 items-center rounded-full border border-[var(--border)] bg-[var(--card)] px-3 text-[12px] text-[var(--muted-foreground)]">
-                    待核验加载中…
+                <StatPills
+                  loading={loading && !hasLoadedOnce}
+                  items={[
+                    {
+                      id: 'pending-total',
+                      label: '待核验',
+                      value: total,
+                      tone: total > 0 ? 'warn' : 'primary',
+                    },
+                  ]}
+                  ariaLabel="待核验数量统计"
+                />
+                {hasLoadedOnce && asOf && (
+                  <span className="num-tabular text-[11.5px] text-[var(--muted-foreground)]">
+                    快照 {formatUtc8ShortTime(asOf)}
                   </span>
                 )}
               </div>
@@ -1227,16 +1180,19 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                     {feedback.tone === 'success' ? (
                       <CheckCircle2
                         className="mt-0.5 size-4 shrink-0 text-[var(--status-normal)]"
+                        strokeWidth={1.75}
                         aria-hidden="true"
                       />
                     ) : feedback.tone === 'error' ? (
                       <AlertCircle
                         className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                        strokeWidth={1.75}
                         aria-hidden="true"
                       />
                     ) : (
                       <AlertTriangle
                         className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                        strokeWidth={1.75}
                         aria-hidden="true"
                       />
                     )}
@@ -1261,7 +1217,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                     onClick={() => setFeedback(null)}
                     className="size-6 shrink-0"
                   >
-                    <X className="size-3.5" aria-hidden="true" />
+                    <X className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   </Button>
                 </div>
               )}
@@ -1274,6 +1230,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                   <div className="flex min-w-0 items-center gap-2">
                     <AlertCircle
                       className="size-4 shrink-0 text-[var(--status-abnormal)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                     <span>
@@ -1312,13 +1269,21 @@ export const PendingVerificationsWorkspace = React.forwardRef<
               ))}
             </div>
           ) : items.length === 0 && hasLoadedOnce && !loading ? (
-            <div
-              data-testid="pending-verifications-empty"
-              className="px-4 py-8 text-center text-[12.5px] text-[var(--muted-foreground)]"
-            >
-              {appliedTaskId
-                ? '未找到匹配的待核验记录（可能已恢复完成、已裁决或不存在）'
-                : '当前筛选条件下没有待人工核验的记录。'}
+            <div data-testid="pending-verifications-empty">
+              <EmptyState
+                variant="table"
+                tone={appliedTaskId ? 'neutral' : 'ok'}
+                title={
+                  appliedTaskId
+                    ? '未找到匹配的待核验记录'
+                    : '当前没有待人工核验的记录'
+                }
+                description={
+                  appliedTaskId
+                    ? '未找到匹配的待核验记录（可能已恢复完成、已裁决或不存在）'
+                    : '当前筛选条件下没有待人工核验的记录。'
+                }
+              />
             </div>
           ) : items.length > 0 ? (
             isMobile ? (
@@ -1335,35 +1300,28 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="min-w-0 space-y-1">
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="dk-copyable inline-flex max-w-full flex-wrap items-center gap-1.5">
                             <code className="font-mono-tech break-all text-[12px] font-semibold text-[var(--foreground)]">
                               {row.taskId}
                             </code>
-                            <Button
-                              variant="ghost"
-                              size="icon-sm"
-                              aria-label={`复制任务 ID ${row.taskId}`}
-                              onClick={() => void handleCopyTaskId(row.taskId)}
-                              className="size-6"
-                            >
-                              <Copy className="size-3" aria-hidden="true" />
-                            </Button>
+                            <MicroCopyButton
+                              value={row.taskId}
+                              label={`复制任务 ID ${row.taskId}`}
+                              copiedText={`已复制任务 ID：${row.taskId}`}
+                            />
                           </div>
-                          <div className="flex flex-wrap items-center gap-1.5">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[11.5px] text-[var(--muted-foreground)]">
                             <Badge
                               variant={isOrphanDedup ? 'limited' : 'info'}
                             >
                               {formatPendingSourceLabel(row.source)}
                             </Badge>
-                            <Badge variant="neutral">
+                            <span className="font-medium text-[var(--foreground)]">
                               {formatLineDisplayName(row.channelId, row.lineId)}
-                            </Badge>
-                            <Badge
-                              variant="neutral"
-                              className={cn(row.model && 'font-mono-tech')}
-                            >
+                            </span>
+                            <span className={cn(row.model && 'font-mono-tech')}>
                               {row.model || '—'}
-                            </Badge>
+                            </span>
                           </div>
                         </div>
                       </div>
@@ -1430,30 +1388,32 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                 })}
               </div>
             ) : (
-              /* 桌面端紧凑表格（卡片内齐平，无内嵌边框盒） */
+              /* 桌面端紧凑表格（通透表头 + 粘滞操作列，卡片内齐平） */
               <div className="console-scroll overflow-x-auto">
-                <table className="w-full border-collapse text-left text-[12.5px]">
-                  <thead className="border-b border-[var(--border)] bg-[var(--elevated)]/70 text-[11.5px] font-medium text-[var(--muted-foreground)]">
+                <table className="w-full border-separate border-spacing-0 text-left text-[12.5px]">
+                  <thead className="bg-[var(--card)] text-[11.5px] font-medium text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]">
                     <tr>
-                      <th className="px-3 py-2 whitespace-nowrap">
+                      <th className="bg-[var(--card)] px-3 py-2 whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]">
                         任务 ID / 来源
                       </th>
-                      <th className="px-3 py-2 whitespace-nowrap">
+                      <th className="bg-[var(--card)] px-3 py-2 whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]">
                         渠道 / 模型
                       </th>
-                      <th className="px-3 py-2 whitespace-nowrap">
+                      <th className="bg-[var(--card)] px-3 py-2 whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]">
                         调用方 / 状态
                       </th>
-                      <th className="px-3 py-2 whitespace-nowrap">
+                      <th className="bg-[var(--card)] px-3 py-2 whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]">
                         错误与耗时
                       </th>
-                      <th className="px-3 py-2 whitespace-nowrap">创建时间</th>
-                      <th className="px-3 py-2 text-right whitespace-nowrap">
+                      <th className="bg-[var(--card)] px-3 py-2 whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]">
+                        创建时间
+                      </th>
+                      <th className="dk-col-pin bg-[var(--card)] px-3 py-2 text-right whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)] [thead_&]:bg-[var(--card)]">
                         核查与条件裁决
                       </th>
                     </tr>
                   </thead>
-                  <tbody className="divide-y divide-[var(--border)] bg-[var(--card)]">
+                  <tbody className="bg-[var(--card)]">
                     {items.map((row) => {
                       const hasToken = row.resolutionToken.trim().length > 0
                       const isOrphanDedup = row.source === 'dedup_fact'
@@ -1461,24 +1421,18 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                         <tr
                           key={`${row.source}:${row.taskId}`}
                           data-testid={`pending-row-${row.taskId}`}
-                          className="transition-colors hover:bg-[var(--hover)]"
+                          className="dk-sticky-row transition-colors [&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-[var(--border)]"
                         >
                           <td className="px-3 py-2.5 align-top">
-                            <div className="flex items-center gap-1">
+                            <div className="dk-copyable inline-flex max-w-full items-center gap-1">
                               <code className="font-mono-tech max-w-[220px] truncate text-[12px] font-medium text-[var(--foreground)]">
                                 {row.taskId}
                               </code>
-                              <Button
-                                variant="ghost"
-                                size="icon-sm"
-                                aria-label={`复制任务 ID ${row.taskId}`}
-                                onClick={() =>
-                                  void handleCopyTaskId(row.taskId)
-                                }
-                                className="size-6 shrink-0"
-                              >
-                                <Copy className="size-3" aria-hidden="true" />
-                              </Button>
+                              <MicroCopyButton
+                                value={row.taskId}
+                                label={`复制任务 ID ${row.taskId}`}
+                                copiedText={`已复制任务 ID：${row.taskId}`}
+                              />
                             </div>
                             <div className="mt-1 flex flex-wrap items-center gap-1.5">
                               <Badge
@@ -1505,12 +1459,12 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                                 {row.model || '—'}
                               </span>
                               {' · '}
-                              <span
-                                className={cn(
-                                  row.operation && 'font-mono-tech',
-                                )}
-                              >
-                                {row.operation || '—'}
+                              <span>
+                                {row.operation === 'edit'
+                                  ? '参考图编辑'
+                                  : row.operation === 'generate'
+                                    ? '文生图'
+                                    : row.operation || '—'}
                               </span>
                             </div>
                           </td>
@@ -1552,7 +1506,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                             {formatUnixSecondsUtc8(row.createdAt)}
                           </td>
 
-                          <td className="px-3 py-2.5 align-top text-right">
+                          <td className="dk-col-pin px-3 py-2.5 align-top text-right">
                             <div className="inline-flex justify-end">
                               {renderActionButtons(row)}
                             </div>
@@ -1642,8 +1596,8 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                   label: '裁决动作',
                   value:
                     effectiveResolveTarget.action === 'confirm_failed'
-                      ? 'confirm_failed · 闭合失败且不计成功'
-                      : 'allow_retry · 仅释放幂等防重限制（不自动重生）',
+                      ? '确认失败 · 闭合失败且不计成功'
+                      : '允许重试 · 仅释放幂等防重限制（不自动重生）',
                   tone:
                     effectiveResolveTarget.action === 'confirm_failed'
                       ? 'danger'

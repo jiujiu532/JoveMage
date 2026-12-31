@@ -10,6 +10,7 @@ import {
   type MonitorRealtimeQuery,
   type MonitorRealtimeSnapshot,
 } from '@/contracts/console'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { ConsoleServicesProvider, type ConsoleServices } from '@/contracts/context'
 import { MonitorPage } from './MonitorPage'
 
@@ -355,14 +356,16 @@ function renderMonitorPage(options?: {
   const services: ConsoleServices = { auth, dataSource }
 
   const utils = render(
-    <ConsoleServicesProvider value={services}>
-      {options?.withConsoleHeading && (
-        <h1 id="console-page-heading" tabIndex={-1}>
-          实时监控
-        </h1>
-      )}
-      <MonitorPage />
-    </ConsoleServicesProvider>,
+    <TooltipProvider delayDuration={0}>
+      <ConsoleServicesProvider value={services}>
+        {options?.withConsoleHeading && (
+          <h1 id="console-page-heading" tabIndex={-1}>
+            实时监控
+          </h1>
+        )}
+        <MonitorPage />
+      </ConsoleServicesProvider>
+    </TooltipProvider>,
   )
 
   return {
@@ -407,8 +410,31 @@ describe('MonitorPage', () => {
     expect(getMonitorRealtime).toHaveBeenCalledTimes(1)
     expect(getMonitorRealtime.mock.calls[0]?.[0]).toEqual({})
     expect(getMonitorCallDetail).not.toHaveBeenCalled()
-    expect(screen.getByText(/窗口 12 \/ 1,000 · 在途 1/)).toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:20:30')).toBeInTheDocument()
+    // 工具栏精简为「更新 HH:mm:ss」，彻底去掉孤立 ⓘ 按钮，且合并为单一综合搜索框
+    expect(
+      screen.queryByRole('button', { name: '监控窗口说明' }),
+    ).not.toBeInTheDocument()
+    expect(screen.getByText('更新 14:20:30')).toBeInTheDocument()
+    expect(
+      screen.getByPlaceholderText('搜索模型或 Trace ID…'),
+    ).toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('模型名称')).not.toBeInTheDocument()
+    expect(screen.queryByPlaceholderText('Trace ID')).not.toBeInTheDocument()
+
+    // 单焦点 4-Tab 主面板卡头含全部 4 项及实时计数徽标
+    const tabGroup = screen.getByRole('group', { name: '实时监控视图' })
+    expect(
+      within(tabGroup).getByRole('button', { name: '在途请求 1' }),
+    ).toBeInTheDocument()
+    expect(
+      within(tabGroup).getByRole('button', { name: '最近完成 4' }),
+    ).toBeInTheDocument()
+    expect(
+      within(tabGroup).getByRole('button', { name: '慢请求 (≥15s) 1' }),
+    ).toBeInTheDocument()
+    expect(
+      within(tabGroup).getByRole('button', { name: '阶段事件流 2' }),
+    ).toBeInTheDocument()
 
     // 4999ms 尚不到 5s，不触发第 2 次
     await act(async () => {
@@ -426,8 +452,8 @@ describe('MonitorPage', () => {
     expect(getMonitorCallDetail).not.toHaveBeenCalled()
   })
 
-  it('兼容旧间隔偏好与 1–300 边界夹紧，非法输入回退当前合法值，修改间隔重建单一定时器绝不叠加', async () => {
-    // 旧偏好键：12 秒
+  it('兼容旧间隔偏好并支持 Radix Select 切换刷新间隔，修改间隔重建单一定时器绝不叠加', async () => {
+    // 旧偏好键：12 秒（只读兼容，自动加入下拉选项展示）
     window.localStorage.setItem('jovemage_monitor_refresh_interval_secs', '12')
     const getMonitorRealtime = vi.fn(async () => createMonitorSnapshotFixture())
     renderMonitorPage({ dataSource: createMockDataSource({ getMonitorRealtime }) })
@@ -435,32 +461,29 @@ describe('MonitorPage', () => {
     await act(async () => {
       await flushMicrotasks()
     })
-    const intervalInput = screen.getByLabelText('刷新间隔（秒）') as HTMLInputElement
-    expect(intervalInput.value).toBe('12')
+    const intervalTrigger = screen.getByRole('combobox', { name: '刷新间隔' })
+    expect(intervalTrigger).toHaveTextContent('12s')
 
-    // 输入非法值，失焦回退当前合法值 12（而不是重置为 5）
-    fireEvent.change(intervalInput, { target: { value: 'abc' } })
-    fireEvent.blur(intervalInput)
-    expect(intervalInput.value).toBe('12')
+    // 按 12s 周期触发
+    const callsAfterInit = getMonitorRealtime.mock.calls.length
+    await act(async () => {
+      vi.advanceTimersByTime(11_999)
+      await flushMicrotasks()
+    })
+    expect(getMonitorRealtime).toHaveBeenCalledTimes(callsAfterInit)
+    await act(async () => {
+      vi.advanceTimersByTime(1)
+      await flushMicrotasks()
+    })
+    expect(getMonitorRealtime).toHaveBeenCalledTimes(callsAfterInit + 1)
 
-    // 超下界 0 夹紧为 1，按 Enter 应用并重建单一定时器
-    fireEvent.change(intervalInput, { target: { value: '0' } })
-    fireEvent.keyDown(intervalInput, { key: 'Enter' })
-    expect(intervalInput.value).toBe('1')
+    // 通过自定义 Select 切为 10s：旧 12s 定时器清除，仅保留 10s 单一定时器并写入新键
+    fireEvent.click(intervalTrigger)
+    fireEvent.click(screen.getByRole('option', { name: '10s' }))
+    expect(intervalTrigger).toHaveTextContent('10s')
     expect(
-      window.localStorage.getItem('jm-console:monitor-refresh-interval-secs') ??
-        window.localStorage.getItem('jm-f0:monitor-refresh-interval-secs'),
-    ).toBe('1')
-
-    // 超上界 999 夹紧为 300
-    fireEvent.change(intervalInput, { target: { value: '999' } })
-    fireEvent.blur(intervalInput)
-    expect(intervalInput.value).toBe('300')
-
-    // 改为 10s：旧 1s/12s/300s 定时器均已清除，只剩 10s 单一定时器
-    fireEvent.change(intervalInput, { target: { value: '10' } })
-    fireEvent.keyDown(intervalInput, { key: 'Enter' })
-    expect(intervalInput.value).toBe('10')
+      window.localStorage.getItem('jm-console:monitor-refresh-interval-secs'),
+    ).toBe('10')
 
     const callsBefore = getMonitorRealtime.mock.calls.length
     await act(async () => {
@@ -509,7 +532,8 @@ describe('MonitorPage', () => {
     })
     expect(getMonitorRealtime).toHaveBeenCalledTimes(2)
     // 自动轮询在途期间，刷新按钮绝不触发旋转动效
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+    expect(refreshBtn).not.toHaveAttribute('aria-busy', 'true')
+    expect(refreshBtn).toHaveAttribute('data-state', 'idle')
     expect(refreshIcon?.getAttribute('class') ?? '').not.toContain('animate-')
 
     // 在途尚未结束，再过 10s（2 个 tick）必须全部跳过，绝不叠加请求
@@ -525,38 +549,44 @@ describe('MonitorPage', () => {
       await flushMicrotasks()
     })
 
-    // 暂停自动刷新：后续 20s 不会触发自动 tick
-    fireEvent.click(screen.getByRole('button', { name: '暂停自动刷新' }))
+    // 通过 StretchSwitch 暂停自动刷新：后续 20s 不会触发自动 tick
+    const autoSwitch = screen.getByRole('switch', { name: '暂停自动刷新' })
+    expect(autoSwitch).toHaveAttribute('aria-checked', 'true')
+    fireEvent.click(autoSwitch)
+    expect(autoSwitch).toHaveAttribute('aria-checked', 'false')
     await act(async () => {
       vi.advanceTimersByTime(20_000)
       await flushMicrotasks()
     })
     expect(getMonitorRealtime).toHaveBeenCalledTimes(2)
 
-    // 暂停态下手动点击刷新：发出请求且按钮图标旋转
+    // 暂停态下手动点击刷新：发出请求且按钮图标播放棘轮/旋转动效
     fireEvent.click(refreshBtn)
     await act(async () => {
       await flushMicrotasks()
     })
     expect(getMonitorRealtime).toHaveBeenCalledTimes(3)
     expect(refreshBtn).toHaveAttribute('aria-busy', 'true')
-    expect(refreshIcon?.getAttribute('class') ?? '').toContain('animate-')
+    expect(refreshBtn).toHaveAttribute('data-state', 'busy')
+    expect(refreshBtn.querySelector('svg')?.getAttribute('class') ?? '').toContain('animate-')
 
-    // 手动刷新完成后停止旋转
+    // 手动刷新完成后停止 busy，棘轮结束后清除动画类
     await act(async () => {
       queue[2]!.resolve(createMonitorSnapshotFixture())
+      vi.advanceTimersByTime(600)
       await flushMicrotasks()
     })
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
-    expect(refreshIcon?.getAttribute('class') ?? '').not.toContain('animate-')
+    expect(refreshBtn).not.toHaveAttribute('aria-busy', 'true')
+    expect(refreshBtn).toHaveAttribute('data-state', 'idle')
+    expect(refreshBtn.querySelector('svg')?.getAttribute('class') ?? '').not.toContain('animate-')
 
-    // 恢复自动刷新：立即触发一次读取且重启 5s 定时器
-    fireEvent.click(screen.getByRole('button', { name: '恢复自动刷新' }))
+    // 通过 StretchSwitch 恢复自动刷新：立即触发一次读取且重启 5s 定时器
+    fireEvent.click(screen.getByRole('switch', { name: '恢复自动刷新' }))
     await act(async () => {
       await flushMicrotasks()
     })
     expect(getMonitorRealtime).toHaveBeenCalledTimes(4)
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+    expect(refreshBtn).not.toHaveAttribute('aria-busy', 'true')
 
     await act(async () => {
       queue[3]!.resolve(createMonitorSnapshotFixture())
@@ -596,7 +626,7 @@ describe('MonitorPage', () => {
       )
       await flushMicrotasks()
     })
-    expect(screen.getByText('最近更新 14:20:30')).toBeInTheDocument()
+    expect(screen.getByText('更新 14:20:30')).toBeInTheDocument()
 
     // 1. 触发自动刷新后立即隐藏页面 -> abort 在途，迟到响应绝不回填
     await act(async () => {
@@ -619,8 +649,8 @@ describe('MonitorPage', () => {
       )
       await flushMicrotasks()
     })
-    expect(screen.queryByText('最近更新 19:59:59')).not.toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:20:30')).toBeInTheDocument()
+    expect(screen.queryByText('更新 19:59:59')).not.toBeInTheDocument()
+    expect(screen.getByText('更新 14:20:30')).toBeInTheDocument()
 
     // 隐藏期间 15s 不产生任何轮询
     await act(async () => {
@@ -640,14 +670,9 @@ describe('MonitorPage', () => {
     })
     expect(calls).toHaveLength(3)
 
-    // 2. 在途时变更筛选（提交 Trace ID 与模型）-> 立即 abort 第 3 次，发出带筛选参数的第 4 次
-    fireEvent.change(screen.getByLabelText('模型筛选'), {
-      target: { value: 'vivify-v1' },
-    })
-    fireEvent.change(screen.getByLabelText('Trace ID 筛选'), {
-      target: { value: 'Trace-Case-09' },
-    })
-    fireEvent.click(screen.getByRole('button', { name: '筛选' }))
+    // 2. 在途时变更渠道筛选 -> 立即 abort 第 3 次，发出带筛选参数的第 4 次
+    fireEvent.click(screen.getByLabelText('渠道筛选'))
+    fireEvent.click(screen.getByRole('option', { name: 'Vivify' }))
     await act(async () => {
       await flushMicrotasks()
     })
@@ -655,8 +680,7 @@ describe('MonitorPage', () => {
     expect(calls[2]!.signal?.aborted).toBe(true)
     expect(calls).toHaveLength(4)
     expect(calls[3]!.query).toEqual({
-      model: 'vivify-v1',
-      traceId: 'Trace-Case-09',
+      channel: 'vivify',
     })
 
     // 第 3 次迟到响应绝不覆盖；第 4 次生效
@@ -669,8 +693,8 @@ describe('MonitorPage', () => {
       )
       await flushMicrotasks()
     })
-    expect(screen.queryByText('最近更新 18:88:88')).not.toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:22:00')).toBeInTheDocument()
+    expect(screen.queryByText('更新 18:88:88')).not.toBeInTheDocument()
+    expect(screen.getByText('更新 14:22:00')).toBeInTheDocument()
 
     // 3. 发起新轮询后变更 sessionEpoch -> 立即 abort 旧代次并清空旧快照，迟到响应不回填
     await act(async () => {
@@ -692,7 +716,7 @@ describe('MonitorPage', () => {
       )
       await flushMicrotasks()
     })
-    expect(screen.queryByText('最近更新 17:77:77')).not.toBeInTheDocument()
+    expect(screen.queryByText('更新 17:77:77')).not.toBeInTheDocument()
 
     // 4. 卸载时立即 abort 第 6 次在途并停掉全部定时器
     unmount()
@@ -707,11 +731,13 @@ describe('MonitorPage', () => {
   })
 
   it('空窗口成功率显 — 不报 100%，无耗时显 — 不报 0ms，快失败绝不进慢请求，429 与失败分列，截断与能力降级诚实提示', async () => {
-    // 场景 A：空窗口
+    // 场景 A：空窗口（单焦点 4-Tab 面板每次仅渲染唯一一个空态，不再满屏 4 个空圈）
     const emptySource = createMockDataSource({
       getMonitorRealtime: vi.fn(async () => createEmptyWindowSnapshot()),
     })
-    const { unmount } = renderMonitorPage({ dataSource: emptySource })
+    const { unmount, container: emptyContainer } = renderMonitorPage({
+      dataSource: emptySource,
+    })
     await act(async () => {
       await flushMicrotasks()
     })
@@ -725,6 +751,9 @@ describe('MonitorPage', () => {
     expect(within(latencyCard).getByText('—')).toBeInTheDocument()
     expect(latencyCard.textContent).not.toContain('0 ms')
     expect(latencyCard.textContent).toContain('样本 0')
+    expect(
+      emptyContainer.querySelectorAll('[data-slot="empty-state"]'),
+    ).toHaveLength(1)
     unmount()
 
     // 场景 B：含无耗时记录、快失败、429 限流、截断在途、未知阶段
@@ -818,38 +847,37 @@ describe('MonitorPage', () => {
       '超慢 ≥120s 0 · 失败 1',
     )
 
-    // 慢请求面板只含真正 ≥15s 的慢请求，绝不含 fastfail
-    const slowSection = screen
-      .getByRole('heading', { name: /慢请求/ })
-      .closest('section')!
-    expect(within(slowSection).getByText('trueslow')).toBeInTheDocument()
-    expect(within(slowSection).queryByText('fastfail')).not.toBeInTheDocument()
-    expect(
-      within(slowSection).queryByText('igly-fast-fail'),
-    ).not.toBeInTheDocument()
+    const mainPanel = screen.getByRole('region', { name: '实时监控明细' })
+    const tabGroup = within(mainPanel).getByRole('group', {
+      name: '实时监控视图',
+    })
 
-    // 最近完成中缺失耗时的行（rec44444）必须显示 `—` 而非 `0 ms`
-    const recentSection = screen
-      .getByRole('heading', { name: '最近完成' })
-      .closest('section')!
-    const missingDurationRow = within(recentSection)
+    // 默认「最近完成」Tab：缺失耗时的行（rec44444）必须显示 `—` 而非 `0 ms`，429 限流语义徽章
+    const missingDurationRow = within(mainPanel)
       .getByRole('button', { name: /rec44444/ })
       .closest('tr')!
     expect(missingDurationRow.textContent).toContain('—')
     expect(missingDurationRow.textContent).not.toContain('0 ms')
     expect(within(missingDurationRow).getByText('unknown')).toBeInTheDocument()
+    expect(within(mainPanel).getByText('429 限流')).toBeInTheDocument()
 
-    // 429 限流语义徽章
-    expect(within(recentSection).getByText('429 限流')).toBeInTheDocument()
+    // 切到「慢请求 (≥15s)」Tab：渲染规范台账表格且只含真正 ≥15s 的慢请求，绝不含 fastfail
+    fireEvent.click(
+      within(tabGroup).getByRole('button', { name: '慢请求 (≥15s) 1' }),
+    )
+    expect(within(mainPanel).getByRole('table')).toBeInTheDocument()
+    expect(within(mainPanel).getByText('trueslow')).toBeInTheDocument()
+    expect(within(mainPanel).queryByText('fastfail')).not.toBeInTheDocument()
+    expect(
+      within(mainPanel).queryByText('igly-fast-fail'),
+    ).not.toBeInTheDocument()
 
-    // 在途请求阶段为空显示「未知」
-    const activeSection = screen
-      .getByRole('heading', { name: '在途请求' })
-      .closest('section')!
-    expect(within(activeSection).getByText('未知')).toBeInTheDocument()
+    // 切到「在途请求」Tab：阶段为空显示「未知」
+    fireEvent.click(within(tabGroup).getByRole('button', { name: '在途请求 1' }))
+    expect(within(mainPanel).getByText('未知')).toBeInTheDocument()
     mixedRender.unmount()
 
-    // 场景 C：后端 capabilities 降级诚实提示
+    // 场景 C：后端 capabilities 降级诚实提示（分别切至在途/慢请求/事件流验证）
     const degradedSnapshot = createMonitorSnapshotFixture({
       capabilities: {
         activeTracking: false,
@@ -868,8 +896,17 @@ describe('MonitorPage', () => {
       await flushMicrotasks()
     })
 
-    const notices = screen.getAllByText(/当前接口未提供该采集能力/)
-    expect(notices.length).toBeGreaterThanOrEqual(3)
+    const degradedTabs = screen.getByRole('group', { name: '实时监控视图' })
+    fireEvent.click(within(degradedTabs).getByRole('button', { name: '在途请求' }))
+    expect(screen.getByText('未开启在途请求跟踪')).toBeInTheDocument()
+    fireEvent.click(
+      within(degradedTabs).getByRole('button', { name: '慢请求 (≥15s)' }),
+    )
+    expect(screen.getByText('未开启请求耗时采集')).toBeInTheDocument()
+    fireEvent.click(
+      within(degradedTabs).getByRole('button', { name: '阶段事件流' }),
+    )
+    expect(screen.getByText('未开启阶段事件采集')).toBeInTheDocument()
   })
 
   it('点击行才拉详情并渲染阶段时间线，遇 404 温和提示离开内存窗口，Esc 关闭精准回焦原按钮或安全锚点', async () => {
@@ -957,11 +994,14 @@ describe('MonitorPage', () => {
 
     const dialog = screen.getByRole('dialog')
     expect(within(dialog).getByText('trace-rec-01')).toBeInTheDocument()
-    expect(within(dialog).getByText('入口接收')).toBeInTheDocument()
-    expect(within(dialog).getByText('结果保存')).toBeInTheDocument()
+    const timeline = within(dialog).getByRole('region', { name: '阶段时间线' })
+    expect(within(timeline).getByText('入口接收')).toBeInTheDocument()
+    expect(within(timeline).getByText('结果保存')).toBeInTheDocument()
     expect(
       within(dialog).getByTestId('monitor-detail-duration'),
     ).toHaveTextContent('3.12 s')
+    // 抽屉页头支持本页连续翻阅（DrawerPagerNav，当前最近完成共 4 条，位于 1/4）
+    expect(within(dialog).getByText('1/4')).toBeInTheDocument()
 
     // Esc 关闭抽屉 -> 精准回焦原触发按钮
     fireEvent.keyDown(dialog, { key: 'Escape', code: 'Escape' })
@@ -1034,7 +1074,7 @@ describe('MonitorPage', () => {
     })
     expect(screen.queryByTestId('monitor-initial-error')).not.toBeInTheDocument()
     expect(screen.getByTestId('kpi-active')).toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:30:00')).toBeInTheDocument()
+    expect(screen.getByText('更新 14:30:00')).toBeInTheDocument()
 
     // 3. 5s 后自动刷新失败 -> 保留旧快照并展示带最近更新时间的过期警告条
     await act(async () => {
@@ -1054,7 +1094,7 @@ describe('MonitorPage', () => {
       await flushMicrotasks()
     })
     expect(screen.queryByTestId('monitor-stale-error')).not.toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:30:10')).toBeInTheDocument()
+    expect(screen.getByText('更新 14:30:10')).toBeInTheDocument()
   })
 
   it('使用 Radix Select（零原生 select）筛选渠道与状态，未选时省略查询参数，并支持事件流打开无阶段详情与登出清理', async () => {
@@ -1088,11 +1128,11 @@ describe('MonitorPage', () => {
       await flushMicrotasks()
     })
 
-    // 零可见原生 <select>（仅使用 Radix Select combobox）
+    // 零可见原生 <select>（渠道、状态与刷新间隔均使用 Radix Select combobox）
     expect(
       container.querySelectorAll('select:not([aria-hidden="true"])'),
     ).toHaveLength(0)
-    expect(screen.getAllByRole('combobox')).toHaveLength(2)
+    expect(screen.getAllByRole('combobox')).toHaveLength(3)
     expect(getMonitorRealtime).toHaveBeenLastCalledWith({}, expect.any(AbortSignal))
 
     // 使用 Radix Select 选择渠道 Vivify
@@ -1117,14 +1157,29 @@ describe('MonitorPage', () => {
       expect.any(AbortSignal),
     )
 
-    // 点击重置 -> 回到空查询参数对象（绝不发 channel=all / status=all）
-    await user.click(screen.getByRole('button', { name: '重置' }))
+    // 使用单一综合搜索框同时匹配模型名称与 Trace ID 并实时联动 Tab 计数
+    const searchInput = screen.getByLabelText('搜索模型或 Trace ID')
+    await user.type(searchInput, 'vivify-v1')
+    expect(screen.getByRole('button', { name: '最近完成 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看调用 rec22222 详情' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '查看调用 rec11111 详情' })).not.toBeInTheDocument()
+
+    await user.clear(searchInput)
+    await user.type(searchInput, 'trace-rec-03')
+    expect(screen.getByRole('button', { name: '最近完成 1' })).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: '查看调用 rec33333 详情' })).toBeInTheDocument()
+
+    // 点击动态 ClearFiltersButton（FunnelX）-> 回到空查询参数对象并清空搜索词
+    await user.click(screen.getByRole('button', { name: '清除全部筛选' }))
     await act(async () => {
       await flushMicrotasks()
     })
     expect(getMonitorRealtime).toHaveBeenLastCalledWith({}, expect.any(AbortSignal))
+    expect(searchInput).toHaveValue('')
+    expect(screen.getByRole('button', { name: '最近完成 4' })).toBeInTheDocument()
 
-    // 从阶段事件流点击关联 Call ID 打开详情：无阶段轨迹时显式提示，无耗时显示 `—`
+    // 切换到「阶段事件流」Tab 后点击关联 Call ID 打开详情：无阶段轨迹时显式提示，错误使用 CollapsibleErrorBar，无耗时显示 `—`
+    await user.click(screen.getByRole('button', { name: '阶段事件流 2' }))
     const eventTrigger = screen.getByRole('button', {
       name: '查看事件关联调用 act12345 详情',
     })
@@ -1134,7 +1189,7 @@ describe('MonitorPage', () => {
     })
 
     const dialog = screen.getByRole('dialog')
-    expect(within(dialog).getByText('暂无阶段事件记录（当前请求未采集到阶段轨迹，不进行阶段推算）。')).toBeInTheDocument()
+    expect(within(dialog).getByText('暂无阶段轨迹记录')).toBeInTheDocument()
     expect(within(dialog).getByText('upstream timeout [REDACTED]')).toBeInTheDocument()
     expect(within(dialog).getByTestId('monitor-detail-duration')).toHaveTextContent('—')
 
@@ -1242,7 +1297,7 @@ describe('MonitorPage', () => {
     })
 
     // 初始 channel=all 加载成功
-    expect(screen.getByText('最近更新 14:40:00')).toBeInTheDocument()
+    expect(screen.getByText('更新 14:40:00')).toBeInTheDocument()
     expect(screen.getByTestId('kpi-completed')).toBeInTheDocument()
 
     // 切换渠道筛选为 Vivify，且服务端返回失败
@@ -1257,7 +1312,7 @@ describe('MonitorPage', () => {
     expect(screen.getByText('筛选渠道查询超时')).toBeInTheDocument()
     expect(screen.queryByTestId('monitor-stale-error')).not.toBeInTheDocument()
     expect(screen.queryByTestId('kpi-completed')).not.toBeInTheDocument()
-    expect(screen.queryByText('最近更新 14:40:00')).not.toBeInTheDocument()
+    expect(screen.queryByText('更新 14:40:00')).not.toBeInTheDocument()
 
     // 点击重新加载成功恢复新筛选快照
     await user.click(screen.getByRole('button', { name: '重新加载' }))
@@ -1265,6 +1320,76 @@ describe('MonitorPage', () => {
       await flushMicrotasks()
     })
     expect(screen.queryByTestId('monitor-initial-error')).not.toBeInTheDocument()
-    expect(screen.getByText('最近更新 14:41:00')).toBeInTheDocument()
+    expect(screen.getByText('更新 14:41:00')).toBeInTheDocument()
+  })
+
+  it('抽屉接入 DrawerPagerNav（支持 Alt+↑/↓ 连续翻阅）与 CollapsibleErrorBar，且全页零 border-dashed 虚线框', async () => {
+    vi.useRealTimers()
+    const user = userEvent.setup()
+    const getMonitorCallDetail = vi.fn(
+      async (callId: string): Promise<MonitorCallRecord> => ({
+        callId,
+        traceId: `trace-${callId.slice(0, 8)}`,
+        requestId: `req-${callId.slice(0, 8)}`,
+        endpoint: '/v1/images/generations',
+        model: 'gpt-image-2.6',
+        channelId: 'chatgpt',
+        operation: 'generate',
+        status: callId.startsWith('rec22222') ? 429 : 200,
+        durationMs: callId.startsWith('rec22222') ? 980 : 3_120,
+        error: callId.startsWith('rec22222')
+          ? 'rate limited by upstream'
+          : undefined,
+        stages: [],
+      }),
+    )
+
+    const { container } = renderMonitorPage({
+      dataSource: createMockDataSource({ getMonitorCallDetail }),
+    })
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    // 确认监控页面无任何 border-dashed 虚线空态框
+    expect(container.querySelector('.border-dashed')).toBeNull()
+
+    // 点击第一条最近完成记录打开详情
+    await user.click(
+      screen.getByRole('button', { name: '查看调用 rec11111 详情' }),
+    )
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    const dialog = screen.getByRole('dialog')
+    expect(within(dialog).getByText('1/4')).toBeInTheDocument()
+    expect(within(dialog).getByText('trace-rec11111')).toBeInTheDocument()
+
+    // 按 Alt+ArrowDown 翻阅至第 2 条记录（含错误摘要，走 CollapsibleErrorBar）
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    expect(within(dialog).getByText('2/4')).toBeInTheDocument()
+    expect(within(dialog).getByText('trace-rec22222')).toBeInTheDocument()
+    const errorBar = dialog.querySelector('[data-slot="collapsible-error-bar"]')
+    expect(errorBar).not.toBeNull()
+    expect(errorBar).toHaveAttribute('data-expanded', 'false')
+
+    // 点击错误摘要展开详情
+    await user.click(
+      within(errorBar as HTMLElement).getByRole('button', { name: /错误摘要/ }),
+    )
+    expect(errorBar).toHaveAttribute('data-expanded', 'true')
+
+    // 按 Alt+ArrowUp 回到第 1 条
+    fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true })
+    await act(async () => {
+      await flushMicrotasks()
+    })
+    expect(within(dialog).getByText('1/4')).toBeInTheDocument()
+    expect(within(dialog).getByText('trace-rec11111')).toBeInTheDocument()
   })
 })

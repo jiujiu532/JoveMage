@@ -17,11 +17,13 @@ import {
   ConsoleServicesProvider,
   type ConsoleServices,
 } from '@/contracts/context'
+import { TooltipProvider } from '@/components/ui/tooltip'
 import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { OverviewPage, type OverviewPageProps } from './OverviewPage'
 
 function renderOverview(options?: {
   onDrilldownAccounts?: OverviewPageProps['onDrilldownAccounts']
+  onNavigate?: OverviewPageProps['onNavigate']
   normalDelayMs?: number
   slowDelayMs?: number
   beforeRender?: (services: ReturnType<typeof createDemoServices>) => void
@@ -41,14 +43,18 @@ function renderOverview(options?: {
   options?.beforeRender?.(services)
 
   const onDrilldownAccounts = options?.onDrilldownAccounts ?? vi.fn()
+  const onNavigate = options?.onNavigate ?? vi.fn()
   const utils = render(
     <QueryClientProvider client={queryClient}>
-      <ConsoleServicesProvider value={services}>
-        <OverviewPage
-          todayDay="2026-12-29"
-          onDrilldownAccounts={onDrilldownAccounts}
-        />
-      </ConsoleServicesProvider>
+      <TooltipProvider delayDuration={0}>
+        <ConsoleServicesProvider value={services}>
+          <OverviewPage
+            todayDay="2026-12-29"
+            onDrilldownAccounts={onDrilldownAccounts}
+            onNavigate={onNavigate}
+          />
+        </ConsoleServicesProvider>
+      </TooltipProvider>
     </QueryClientProvider>,
   )
 
@@ -57,6 +63,7 @@ function renderOverview(options?: {
     queryClient,
     services,
     onDrilldownAccounts,
+    onNavigate,
   }
 }
 
@@ -409,7 +416,10 @@ function renderRealOverview(options?: {
   getChannelCatalog?: ConsoleDataSource['getChannelCatalog']
   getOverviewStats?: ConsoleDataSource['getOverviewStats'] | null
   getOverviewCalls?: ConsoleDataSource['getOverviewCalls']
+  getMonitorRealtime?: ConsoleDataSource['getMonitorRealtime']
+  listImageTasks?: ConsoleDataSource['listImageTasks']
   onDrilldownAccounts?: OverviewPageProps['onDrilldownAccounts']
+  onNavigate?: OverviewPageProps['onNavigate']
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -497,20 +507,28 @@ function renderRealOverview(options?: {
     getChannelCatalog,
     getOverviewCalls,
     ...(getOverviewStats ? { getOverviewStats } : {}),
+    ...(options?.getMonitorRealtime
+      ? { getMonitorRealtime: options.getMonitorRealtime }
+      : {}),
+    ...(options?.listImageTasks ? { listImageTasks: options.listImageTasks } : {}),
     listAccounts: vi.fn(),
   }
 
   const services: ConsoleServices = { auth, dataSource }
   const onDrilldownAccounts = options?.onDrilldownAccounts ?? vi.fn()
+  const onNavigate = options?.onNavigate ?? vi.fn()
 
   const utils = render(
     <QueryClientProvider client={queryClient}>
-      <ConsoleServicesProvider value={services}>
-        <OverviewPage
-          todayDay={options?.todayDay ?? '2026-03-01'}
-          onDrilldownAccounts={onDrilldownAccounts}
-        />
-      </ConsoleServicesProvider>
+      <TooltipProvider delayDuration={0}>
+        <ConsoleServicesProvider value={services}>
+          <OverviewPage
+            todayDay={options?.todayDay ?? '2026-03-01'}
+            onDrilldownAccounts={onDrilldownAccounts}
+            onNavigate={onNavigate}
+          />
+        </ConsoleServicesProvider>
+      </TooltipProvider>
     </QueryClientProvider>,
   )
 
@@ -519,6 +537,7 @@ function renderRealOverview(options?: {
     queryClient,
     services,
     onDrilldownAccounts,
+    onNavigate,
     getAccountPoolSummary,
     getChannelCatalog,
     getOverviewStats,
@@ -527,7 +546,8 @@ function renderRealOverview(options?: {
 }
 
 describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
-  it('展示由统一样本计算的 24 = 19 + 2 + 1 + 2 号池统计与单位隔离的三渠道余额', async () => {
+  it('展示由统一样本计算的 24 = 19 + 2 + 1 + 2 号池统计与「渠道状态」[账号 | 余额] 单位隔离切换', async () => {
+    const user = userEvent.setup()
     renderOverview()
 
     const kpiSection = await screen.findByRole('region', {
@@ -562,23 +582,40 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     ).toHaveTextContent('2')
 
     const channelsSection = screen.getByRole('region', {
-      name: '渠道状态与单位余额',
+      name: '渠道状态与近期运维',
     })
+    // 默认展示「账号」视图，仅 1 张合并后的「渠道状态」卡
+    expect(
+      within(channelsSection).getByRole('heading', { name: '渠道状态' }),
+    ).toBeInTheDocument()
+    expect(
+      within(channelsSection).getByRole('heading', { name: '近期异常与待核验' }),
+    ).toBeInTheDocument()
     for (const name of ['ChatGPT', 'Vivify', 'igly']) {
       expect(
         within(channelsSection).getAllByRole('rowheader', { name }),
-      ).toHaveLength(2)
+      ).toHaveLength(1)
     }
 
-    expect(within(channelsSection).getByText('图片额度')).toBeInTheDocument()
-    expect(within(channelsSection).getAllByText('可用积分')).toHaveLength(2)
+    // 切换到「余额」视图，严格保持图片额度与积分独立核算
+    const channelViewGroup = within(channelsSection).getByRole('group', {
+      name: '渠道状态视图',
+    })
+    await user.click(within(channelViewGroup).getByRole('button', { name: '余额' }))
+
+    expect(
+      within(channelsSection).getByText('图片额度与积分独立核算'),
+    ).toBeInTheDocument()
+    expect(within(channelsSection).getByTitle('ChatGPT（图片额度）')).toBeInTheDocument()
+    expect(within(channelsSection).getByTitle('Vivify（可用积分）')).toBeInTheDocument()
+    expect(within(channelsSection).getByTitle('igly（可用积分）')).toBeInTheDocument()
 
     expect(within(channelsSection).getByText('174 张/日')).toBeInTheDocument()
     expect(within(channelsSection).getByText('420 积分')).toBeInTheDocument()
     expect(within(channelsSection).getByText('2,830 积分')).toBeInTheDocument()
 
-    const balanceTables = within(channelsSection).getAllByRole('table')
-    const balanceRows = within(balanceTables[1]!).getAllByRole('row')
+    const balanceTable = within(channelsSection).getByRole('table')
+    const balanceRows = within(balanceTable).getAllByRole('row')
     const chatgptBalanceRow = balanceRows.find((r) =>
       within(r).queryByRole('rowheader', { name: 'ChatGPT' }),
     )!
@@ -680,9 +717,12 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     expect(screen.getByText('近 7 天调用统计时间桶明细')).toBeInTheDocument()
     expect(screen.getAllByText('gpt-image-2.6').length).toBeGreaterThanOrEqual(1)
 
-    const channelsChartToggle = screen.getByRole('button', { name: '分渠道' })
-    await user.click(channelsChartToggle)
-    expect(channelsChartToggle).toHaveAttribute('aria-pressed', 'true')
+    const viewSelect = screen.getByRole('combobox', { name: '趋势分析维度' })
+    await user.click(viewSelect)
+    await user.click(screen.getByRole('option', { name: '分渠道' }))
+    expect(
+      screen.getByRole('heading', { name: '分渠道趋势' }),
+    ).toBeInTheDocument()
     const breakdownGroup = screen.getByRole('group', { name: '占比构成视角' })
     await user.click(
       within(breakdownGroup).getByRole('button', { name: '渠道' }),
@@ -711,7 +751,8 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     const user = userEvent.setup()
     renderOverview({ normalDelayMs: 120 })
     const refresh = screen.getByRole('button', { name: '刷新概览' })
-    expect(refresh).toHaveAttribute('aria-busy', 'false')
+    expect(refresh).toHaveAttribute('data-state', 'idle')
+    expect(refresh).not.toHaveAttribute('aria-busy', 'true')
     expect(refresh).toHaveTextContent(/^$/)
     const success = await screen.findByRole('button', { name: '成功 752' })
     await user.click(success)
@@ -720,10 +761,13 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     expect(success).toHaveAttribute('aria-pressed', 'false')
     await user.click(refresh)
     expect(refresh).toHaveAttribute('aria-busy', 'true')
-    await waitFor(() => expect(refresh).toHaveAttribute('aria-busy', 'false'))
+    expect(refresh).toHaveAttribute('data-state', 'busy')
+    await waitFor(() =>
+      expect(refresh).toHaveAttribute('data-state', 'idle'),
+    )
   })
 
-  it('渠道增加时仍只有两张表，联动检索与恢复均不改变账号汇总', async () => {
+  it('渠道增加时在单张「渠道状态」卡内联动检索账号与余额两视图且不改变账号汇总', async () => {
     const user = userEvent.setup()
     renderOverview({
       beforeRender: ({ dataSource }) => {
@@ -746,21 +790,30 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
       },
     })
     const section = within(
-      await screen.findByRole('region', { name: '渠道状态与单位余额' }),
+      await screen.findByRole('region', { name: '渠道状态与近期运维' }),
     )
     const search = section.getByRole('searchbox')
-    expect(section.getAllByRole('table')).toHaveLength(2)
-    expect(section.getAllByRole('rowheader')).toHaveLength(26)
+    expect(section.getAllByRole('table')).toHaveLength(1)
+    expect(section.getAllByRole('rowheader')).toHaveLength(13)
     await user.type(search, 'Vivify')
-    expect(section.getAllByRole('rowheader')).toHaveLength(2)
+    expect(section.getAllByRole('rowheader')).toHaveLength(1)
     expect(
       section.getByRole('button', { name: 'Vivify · 限流 1' }),
     ).toBeEnabled()
     expect(
       screen.getByRole('button', { name: '查看全部账号，共 24 个' }),
     ).toBeEnabled()
+
+    // 切到余额视图仍沿用同一检索过滤
+    const channelViewGroup = section.getByRole('group', {
+      name: '渠道状态视图',
+    })
+    await user.click(within(channelViewGroup).getByRole('button', { name: '余额' }))
+    expect(section.getAllByRole('rowheader')).toHaveLength(1)
+    expect(section.getByText('420 积分')).toBeInTheDocument()
+
     await user.clear(search)
-    expect(section.getAllByRole('rowheader')).toHaveLength(26)
+    expect(section.getAllByRole('rowheader')).toHaveLength(13)
   })
 
   it('首次号池与调用同时读取失败时展示行内错误卡且绝不渲染假零统计，点击重试可完整恢复', async () => {
@@ -787,7 +840,7 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
       screen.queryByRole('region', { name: '号池账号统计' }),
     ).not.toBeInTheDocument()
     expect(
-      screen.queryByRole('region', { name: '渠道状态与单位余额' }),
+      screen.queryByRole('region', { name: '渠道状态与近期运维' }),
     ).not.toBeInTheDocument()
     expect(screen.queryByText('账号总数')).not.toBeInTheDocument()
 
@@ -808,6 +861,12 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     expect(
       await screen.findByRole('button', { name: 'Vivify · 限流 1' }),
     ).toBeInTheDocument()
+    // 等待底部右侧「近期异常与待核验」首次静默探测落定，避免与 armFailNext() 竞态
+    await waitFor(() => {
+      expect(
+        screen.queryByText(/正在检查近期异常与待核验状态/),
+      ).not.toBeInTheDocument()
+    })
 
     services.demoControls.armFailNext()
     await user.click(screen.getByRole('button', { name: '刷新概览' }))
@@ -824,6 +883,11 @@ describe('OverviewPage（样本夹具回归与懒加载图表）', () => {
     expect(
       screen.getByRole('button', { name: 'Vivify · 限流 1' }),
     ).toBeInTheDocument()
+    // 切换余额视图确认旧缓存同样保留
+    const channelViewGroup = screen.getByRole('group', {
+      name: '渠道状态视图',
+    })
+    await user.click(within(channelViewGroup).getByRole('button', { name: '余额' }))
     expect(screen.getByText('420 积分')).toBeInTheDocument()
 
     await user.click(within(staleBanner).getByRole('button', { name: '重试' }))
@@ -867,14 +931,22 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     })
     expect(trigger).toHaveTextContent('滚动 24 小时')
 
-    // 显式展示服务端 UTC+8 边界（from → toExclusive）与独立时间标记（号池快照 vs 统计截止）
-    expect(
-      await screen.findByText('2026-02-28 16:00 → 2026-03-01 16:00 (UTC+8)'),
-    ).toBeInTheDocument()
+    // 口径详情收纳在 ⓘ 统计口径说明中（无重复原生 title），号池更新时间位于健康细带
+    const scopeInfoBtn = await screen.findByRole('button', {
+      name: '统计口径说明',
+    })
+    expect(scopeInfoBtn).not.toHaveAttribute('title')
+    await userEvent.setup().hover(scopeInfoBtn)
+    const scopeTooltip = await screen.findByRole('tooltip')
+    expect(scopeTooltip).toHaveTextContent(
+      '2026-02-28 16:00 → 2026-03-01 16:00 (UTC+8)',
+    )
+    expect(scopeTooltip).toHaveTextContent(
+      '统计截止：2026-03-01 16:00:00 (UTC+8)',
+    )
     expect(
       screen.getByTitle('号池快照 · 2026-03-01T06:15:30Z'),
-    ).toHaveTextContent('号池快照 · 14:15:30')
-    expect(screen.getByText('统计截止 · 16:00:00')).toBeInTheDocument()
+    ).toHaveTextContent('更新于 14:15:30')
 
     // 彻底移除 F1 占位提示
     expect(
@@ -929,24 +1001,26 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
       todayDay: '2026-03-01',
     })
 
-    // 1. KPI 对账：150 次、88.0%、18（失败 10 · 限流 8）、活跃模型 25（非截断长度 4）、均耗 2.5 s、覆盖徽章 已就绪
+    // 1. KPI 对账：150 次、88.0%、18（失败 10 · 限流 8）、活跃模型 25（非截断长度 4）、均耗 2.5 s（去冗余彩色 Badge）
     const kpi = within(
       await screen.findByRole('region', { name: '号池账号统计' }),
     )
     expect(kpi.getByText('150')).toBeInTheDocument()
-    expect(kpi.getByText('已就绪')).toBeInTheDocument()
     expect(kpi.getByText('成功 132 · 均耗 2.5 s')).toBeInTheDocument()
     expect(kpi.getByText('88.0%')).toBeInTheDocument()
     expect(kpi.getByText('18')).toBeInTheDocument()
     expect(kpi.getByText('失败 10 · 限流 8')).toBeInTheDocument()
     expect(kpi.getByText('25')).toBeInTheDocument()
-    expect(kpi.getByText('2 渠道')).toBeInTheDocument()
+    expect(kpi.queryByText('已就绪')).not.toBeInTheDocument()
+    expect(kpi.queryByText('平稳')).not.toBeInTheDocument()
 
-    // 2. 8:4 趋势图：切换全部 5 种视角与面积/柱状形态
+    // 2. 8:4 趋势图：切换全部 5 种视角（单下拉）与面积/柱状形态（单分段器）
     const charts = await screen.findByRole('region', {
       name: '调用趋势与模型占比',
     })
-    const viewGroup = within(charts).getByRole('group', { name: '趋势分析维度' })
+    const viewSelect = within(charts).getByRole('combobox', {
+      name: '趋势分析维度',
+    })
     const styleGroup = within(charts).getByRole('group', {
       name: '调用趋势图表样式',
     })
@@ -960,21 +1034,24 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     ).toHaveAttribute('aria-pressed', 'true')
 
     // 切成功率
-    await user.click(within(viewGroup).getByRole('button', { name: '成功率' }))
+    await user.click(viewSelect)
+    await user.click(screen.getByRole('option', { name: '成功率' }))
     expect(
       within(charts).getByRole('heading', { name: '成功率趋势' }),
     ).toBeInTheDocument()
     expect(within(charts).getByText(/区间加权成功率/)).toBeInTheDocument()
 
     // 切平均耗时
-    await user.click(within(viewGroup).getByRole('button', { name: '平均耗时' }))
+    await user.click(viewSelect)
+    await user.click(screen.getByRole('option', { name: '平均耗时' }))
     expect(
       within(charts).getByRole('heading', { name: '平均响应时间' }),
     ).toBeInTheDocument()
     expect(within(charts).getByText(/有效样本 140 条/)).toBeInTheDocument()
 
     // 切分渠道
-    await user.click(within(viewGroup).getByRole('button', { name: '分渠道' }))
+    await user.click(viewSelect)
+    await user.click(screen.getByRole('option', { name: '分渠道' }))
     expect(
       within(charts).getByRole('heading', { name: '分渠道趋势' }),
     ).toBeInTheDocument()
@@ -983,7 +1060,8 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     ).toBeInTheDocument()
 
     // 切模型分布并切回面积图
-    await user.click(within(viewGroup).getByRole('button', { name: '模型分布' }))
+    await user.click(viewSelect)
+    await user.click(screen.getByRole('option', { name: '模型分布' }))
     expect(
       within(charts).getByRole('heading', { name: '模型请求分布' }),
     ).toBeInTheDocument()
@@ -998,27 +1076,46 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
       within(charts).getByRole('button', { name: /未标模型/ }),
     ).toBeInTheDocument()
 
-    // 3. 右侧占比卡：显式标注分母、绝不猜模型归属渠道、支持模型/渠道双视角与渠道下钻
+    // 3. 右侧占比卡：卡头同行对齐 + 上半圆环占比 + 下半聚合排行明细（含次数/占比/成功率/均耗），彻底移除底部重复折叠卡
     expect(
-      within(charts).getByText(
-        /占比分母：总已记录调用 150 次（具名样本 145 · 未标模型 5 · 长尾归入其他模型）/,
-      ),
-    ).toBeInTheDocument()
-    const modelList = within(charts).getByRole('list')
-    expect(within(modelList).getByText('gpt-image-2.6')).toBeInTheDocument()
-    expect(within(modelList).getByText('其他模型')).toBeInTheDocument()
-    expect(within(modelList).getByText('未标模型')).toBeInTheDocument()
-    // 模型列表绝不渲染渠道徽章或虚假下钻按钮
-    expect(within(modelList).queryAllByRole('button')).toHaveLength(0)
+      screen.queryByRole('region', { name: '模型排行与分渠道调用分析' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: '展开明细' })).not.toBeInTheDocument()
 
     const breakdownGroup = within(charts).getByRole('group', {
       name: '占比构成视角',
     })
+    const rightCardHeader = breakdownGroup.closest('[data-slot="card-header"]')
+    expect(rightCardHeader).not.toBeNull()
+    expect(rightCardHeader?.className).toContain('flex-row')
+    const leftCardHeader = viewSelect.closest('[data-slot="card-header"]')
+    expect(leftCardHeader).not.toBeNull()
+    expect(leftCardHeader?.className).toContain('flex-row')
+
+    expect(
+      within(charts).getByRole('img', { name: /模型调用占比圆环/ }),
+    ).toBeInTheDocument()
+    expect(
+      within(charts).getByText(/共 150 次（具名 145 · 未标 5 · 含其他模型）/),
+    ).toBeInTheDocument()
+    expect(within(charts).getByText('25 款')).toBeInTheDocument()
+    const modelList = within(charts).getByRole('list')
+    expect(within(modelList).getByText('gpt-image-2.6')).toBeInTheDocument()
+    expect(within(modelList).getByText('其他模型')).toBeInTheDocument()
+    expect(within(modelList).getByText('未标模型')).toBeInTheDocument()
+    expect(within(modelList).getByText('90.0%')).toBeInTheDocument()
+    expect(within(modelList).getByText('均耗 2.1 s')).toBeInTheDocument()
+    // 模型列表绝不渲染渠道徽章或虚假下钻按钮
+    expect(within(modelList).queryAllByRole('button')).toHaveLength(0)
+
     await user.click(
       within(breakdownGroup).getByRole('button', { name: '渠道' }),
     )
     expect(
       within(charts).getByRole('heading', { name: '渠道调用占比' }),
+    ).toBeInTheDocument()
+    expect(
+      within(charts).getByRole('img', { name: /渠道调用占比圆环/ }),
     ).toBeInTheDocument()
     expect(within(charts).getByText('未标渠道')).toBeInTheDocument()
     const chBtn = within(charts).getByRole('button', {
@@ -1027,36 +1124,13 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     await user.click(chBtn)
     expect(onDrilldownAccounts).toHaveBeenLastCalledWith({ channel: 'chatgpt' })
 
-    // 4. 模型排行与分渠道调用分析卡（与顶部 KPI 150 / 88.0% / 2.5 s 严格同源对账）
-    const analysisSection = screen.getByRole('region', {
-      name: '模型排行与分渠道调用分析',
+    // 4. 底部渠道状态卡：切到「余额」视图验证选期调用真实列值 + 真实「零额 1」
+    const details = screen.getByRole('region', { name: '渠道状态与近期运维' })
+    const channelViewGroup = within(details).getByRole('group', {
+      name: '渠道状态视图',
     })
-    expect(
-      within(analysisSection).getByRole('heading', { name: '模型调用排行' }),
-    ).toBeInTheDocument()
-    expect(within(analysisSection).getByText('gpt-image-2.6')).toBeInTheDocument()
-    expect(within(analysisSection).getByText('其他模型')).toBeInTheDocument()
-    expect(within(analysisSection).getByText('未标模型')).toBeInTheDocument()
-    expect(within(analysisSection).getByText(/活跃 25 款/)).toBeInTheDocument()
-
-    const analysisToggle = within(analysisSection).getByRole('group', {
-      name: '明细分析视图',
-    })
-    await user.click(
-      within(analysisToggle).getByRole('button', { name: '分渠道分析' }),
-    )
-    expect(
-      within(analysisSection).getByRole('heading', { name: '分渠道调用分析' }),
-    ).toBeInTheDocument()
-    expect(within(analysisSection).getByText('未标渠道')).toBeInTheDocument()
-    await user.click(
-      within(analysisSection).getByRole('button', { name: 'Vivify 生产' }),
-    )
-    expect(onDrilldownAccounts).toHaveBeenLastCalledWith({ channel: 'vivify' })
-
-    // 5. 底部渠道余额表：补齐选期调用真实列值 + 真实「零额 1」（zeroCount=0/null 不渲染零额徽章）
-    const details = screen.getByRole('region', { name: '渠道状态与单位余额' })
-    const balanceTable = within(details).getAllByRole('table')[1]!
+    await user.click(within(channelViewGroup).getByRole('button', { name: '余额' }))
+    const balanceTable = within(details).getByRole('table')
     const balanceRows = within(balanceTable).getAllByRole('row')
     const chatgptRow = balanceRows.find((r) =>
       within(r).queryByRole('rowheader', { name: 'ChatGPT 生产' }),
@@ -1069,15 +1143,15 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     )!
 
     expect(within(chatgptRow).getByText('90 次')).toBeInTheDocument()
-    expect(within(chatgptRow).getByText('占比 60.0%')).toBeInTheDocument()
+    expect(within(chatgptRow).getByText('60.0%')).toBeInTheDocument()
     expect(within(chatgptRow).getByText('零额 1')).toBeInTheDocument()
 
     expect(within(vivifyRow).getByText('57 次')).toBeInTheDocument()
-    expect(within(vivifyRow).getByText('占比 38.0%')).toBeInTheDocument()
+    expect(within(vivifyRow).getByText('38.0%')).toBeInTheDocument()
     expect(within(vivifyRow).queryByText(/零额/)).not.toBeInTheDocument()
 
     expect(within(iglyRow).getByText('0 次')).toBeInTheDocument()
-    expect(within(iglyRow).getByText('占比 0.0%')).toBeInTheDocument()
+    expect(within(iglyRow).getByText('0.0%')).toBeInTheDocument()
     expect(within(iglyRow).getByText('暂无数值汇总')).toBeInTheDocument()
     expect(within(iglyRow).queryByText(/零额/)).not.toBeInTheDocument()
   })
@@ -1193,12 +1267,12 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     })
 
     expect((await screen.findAllByText('回填中 45%')).length).toBeGreaterThanOrEqual(2)
-    expect(screen.getByText(/1\/2 个未覆盖时段已断开留白/)).toBeInTheDocument()
+    expect(screen.getByText(/1\/2 个未覆盖时段已自动留白/)).toBeInTheDocument()
     // 队列丢弃温和提示且明确称「已记录调用」
-    const queueNotice = screen.getByText(/异步日志队列提示/)
+    const queueNotice = screen.getByText(/日志记录提示/)
     expect(queueNotice).toBeInTheDocument()
-    expect(queueNotice).toHaveTextContent(/丢弃\s*12\s*条/)
-    expect(queueNotice).toHaveTextContent(/提交状态不明\s*3\s*条/)
+    expect(queueNotice).toHaveTextContent(/12\s*条记录未能完整入库/)
+    expect(queueNotice).toHaveTextContent(/含\s*3\s*条状态未确认/)
     expect(queueNotice).toHaveTextContent(/已记录调用/)
     // durationSampleCount === 0 显示 —，绝不报 0 ms
     const kpi = within(screen.getByRole('region', { name: '号池账号统计' }))
@@ -1213,10 +1287,13 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
       .find((r) => within(r).queryByText('13:00'))!
     expect(within(uncoveredRow).getByText('未覆盖')).toBeInTheDocument()
 
-    // 切至平均耗时视图：无有效耗时样本直接显示空样本提示，绝不画 0ms 曲线
-    await user.click(within(charts).getByRole('button', { name: '平均耗时' }))
+    // 切至平均耗时视图：无有效耗时样本直接显示空样本提示（EmptyState，零 border-dashed），绝不画 0ms 曲线
+    await user.click(
+      within(charts).getByRole('combobox', { name: '趋势分析维度' }),
+    )
+    await user.click(screen.getByRole('option', { name: '平均耗时' }))
     expect(
-      within(charts).getByText(/当前区间无有效耗时样本（平均耗时：—）/),
+      within(charts).getByText('当前区间暂无耗时样本'),
     ).toBeInTheDocument()
     building.unmount()
 
@@ -1280,9 +1357,12 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(zeroKpi.queryByText('0.0%')).not.toBeInTheDocument()
     expect(zeroKpi.queryByText(/NaN/)).not.toBeInTheDocument()
     const zeroCharts = screen.getByRole('region', { name: '调用趋势与模型占比' })
-    await user.click(within(zeroCharts).getByRole('button', { name: '成功率' }))
+    await user.click(
+      within(zeroCharts).getByRole('combobox', { name: '趋势分析维度' }),
+    )
+    await user.click(screen.getByRole('option', { name: '成功率' }))
     expect(
-      within(zeroCharts).getByText(/当前区间暂无已记录调用，成功率无有效样本/),
+      within(zeroCharts).getByText('当前区间暂无调用记录'),
     ).toBeInTheDocument()
     laggingZero.unmount()
 
@@ -1343,7 +1423,7 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
 
     expect((await screen.findAllByText('重建中')).length).toBeGreaterThanOrEqual(2)
     expect(
-      screen.getByText('历史统计重建中，暂不展示旧值'),
+      screen.getByText('统计重建中，暂不展示旧值'),
     ).toBeInTheDocument()
   })
 
@@ -1359,7 +1439,7 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(await screen.findByText('号池快照读取失败')).toBeInTheDocument()
     expect(screen.getByText('号池快照暂不可用')).toBeInTheDocument()
     expect(
-      screen.queryByRole('region', { name: '渠道状态与单位余额' }),
+      screen.queryByRole('region', { name: '渠道状态与近期运维' }),
     ).not.toBeInTheDocument()
     expect(
       within(screen.getByRole('region', { name: '号池账号统计' })).getByText(
@@ -1532,6 +1612,7 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
   })
 
   it('真实模式禁用+无限混合渠道（zeroCount=0）显示破折号而非假 0，确认零额渠道（zeroCount=1）准确显示 0 张/日与「零额 1」', async () => {
+    const user = userEvent.setup()
     renderRealOverview({
       getAccountPoolSummary: async () => ({
         snapshotAt: '2026-03-01 12:00:00',
@@ -1587,10 +1668,14 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     })
 
     const channelsSection = await screen.findByRole('region', {
-      name: '渠道状态与单位余额',
+      name: '渠道状态与近期运维',
     })
-    const tables = within(channelsSection).getAllByRole('table')
-    const balanceRows = within(tables[1]!).getAllByRole('row')
+    const channelViewGroup = within(channelsSection).getByRole('group', {
+      name: '渠道状态视图',
+    })
+    await user.click(within(channelViewGroup).getByRole('button', { name: '余额' }))
+    const balanceTable = within(channelsSection).getByRole('table')
+    const balanceRows = within(balanceTable).getAllByRole('row')
 
     // 禁用 1 + 无限 1，zeroCount=0 → 不得误报 0 张/日 或 零额
     const chatgptRow = balanceRows.find((r) =>
@@ -1629,5 +1714,230 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     )
     expect(await kpi.findByText('120')).toBeInTheDocument()
     expect(getOverviewCalls).toHaveBeenCalledTimes(1)
+  })
+
+  it('底部右侧「近期异常与待核验」展示最多 5 条待核验/失败/限流并支持直达；零异常时展示绿灯健康提示与 3 个快捷业务入口；接口异常绝不阻塞主概览', async () => {
+    const user = userEvent.setup()
+
+    // 场景 A：有待核验任务 + 近期失败/限流调用 → 待核验置顶且总数上限 5 条，点击直达对应路由
+    const onNavigateA = vi.fn()
+    const listImageTasksA = vi.fn(async () => ({
+      items: [
+        {
+          taskId: 'task-pending-0001',
+          createdAt: 1772348400,
+          updatedAt: 1772348500,
+          operation: 'generate',
+          channelId: 'chatgpt',
+          lineId: 'web',
+          model: 'gpt-image-2.6',
+          callerKind: 'api_key',
+          callerLabel: 'prod-key',
+          status: 'pending_verification' as const,
+          requestedCount: 1,
+          succeededCount: 0,
+          elapsedMs: 12000,
+          generationState: 'pending_verification',
+          settlementState: 'pending_settlement',
+          storageSummary: {
+            total: 0,
+            localAvailable: 0,
+            stagingAvailable: 0,
+            webdavAvailable: 0,
+            pendingSync: 0,
+            syncFailed: 0,
+            expired: 0,
+            unavailable: 0,
+          },
+          recoveryState: 'pending',
+          recoveryReasonCode: 'upstream_timeout',
+        },
+      ],
+      total: 1,
+      page: 1,
+      pageSize: 20 as const,
+      asOf: '2026-03-01T08:00:00Z',
+    }))
+    const getMonitorRealtimeA = vi.fn(async () => ({
+      updatedAt: '2026-03-01T07:15:00Z',
+      fetchedAt: '2026-03-01T07:15:00Z',
+      capabilities: {
+        activeTracking: true,
+        durationTracking: true,
+        stageEvents: true,
+        p95Latency: true,
+        slowThresholdMs: 15000,
+      },
+      window: {
+        completed: 5,
+        completedCapacity: 1000,
+        active: 0,
+        activeCapacity: 200,
+        activeTruncated: false,
+        events: 0,
+        eventsCapacity: 200,
+      },
+      summary: {
+        active: 0,
+        completed: 5,
+        total: 5,
+        success: 0,
+        failed: 3,
+        rateLimited: 2,
+        unknown: 0,
+        successRate: 0,
+        avgDurationMs: 900,
+        p95DurationMs: 1200,
+        durationSampleCount: 5,
+        slowCount: 0,
+        verySlowCount: 0,
+        byChannel: {},
+        byOperation: {},
+        byStatus: {},
+        byEndpoint: {},
+        byModel: {},
+      },
+      active: [],
+      recent: [
+        ...[1, 2, 3].map((i) => ({
+          callId: `fail-${i}`,
+          traceId: `trace-fail-${i}`,
+          requestId: `req-fail-${i}`,
+          endpoint: '/v1/images/generations',
+          model: `vivify-fail-${i}`,
+          channelId: 'vivify',
+          status: 502,
+          error: `err_${i}`,
+          completedAt: `2026-03-01T07:0${i}:00Z`,
+          durationMs: 1200,
+        })),
+        ...[1, 2].map((i) => ({
+          callId: `lim-${i}`,
+          traceId: `trace-lim-${i}`,
+          requestId: `req-lim-${i}`,
+          endpoint: '/v1/images/generations',
+          model: `gpt-limit-${i}`,
+          channelId: 'chatgpt',
+          status: 429,
+          error: 'rate_limit',
+          completedAt: `2026-03-01T07:1${i}:00Z`,
+          durationMs: 600,
+        })),
+      ],
+      slow: [],
+      events: [],
+      total: 5,
+      limit: 30,
+      offset: 0,
+    }))
+
+    const viewA = renderRealOverview({
+      onNavigate: onNavigateA,
+      listImageTasks: listImageTasksA,
+      getMonitorRealtime: getMonitorRealtimeA,
+    })
+
+    const opsList = await screen.findByRole('list', {
+      name: '近期异常与待核验列表',
+    })
+    const opsButtons = within(opsList).getAllByRole('button')
+    expect(opsButtons).toHaveLength(5)
+    expect(opsButtons[0]).toHaveTextContent('待核验')
+    expect(opsButtons[0]).toHaveTextContent('task-pen')
+
+    await user.click(opsButtons[0]!)
+    expect(onNavigateA).toHaveBeenLastCalledWith('/logs/tasks')
+
+    await user.click(opsButtons[1]!)
+    expect(onNavigateA).toHaveBeenLastCalledWith('/monitor')
+    viewA.unmount()
+
+    // 场景 B：0 异常且 0 待核验 → 清爽绿灯健康提示 + 底部 3 个快捷业务入口
+    const onNavigateB = vi.fn()
+    const viewB = renderRealOverview({
+      onNavigate: onNavigateB,
+      listImageTasks: vi.fn(async () => ({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 20 as const,
+        asOf: '2026-03-01T08:00:00Z',
+      })),
+      getMonitorRealtime: vi.fn(async () => ({
+        updatedAt: '2026-03-01T08:00:00Z',
+        fetchedAt: '2026-03-01T08:00:00Z',
+        capabilities: {
+          activeTracking: true,
+          durationTracking: true,
+          stageEvents: true,
+          p95Latency: true,
+          slowThresholdMs: 15000,
+        },
+        window: {
+          completed: 0,
+          completedCapacity: 1000,
+          active: 0,
+          activeCapacity: 200,
+          activeTruncated: false,
+          events: 0,
+          eventsCapacity: 200,
+        },
+        summary: {
+          active: 0,
+          completed: 0,
+          total: 0,
+          success: 0,
+          failed: 0,
+          rateLimited: 0,
+          unknown: 0,
+          successRate: null,
+          avgDurationMs: null,
+          p95DurationMs: null,
+          durationSampleCount: 0,
+          slowCount: 0,
+          verySlowCount: 0,
+          byChannel: {},
+          byOperation: {},
+          byStatus: {},
+          byEndpoint: {},
+          byModel: {},
+        },
+        active: [],
+        recent: [],
+        slow: [],
+        events: [],
+        total: 0,
+        limit: 30,
+        offset: 0,
+      })),
+    })
+
+    expect(
+      await screen.findByText('运行健康，当前无待核验任务与近期异常调用'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '单图检测' }))
+    expect(onNavigateB).toHaveBeenLastCalledWith('/debug')
+    await user.click(screen.getByRole('button', { name: 'API 密钥' }))
+    expect(onNavigateB).toHaveBeenLastCalledWith('/keys')
+    await user.click(screen.getByRole('button', { name: '账号管理' }))
+    expect(onNavigateB).toHaveBeenLastCalledWith('/accounts')
+    viewB.unmount()
+
+    // 场景 C：辅助运维接口失败绝不阻塞或影响主概览数据
+    renderRealOverview({
+      listImageTasks: vi.fn(async () => {
+        throw new Error('tasks 503')
+      }),
+      getMonitorRealtime: vi.fn(async () => {
+        throw new Error('monitor 503')
+      }),
+    })
+    const kpiC = within(
+      await screen.findByRole('region', { name: '号池账号统计' }),
+    )
+    expect(await kpiC.findByText('150')).toBeInTheDocument()
+    expect(
+      await screen.findByText(/异常摘要暂未获取/),
+    ).toBeInTheDocument()
   })
 })

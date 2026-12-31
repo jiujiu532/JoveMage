@@ -35,6 +35,8 @@ export interface SearchableSelectProps {
   ariaLabel: string
   title?: string
   disabled?: boolean
+  /** 非默认筛选激活态：点亮品牌细边并前置 6px 品牌主色圆点 */
+  filtered?: boolean
   className?: string
   contentClassName?: string
   align?: 'start' | 'center' | 'end'
@@ -156,6 +158,7 @@ export function SearchableSelect({
   ariaLabel,
   title,
   disabled = false,
+  filtered = false,
   className,
   contentClassName,
   align = 'start',
@@ -336,6 +339,8 @@ export function SearchableSelect({
         <button
           type="button"
           role="combobox"
+          data-slot="searchable-select-trigger"
+          data-filtered={filtered ? 'true' : undefined}
           aria-expanded={effectiveOpen}
           aria-haspopup="listbox"
           aria-controls={effectiveOpen ? listboxId : undefined}
@@ -344,22 +349,37 @@ export function SearchableSelect({
           disabled={disabled}
           onKeyDown={handleTriggerKeyDown}
           className={cn(
-            'group inline-flex h-8 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-[12.5px] text-[var(--foreground)] transition-colors',
-            'hover:border-[var(--border-strong)] disabled:cursor-not-allowed disabled:opacity-50',
+            'group/select-trigger inline-flex h-8 min-w-0 cursor-pointer items-center justify-between gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-[12.5px] text-[var(--foreground)] shadow-[var(--elevation-sm)] transition-[border-color,background-color,box-shadow] duration-150 outline-none',
+            'hover:border-[var(--border-strong)]',
+            'data-[filtered=true]:border-[var(--primary-ring)] data-[filtered=true]:bg-[var(--popover)]',
+            'focus-visible:border-[var(--primary)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--focus-soft)]',
+            'data-[state=open]:border-[var(--primary)] data-[state=open]:bg-[var(--popover)] data-[state=open]:shadow-[0_0_0_3px_var(--focus-soft)]',
+            'forced-colors:focus-visible:[outline:2px_solid_Highlight]',
+            'disabled:cursor-not-allowed disabled:opacity-50',
             className,
           )}
         >
-          <span
-            className={cn(
-              'truncate',
-              !hasSelectedMatch && 'text-[var(--muted-foreground)]',
+          <span className="flex min-w-0 items-center gap-1.5">
+            {filtered && (
+              <span
+                aria-hidden="true"
+                data-slot="filter-dot"
+                className="size-1.5 shrink-0 rounded-full bg-[var(--primary)]"
+              />
             )}
-          >
-            {displayText}
+            <span
+              className={cn(
+                'truncate',
+                !hasSelectedMatch && 'text-[var(--muted-foreground)]',
+              )}
+            >
+              {displayText}
+            </span>
           </span>
           <ChevronDown
             aria-hidden="true"
-            className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] motion-safe:transition-transform duration-150 group-data-[state=open]:rotate-180"
+            strokeWidth={1.75}
+            className="h-3.5 w-3.5 shrink-0 text-[var(--muted-foreground)] motion-safe:transition-[transform,color] duration-200 ease-out group-hover/select-trigger:text-[var(--foreground)] group-data-[state=open]/select-trigger:rotate-180 group-data-[state=open]/select-trigger:text-[var(--primary)]"
           />
         </button>
       </PopoverTrigger>
@@ -377,7 +397,7 @@ export function SearchableSelect({
           }
         }}
         className={cn(
-          'z-[70] w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(22rem,calc(100vw-24px))] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--popover)] p-1 text-[var(--foreground)] shadow-[var(--shadow-md)]',
+          'z-[70] w-auto min-w-[var(--radix-popover-trigger-width)] max-w-[min(22rem,calc(100vw-24px))] overflow-hidden rounded-xl border border-[var(--border-strong)] bg-[var(--popover)] p-1 text-[var(--popover-foreground)] shadow-[var(--elevation-pop)]',
           contentClassName,
         )}
       >
@@ -386,6 +406,7 @@ export function SearchableSelect({
             <div className="relative flex items-center">
               <Search
                 aria-hidden="true"
+                strokeWidth={1.75}
                 className="pointer-events-none absolute left-2 h-3.5 w-3.5 text-[var(--muted-foreground)]"
               />
               <input
@@ -400,11 +421,12 @@ export function SearchableSelect({
                 aria-activedescendant={activeOptionId}
                 autoComplete="off"
                 spellCheck={false}
-                className="h-7 w-full rounded-md bg-[var(--canvas)]/70 pl-7 pr-6 text-[12px] text-[var(--foreground)] placeholder:text-[var(--muted-foreground)] outline-none transition-colors focus:bg-[var(--elevated)]/70"
+                className="h-7 w-full rounded-md bg-[var(--canvas)]/70 pl-7 pr-6 text-[12px] text-[var(--foreground)] placeholder:text-[var(--subtle-foreground)] outline-none transition-colors focus:bg-[var(--elevated)]/70"
               />
               {searchQuery && (
                 <button
                   type="button"
+                  data-slot="clear-inline-btn"
                   tabIndex={-1}
                   aria-label="清空搜索"
                   onClick={() => {
@@ -413,7 +435,7 @@ export function SearchableSelect({
                   }}
                   className="absolute right-1.5 inline-flex h-4 w-4 cursor-pointer items-center justify-center rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
                 >
-                  <X className="h-3 w-3" aria-hidden="true" />
+                  <X className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                 </button>
               )}
             </div>
@@ -430,7 +452,7 @@ export function SearchableSelect({
           onKeyDown={
             showSearch ? undefined : (event) => handleListKeyDown(event, false)
           }
-          className="console-scroll max-h-60 overflow-y-auto p-0.5 outline-none"
+          className="dawm-scroll max-h-60 overflow-y-auto p-0.5 outline-none"
         >
           {visibleItems.length === 0 ? (
             <div
@@ -475,9 +497,13 @@ export function SearchableSelect({
                     }}
                     onClick={() => handleSelectItem(item)}
                     className={cn(
-                      'relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-md py-1.5 pl-2.5 pr-8 text-left text-[12.5px] text-[var(--foreground)] outline-none transition-colors',
-                      isHighlighted && !item.disabled && 'bg-[var(--elevated)]',
-                      isSelected && 'font-medium text-[var(--primary-text)]',
+                      'relative flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg py-1.5 pl-2.5 pr-8 text-left text-[12.5px] text-[var(--foreground)] outline-none transition-colors duration-100',
+                      isHighlighted &&
+                        !item.disabled &&
+                        !isSelected &&
+                        'bg-[var(--elevated)]',
+                      isSelected &&
+                        'bg-[var(--primary-soft)] font-medium text-[var(--primary-text)]',
                       item.disabled &&
                         'pointer-events-none cursor-not-allowed opacity-40',
                     )}
@@ -492,6 +518,7 @@ export function SearchableSelect({
                       <span className="pointer-events-none absolute right-2 flex h-4 w-4 items-center justify-center">
                         <Check
                           className="h-3.5 w-3.5 text-[var(--primary)]"
+                          strokeWidth={1.75}
                           aria-hidden="true"
                         />
                       </span>

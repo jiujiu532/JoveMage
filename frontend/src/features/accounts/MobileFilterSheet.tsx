@@ -11,6 +11,7 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import {
   Select,
   SelectContent,
@@ -142,7 +143,7 @@ function MobileFilterSheetBody({
           >
             分组
           </label>
-          <Select
+          <SearchableSelect
             value={draft.group}
             onValueChange={(value) =>
               setDraft((prev) => ({
@@ -150,29 +151,19 @@ function MobileFilterSheetBody({
                 group: value,
               }))
             }
-          >
-            <SelectTrigger
-              id="mobile-filter-group"
-              aria-label="移动端筛选分组"
-              className="w-full"
-            >
-              <SelectValue placeholder="全部分组" />
-            </SelectTrigger>
-            <SelectContent>
-              <SelectItem value="all">全部分组</SelectItem>
-              {groupChoices.map((option) => (
-                <SelectItem
-                  key={option.id}
-                  value={option.id}
-                  title={option.name}
-                >
-                  <span className="block max-w-[260px] truncate">
-                    {option.name}
-                  </span>
-                </SelectItem>
-              ))}
-            </SelectContent>
-          </Select>
+            options={groupChoices.map((opt) => ({
+              value: opt.id,
+              label: opt.name,
+            }))}
+            allOption={{ value: 'all', label: '全部分组' }}
+            searchThreshold={8}
+            placeholder="全部分组"
+            searchPlaceholder="搜索分组…"
+            emptyText="无匹配分组"
+            ariaLabel="移动端筛选分组"
+            filtered={draft.group !== 'all'}
+            className="h-9 w-full text-[13px]"
+          />
         </div>
       </div>
 

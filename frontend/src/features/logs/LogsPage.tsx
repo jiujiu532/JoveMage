@@ -39,6 +39,8 @@ interface TaskModalTarget {
   readonly taskId: string
   readonly expectedChannel?: string
   readonly expectedCallerKind?: string
+  /** 从图片任务台账打开时携带本页有序任务 ID 序列，支持抽屉顶栏连续翻阅 */
+  readonly orderedTaskIds?: readonly string[]
 }
 
 const NOOP_UPDATE_LOGS = () => {}
@@ -160,14 +162,28 @@ export function LogsPage({
   )
 
   const handleOpenImageTaskFromList = React.useCallback(
-    (taskId: string) => {
+    (taskId: string, orderedTaskIds?: readonly string[]) => {
       setModalTarget({
         viewScope,
         taskId,
+        ...(orderedTaskIds && orderedTaskIds.length > 0
+          ? { orderedTaskIds }
+          : {}),
       })
     },
     [viewScope],
   )
+
+  const handleSelectImageTaskInModal = React.useCallback((nextTaskId: string) => {
+    setModalTarget((prev) =>
+      prev
+        ? {
+            ...prev,
+            taskId: nextTaskId,
+          }
+        : prev,
+    )
+  }, [])
 
   return (
     <div
@@ -208,6 +224,8 @@ export function LogsPage({
         taskId={activeModalTarget?.taskId ?? null}
         expectedChannel={activeModalTarget?.expectedChannel ?? null}
         expectedCallerKind={activeModalTarget?.expectedCallerKind ?? null}
+        orderedTaskIds={activeModalTarget?.orderedTaskIds}
+        onSelectTaskId={handleSelectImageTaskInModal}
         onOpenChange={(nextOpen) => {
           if (!nextOpen) {
             setModalTarget(null)

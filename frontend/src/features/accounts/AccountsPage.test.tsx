@@ -26,10 +26,7 @@ import {
 import { ConsoleServicesProvider } from '@/contracts/context'
 import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { LONG_CHINESE_GROUP } from '@/test/fixtures/dataset'
-import {
-  readAccountsPageSizePreference,
-  readAccountsViewPreference,
-} from '@/lib/preferences'
+import { readAccountsPageSizePreference } from '@/lib/preferences'
 import type { AccountsUrlSearch } from '@/lib/routes'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AccountsPage } from './AccountsPage'
@@ -276,15 +273,15 @@ describe('AccountsPage F0 交互样板', () => {
     await screen.findByText('第 21–24 条，共 24 条')
     await user.click(screen.getByRole('button', { name: '上一页' }))
     await screen.findByText('第 1–20 条，共 24 条')
-    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
-    await user.click(screen.getByRole('radio', { name: '卡片' }))
-    expect(within(list).getAllByRole('article')).toHaveLength(20)
+    expect(
+      screen.queryByRole('radiogroup', { name: '桌面展示视图' }),
+    ).not.toBeInTheDocument()
     list.scrollTop = 100
     await user.type(screen.getByRole('textbox', { name: '搜索账号' }), 'vvfy{Enter}')
     expect(list.scrollTop).toBe(0)
   })
 
-  it('视图切换保留选择、变更条件/页码/页长清空选择、刷新缺行自动取交集且不覆写历史 single 偏好', async () => {
+  it('桌面端固定表格不渲染视图开关且不覆写历史偏好；变更条件/页码/页长清空选择、刷新缺行自动取交集', async () => {
     const user = userEvent.setup()
     window.localStorage.setItem('accounts-view-mode', 'single')
 
@@ -292,15 +289,16 @@ describe('AccountsPage F0 交互样板', () => {
       initialSearch: { channel: 'vivify', page_size: 20 },
     })
 
-    // 挂载识别历史 single 为单列卡片且不改写 localStorage
+    // 桌面端始终固定渲染表格，无 [表|卡] 切换按钮，且不覆写历史 accounts-view-mode 键
     expect(
       await screen.findByText('筛选 2 / 渠道 2 / 已选 0'),
     ).toBeInTheDocument()
+    expect(screen.getByRole('table')).toBeInTheDocument()
+    expect(
+      screen.queryByRole('radiogroup', { name: '桌面展示视图' }),
+    ).not.toBeInTheDocument()
     expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
     expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBeNull()
-    expect(
-      document.querySelector('[data-card-density="single"]'),
-    ).toBeInTheDocument()
 
     // 勾选本页全部 2 条
     await user.click(
@@ -316,29 +314,14 @@ describe('AccountsPage F0 交互样板', () => {
 
     expect(screen.getByText('筛选 2 / 渠道 2 / 已选 2')).toBeInTheDocument()
     const bulkRegion = screen.getByRole('region', { name: '本页批量选择栏' })
+    expect(bulkRegion).toHaveAttribute('data-slot', 'bulk-action-dock')
     expect(bulkRegion).toHaveTextContent(
       '本页已选 2 条（仅作用于当前页，不含渠道或全池）',
     )
-
-    // 核对范围弹窗列出已选不透明 ID 且无 F0 样板/合成账号残留
-    await user.click(within(bulkRegion).getByRole('button', { name: '核对范围' }))
-    const scopeDialog = await screen.findByRole('dialog')
-    expect(scopeDialog).toHaveTextContent('核对本页已选范围（2 条）')
-    expect(scopeDialog).toHaveTextContent('acc-vvfy-01')
-    expect(scopeDialog).toHaveTextContent('acc-vvfy-02')
-    expect(scopeDialog).toHaveTextContent('当前数据源仅提供只读范围核对')
-    await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
-
-    // 主动切换桌面视图 卡片 -> 表格：保留已选 2 条，且写入隔离前缀
-    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
-    await user.click(screen.getByRole('radio', { name: '表格' }))
-    await user.keyboard('{Escape}')
-    expect(screen.getByText('筛选 2 / 渠道 2 / 已选 2')).toBeInTheDocument()
-    expect(window.localStorage.getItem('accounts-view-mode')).toBe('single')
-    expect(window.localStorage.getItem('jm-console:accounts-view-mode')).toBe(
-      'compact',
-    )
-    expect(readAccountsViewPreference().view).toBe('compact')
+    // 已淘汰常驻橙底「核对范围」废钮
+    expect(
+      within(bulkRegion).queryByRole('button', { name: '核对范围' }),
+    ).not.toBeInTheDocument()
 
     // 演练刷新后当页缺失 acc-vvfy-01：自动取交集仅保留 acc-vvfy-02
     services.demoControls.armDropOneOnNextRefresh()
@@ -667,15 +650,22 @@ describe('AccountsPage F0 交互样板', () => {
       { wrapper: TooltipProvider },
     )
 
-    // 初始 0ms：显示加载范围中，绝无骨架与假零
+    // 初始 0ms：无骨架与假零（StatPills 接入 150ms 延迟骨架）
     expect(slowContainer.querySelectorAll('.console-skeleton')).toHaveLength(0)
-    expect(screen.getAllByText('加载范围中…').length).toBeGreaterThanOrEqual(1)
+    expect(
+      slowContainer.querySelectorAll('[data-slot="stat-pill-skeleton"]'),
+    ).toHaveLength(0)
+    expect(screen.queryByText(/筛选 0/)).not.toBeInTheDocument()
 
-    // 超过 150ms 后出现局部骨架
+    // 超过 150ms 后出现局部骨架（表体行骨架 + StatPills 胶囊骨架）
     await waitFor(
       () => {
         expect(
           slowContainer.querySelectorAll('.console-skeleton').length,
+        ).toBeGreaterThan(0)
+        expect(
+          slowContainer.querySelectorAll('[data-slot="stat-pill-skeleton"]')
+            .length,
         ).toBeGreaterThan(0)
       },
       { timeout: 600 },
@@ -958,14 +948,26 @@ describe('AccountsPage F1 真实只读接入', () => {
     expect(drawer.textContent).not.toContain('F1 当前提供只读')
     expect(drawer.textContent).not.toContain('将在 F2')
 
-    // 抽屉内仅允许关闭按钮，无任何写操作/探活按钮
+    // 抽屉内仅允许只读导航/折叠诊断/复制/关闭控件，严禁出现任何写操作或探活按钮
     const drawerButtons = within(drawer).getAllByRole('button')
+    const allowedReadOnlyLabels = new Set([
+      '关闭弹窗',
+      '上一条 (Alt+↑)',
+      '下一条 (Alt+↓)',
+      '复制诊断信息',
+      '复制账号标识',
+      '复制账号 ID',
+    ])
     expect(
       drawerButtons.every((btn) => {
+        if (btn.hasAttribute('aria-expanded')) return true
         const label = btn.getAttribute('aria-label') ?? btn.textContent?.trim()
-        return label === '关闭' || label === '关闭弹窗'
+        return Boolean(label && allowedReadOnlyLabels.has(label))
       }),
     ).toBe(true)
+    expect(
+      within(drawer).queryByRole('button', { name: /启用|禁用|解除冷却|刷新|删除|保存/ }),
+    ).not.toBeInTheDocument()
 
     // 严守 0 次额外请求
     expect(detailSpy).toHaveBeenCalledTimes(0)
@@ -1040,27 +1042,23 @@ describe('AccountsPage F1 真实只读接入', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
-    // 勾选本行并核对 BulkActionBar 弹窗文案不含「F0 样板」「合成账号」
+    // 勾选本行后呈现 BulkActionDock 浮岛，无「核对范围」废钮且无 F0 样板/合成账号残留
     await user.click(
       screen.getByRole('checkbox', { name: '选择账号 cg***@example.com' }),
     )
     const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
-    await user.click(within(bulkBar).getByRole('button', { name: '核对范围' }))
-    const scopeDialog = await screen.findByRole('dialog')
-    expect(scopeDialog).toHaveTextContent(
-      '以下列表仅包含当前页显式勾选的账号记录',
-    )
-    expect(scopeDialog).toHaveTextContent(
-      '当前数据源仅提供只读范围核对，未启用批量启停、分组绑定或删除等写操作能力。',
-    )
-    expect(scopeDialog.textContent).not.toContain('F0 样板')
-    expect(scopeDialog.textContent).not.toContain('合成账号')
-    expect(scopeDialog.textContent).not.toContain('将在 F2')
-    await user.click(within(scopeDialog).getByRole('button', { name: '关闭' }))
+    expect(bulkBar).toHaveAttribute('data-slot', 'bulk-action-dock')
+    expect(bulkBar.textContent).not.toContain('F0 样板')
+    expect(bulkBar.textContent).not.toContain('合成账号')
+    expect(bulkBar.textContent).not.toContain('将在 F2')
+    expect(
+      within(bulkBar).queryByRole('button', { name: '核对范围' }),
+    ).not.toBeInTheDocument()
 
-    // 切换至卡片视图，核检时间 null 展示「核检 不可用」而非「核检 null」
-    await user.click(screen.getByRole('button', { name: '切换视图与显示列' }))
-    await user.click(screen.getByRole('radio', { name: '卡片' }))
+    // 切至移动端（≤640px）自动渲染卡片流，核检时间 null 展示「核检 不可用」而非「核检 null」
+    act(() => {
+      viewport.setWidth(390)
+    })
     expect(await screen.findByText('核检 不可用')).toBeInTheDocument()
     expect(screen.queryByText(/核检\s*null/)).not.toBeInTheDocument()
   })
@@ -1487,17 +1485,13 @@ describe('AccountsPage F1 真实只读接入', () => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     })
 
-    // 勾选并打开范围核对弹窗
+    // 勾选后验证 BulkActionDock 浮岛出现且不含任何敏感凭据
     await user.click(
       screen.getByRole('checkbox', { name: `选择账号 ${maskedIdentifier}` }),
     )
-    await user.click(
-      within(screen.getByRole('region', { name: '本页批量选择栏' })).getByRole(
-        'button',
-        { name: '核对范围' },
-      ),
-    )
-    expect(await screen.findByRole('dialog')).toBeInTheDocument()
+    expect(
+      screen.getByRole('region', { name: '本页批量选择栏' }),
+    ).toHaveAttribute('data-slot', 'bulk-action-dock')
 
     // 全量扫描 DOM、QueryClient 缓存与 localStorage，确保零凭据残留
     const domSnapshot = `${document.body.innerHTML}\n${document.body.textContent ?? ''}`
@@ -1525,7 +1519,7 @@ describe('AccountsPage F1 真实只读接入', () => {
     }
   })
 
-  it('DawmUI v4.4: 独立 StatPills 范围胶囊与统一 204px 视图菜单（表格/卡片 + 可选列显隐持久化）', async () => {
+  it('DawmUI v4.4: 独立 StatPills（无勾选违例）、维护簇顺序（脱敏眼→刷新→列菜单）、表级脱敏、微复制、抽屉翻阅与空态保留表头', async () => {
     const user = userEvent.setup()
     const { container } = renderAccountsHarness({
       initialSearch: { channel: 'vivify', page_size: 20 },
@@ -1533,27 +1527,60 @@ describe('AccountsPage F1 真实只读接入', () => {
 
     await screen.findByText('筛选 2 / 渠道 2 / 已选 0')
 
-    // Row 2 Left 独立 28px 竖条 StatPills（筛选 / 渠道 / 已选 3 枚分离）
+    // 1. Row 2 Left 仅保留结果集 StatPills（筛选 / 渠道 2 枚，移除违例的「已选」胶囊）
     const pills = container.querySelectorAll('.dk-stat-pill')
-    expect(pills).toHaveLength(3)
+    expect(pills).toHaveLength(2)
     expect(pills[0]?.textContent).toBe('筛选2')
     expect(pills[1]?.textContent).toBe('渠道2')
-    expect(pills[2]?.textContent).toBe('已选0')
 
-    // Row 2 Right 仅维护簇：刷新 + 视图（统一 Popover）
-    const maint = container.querySelector('.dk-toolbar-maint')
-    expect(maint).not.toBeNull()
+    // 2. Row 1 筛选激活态传递 data-filtered="true"
     expect(
-      within(maint as HTMLElement).getByRole('button', { name: '刷新账号列表' }),
-    ).toBeInTheDocument()
-    const viewTrigger = within(maint as HTMLElement).getByRole('button', {
-      name: '切换视图与显示列',
-    })
-    expect(viewTrigger).toHaveTextContent('视图 · 表格')
+      screen.getByRole('combobox', { name: '筛选渠道' }),
+    ).toHaveAttribute('data-filtered', 'true')
+    expect(
+      screen.getByRole('combobox', { name: '筛选状态' }),
+    ).not.toHaveAttribute('data-filtered', 'true')
 
-    // 展开统一 204px 视图菜单：验证锁定列与可切换列（分组 / 额度 / 最近核检）
-    await user.click(viewTrigger)
-    const menu = await screen.findByRole('dialog', { name: '展示视图与显示列' })
+    // 3. Row 2 Right 维护簇顺序：PrivacyToggleButton → RefreshIconButton → TableColumnMenu（无桌面 [表|卡] 切换）
+    const maint = container.querySelector('.dk-toolbar-maint') as HTMLElement
+    expect(maint).not.toBeNull()
+    const privacyBtn = within(maint).getByRole('button', { name: '开启隐私脱敏' })
+    const refreshBtn = within(maint).getByRole('button', { name: '刷新账号列表' })
+    const colMenuBtn = within(maint).getByRole('button', { name: '自定义显示列' })
+    expect(
+      within(maint).queryByRole('radiogroup', { name: '桌面展示视图' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(maint).queryByRole('radio', { name: '卡片' }),
+    ).not.toBeInTheDocument()
+    expect(
+      Boolean(privacyBtn.compareDocumentPosition(refreshBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true)
+    expect(
+      Boolean(refreshBtn.compareDocumentPosition(colMenuBtn) & Node.DOCUMENT_POSITION_FOLLOWING),
+    ).toBe(true)
+
+    // 4. 点击脱敏眼瞬间切换表级 data-privacy="masked"，标识单元格带 data-sensitive
+    const listRegion = screen.getByRole('region', { name: '账号列表内容' })
+    expect(listRegion).not.toHaveAttribute('data-privacy', 'masked')
+    expect(listRegion.querySelectorAll('[data-sensitive]').length).toBe(2)
+    expect(
+      listRegion.querySelectorAll('[data-slot="micro-copy-button"]').length,
+    ).toBe(2)
+
+    await user.click(privacyBtn)
+    expect(listRegion).toHaveAttribute('data-privacy', 'masked')
+    expect(
+      within(maint).getByRole('button', { name: '关闭隐私脱敏' }),
+    ).toHaveAttribute('aria-pressed', 'true')
+    await user.click(
+      within(maint).getByRole('button', { name: '关闭隐私脱敏' }),
+    )
+    expect(listRegion).not.toHaveAttribute('data-privacy', 'masked')
+
+    // 5. 展开公共 TableColumnMenu（自定义显示列）：验证锁定列与可切换列持久化
+    await user.click(colMenuBtn)
+    const menu = await screen.findByRole('dialog', { name: '自定义显示列' })
     expect(
       within(menu).getByRole('checkbox', { name: '账号标识' }),
     ).toBeDisabled()
@@ -1572,18 +1599,79 @@ describe('AccountsPage F1 真实只读接入', () => {
       window.localStorage.getItem('jm-console:cols:accounts'),
     ).toContain('"lastCheckedAt":false')
 
-    await user.click(within(menu).getByRole('checkbox', { name: '额度 / 积分' }))
-    expect(
-      screen.queryByRole('columnheader', { name: '额度 / 积分' }),
-    ).not.toBeInTheDocument()
-
     await user.click(within(menu).getByRole('button', { name: '恢复默认列' }))
     expect(
       screen.getByRole('columnheader', { name: '最近核检' }),
     ).toBeInTheDocument()
-    expect(
-      screen.getByRole('columnheader', { name: '额度 / 积分' }),
-    ).toBeInTheDocument()
     expect(window.localStorage.getItem('jm-console:cols:accounts')).toBeNull()
+    await user.keyboard('{Escape}')
+
+    // 6. 详情抽屉本页连续翻阅（DrawerPagerNav 1/2 → 2/2 + Alt+↑/↓）与 CollapsibleErrorBar
+    await user.click(
+      screen.getByRole('button', { name: '查看 vivify-studio-01@demo.local 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    expect(
+      within(drawer).getByText('1/2'),
+    ).toBeInTheDocument()
+    expect(
+      within(drawer).getByRole('button', { name: '上一条 (Alt+↑)' }),
+    ).toBeDisabled()
+    await user.click(
+      within(drawer).getByRole('button', { name: '下一条 (Alt+↓)' }),
+    )
+    expect(within(drawer).getByText('2/2')).toBeInTheDocument()
+    expect(
+      within(drawer).getByText('触发上游限流冷却'),
+    ).toBeInTheDocument()
+    expect(
+      drawer.querySelector('[data-slot="collapsible-error-bar"]'),
+    ).not.toBeNull()
+    await user.keyboard('{Escape}')
+
+    // 7. 空态保留表头并居中渲染 EmptyState variant="table"（零按钮、零虚线框）
+    await user.type(
+      screen.getByRole('textbox', { name: '搜索账号' }),
+      '不存在的账号关键词{Enter}',
+    )
+    expect(await screen.findByText('没有符合条件的账号')).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: '账号标识' }),
+    ).toBeInTheDocument()
+    const emptyEl = container.querySelector('[data-slot="empty-state"]')
+    expect(emptyEl).toHaveAttribute('data-variant', 'table')
+    expect(within(emptyEl as HTMLElement).queryAllByRole('button')).toHaveLength(0)
+  })
+
+  it('DawmUI v4.4: 真实分组数达到 8 项时，「全部分组」SearchableSelect 自动顶置内搜且不计公共全部项', async () => {
+    const user = userEvent.setup()
+    const eightGroups = Array.from({ length: 8 }, (_, idx) => ({
+      id: `grp-0${idx + 1}`,
+      name: `业务分组 ${idx + 1}`,
+    }))
+    renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async (query) => ({
+        items: [],
+        filteredTotal: 0,
+        channelTotal: 0,
+        totalAll: 0,
+        page: query.page,
+        pageSize: query.pageSize,
+        totalPages: 1,
+        availableGroups: eightGroups,
+        snapshotAt: '2026-12-29T13:20:00.000Z',
+      }),
+    })
+
+    await screen.findByText('筛选 0 / 渠道 0 / 已选 0')
+    await user.click(screen.getByRole('combobox', { name: '筛选分组' }))
+    const searchBox = await screen.findByRole('textbox', { name: '搜索筛选分组' })
+    expect(searchBox).toBeInTheDocument()
+    await user.type(searchBox, '分组 8')
+    expect(screen.getByRole('option', { name: '业务分组 8' })).toBeInTheDocument()
+    expect(
+      screen.queryByRole('option', { name: '业务分组 1' }),
+    ).not.toBeInTheDocument()
   })
 })

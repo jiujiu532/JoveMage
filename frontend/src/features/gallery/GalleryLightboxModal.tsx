@@ -20,6 +20,10 @@ import { buildPrivateMediaLogicalPathFromRel } from '@/lib/mediaPaths'
 import { formatReplicaDuration, sanitizeSyncError } from '@/lib/mediaReplica'
 import { cn } from '@/lib/utils'
 import {
+  CollapsibleErrorBar,
+  CopyIconButton,
+} from '@/components/console/CollapsibleErrorBar'
+import {
   PrivateMediaImage,
   buildCopyablePrivateMediaLink,
   downloadPrivateMedia,
@@ -372,7 +376,7 @@ export function GalleryLightboxModal({
                     item.rel && 'font-mono-tech',
                   )}
                 >
-                  {item.rel || '仅任务产物只读视图（无图库 rel）'}
+                  {item.rel || '仅任务产物只读视图'}
                 </DialogDescription>
               </div>
 
@@ -389,7 +393,11 @@ export function GalleryLightboxModal({
                       onPrev?.()
                     }}
                   >
-                    <ChevronLeft className="size-4" aria-hidden="true" />
+                    <ChevronLeft
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                   </Button>
                   <Button
                     variant="outline"
@@ -402,15 +410,22 @@ export function GalleryLightboxModal({
                       onNext?.()
                     }}
                   >
-                    <ChevronRight className="size-4" aria-hidden="true" />
+                    <ChevronRight
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                   </Button>
                 </div>
               )}
             </header>
 
-            {/* 主体：左侧受控原图画布 + 右侧元信息与动作栏 */}
-            <div className="console-scroll grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_300px] lg:overflow-hidden">
-              <div className="relative flex min-h-[260px] items-center justify-center bg-[var(--canvas)] p-3 sm:min-h-[380px] sm:p-5 lg:min-h-0 lg:overflow-auto">
+            {/* 主体：左侧零色偏中性深暗房画布 (#14171d，去冗余内边框) + 右侧 divide-y 平铺分层信息栏 */}
+            <div className="console-scroll grid min-h-0 flex-1 grid-cols-1 overflow-y-auto lg:grid-cols-[minmax(0,1fr)_308px] lg:overflow-hidden">
+              <div
+                data-slot="lightbox-darkroom"
+                className="relative flex min-h-[280px] items-center justify-center bg-[#14171d] p-4 sm:min-h-[420px] sm:p-6 lg:min-h-0 lg:overflow-auto"
+              >
                 <PrivateMediaImage
                   key={`${item.rel || item.url}::${item.artifactImageIndex ?? 'page'}`}
                   src={safeOriginalUrl}
@@ -421,48 +436,63 @@ export function GalleryLightboxModal({
                   disabledLabel={mediaDisabledLabel}
                   errorLabel="原图加载失败，未以缩略图替代原件"
                   alt={item.name}
-                  className="h-full max-h-[68dvh] w-full rounded-xl border border-[var(--border)] bg-[var(--card)]/70"
-                  imgClassName="max-h-[68dvh] object-contain"
+                  className="h-full max-h-[72dvh] w-full border-0 bg-transparent text-[#e6e8ec]"
+                  imgClassName="max-h-[72dvh] object-contain"
                 />
               </div>
 
-              <aside className="console-scroll flex min-w-0 flex-col justify-between gap-4 border-t border-[var(--border)] bg-[var(--card)] p-4 lg:overflow-y-auto lg:border-t-0 lg:border-l">
-                <div className="space-y-4">
-                  {/* 快捷操作按钮 */}
-                  <div className="flex flex-wrap gap-2">
-                    <Button
-                      variant="primary"
-                      size="sm"
-                      disabled={mediaDisabled || isDownloading}
-                      aria-busy={isDownloading}
-                      onClick={() => void handleDownload()}
-                      className="flex-1"
-                    >
-                      {isDownloading ? (
-                        <Loader2
-                          className="size-3.5 animate-spin"
-                          aria-hidden="true"
-                        />
-                      ) : (
-                        <Download className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>{isDownloading ? '下载中…' : '下载原图'}</span>
-                    </Button>
+              <aside className="console-scroll flex min-w-0 flex-col justify-between border-t border-[var(--border)] bg-[var(--popover)] px-4 py-3.5 lg:overflow-y-auto lg:border-t-0 lg:border-l">
+                <div className="divide-y divide-[var(--border)]">
+                  {/* 快捷操作区 */}
+                  <div className="space-y-2 pb-3.5">
+                    <div className="flex flex-wrap gap-2">
+                      <Button
+                        variant="primary"
+                        size="sm"
+                        disabled={mediaDisabled || isDownloading}
+                        aria-busy={isDownloading}
+                        onClick={() => void handleDownload()}
+                        className="flex-1"
+                      >
+                        {isDownloading ? (
+                          <Loader2
+                            className="size-3.5 animate-spin"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Download
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{isDownloading ? '下载中…' : '下载原图'}</span>
+                      </Button>
 
-                    <Button
-                      variant="outline"
-                      size="sm"
-                      disabled={!copyableLink}
-                      onClick={() => void handleCopyLink()}
-                      className="flex-1"
-                    >
-                      {isCopied ? (
-                        <Check className="size-3.5 text-[var(--status-normal)]" aria-hidden="true" />
-                      ) : (
-                        <Copy className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>{isCopied ? '已复制链接' : '复制私有链接'}</span>
-                    </Button>
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={!copyableLink}
+                        onClick={() => void handleCopyLink()}
+                        className="flex-1"
+                      >
+                        {isCopied ? (
+                          <Check
+                            className="size-3.5 text-[var(--status-normal)]"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Copy
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{isCopied ? '已复制链接' : '复制私有链接'}</span>
+                      </Button>
+                    </div>
 
                     {canEditTags && item.fullGalleryItem ? (
                       <Button
@@ -481,14 +511,18 @@ export function GalleryLightboxModal({
                         }}
                         className="w-full"
                       >
-                        <Tag className="size-3.5" aria-hidden="true" />
+                        <Tag
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
                         <span>编辑标签</span>
                       </Button>
                     ) : (
-                      <p className="w-full rounded-lg border border-dashed border-[var(--border)] px-2.5 py-1.5 text-[11.5px] text-[var(--muted-foreground)]">
+                      <p className="text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
                         {item.hasRealRel
-                          ? '当前产物未命中本页完整图库对象，仅支持只读预览与下载。'
-                          : '该产物缺少图库相对路径 rel，不支持单图标签编辑或补传重试。'}
+                          ? '当前产物未命中本页图库记录，仅支持只读预览与下载。'
+                          : '该产物缺少图库索引路径，不支持单图标签编辑或补传重试。'}
                       </p>
                     )}
 
@@ -505,7 +539,7 @@ export function GalleryLightboxModal({
                         }
                         title={
                           !item.hasRealRel
-                            ? '缺少相对路径 rel，禁止发起补传重试'
+                            ? '缺少图库索引路径，禁止发起补传重试'
                             : !canRetrySync
                               ? '当前数据源不支持重试补传'
                               : refreshLocked
@@ -522,31 +556,37 @@ export function GalleryLightboxModal({
                         {isRetrying ? (
                           <Loader2
                             className="size-3.5 animate-spin"
+                            strokeWidth={1.75}
                             aria-hidden="true"
                           />
                         ) : (
-                          <RotateCcw className="size-3.5" aria-hidden="true" />
+                          <RotateCcw
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
                         )}
                         <span>{isRetrying ? '提交补传中…' : '单图重试补传'}</span>
                       </Button>
                     )}
+
+                    {downloadError && (
+                      <div
+                        role="alert"
+                        className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/60 px-2.5 py-2 text-[12px] text-[var(--foreground)]"
+                      >
+                        <AlertTriangle
+                          className="mt-0.5 size-3.5 shrink-0 text-[var(--status-abnormal)]"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>{downloadError}</span>
+                      </div>
+                    )}
                   </div>
 
-                  {downloadError && (
-                    <div
-                      role="alert"
-                      className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/60 px-2.5 py-2 text-[12px] text-[var(--foreground)]"
-                    >
-                      <AlertTriangle
-                        className="mt-0.5 size-3.5 shrink-0 text-[var(--status-abnormal)]"
-                        aria-hidden="true"
-                      />
-                      <span>{downloadError}</span>
-                    </div>
-                  )}
-
-                  {/* 副本说明与脱敏错误 */}
-                  <div className="space-y-1.5 rounded-xl border border-[var(--border)] bg-[var(--canvas)]/70 p-3 text-[12px]">
+                  {/* 副本与存储状态（平铺无嵌套盒） */}
+                  <div className="space-y-2 py-3.5 text-[12px]">
                     <p className="font-medium text-[var(--foreground)]">
                       副本与存储状态
                     </p>
@@ -554,14 +594,20 @@ export function GalleryLightboxModal({
                       {item.replica.tooltip}
                     </p>
                     {item.replica.sanitizedError && (
-                      <p className="break-words text-[11.5px] text-[var(--status-abnormal)]">
-                        最近同步错误：{item.replica.sanitizedError}
-                      </p>
+                      <CollapsibleErrorBar
+                        title="最近同步错误"
+                        summary={item.replica.sanitizedError}
+                        detail={item.replica.sanitizedError}
+                        copyValue={item.replica.sanitizedError}
+                        copyLabel="复制同步错误信息"
+                        copiedText="已复制同步错误信息"
+                        resetKey={`${item.rel}-${item.artifactImageIndex ?? 'page'}`}
+                      />
                     )}
                   </div>
 
-                  {/* 元信息明细 */}
-                  <dl className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)]/50 px-3 text-[12px]">
+                  {/* 元信息明细（平铺 divide-y 无嵌套盒） */}
+                  <dl className="divide-y divide-[var(--border)]/60 py-1.5 text-[12px]">
                     {item.channelId && (
                       <div className="flex items-center justify-between gap-2 py-2">
                         <dt className="text-[var(--muted-foreground)]">渠道</dt>
@@ -638,10 +684,16 @@ export function GalleryLightboxModal({
                     {item.taskId && (
                       <div className="flex items-center justify-between gap-2 py-2">
                         <dt className="text-[var(--muted-foreground)]">任务 ID</dt>
-                        <dd className="flex min-w-0 items-center gap-1">
+                        <dd className="flex min-w-0 items-center gap-0.5">
                           <code className="font-mono-tech truncate text-[11px] text-[var(--foreground)]">
                             {item.taskId}
                           </code>
+                          <CopyIconButton
+                            value={item.taskId}
+                            label="复制任务 ID"
+                            copiedText="已复制任务 ID"
+                            className="size-5"
+                          />
                           {onOpenTaskInPending && (
                             <button
                               type="button"
@@ -652,6 +704,7 @@ export function GalleryLightboxModal({
                             >
                               <ExternalLink
                                 className="size-3"
+                                strokeWidth={1.75}
                                 aria-hidden="true"
                               />
                             </button>
@@ -663,7 +716,7 @@ export function GalleryLightboxModal({
 
                   {/* 标签展示 */}
                   {item.fullGalleryItem && (
-                    <div className="space-y-1.5">
+                    <div className="space-y-1.5 py-3.5">
                       <p className="text-[12px] font-medium text-[var(--foreground)]">
                         图片标签（{item.tags.length}）
                       </p>
@@ -684,8 +737,8 @@ export function GalleryLightboxModal({
                   )}
                 </div>
 
-                <p className="text-[11px] text-[var(--subtle-foreground)]">
-                  提示：仅通过同源受控二进制读取原图，按 Esc 关闭预览，左右方向键切换前后图片。
+                <p className="pt-3 text-[11px] text-[var(--subtle-foreground)]">
+                  按 Esc 关闭预览，左右方向键切换前后图片。
                 </p>
               </aside>
             </div>

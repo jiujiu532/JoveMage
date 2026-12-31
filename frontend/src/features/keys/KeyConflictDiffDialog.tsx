@@ -150,9 +150,10 @@ export function KeyConflictDiffDialog({
           <DialogTitle className="flex items-center gap-2">
             <GitCompare
               className="size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
-            <span>版本冲突（409 generation_conflict）</span>
+            <span>配置版本冲突</span>
           </DialogTitle>
           <DialogDescription className="text-[12.5px]">
             密钥列表在您编辑期间已被其他操作更新。您的草稿已完整保留，未触碰的字段绝不会被旧表单覆盖。
@@ -246,7 +247,7 @@ export function KeyConflictDiffDialog({
                   目标密钥：<strong className="text-[var(--foreground)]">{conflict.latestItem.name}</strong>
                 </span>
                 <span>
-                  基线版本 #{conflict.baseGeneration} → 最新版本 #
+                  打开时版本 #{conflict.baseGeneration} → 当前最新 #
                   {conflict.latestGeneration}
                 </span>
               </div>
@@ -255,13 +256,13 @@ export function KeyConflictDiffDialog({
                 <table className="w-full border-separate border-spacing-0 text-left text-[12px]">
                   <thead>
                     <tr>
-                      <th className="sticky top-0 border-b border-[var(--border)] bg-[var(--elevated)] px-3 py-2 font-medium text-[var(--muted-foreground)]">
+                      <th className="sticky top-0 h-9 bg-[var(--card)] px-3 text-[12px] font-medium text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]">
                         字段
                       </th>
-                      <th className="sticky top-0 border-b border-[var(--border)] bg-[var(--elevated)] px-3 py-2 font-medium text-[var(--muted-foreground)]">
+                      <th className="sticky top-0 h-9 bg-[var(--card)] px-3 text-[12px] font-medium text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]">
                         服务端最新值
                       </th>
-                      <th className="sticky top-0 border-b border-[var(--border)] bg-[var(--elevated)] px-3 py-2 font-medium text-[var(--muted-foreground)]">
+                      <th className="sticky top-0 h-9 bg-[var(--card)] px-3 text-[12px] font-medium text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]">
                         我的待提交修改
                       </th>
                     </tr>

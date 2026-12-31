@@ -26,6 +26,7 @@ const SHORTCUT_SECTIONS: readonly ShortcutSection[] = [
     title: '全局导航与浮层',
     rows: [
       { keys: ['Ctrl / ⌘', 'K'], description: '打开或关闭命令面板' },
+      { keys: ['['], description: '折叠或展开桌面侧栏' },
       { keys: ['?'], description: '打开快捷键与帮助说明' },
       { keys: ['Esc'], description: '逐层关闭顶层浮层或取消列表勾选' },
     ],
@@ -38,8 +39,12 @@ const SHORTCUT_SECTIONS: readonly ShortcutSection[] = [
     ],
   },
   {
-    title: '台账、图库与日期选择',
+    title: '台账、抽屉与图库',
     rows: [
+      {
+        keys: ['Alt', '↑ / ↓'],
+        description: '抽屉内切换本页上一条或下一条记录',
+      },
       { keys: ['Shift', '点击'], description: '在支持多选的列表页中连续勾选范围行' },
       { keys: ['← / →'], description: '在图片灯箱中切换上一张或下一张图片' },
       { keys: ['方向键'], description: '在日期选择日历中按日或按周移动焦点' },

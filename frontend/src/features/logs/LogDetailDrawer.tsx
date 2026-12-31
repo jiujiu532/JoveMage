@@ -8,6 +8,11 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import { toast } from 'sonner'
+import {
+  CollapsibleErrorBar,
+  CopyIconButton,
+} from '@/components/console/CollapsibleErrorBar'
+import { DrawerPagerNav } from '@/components/console/DrawerPagerNav'
 import { PrivateMediaImage } from '@/components/console/PrivateMediaImage'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -22,6 +27,7 @@ import {
   formatTaskCallerKindLabel,
   formatTaskChannelLabel,
 } from '@/features/image-tasks/imageTasksMeta'
+import { useDrawerPager } from '@/hooks/useDrawerPager'
 import { cn } from '@/lib/utils'
 import { resolveCorrelatedImageTask } from './logTaskCorrelation'
 import {
@@ -38,6 +44,9 @@ import {
 export interface LogDetailDrawerProps {
   log: SystemLogItem | null
   isMobile: boolean
+  /** 当前页稳定有序的 rowKey 列表，用于顶栏 1/N ↑ ↓ 与 Alt+↑/↓ 本页连续翻阅 */
+  orderedRowKeys?: readonly string[]
+  onSelectRowKey?: (nextRowKey: string) => void
   /** 存在更高层弹层（如共享图片任务详情弹窗）时锁定本层 Esc 与外部点击 */
   hasUpperOverlay?: boolean
   triggerElementRef?: React.RefObject<HTMLElement | null>
@@ -72,6 +81,8 @@ function formatJsonFieldValue(val: unknown): string {
 export function LogDetailDrawer({
   log,
   isMobile,
+  orderedRowKeys,
+  onSelectRowKey,
   hasUpperOverlay = false,
   triggerElementRef,
   onClose,
@@ -83,6 +94,14 @@ export function LogDetailDrawer({
   const capturedFocusRef = React.useRef<HTMLElement | null>(null)
   const wasOpenRef = React.useRef(false)
   const handledCloseFocusRef = React.useRef(false)
+
+  const pager = useDrawerPager({
+    open: isOpen,
+    activeId: log?.rowKey ?? null,
+    orderedIds: orderedRowKeys ?? [],
+    onSelect: (nextKey) => onSelectRowKey?.(nextKey),
+    shortcutDisabled: hasUpperOverlay,
+  })
 
   React.useEffect(() => {
     return () => {
@@ -159,6 +178,59 @@ export function LogDetailDrawer({
 
   const detail = log?.detail
   const timeline = Array.isArray(detail?.timeline) ? detail.timeline : []
+
+  // 提取脱敏错误诊断信息供顶部 CollapsibleErrorBar 展示
+  const errorDiagnosis = React.useMemo(() => {
+    if (!log || !detail) return null
+    const code = detail.errorCode ?? detail.failureCode ?? ''
+    const primaryReason = detail.reason ?? detail.error ?? ''
+    const upstreamPreview = detail.upstreamMessagePreview ?? ''
+    const rawMsg = detail.rawUpstreamMessage ?? ''
+    const hasErrorStatus =
+      log.status === 'failed' ||
+      log.status === 'error' ||
+      log.status === 'limited' ||
+      (typeof (detail.statusCode ?? detail.httpStatus) === 'number' &&
+        (detail.statusCode ?? detail.httpStatus ?? 0) >= 400)
+    if (!code && !primaryReason && !upstreamPreview && !rawMsg && !hasErrorStatus) {
+      return null
+    }
+    const summaryText =
+      primaryReason ||
+      upstreamPreview ||
+      (code ? `错误码 ${code}` : log.summary || '请求未成功')
+    const detailParts = [
+      primaryReason && primaryReason !== summaryText ? primaryReason : '',
+      upstreamPreview && upstreamPreview !== primaryReason
+        ? `上游返回：${upstreamPreview}`
+        : '',
+      rawMsg && rawMsg !== upstreamPreview && rawMsg !== primaryReason
+        ? rawMsg
+        : '',
+      detail.upstreamRequestId
+        ? `上游请求 ID：${detail.upstreamRequestId}`
+        : '',
+    ].filter(Boolean)
+    const fullDetail =
+      detailParts.length > 0
+        ? detailParts.join('\n')
+        : primaryReason || upstreamPreview || undefined
+    const copyParts = [
+      code ? `code=${code}` : '',
+      detail.upstreamErrorType ? `type=${detail.upstreamErrorType}` : '',
+      fullDetail ?? summaryText,
+    ].filter(Boolean)
+
+    return {
+      title: log.status === 'limited' ? '限流诊断信息' : '错误诊断信息',
+      summary: summaryText,
+      detail: fullDetail,
+      category:
+        [code, detail.upstreamErrorType].filter(Boolean).join(' · ') ||
+        undefined,
+      copyValue: copyParts.join('\n'),
+    }
+  }, [detail, log])
 
   const egressSummary = React.useMemo(() => {
     if (!detail) return ''
@@ -262,78 +334,71 @@ export function LogDetailDrawer({
       >
         {log && (
           <>
-            <header className="flex shrink-0 flex-col gap-2 border-b border-[var(--border)] px-5 py-4 pr-12">
-              <div className="flex flex-wrap items-center gap-1.5">
-                <DialogTitle>日志脱敏详情</DialogTitle>
-                <Badge variant="neutral">{formatLogTypeLabel(log.type)}</Badge>
-                {log.channel && (
-                  <Badge variant="primary">
-                    {formatTaskChannelLabel(log.channel)}
+            <header className="flex shrink-0 flex-col gap-1.5 border-b border-[var(--border)] px-5 py-3.5 pr-12">
+              <div className="flex items-center justify-between gap-2">
+                <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                  <DialogTitle>日志脱敏详情</DialogTitle>
+                  <Badge variant="neutral">
+                    {formatLogTypeLabel(log.type)}
                   </Badge>
-                )}
-                {statusMeta && (
-                  <Badge variant={statusMeta.variant}>{statusMeta.label}</Badge>
-                )}
+                  {log.channel && (
+                    <Badge variant="primary">
+                      {formatTaskChannelLabel(log.channel)}
+                    </Badge>
+                  )}
+                  {statusMeta && (
+                    <Badge variant={statusMeta.variant}>
+                      {statusMeta.label}
+                    </Badge>
+                  )}
+                </div>
+                <DrawerPagerNav pager={pager} />
               </div>
-              <DialogDescription className="flex flex-wrap items-center gap-2 text-[12px] num-tabular">
+
+              <DialogDescription className="flex flex-wrap items-center gap-1.5 text-[12px] num-tabular">
                 <span>{formatLogTimestampUtc8(log.timestamp)}</span>
                 <span>·</span>
                 <span>耗时 {formatLogDurationMs(log.durationMs)}</span>
                 {log.hasServerId && log.id ? (
                   <>
                     <span>·</span>
-                    <span className="font-mono-tech">ID: {log.id}</span>
+                    <span className="inline-flex items-center gap-1 font-mono-tech">
+                      <span>{log.id}</span>
+                      <CopyIconButton
+                        value={log.id}
+                        label="复制日志 ID"
+                        copiedText="已复制日志 ID"
+                        className="size-5"
+                      />
+                    </span>
                   </>
                 ) : (
                   <>
                     <span>·</span>
                     <span className="text-[var(--status-limited)]">
-                      无服务端 ID（不可删除）
+                      临时记录（不可删除）
                     </span>
                   </>
                 )}
               </DialogDescription>
-
-              <div className="flex flex-wrap items-center gap-2 pt-1">
-                <Button
-                  variant="outline"
-                  size="sm"
-                  onClick={() => void handleCopyJson()}
-                >
-                  {copiedJson ? (
-                    <Check
-                      className="size-3.5 text-[var(--status-normal)]"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Copy className="size-3.5" aria-hidden="true" />
-                  )}
-                  <span>{copiedJson ? '已复制脱敏 JSON' : '复制脱敏 JSON'}</span>
-                </Button>
-
-                {correlation?.ok && (
-                  <Button
-                    variant="primary"
-                    size="sm"
-                    onClick={() =>
-                      onOpenImageTask(correlation.taskId, {
-                        ...(correlation.expectedChannel
-                          ? { expectedChannel: correlation.expectedChannel }
-                          : {}),
-                        ...(correlation.expectedCallerKind
-                          ? { expectedCallerKind: correlation.expectedCallerKind }
-                          : {}),
-                      })
-                    }
-                  >
-                    <ExternalLink className="size-3.5" aria-hidden="true" />
-                    <span>查看原图片任务</span>
-                  </Button>
-                )}
-              </div>
             </header>
 
             <div className="console-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
+              {/* 错误诊断折叠栏（默认单行摘要，独立脱敏复制，切记录自动复位折叠） */}
+              {errorDiagnosis && (
+                <CollapsibleErrorBar
+                  title={errorDiagnosis.title}
+                  summary={errorDiagnosis.summary}
+                  detail={errorDiagnosis.detail}
+                  category={errorDiagnosis.category}
+                  copyValue={errorDiagnosis.copyValue}
+                  copyLabel="复制脱敏错误信息"
+                  copiedText="已复制脱敏错误信息"
+                  resetKey={log.rowKey}
+                  className="mb-4"
+                />
+              )}
+
               {/* 原图片任务关联状态告警 */}
               {correlation?.ok && correlation.callerKindMissingWarning && (
                 <div
@@ -342,6 +407,7 @@ export function LogDetailDrawer({
                 >
                   <AlertTriangle
                     className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                    strokeWidth={1.75}
                     aria-hidden="true"
                   />
                   <span>
@@ -357,6 +423,7 @@ export function LogDetailDrawer({
                 >
                   <ShieldAlert
                     className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                    strokeWidth={1.75}
                     aria-hidden="true"
                   />
                   <span>{correlation.message}</span>
@@ -368,7 +435,11 @@ export function LogDetailDrawer({
                   role="note"
                   className="mb-4 flex items-start gap-2 text-[12px] leading-relaxed text-[var(--muted-foreground)]"
                 >
-                  <Info className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+                  <Info
+                    className="mt-0.5 size-4 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   <span>{correlation.message}</span>
                 </div>
               )}
@@ -647,6 +718,50 @@ export function LogDetailDrawer({
                 </section>
               </div>
             </div>
+
+            {/* 清爽抽屉底栏：收口「复制脱敏 JSON」与「查看原图片任务」主次动作 */}
+            <footer className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--popover)] px-5 py-3 pb-[calc(0.75rem+env(safe-area-inset-bottom,0px))]">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => void handleCopyJson()}
+              >
+                {copiedJson ? (
+                  <Check
+                    className="size-3.5 text-[var(--status-normal)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ) : (
+                  <Copy className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                )}
+                <span>{copiedJson ? '已复制脱敏 JSON' : '复制脱敏 JSON'}</span>
+              </Button>
+
+              {correlation?.ok && (
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() =>
+                    onOpenImageTask(correlation.taskId, {
+                      ...(correlation.expectedChannel
+                        ? { expectedChannel: correlation.expectedChannel }
+                        : {}),
+                      ...(correlation.expectedCallerKind
+                        ? { expectedCallerKind: correlation.expectedCallerKind }
+                        : {}),
+                    })
+                  }
+                >
+                  <ExternalLink
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>查看原图片任务</span>
+                </Button>
+              )}
+            </footer>
           </>
         )}
       </DialogContent>

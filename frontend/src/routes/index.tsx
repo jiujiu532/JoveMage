@@ -66,6 +66,7 @@ function OverviewRouteComponent() {
       }}
     >
       <OverviewPage
+        onNavigate={handleNavigate}
         onDrilldownAccounts={({ channel, status }) => {
           void navigate({
             to: '/accounts',

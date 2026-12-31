@@ -171,7 +171,10 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(screen.queryByText(/模拟预览/)).not.toBeInTheDocument()
 
     const aside = screen.getByRole('complementary', { name: '主导航' })
-    expect(within(aside).getByText('JoveMage')).toBeInTheDocument()
+    const brandText = within(aside).getByText('JoveMage')
+    expect(brandText).toBeInTheDocument()
+    expect(brandText).toHaveClass('shrink-0')
+    expect(brandText).not.toHaveClass('truncate')
     expect(within(aside).getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
 
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
@@ -212,8 +215,19 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(heading).toHaveAttribute('tabindex', '-1')
 
     const breadcrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(breadcrumb).getByText('JoveMage')).toBeInTheDocument()
-    expect(within(breadcrumb).getByText('概览')).toBeInTheDocument()
+    expect(within(breadcrumb).queryByText('JoveMage')).not.toBeInTheDocument()
+    expect(within(breadcrumb).getByText('监控')).toBeInTheDocument()
+    expect(within(breadcrumb).getByText('概览')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    // 日志管理导航使用 FileText 图标且全壳层 Lucide 图标线宽为 1.75
+    const logsLink = links[5]!
+    const logsSvg = logsLink.querySelector('svg')
+    expect(logsSvg).not.toBeNull()
+    expect(logsSvg?.classList.contains('lucide-file-text')).toBe(true)
+    expect(logsSvg).toHaveAttribute('stroke-width', '1.75')
 
     await user.click(links[1]!)
     expect(onNavigate).toHaveBeenCalledWith('/monitor')
@@ -326,7 +340,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
           <TooltipProvider delayDuration={0}>
             <ConsoleShell
               currentPath="/logs/tasks"
-              pageTitle="日志管理 · 图片任务"
+              pageTitle="图片任务"
               onNavigate={vi.fn()}
               onLogout={vi.fn()}
             >
@@ -361,10 +375,24 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       services,
     )
 
-    // 1. 点击顶栏弹性触发按钮打开命令面板
+    // 1. 点击顶栏弹性触发按钮打开命令面板（使用 .dk-cmdk-trigger 与 .dk-cmdk-trigger-ico）
     const cmdTrigger = screen.getByRole('button', { name: /搜索页面或命令/ })
-    expect(cmdTrigger).toHaveClass('dk-cmd-trigger')
+    expect(cmdTrigger).toHaveClass('dk-cmdk-trigger')
+    expect(cmdTrigger).not.toHaveAttribute('data-open')
+    expect(cmdTrigger.querySelector('.dk-cmdk-trigger-ico')).not.toBeNull()
     await user.click(cmdTrigger)
+    expect(cmdTrigger).toHaveAttribute('data-open', 'true')
+
+    // 命令面板内补齐 3 项完整主题动作（浅色 / 暗色 / 跟随系统）
+    expect(
+      screen.getByRole('option', { name: /外观主题 · 浅色/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: /外观主题 · 暗色/ }),
+    ).toHaveAttribute('aria-current', 'true')
+    expect(
+      screen.getByRole('option', { name: /外观主题 · 跟随系统/ }),
+    ).toBeInTheDocument()
 
     const searchInput = await screen.findByRole('combobox', {
       name: '搜索页面或命令',
@@ -572,23 +600,23 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(main).toHaveClass('overflow-hidden')
     expect(contentWrap).toHaveClass('overflow-hidden')
 
-    // <=640px 切换单画布卡片流滚动
+    // <=640px 切换单画布卡片流滚动（.dk-inset overflow-y-scroll）
     viewport.setMobileViewport(true)
-    expect(main).toHaveClass('overflow-y-auto')
+    expect(main).toHaveClass('dk-inset', 'overflow-y-scroll')
     expect(contentWrap).not.toHaveClass('overflow-hidden')
 
     // 恢复宽度，切换高度 <=400px 短横屏同样退为单画布滚动
     viewport.setMobileViewport(false)
     expect(main).toHaveClass('overflow-hidden')
     viewport.setShortHeightViewport(true)
-    expect(main).toHaveClass('overflow-y-auto')
+    expect(main).toHaveClass('dk-inset', 'overflow-y-scroll')
     expect(contentWrap).not.toHaveClass('overflow-hidden')
 
     viewport.setShortHeightViewport(false)
     viewport.setDrawerViewport(false)
     expect(main).toHaveClass('overflow-hidden')
 
-    // /proxy 使用正常单画布滚动且导航激活态切至「代理管理」
+    // /proxy 使用正常单画布滚动且导航激活态切至「代理管理」，面包屑显示「资源 > 代理管理」
     rerender(
       <ConsoleServicesProvider value={services}>
         <TooltipProvider delayDuration={0}>
@@ -611,16 +639,96 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(
       within(updatedNav).getByRole('link', { name: 'API 密钥' }),
     ).not.toHaveAttribute('aria-current')
-    expect(screen.getByRole('main')).toHaveClass('overflow-y-auto')
+    expect(screen.getByRole('main')).toHaveClass('dk-inset', 'overflow-y-scroll')
+    const proxyCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(proxyCrumb).getByText('资源')).toBeInTheDocument()
+    expect(within(proxyCrumb).getByText('代理管理')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
 
-    // /logs/tasks 高亮「日志管理」且不新增第 9 项导航，桌面端同样启用固定表体滚动
+    // /logs 系统日志与运行日志统一渲染三级面包屑「运维 > 日志管理 > 系统日志/运行日志」
+    const onNavigateLogs = vi.fn()
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/logs"
+            pageTitle="系统日志"
+            onNavigate={onNavigateLogs}
+            onLogout={vi.fn()}
+          >
+            <section>系统日志列表</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    const sysLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(sysLogsCrumb).getByText('运维')).toBeInTheDocument()
+    expect(
+      within(sysLogsCrumb).getByRole('link', { name: '日志管理' }),
+    ).toBeInTheDocument()
+    expect(within(sysLogsCrumb).getByText('系统日志')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/logs"
+            pageTitle="运行日志"
+            onNavigate={onNavigateLogs}
+            onLogout={vi.fn()}
+          >
+            <section>运行日志终端</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    const rtLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(rtLogsCrumb).getByText('运维')).toBeInTheDocument()
+    const rtLogsParentLink = within(rtLogsCrumb).getByRole('link', {
+      name: '日志管理',
+    })
+    expect(within(rtLogsCrumb).getByText('运行日志')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    fireEvent.click(rtLogsParentLink)
+    expect(onNavigateLogs).toHaveBeenCalledWith('/logs')
+
+    // /logs 当 pageTitle 为「日志管理」或空时兜底「系统日志」
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/logs"
+            pageTitle="日志管理"
+            onNavigate={onNavigateLogs}
+            onLogout={vi.fn()}
+          >
+            <section>系统日志兜底</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    const fallbackLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(fallbackLogsCrumb).getByText('系统日志')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    // /logs/tasks 高亮「日志管理」且渲染三级面包屑「运维 > 日志管理 > 图片任务」，中间「日志管理」可点击跳回 /logs
+    const onNavigateTasks = vi.fn()
     rerender(
       <ConsoleServicesProvider value={services}>
         <TooltipProvider delayDuration={0}>
           <ConsoleShell
             currentPath="/logs/tasks"
-            pageTitle="日志管理 · 图片任务"
-            onNavigate={vi.fn()}
+            pageTitle="图片任务"
+            onNavigate={onNavigateTasks}
             onLogout={vi.fn()}
           >
             <section>任务表体和分页</section>
@@ -634,33 +742,64 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       within(tasksNav).getByRole('link', { name: '日志管理' }),
     ).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('main')).toHaveClass('overflow-hidden')
+    const tasksCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(tasksCrumb).getByText('运维')).toBeInTheDocument()
+    const logsCrumbLink = within(tasksCrumb).getByRole('link', {
+      name: '日志管理',
+    })
+    expect(within(tasksCrumb).getByText('图片任务')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    fireEvent.click(logsCrumbLink)
+    expect(onNavigateTasks).toHaveBeenCalledWith('/logs')
 
-    // /gallery 与 /debug 使用自然画布滚动
-    for (const [path, title, navLabel] of [
-      ['/gallery', '图片管理', '图片管理'],
-      ['/debug', '单图检测', '单图检测'],
-    ] as const) {
-      rerender(
-        <ConsoleServicesProvider value={services}>
-          <TooltipProvider delayDuration={0}>
-            <ConsoleShell
-              currentPath={path}
-              pageTitle={title}
-              onNavigate={vi.fn()}
-              onLogout={vi.fn()}
-            >
-              <section>{title}内容</section>
-            </ConsoleShell>
-          </TooltipProvider>
-        </ConsoleServicesProvider>,
-      )
-      expect(
-        within(
-          screen.getByRole('navigation', { name: '控制台导航' }),
-        ).getByRole('link', { name: navLabel }),
-      ).toHaveAttribute('aria-current', 'page')
-      expect(screen.getByRole('main')).toHaveClass('overflow-y-auto')
-    }
+    // /gallery 桌面端采用固定画布壳（与账号/密钥/日志一致，底部分页常驻视口底边）
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/gallery"
+            pageTitle="图片管理"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <section>图片管理内容</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    expect(
+      within(
+        screen.getByRole('navigation', { name: '控制台导航' }),
+      ).getByRole('link', { name: '图片管理' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('main')).toHaveClass('dk-inset', 'overflow-hidden')
+
+    // /debug 使用自然画布滚动
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/debug"
+            pageTitle="单图检测"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <section>单图检测内容</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    expect(
+      within(
+        screen.getByRole('navigation', { name: '控制台导航' }),
+      ).getByRole('link', { name: '单图检测' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(screen.getByRole('main')).toHaveClass(
+      'dk-inset',
+      'overflow-y-scroll',
+    )
   })
 
   it('账号页在 641–960px 抽屉下仍锁定画布，只有手机改回整页滚动', () => {
@@ -691,14 +830,14 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       'overflow-hidden',
     )
     viewport.setMobileViewport(true)
-    expect(main).toHaveClass('overflow-y-auto')
+    expect(main).toHaveClass('dk-inset', 'overflow-y-scroll')
     expect(parent).not.toHaveClass('overflow-hidden')
     viewport.setMobileViewport(false)
-    expect(main).not.toHaveClass('overflow-y-auto')
+    expect(main).not.toHaveClass('overflow-y-scroll')
     expect(parent).toHaveClass('overflow-hidden')
   })
 
-  it('概览在内容和视口变化时按 1.6 屏切换滑条，不禁止短页滚动', () => {
+  it('概览通过 .dk-inset + data-scroll-long 按 1.6 屏切换滑条，滚动写入 .dk-page-header data-scrolled 且切页自动回顶', () => {
     let measure!: () => void
     const observed = new Set<Element>()
     vi.stubGlobal(
@@ -716,7 +855,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       },
     )
     const { services } = createMockServices()
-    const { unmount } = renderShell(
+    const { rerender, unmount } = renderShell(
       <ConsoleShell
         currentPath="/"
         pageTitle="概览"
@@ -728,22 +867,48 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       services,
     )
     const main = screen.getByRole('main')
+    const pageHeader = main.querySelector<HTMLElement>('.dk-page-header')!
     expect(observed.has(main)).toBe(true)
     expect(observed.has(screen.getByText('动态内容').parentElement!)).toBe(true)
     let height = 800
     Object.defineProperties(main, {
-      clientHeight: { value: 500 },
-      scrollHeight: { get: () => height },
+      clientHeight: { value: 500, configurable: true },
+      scrollHeight: { get: () => height, configurable: true },
     })
     act(() => measure())
-    expect(main).toHaveClass('overflow-y-auto', '[scrollbar-width:none]')
+    expect(main).toHaveClass('dk-inset', 'overflow-y-scroll')
+    expect(main).toHaveAttribute('data-scroll-long', 'false')
     height = 801
     act(() => measure())
-    expect(main).toHaveClass('overflow-y-auto', 'console-scroll')
-    expect(main).not.toHaveClass('[scrollbar-width:none]')
+    expect(main).toHaveAttribute('data-scroll-long', 'true')
     height = 600
     act(() => measure())
-    expect(main).toHaveClass('overflow-y-auto', '[scrollbar-width:none]')
+    expect(main).toHaveAttribute('data-scroll-long', 'false')
+
+    // 滚动 > 4px 激活 .dk-page-header data-scrolled="true"
+    expect(pageHeader).not.toHaveAttribute('data-scrolled')
+    main.scrollTop = 32
+    fireEvent.scroll(main)
+    expect(pageHeader).toHaveAttribute('data-scrolled', 'true')
+
+    // 切换路由时同步归零 scrollTop 并复位 data-scrolled
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/proxy"
+            pageTitle="代理管理"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <section>代理内容</section>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    expect(main.scrollTop).toBe(0)
+    expect(pageHeader).not.toHaveAttribute('data-scrolled')
+
     unmount()
     expect(observed.size).toBe(0)
   })
@@ -766,26 +931,41 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       services,
     )
 
-    // 初始识别历史折叠键且不改写旧键
+    // 初始识别历史折叠键且不改写旧键；外框 .dk-app-frame 暴露 --dk-sidebar-inset=60px
+    const frame = document.querySelector<HTMLElement>('.dk-app-frame')!
+    expect(frame.style.getPropertyValue('--dk-sidebar-inset')).toBe('60px')
     const aside = screen.getByRole('complementary', { name: '主导航' })
     expect(aside).toHaveAttribute('data-collapsed', 'true')
     expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBeNull()
     expect(window.localStorage.getItem('sidebar-collapsed')).toBe('true')
 
-    // 折叠态隐藏分组文字标题，保持 36px 方形导航项
+    // 折叠态隐藏分组文字标题，且仅第 2/3 组顶部有分组细线（第 1 组「监控」无多余顶线）
     const toggle = screen.getByRole('button', { name: '展开侧栏' })
     const nav = within(aside).getByRole('navigation')
-    expect(toggle).toHaveClass('size-9')
+    expect(toggle).toHaveClass('size-9', 'dk-collapsed-toggle')
     expect(nav).toHaveClass('py-2')
     expect(within(nav).queryByText('监控')).not.toBeInTheDocument()
+    const monitorGroup = within(nav).getByRole('group', { name: '监控' })
+    const resourceGroup = within(nav).getByRole('group', { name: '资源' })
+    const opsGroup = within(nav).getByRole('group', { name: '运维' })
+    expect(
+      monitorGroup.querySelector('[data-slot="sidebar-group-divider"]'),
+    ).toBeNull()
+    expect(
+      resourceGroup.querySelector('[data-slot="sidebar-group-divider"]'),
+    ).not.toBeNull()
+    expect(
+      opsGroup.querySelector('[data-slot="sidebar-group-divider"]'),
+    ).not.toBeNull()
     for (const link of within(nav).getAllByRole('link')) {
       expect(link).toHaveClass('h-9', 'w-9')
     }
 
-    // 主动展开：展示 3 组文字标签并写入隔离键 jm-console:sidebar-collapsed='false'
+    // 主动展开：展示 3 组文字标签、--dk-sidebar-inset 更新为 228px 并写入隔离键
     await user.click(toggle)
     expect(toggle).toHaveFocus()
-    expect(toggle).toHaveClass('size-[30px]')
+    expect(toggle).toHaveClass('size-7')
+    expect(frame.style.getPropertyValue('--dk-sidebar-inset')).toBe('228px')
     expect(within(nav).getByText('监控')).toBeInTheDocument()
     expect(within(nav).getByText('资源')).toBeInTheDocument()
     expect(within(nav).getByText('运维')).toBeInTheDocument()
@@ -796,14 +976,23 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBe('false')
     expect(window.localStorage.getItem('sidebar-collapsed')).toBe('true')
 
+    // 全局 `[` 快捷键可折叠/展开桌面侧栏
+    fireEvent.keyDown(window, { key: '[' })
+    expect(aside).toHaveAttribute('data-collapsed', 'true')
+    expect(frame.style.getPropertyValue('--dk-sidebar-inset')).toBe('60px')
+    fireEvent.keyDown(window, { key: '[' })
+    expect(aside).toHaveAttribute('data-collapsed', 'false')
+    expect(frame.style.getPropertyValue('--dk-sidebar-inset')).toBe('228px')
+
     // 主动收起：写入 'true'
     await user.click(screen.getByRole('button', { name: '收起侧栏' }))
     expect(aside).toHaveAttribute('data-collapsed', 'true')
     expect(window.localStorage.getItem('jm-console:sidebar-collapsed')).toBe('true')
 
-    // 缩至 <=960px 窄屏：隐藏桌面侧栏、出现抽屉触发钮，且绝不改写桌面折叠偏好
+    // 缩至 <=960px 窄屏：--dk-sidebar-inset 切换为 0px、隐藏桌面侧栏、出现抽屉触发钮，且绝不改写桌面折叠偏好
     const setItemSpy = vi.spyOn(Storage.prototype, 'setItem')
     viewport.setDrawerViewport(true)
+    expect(frame.style.getPropertyValue('--dk-sidebar-inset')).toBe('0px')
     expect(
       screen.queryByRole('complementary', { name: '主导航' }),
     ).not.toBeInTheDocument()
@@ -842,6 +1031,8 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     await user.click(menuButton)
 
     const dialog = screen.getByRole('dialog')
+    expect(dialog).toHaveAttribute('data-slot', 'sheet-content')
+    expect(dialog).toHaveAttribute('data-shell-dialog', 'nav-drawer')
     expect(within(dialog).getByText('JoveMage')).toBeInTheDocument()
     expect(within(dialog).getByText(`v${__APP_VERSION__}`)).toBeInTheDocument()
     expect(within(dialog).getByRole('link', { name: '概览' })).toHaveAttribute(
@@ -904,12 +1095,17 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       // 新访客默认暗色
       expect(document.documentElement.classList.contains('dark')).toBe(true)
 
-      // 快速切浅色并携带点击坐标触发 View Transitions 圆形扩散
+      // 快速切浅色并携带点击坐标触发 View Transitions 圆形扩散，同步维护 aria-pressed 与双图标叠放
       const quickToggle = screen.getByRole('button', {
         name: '切换到暖棉纸浅色主题',
       })
+      expect(quickToggle).toHaveAttribute('aria-pressed', 'true')
+      expect(quickToggle.querySelectorAll('svg')).toHaveLength(2)
       fireEvent.click(quickToggle, { clientX: 1120, clientY: 28 })
       expect(document.documentElement.classList.contains('dark')).toBe(false)
+      expect(
+        screen.getByRole('button', { name: '切换到黑曜石暗色主题' }),
+      ).toHaveAttribute('aria-pressed', 'false')
       expect(window.localStorage.getItem('jm-console:theme-mode')).toBe('light')
       expect(startViewTransitionMock).toHaveBeenCalledTimes(1)
       await waitFor(() => {
@@ -962,7 +1158,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     renderShell(
       <ConsoleShell
         currentPath="/logs"
-        pageTitle="日志管理 · 系统日志"
+        pageTitle="系统日志"
         headerRight={
           <div role="tablist" aria-label="日志视图">
             <button type="button" role="tab" aria-selected="true">
@@ -980,10 +1176,12 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
 
     const heading = screen.getByRole('heading', {
       level: 1,
-      name: '日志管理 · 系统日志',
+      name: '系统日志',
     })
     const headerRow = heading.closest('.dk-page-header')
     expect(headerRow).not.toBeNull()
+    expect(headerRow).toHaveClass('z-[25]')
+    expect(headerRow).not.toHaveClass('z-20')
     expect(
       within(headerRow as HTMLElement).getByRole('tablist', {
         name: '日志视图',
@@ -1219,7 +1417,59 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       screen.queryByRole('heading', { name: '快捷键与帮助' }),
     ).not.toBeInTheDocument()
 
-    // 5. 移除外部浮层后按 ? 打开帮助弹窗：核对不含未实现 Alt+↑/↓，含真实灯箱 ←/→
+    // 4.5 悬停 Tooltip（仅带 data-radix-popper-content-wrapper）不误杀 `[` 折叠侧栏与 `?` 帮助；
+    //     但已打开的 popover-content / select-content 精准拦截 `[` 与 `?`
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/"
+            pageTitle="概览"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <div data-radix-popper-content-wrapper="">
+              <div role="tooltip">纯悬停提示</div>
+            </div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    const asideForShortcut = screen.getByRole('complementary', {
+      name: '主导航',
+    })
+    expect(asideForShortcut).toHaveAttribute('data-collapsed', 'false')
+    fireEvent.keyDown(window, { key: '[' })
+    expect(asideForShortcut).toHaveAttribute('data-collapsed', 'true')
+    fireEvent.keyDown(window, { key: '[' })
+    expect(asideForShortcut).toHaveAttribute('data-collapsed', 'false')
+
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/"
+            pageTitle="概览"
+            onNavigate={vi.fn()}
+            onLogout={vi.fn()}
+          >
+            <div data-slot="popover-content" data-state="open">
+              打开的弹层
+            </div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    fireEvent.keyDown(window, { key: '[' })
+    expect(asideForShortcut).toHaveAttribute('data-collapsed', 'false')
+    fireEvent.keyDown(window, { key: '?', shiftKey: true })
+    expect(
+      screen.queryByRole('heading', { name: '快捷键与帮助' }),
+    ).not.toBeInTheDocument()
+
+    // 5. 移除外部浮层后按 ? 打开帮助弹窗：核对包含 `[` 折叠侧栏、Alt+↑/↓ 抽屉翻阅与灯箱 ←/→
     rerender(
       <ConsoleServicesProvider value={services}>
         <TooltipProvider delayDuration={0}>
@@ -1240,7 +1490,10 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       name: '快捷键与帮助',
     })
     const helpDialog = helpHeading.closest('[role="dialog"]') as HTMLElement
-    expect(helpDialog).not.toHaveTextContent('Alt')
+    expect(helpDialog).toHaveTextContent('[')
+    expect(helpDialog).toHaveTextContent('折叠或展开桌面侧栏')
+    expect(helpDialog).toHaveTextContent('Alt')
+    expect(helpDialog).toHaveTextContent('抽屉内切换本页上一条或下一条记录')
     expect(helpDialog).toHaveTextContent('← / →')
     expect(helpDialog).toHaveTextContent('在图片灯箱中切换上一张或下一张图片')
 

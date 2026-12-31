@@ -1,18 +1,8 @@
 import { useMemo, useState } from 'react'
-import {
-  Ban,
-  CircleAlert,
-  CircleCheck,
-  CircleMinus,
-  Clock,
-  HelpCircle,
-  Infinity as InfinityIcon,
-  Search,
-  Server,
-  Wallet,
-} from 'lucide-react'
-import { Badge, type BadgeProps } from '@/components/ui/badge'
+import { Search } from 'lucide-react'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Card } from '@/components/ui/card'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import type {
   ChannelOverviewItem,
   OverviewCallsSnapshot,
@@ -23,6 +13,17 @@ import { ACCOUNT_STATUSES } from '@/lib/routes'
 import { cn } from '@/lib/utils'
 import { getChannelColor } from './channelColors'
 import type { OverviewPageProps } from './OverviewPage'
+import { RecentOpsCard } from './RecentOpsCard'
+
+type ChannelStatusTab = 'accounts' | 'balance'
+
+const CHANNEL_TAB_OPTIONS: readonly {
+  value: ChannelStatusTab
+  label: string
+}[] = [
+  { value: 'accounts', label: '账号' },
+  { value: 'balance', label: '余额' },
+]
 
 interface ChannelDetailsProps extends OverviewPageProps {
   channels: ChannelOverviewItem[]
@@ -34,29 +35,54 @@ const HEALTH_META: Record<
   ChannelOverviewItem['healthStatus'],
   {
     label: string
-    variant: NonNullable<BadgeProps['variant']>
-    icon: typeof CircleCheck
+    dotClass: string
+    textClass: string
   }
 > = {
-  healthy: { label: '运行健康', variant: 'normal', icon: CircleCheck },
-  degraded: { label: '部分限流', variant: 'limited', icon: Clock },
-  attention: { label: '需关注', variant: 'abnormal', icon: CircleAlert },
-  empty: { label: '无账号', variant: 'neutral', icon: CircleMinus },
-  disabled: { label: '全部禁用', variant: 'disabled', icon: Ban },
+  healthy: {
+    label: '运行健康',
+    dotClass: 'bg-[var(--status-normal-bar)]',
+    textClass: 'text-[var(--status-normal)]',
+  },
+  degraded: {
+    label: '部分限流',
+    dotClass: 'bg-[var(--status-limited-bar)]',
+    textClass: 'text-[var(--status-limited)]',
+  },
+  attention: {
+    label: '需关注',
+    dotClass: 'bg-[var(--status-abnormal-bar)]',
+    textClass: 'text-[var(--status-abnormal)]',
+  },
+  empty: {
+    label: '无账号',
+    dotClass: 'bg-[var(--status-disabled-bar)]',
+    textClass: 'text-[var(--muted-foreground)]',
+  },
+  disabled: {
+    label: '全部禁用',
+    dotClass: 'bg-[var(--status-disabled-bar)]',
+    textClass: 'text-[var(--muted-foreground)]',
+  },
 }
 
 const heading =
-  'sticky top-0 z-10 h-[34px] border-b bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]'
-const title =
-  'flex h-[46px] shrink-0 items-center gap-2 border-b px-[14px] text-[14px] font-semibold'
-const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[34px]'
+  'sticky top-0 z-10 h-[32px] border-b border-[var(--border)] bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]'
+const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[32px]'
 
+/**
+ * 底部 1:1 运维明细区：
+ * - 左半：合并后的「渠道状态」卡（卡头右侧 [账号 | 余额] 分段切换，严格保持图片额度与积分独立核算）；
+ * - 右半：「近期异常与待核验」运维快捷卡（异常/待核验直达 + 零异常绿灯健康态与 3 个快捷业务入口）。
+ */
 export function ChannelDetails({
   channels,
   stats,
   calls,
   onDrilldownAccounts,
+  onNavigate,
 }: ChannelDetailsProps) {
+  const [activeTab, setActiveTab] = useState<ChannelStatusTab>('accounts')
   const [search, setSearch] = useState('')
   const searchable = channels.length >= 8
   const filter = searchable ? search.trim().toLowerCase() : ''
@@ -113,58 +139,76 @@ export function ChannelDetails({
       : undefined
 
   const empty = (
-    <p className="grid min-h-28 place-items-center text-[var(--muted-foreground)]">
-      {filter ? '没有匹配的渠道' : '暂无渠道'}
-    </p>
+    <EmptyState
+      variant="table"
+      tone="neutral"
+      title={filter ? '没有匹配的渠道' : '暂无渠道数据'}
+      className="flex min-h-36 flex-1 flex-col items-center justify-center py-6"
+    />
   )
 
   return (
     <section
-      aria-label="渠道状态与单位余额"
-      className="grid min-w-0 gap-[12px] text-[13px] num-tabular xl:grid-cols-2"
+      aria-label="渠道状态与近期运维"
+      className="grid min-w-0 gap-3 text-[12.5px] num-tabular xl:grid-cols-2"
     >
-      {/* 左卡：渠道账号健康与状态分布 */}
-      <Card className="min-w-0 overflow-hidden">
-        <div className={title}>
-          <Server
-            size={15}
-            className="shrink-0 text-[var(--primary)]"
-            aria-hidden="true"
-          />
-          <h2>渠道账号</h2>
-          {searchable ? (
-            <label className="ml-auto flex min-w-0 items-center gap-1.5 rounded-lg border bg-[var(--canvas)]/60 px-2 text-[12px] font-normal">
-              <Search
-                size={13}
-                className="shrink-0 text-[var(--muted-foreground)]"
-                aria-hidden="true"
-              />
-              <input
-                type="search"
-                placeholder="搜索渠道"
-                aria-label="搜索渠道"
-                value={search}
-                onChange={(e) => setSearch(e.target.value)}
-                className="h-[28px] w-[124px] min-w-0 bg-transparent outline-none"
-              />
-            </label>
-          ) : (
-            <span className="ml-auto text-[11.5px] font-normal text-[var(--muted-foreground)]">
-              {rows.length} 个渠道 · {totalAccounts} 账号
+      {/* 左卡：合并后的「渠道状态」卡（[账号 | 余额] 分段切换） */}
+      <Card
+        data-slot="overview-channel-status-card"
+        className="flex min-w-0 flex-col overflow-hidden"
+      >
+        <div className="flex min-h-[46px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/70 px-3.5 py-2">
+          <div className="flex min-w-0 items-baseline gap-2">
+            <h2 className="text-section-title shrink-0 text-[var(--foreground)]">
+              渠道状态
+            </h2>
+            <span className="truncate text-[11.5px] text-[var(--muted-foreground)]">
+              {activeTab === 'accounts'
+                ? `${rows.length} 个渠道 · ${totalAccounts} 账号`
+                : '图片额度与积分独立核算'}
             </span>
-          )}
+          </div>
+
+          <div className="ml-auto flex items-center gap-2">
+            {searchable && (
+              <label className="flex min-w-0 items-center gap-1.5 rounded-lg border border-[var(--border)] bg-[var(--background)]/65 px-2 text-[12px] font-normal transition-colors focus-within:border-[var(--primary)]">
+                <Search
+                  className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <input
+                  type="search"
+                  placeholder="搜索渠道"
+                  aria-label="搜索渠道"
+                  value={search}
+                  onChange={(e) => setSearch(e.target.value)}
+                  className="h-[26px] w-[112px] min-w-0 bg-transparent text-[var(--foreground)] outline-none placeholder:text-[var(--subtle-foreground)]"
+                />
+              </label>
+            )}
+            <SegmentedControl
+              value={activeTab}
+              onValueChange={setActiveTab}
+              options={CHANNEL_TAB_OPTIONS}
+              ariaLabel="渠道状态视图"
+              size="xs"
+            />
+          </div>
         </div>
 
-        {rows.length ? (
+        {!rows.length ? (
+          empty
+        ) : activeTab === 'accounts' ? (
           <div className={scroll}>
-            <table className="w-full min-w-[500px] table-fixed border-separate border-spacing-0 text-center">
+            <table className="w-full min-w-[480px] table-fixed border-separate border-spacing-0 text-center">
               <thead>
                 <tr>
-                  <th className={`${heading} w-[29%] pl-3.5 text-left`}>渠道</th>
-                  <th className={`${heading} w-[19%] text-left`}>健康</th>
+                  <th className={`${heading} w-[28%] pl-3.5 text-left`}>渠道</th>
+                  <th className={`${heading} w-[18%] text-left`}>健康</th>
                   <th className={`${heading} w-[10%]`}>总数</th>
                   {ACCOUNT_STATUSES.map((status) => (
-                    <th key={status} className={`${heading} w-[10.5%]`}>
+                    <th key={status} className={`${heading} w-[11%]`}>
                       {formatAccountStatusLabel(status)}
                     </th>
                   ))}
@@ -177,49 +221,50 @@ export function ChannelDetails({
                     idx,
                   ) => {
                     const health = HEALTH_META[healthStatus]
-                    const HealthIcon = health.icon
                     const dotColor = getChannelColor(channel, idx)
                     return (
                       <tr
-                        className="h-[52px] transition-colors hover:bg-[var(--hover)] [&>td]:border-t [&>th]:border-t first:[&>td]:border-t-0 first:[&>th]:border-t-0"
+                        className="h-[38px] transition-colors hover:bg-[var(--hover)] [&>td]:border-t [&>td]:border-[var(--border)]/60 [&>th]:border-t [&>th]:border-[var(--border)]/60 first:[&>td]:border-t-0 first:[&>th]:border-t-0"
                         key={channel}
                       >
                         <th
                           scope="row"
                           aria-label={label}
                           className="pl-3.5 pr-2 text-left font-medium"
-                          title={`${label} · ${routesLabel}`}
+                          title={routesLabel ? `${label} · ${routesLabel}` : label}
                         >
-                          <div className="flex items-center gap-2">
+                          <div className="flex min-w-0 items-center gap-2">
                             <span
                               className="size-2 shrink-0 rounded-full"
                               style={{ backgroundColor: dotColor }}
                               aria-hidden="true"
                             />
-                            <span className="truncate font-semibold text-[var(--foreground)]">
+                            <span className="truncate font-medium text-[var(--foreground)]">
                               {label}
                             </span>
                           </div>
-                          <span
-                            aria-hidden="true"
-                            className="mt-0.5 block truncate pl-4 text-[11px] font-normal text-[var(--subtle-foreground)]"
-                          >
-                            {routesLabel}
-                          </span>
                         </th>
                         <td className="text-left">
-                          <Badge
-                            variant={health.variant}
-                            className="h-[21px] px-1.5 text-[11px]"
+                          <span
+                            className={cn(
+                              'inline-flex items-center gap-1.5 text-[12px] font-medium whitespace-nowrap',
+                              health.textClass,
+                            )}
                           >
-                            <HealthIcon size={11} aria-hidden="true" />
+                            <span
+                              className={cn(
+                                'size-1.5 shrink-0 rounded-full',
+                                health.dotClass,
+                              )}
+                              aria-hidden="true"
+                            />
                             <span>{health.label}</span>
-                          </Badge>
+                          </span>
                         </td>
                         <td>
                           <button
                             type="button"
-                            className="inline-flex min-h-[28px] min-w-[30px] cursor-pointer items-center justify-center rounded-md px-1.5 font-semibold text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--primary-text)] focus-visible:-outline-offset-2"
+                            className="inline-flex h-[26px] min-w-[28px] cursor-pointer items-center justify-center rounded-md px-1.5 font-semibold text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--primary-text)] focus-visible:-outline-offset-2"
                             aria-label={`查看 ${label} 渠道全部账号，共 ${counts.total} 个`}
                             onClick={() => onDrilldownAccounts({ channel })}
                           >
@@ -236,7 +281,7 @@ export function ChannelDetails({
                               <button
                                 type="button"
                                 className={cn(
-                                  'inline-flex min-h-[26px] min-w-[28px] cursor-pointer items-center justify-center rounded-md px-1.5 font-medium transition-colors focus-visible:-outline-offset-2',
+                                  'inline-flex h-[24px] min-w-[26px] cursor-pointer items-center justify-center rounded-md px-1.5 font-medium transition-colors focus-visible:-outline-offset-2',
                                   isAlert &&
                                     status === 'limited' &&
                                     'bg-[var(--status-limited-bg)] font-semibold hover:brightness-95',
@@ -273,34 +318,15 @@ export function ChannelDetails({
             </table>
           </div>
         ) : (
-          empty
-        )}
-      </Card>
-
-      {/* 右卡：渠道余额与单位隔离明细 */}
-      <Card className="min-w-0 overflow-hidden">
-        <div className={title}>
-          <Wallet
-            size={15}
-            className="shrink-0 text-[var(--chart-2)]"
-            aria-hidden="true"
-          />
-          <h2>渠道余额</h2>
-          <span className="ml-auto text-[11.5px] font-normal text-[var(--muted-foreground)]">
-            按单位独立核算
-          </span>
-        </div>
-
-        {rows.length ? (
           <div className={scroll}>
-            <table className="w-full min-w-[500px] table-fixed border-separate border-spacing-0 text-left">
+            <table className="w-full min-w-[480px] table-fixed border-separate border-spacing-0 text-left">
               <thead>
                 <tr>
-                  <th className={`${heading} w-[21%] pl-3.5`}>渠道</th>
-                  <th className={`${heading} w-[21%] text-right`}>可用余额</th>
-                  <th className={`${heading} w-[17%] text-right`}>选期调用</th>
-                  <th className={`${heading} w-[41%] pr-3.5 text-right`}>
-                    特殊额度账号
+                  <th className={`${heading} w-[22%] pl-3.5`}>渠道</th>
+                  <th className={`${heading} w-[25%] text-right`}>可用余额</th>
+                  <th className={`${heading} w-[20%] text-right`}>选期调用</th>
+                  <th className={`${heading} w-[33%] pr-3.5 text-right`}>
+                    特殊额度
                   </th>
                 </tr>
               </thead>
@@ -308,6 +334,7 @@ export function ChannelDetails({
                 {rows.map((item, idx) => {
                   const { balance, channel, label, counts } = item
                   const images = balance.unit === 'images_per_day'
+                  const unitLabel = images ? '图片额度' : '可用积分'
                   const unlimitedCount = balance.unlimitedCount ?? 0
                   const isAllDisabled =
                     counts.total > 0 && counts.disabled === counts.total
@@ -325,20 +352,17 @@ export function ChannelDetails({
                     counts.total > 0 &&
                     !isAllDisabled &&
                     (numericAccountCount > 0 || balance.numericTotal > 0)
-                  const balanceSubtext =
+                  const balanceFallbackText =
                     balance.numericTotal === null
                       ? '暂无数值汇总'
                       : counts.total === 0
                         ? '无账号'
                         : isAllDisabled
                           ? '全部已禁用'
-                          : !showNumericBalance
-                            ? '无数值账户'
-                            : numericAccountCount > 0
-                              ? `${numericAccountCount} 个计次号`
-                              : images
-                                ? '图片配额合计'
-                                : '积分余额合计'
+                          : '无数值账户'
+                  const balanceTitle = showNumericBalance
+                    ? `${unitLabel} · ${numericAccountCount > 0 ? `${numericAccountCount} 个计次号` : images ? '图片配额合计' : '积分余额合计'}`
+                    : `${unitLabel} · ${balanceFallbackText}`
 
                   const dotColor = getChannelColor(channel, idx)
                   let channelCalls: number | undefined
@@ -367,20 +391,38 @@ export function ChannelDetails({
                   const hasUnknown = balance.unknownCount > 0
                   const hasZero =
                     balance.zeroCount !== null && balance.zeroCount > 0
-                  const hasSpecial = hasUnlimited || hasUnknown || hasZero
+                  const specialItems: Array<{ text: string; tone?: string }> = []
+                  if (hasUnlimited) {
+                    specialItems.push({
+                      text: `无限 ${balance.unlimitedCount}`,
+                      tone: 'text-[var(--status-info)]',
+                    })
+                  }
+                  if (hasUnknown) {
+                    specialItems.push({
+                      text: `未知 ${balance.unknownCount}`,
+                      tone: 'text-[var(--muted-foreground)]',
+                    })
+                  }
+                  if (hasZero) {
+                    specialItems.push({
+                      text: `零额 ${balance.zeroCount}`,
+                      tone: 'text-[var(--status-limited)]',
+                    })
+                  }
 
                   return (
                     <tr
                       key={channel}
-                      className="h-[52px] transition-colors hover:bg-[var(--hover)] [&>td]:border-t [&>th]:border-t first:[&>td]:border-t-0 first:[&>th]:border-t-0"
+                      className="h-[38px] transition-colors hover:bg-[var(--hover)] [&>td]:border-t [&>td]:border-[var(--border)]/60 [&>th]:border-t [&>th]:border-[var(--border)]/60 first:[&>td]:border-t-0 first:[&>th]:border-t-0"
                     >
                       <th
                         scope="row"
                         aria-label={label}
-                        title={label}
+                        title={`${label}（${unitLabel}）`}
                         className="pl-3.5 pr-2 font-medium"
                       >
-                        <div className="flex items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-2">
                           <span
                             className="size-2 shrink-0 rounded-full"
                             style={{ backgroundColor: dotColor }}
@@ -388,54 +430,45 @@ export function ChannelDetails({
                           />
                           <button
                             type="button"
-                            className="cursor-pointer truncate font-semibold text-[var(--foreground)] transition-colors hover:text-[var(--primary-text)] hover:underline"
+                            className="cursor-pointer truncate font-medium text-[var(--foreground)] transition-colors hover:text-[var(--primary-text)] hover:underline"
                             onClick={() => onDrilldownAccounts({ channel })}
                           >
                             {label}
                           </button>
                         </div>
-                        <span className="mt-0.5 block pl-4">
-                          <Badge
-                            variant={images ? 'primary' : 'info'}
-                            className="h-[17px] px-1.5 text-[10px]"
-                          >
-                            {images ? '图片额度' : '可用积分'}
-                          </Badge>
-                        </span>
                       </th>
 
-                      <td className="text-right">
-                        <div className="font-semibold text-[var(--foreground)]">
-                          {showNumericBalance
-                            ? `${balance.numericTotal!.toLocaleString('zh-CN')} ${images ? '张/日' : '积分'}`
-                            : '—'}
-                        </div>
-                        <div className="text-[11px] text-[var(--subtle-foreground)]">
-                          {balanceSubtext}
-                        </div>
+                      <td className="text-right" title={balanceTitle}>
+                        {showNumericBalance ? (
+                          <span className="font-semibold text-[var(--foreground)]">
+                            {balance.numericTotal!.toLocaleString('zh-CN')}{' '}
+                            {images ? '张/日' : '积分'}
+                          </span>
+                        ) : (
+                          <span className="text-[12px] text-[var(--muted-foreground)]">
+                            {balanceFallbackText}
+                          </span>
+                        )}
                       </td>
 
                       <td className="text-right">
                         {channelCalls !== undefined ? (
-                          <>
-                            <div className="font-medium text-[var(--foreground)]">
+                          <span className="inline-flex items-baseline justify-end gap-1.5">
+                            <span className="font-medium text-[var(--foreground)]">
                               {channelCalls.toLocaleString('zh-CN')} 次
-                            </div>
-                            <div className="text-[11px] text-[var(--subtle-foreground)]">
-                              {callShare ? `占比 ${callShare}%` : '—'}
-                            </div>
-                          </>
+                            </span>
+                            {callShare ? (
+                              <span className="text-[11px] text-[var(--muted-foreground)]">
+                                {callShare}%
+                              </span>
+                            ) : null}
+                          </span>
                         ) : stats && !statsHasCoveredBuckets ? (
-                          <>
-                            <div className="text-[var(--subtle-foreground)]">
-                              —
-                            </div>
-                            <div className="text-[11px] text-[var(--subtle-foreground)]">
-                              {stats.coverage.status === 'invalidated'
-                                ? '重建中'
-                                : '等待覆盖'}
-                            </div>
-                          </>
+                          <span className="text-[11.5px] text-[var(--subtle-foreground)]">
+                            {stats.coverage.status === 'invalidated'
+                              ? '重建中'
+                              : '等待覆盖'}
+                          </span>
                         ) : (
                           <span className="text-[var(--subtle-foreground)]">
                             —
@@ -444,35 +477,16 @@ export function ChannelDetails({
                       </td>
 
                       <td className="pl-2 pr-3.5 text-right">
-                        {hasSpecial ? (
-                          <div className="flex flex-wrap justify-end gap-1">
-                            {hasUnlimited && (
-                              <Badge
-                                variant="info"
-                                className="h-[20px] px-1.5 text-[11px]"
+                        {specialItems.length > 0 ? (
+                          <div className="flex flex-wrap justify-end gap-x-2 gap-y-0.5 text-[11.5px]">
+                            {specialItems.map((entry) => (
+                              <span
+                                key={entry.text}
+                                className={cn('font-medium', entry.tone)}
                               >
-                                <InfinityIcon size={11} aria-hidden="true" />
-                                <span>无限 {balance.unlimitedCount}</span>
-                              </Badge>
-                            )}
-                            {hasUnknown && (
-                              <Badge
-                                variant="neutral"
-                                className="h-[20px] px-1.5 text-[11px]"
-                              >
-                                <HelpCircle size={11} aria-hidden="true" />
-                                <span>未知 {balance.unknownCount}</span>
-                              </Badge>
-                            )}
-                            {hasZero && (
-                              <Badge
-                                variant="limited"
-                                className="h-[20px] px-1.5 text-[11px]"
-                              >
-                                <Ban size={11} aria-hidden="true" />
-                                <span>零额 {balance.zeroCount}</span>
-                              </Badge>
-                            )}
+                                {entry.text}
+                              </span>
+                            ))}
                           </div>
                         ) : (
                           <span className="text-[12px] text-[var(--subtle-foreground)]">
@@ -486,10 +500,14 @@ export function ChannelDetails({
               </tbody>
             </table>
           </div>
-        ) : (
-          empty
         )}
       </Card>
+
+      {/* 右卡：近期异常与待核验运维快捷卡 */}
+      <RecentOpsCard
+        onNavigate={onNavigate}
+        onDrilldownAccounts={onDrilldownAccounts}
+      />
     </section>
   )
 }

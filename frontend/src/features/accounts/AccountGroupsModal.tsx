@@ -12,8 +12,8 @@ import type { AccountGroupDetail } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -28,6 +28,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   createAccountGroupId,
   formatProxyDisplayLabel,
@@ -244,6 +245,7 @@ function AccountGroupsModalBody({
           >
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>{formError}</span>
@@ -306,7 +308,7 @@ function AccountGroupsModalBody({
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="global">继承全局默认代理</SelectItem>
-                  <SelectItem value="direct">显式直连 (direct)</SelectItem>
+                  <SelectItem value="direct">显式直连</SelectItem>
                   <SelectItem value="group">绑定代理组</SelectItem>
                   <SelectItem value="custom">自定义代理地址</SelectItem>
                 </SelectContent>
@@ -396,14 +398,21 @@ function AccountGroupsModalBody({
               />
             </div>
 
-            <label className="inline-flex h-9 items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-[12.5px] text-[var(--foreground)] cursor-pointer select-none">
-              <Checkbox
+            <div className="inline-flex h-9 items-center gap-2.5 rounded-lg border border-[var(--border)] bg-[var(--card)] px-3 text-[12.5px] text-[var(--foreground)]">
+              <StretchSwitch
+                id="group-form-enabled"
+                size="sm"
                 checked={enabled}
                 aria-label="启用该分组"
-                onCheckedChange={(checked) => setEnabled(checked === true)}
+                onCheckedChange={setEnabled}
               />
-              <span>启用分组</span>
-            </label>
+              <label
+                htmlFor="group-form-enabled"
+                className="cursor-pointer select-none"
+              >
+                {enabled ? '启用分组' : '停用分组'}
+              </label>
+            </div>
           </div>
 
           <div className="flex justify-end">
@@ -415,9 +424,9 @@ function AccountGroupsModalBody({
               aria-busy={saving}
             >
               {saving ? (
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
               ) : (
-                <FolderPlus className="size-3.5" aria-hidden="true" />
+                <FolderPlus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
               )}
               <span>
                 {saving
@@ -458,9 +467,12 @@ function AccountGroupsModalBody({
               </Button>
             </div>
           ) : groups.length === 0 ? (
-            <div className="rounded-xl border border-[var(--border)] bg-[var(--canvas)] px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
-              暂无自定义账号分组，可在上方表单新建。
-            </div>
+            <EmptyState
+              variant="quiet"
+              tone="neutral"
+              title="暂无自定义账号分组"
+              description="可在上方表单新建分组并绑定默认出口代理。"
+            />
           ) : (
             <ul className="divide-y divide-[var(--border)] rounded-xl border border-[var(--border)] bg-[var(--canvas)]">
               {groups.map((group) => (
@@ -505,16 +517,16 @@ function AccountGroupsModalBody({
                       aria-label={`编辑分组 ${group.name}`}
                       onClick={() => startEditGroup(group)}
                     >
-                      <Pencil className="size-3.5" aria-hidden="true" />
+                      <Pencil className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                       <span>编辑</span>
                     </Button>
                     <Button
-                      variant="destructive"
+                      variant="danger-ghost"
                       size="sm"
                       aria-label={`删除分组 ${group.name}`}
                       onClick={() => setDeletingTarget(group)}
                     >
-                      <Trash2 className="size-3.5" aria-hidden="true" />
+                      <Trash2 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                       <span>删除</span>
                     </Button>
                   </div>

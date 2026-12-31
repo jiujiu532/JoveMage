@@ -78,6 +78,25 @@ export function serializeMonitorFilters(filters: MonitorFilterState): string {
   ])
 }
 
+/**
+ * 综合搜索匹配：同时按不区分大小写子串匹配模型名称、Trace ID 与 Call ID。
+ */
+export function matchesMonitorSearch(
+  record: { model?: string | null; traceId?: string | null; callId?: string | null },
+  keyword: string,
+): boolean {
+  const normalized = keyword.trim().toLowerCase()
+  if (!normalized) return true
+  const model = record.model?.toLowerCase() ?? ''
+  const traceId = record.traceId?.toLowerCase() ?? ''
+  const callId = record.callId?.toLowerCase() ?? ''
+  return (
+    model.includes(normalized) ||
+    traceId.includes(normalized) ||
+    callId.includes(normalized)
+  )
+}
+
 /** 展示短 Call ID（前 8 位），缺失时返回破折号。 */
 export function shortCallId(callId: string | null | undefined): string {
   const trimmed = callId?.trim() ?? ''

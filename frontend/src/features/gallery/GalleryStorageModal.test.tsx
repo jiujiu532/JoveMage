@@ -505,7 +505,7 @@ describe('GalleryStorageModal', () => {
       await Promise.resolve()
     })
     expect(
-      screen.getByText(/全局维护模式（503 maintenance_mode）/),
+      screen.getByText(/系统维护模式中/),
     ).toBeInTheDocument()
     expect(
       screen.getByRole('button', { name: '同步历史图片' }),
@@ -637,9 +637,9 @@ describe('GalleryStorageModal', () => {
       (await screen.findAllByText('未执行/未返回')).length,
     ).toBeGreaterThanOrEqual(4)
 
-    // 显式勾选远端核验后再触发
+    // 显式开启远端核验 StretchSwitch 后再触发
     fireEvent.click(
-      screen.getByRole('checkbox', { name: /同时核验 WebDAV 远端副本/ }),
+      screen.getByRole('switch', { name: /同时核验 WebDAV 远端副本/ }),
     )
     fireEvent.click(screen.getByRole('button', { name: '核验本地与远端副本' }))
     await waitFor(() => {

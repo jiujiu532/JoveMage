@@ -403,7 +403,7 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     vi.restoreAllMocks()
   })
 
-  it('并行加载实时目录与四线路能力带，禁止原生 <select> 并通过 Info Tooltip 披露实际线路以 line_id 为准', async () => {
+  it('并行加载实时目录与单行四线路能力带，L2 参数收纳进 Popover 且零可见原生 <select>', async () => {
     const user = userEvent.setup()
     const { container, spies } = renderDebugCenter()
 
@@ -412,7 +412,7 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
       expect(spies.getChannelCatalog).toHaveBeenCalledTimes(1)
     })
 
-    // 展示四线路状态、单张生成徽章与精炼返回格式标签
+    // 展示单行紧凑四线路能力胶囊、单张生成徽章与空态占位
     expect(screen.getByTestId('catalog-line-chatgpt-web')).toHaveTextContent(
       'ChatGPT · Web',
     )
@@ -426,16 +426,35 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
       '未配置',
     )
     expect(screen.getByText('单张生成')).toBeInTheDocument()
+    expect(
+      within(screen.getByTestId('diagnostic-result-panel')).getByText(
+        '尚未发起单图诊断',
+      ),
+    ).toBeInTheDocument()
+
+    // L2 低频参数收敛为摘要胶囊按钮，点击展开 Popover 可调尺寸 / 画质 / 返回格式
+    const paramsTrigger = screen.getByTestId('diagnostic-params-trigger')
+    expect(paramsTrigger).toHaveTextContent(
+      '参数：默认尺寸 · 默认画质 · 内联 Base64',
+    )
+    await user.click(paramsTrigger)
+    expect(screen.getByRole('combobox', { name: '尺寸' })).toHaveTextContent(
+      '模型默认',
+    )
+    expect(screen.getByRole('combobox', { name: '画质' })).toHaveTextContent(
+      '模型默认',
+    )
     expect(screen.getByRole('combobox', { name: '返回格式' })).toHaveTextContent(
       '内联 Base64',
     )
+    await user.keyboard('{Escape}')
 
-    // 通过紧凑 Info 图标 Tooltip 披露不承诺固定 Web / Codex 规则
+    // 通过紧凑 Info 图标 Tooltip 披露不承诺固定 Web / Codex 规则（自然中文无协议术语）
     const infoBtn = screen.getByRole('button', { name: '线路调度说明' })
     await user.hover(infoBtn)
     const tooltip = await screen.findByRole('tooltip')
     expect(tooltip).toHaveTextContent(
-      /点击线路仅预选渠道与模型，实际执行线路以服务端响应.*line_id.*为准，不承诺固定 Web \/ Codex/,
+      /点击线路仅预选渠道与模型，实际执行线路以服务端调度结果为准，不承诺固定 Web \/ Codex/,
     )
 
     // 严格零可见原生 <select>（仅允许 Radix Select 内部 aria-hidden 表单同步隐藏节点）
@@ -623,11 +642,18 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     await waitFor(() => {
       expect(
         screen.getByTestId('diagnostic-actual-line-banner'),
-      ).toHaveTextContent('line_id: codex')
+      ).toHaveTextContent('实际执行线路：ChatGPT / Codex')
     })
     expect(
       screen.getByText(/此前预选了 Web 线路，服务端实际调度至/),
     ).toBeInTheDocument()
+    // 结果区主角置顶：生成大图区位于元信息段之前
+    const heroResult = screen.getByTestId('diagnostic-hero-result')
+    const metaSection = screen.getByTestId('diagnostic-result-meta')
+    expect(
+      heroResult.compareDocumentPosition(metaSection) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy()
   })
 
   it('多参考图编辑保序上传，重排首图导致蒙版尺寸失配时立即行内报错并零出站', async () => {
@@ -911,8 +937,13 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
       ).toBeInTheDocument()
     })
 
-    // 严格区分 image_task（可看详情）与 dedup_fact（禁用详情且明确标注）
+    // 严格区分 image_task（可看详情）与 dedup_fact（禁用详情且明确标注），行内「确认失败」采用克制 danger-ghost
     const imgRowEl = within(workspace).getByTestId('pending-row-task-img-888')
+    expect(
+      within(imgRowEl).getByRole('button', {
+        name: '确认失败 task-img-888',
+      }),
+    ).toHaveAttribute('data-variant', 'danger-ghost')
     await user.click(
       within(imgRowEl).getByRole('button', { name: '查看任务详情' }),
     )
@@ -935,21 +966,19 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
       screen.queryByRole('button', { name: /确认成功|上传补图/ }),
     ).not.toBeInTheDocument()
 
-    // 非法 taskId 草稿：行内报错且零额外请求
+    // 非法 taskId 草稿：回车提交行内报错且零额外请求
     const callsBeforeInvalid = spies.listPendingVerifications.mock.calls.length
     const taskIdInput = within(workspace).getByLabelText('精确任务 ID 筛选')
     await user.clear(taskIdInput)
-    await user.type(taskIdInput, '../etc/passwd')
-    await user.click(within(workspace).getByRole('button', { name: '查询' }))
+    await user.type(taskIdInput, '../etc/passwd{Enter}')
     expect(within(workspace).getByRole('alert')).toHaveTextContent(/\.\./)
     expect(spies.listPendingVerifications).toHaveBeenCalledTimes(
       callsBeforeInvalid,
     )
 
-    // 精确合法 taskId 查询空集：展示诚实空态文案
+    // 精确合法 taskId 查询空集：展示统一 EmptyState 诚实空态文案
     await user.clear(taskIdInput)
-    await user.type(taskIdInput, 'non-existent-task-404')
-    await user.click(within(workspace).getByRole('button', { name: '查询' }))
+    await user.type(taskIdInput, 'non-existent-task-404{Enter}')
     await waitFor(() => {
       expect(
         within(workspace).getByTestId('pending-verifications-empty'),
@@ -1356,8 +1385,7 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     await user.click(screen.getByRole('button', { name: '展开待核验工作区' }))
     const workspace = screen.getByTestId('pending-verifications-workspace')
     const taskIdInput = within(workspace).getByLabelText('精确任务 ID 筛选')
-    await user.type(taskIdInput, 'task-dup-1')
-    await user.click(within(workspace).getByRole('button', { name: '查询' }))
+    await user.type(taskIdInput, 'task-dup-1{Enter}')
 
     await waitFor(() => {
       expect(
@@ -1535,13 +1563,15 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     await user.click(
       within(workspaceA).getByRole('button', { name: '展开待核验工作区' }),
     )
-    expect(within(workspaceA).getByLabelText('精确任务 ID 筛选')).toHaveValue('')
+    const resetTaskInput =
+      within(workspaceA).getByLabelText('精确任务 ID 筛选')
+    expect(resetTaskInput).toHaveValue('')
     expect(
       within(workspaceA).queryByText(/已从图片任务定位到待核验记录/),
     ).not.toBeInTheDocument()
-    expect(
-      within(workspaceA).getByRole('button', { name: '查询' }),
-    ).toBeEnabled()
+    await waitFor(() => {
+      expect(resetTaskInput).toBeEnabled()
+    })
     harnessA.unmount()
 
     // 场景 B：卸载期间中止在途裁决且绝不发后续读或弹旧 Toast
@@ -1668,7 +1698,8 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     })
     expect(refreshButtons).toHaveLength(1)
     const refreshBtn = refreshButtons[0]!
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+    expect(refreshBtn).toHaveAttribute('data-state', 'idle')
+    expect(refreshBtn).not.toHaveAttribute('aria-busy')
     expect(refreshBtn.querySelector('svg')?.getAttribute('class') ?? '').not.toContain(
       'animate-',
     )
@@ -1686,6 +1717,7 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
     await user.click(refreshBtn)
     await waitFor(() => {
       expect(refreshBtn).toHaveAttribute('aria-busy', 'true')
+      expect(refreshBtn).toHaveAttribute('data-state', 'busy')
     })
     expect(refreshBtn.querySelector('svg')?.getAttribute('class') ?? '').toContain(
       'animate-',
@@ -1696,7 +1728,8 @@ describe('DebugCenterPage（F4 调试中心：实时目录、单图诊断与待�
       await Promise.resolve()
     })
     await waitFor(() => {
-      expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+      expect(refreshBtn).toHaveAttribute('data-state', 'idle')
+      expect(refreshBtn).not.toHaveAttribute('aria-busy')
     })
 
     // 3. 诊断成功后点击「下载原图」并在下载在途时卸载 -> signal.aborted 且跳过 toast

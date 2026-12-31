@@ -1,12 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  BarChart3,
-  Info,
-  Layers,
-  PieChart,
-  TrendingUp,
-} from 'lucide-react'
+import { BarChart3, Layers, PieChart, TrendingUp } from 'lucide-react'
 import {
   Area,
   AreaChart,
@@ -18,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge, type BadgeProps } from '@/components/ui/badge'
 import {
   Card,
@@ -97,14 +91,14 @@ function getScopeBadge(calls: OverviewCallsSnapshot): {
 } {
   switch (calls.scope) {
     case 'sql':
-      return { label: 'SQL 汇总', variant: 'info' }
+      return { label: '已汇总', variant: 'info' }
     case 'window':
-      return { label: '窗口样本（非全区间）', variant: 'limited' }
+      return { label: '部分样本', variant: 'limited' }
     case 'unavailable':
-      return { label: '口径不可用', variant: 'abnormal' }
+      return { label: '暂不可用', variant: 'abnormal' }
     default:
       return {
-        label: calls.scopeLabel || '概览样本',
+        label: calls.scopeLabel || '已汇总',
         variant: 'neutral',
       }
   }
@@ -395,15 +389,10 @@ function LegacyOverviewCharts({
     >
       {/* 左卡（8 列）：具备序列时展示趋势图；否则展示状态说明面板，不画空零线 */}
       <Card className="flex min-w-0 flex-col lg:col-span-8">
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-2 pt-3.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <TrendingUp
-              size={15}
-              className="shrink-0 text-[var(--primary)]"
-              aria-hidden="true"
-            />
-            <CardTitle>调用趋势</CardTitle>
-            <span className="rounded-md bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] num-tabular">
+        <CardHeader className="flex min-h-[50px] flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 pt-3 pb-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+            <CardTitle className="text-section-title">调用趋势</CardTitle>
+            <span className="font-sans text-[12px] text-[var(--muted-foreground)] tabular-nums">
               {calls.chartRangeLabel}
             </span>
           </div>
@@ -418,18 +407,19 @@ function LegacyOverviewCharts({
               options={CHART_STYLE_OPTIONS}
               ariaLabel="调用趋势图表样式"
               size="xs"
+              className="ml-auto shrink-0"
             />
           ) : (
             <Badge
               variant={scopeBadge.variant}
-              className="h-[22px] rounded-full px-2.5 text-[11px]"
+              className="ml-auto h-[22px] shrink-0 rounded-full px-2.5 text-[11px]"
             >
               {scopeBadge.label}
             </Badge>
           )}
         </CardHeader>
 
-        <CardContent className="flex flex-1 flex-col justify-between gap-2 pt-1 pb-3">
+        <CardContent className="flex flex-1 flex-col justify-between gap-2 px-4 pt-1 pb-3">
           {hasTrend ? (
             <>
               <div
@@ -804,56 +794,24 @@ function LegacyOverviewCharts({
             </>
           ) : (
             <div className="flex flex-1 flex-col justify-between gap-3 pt-1">
-              <div
-                className={cn(
-                  'flex flex-1 flex-col justify-center gap-2 rounded-xl border border-dashed px-4 py-5',
+              <EmptyState
+                slot="chart-empty-state"
+                variant="table"
+                tone="neutral"
+                icon={<BarChart3 strokeWidth={1.75} />}
+                title={
                   isScopeUnavailable
-                    ? 'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/35'
-                    : calls.scope === 'window'
-                      ? 'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/30'
-                      : 'border-[var(--border-strong)] bg-[var(--canvas)]/60',
-                )}
-              >
-                <div className="flex items-start gap-2.5">
-                  {isScopeUnavailable || calls.scope === 'window' ? (
-                    <AlertTriangle
-                      size={16}
-                      className={cn(
-                        'mt-0.5 shrink-0',
-                        isScopeUnavailable
-                          ? 'text-[var(--status-abnormal)]'
-                          : 'text-[var(--status-limited)]',
-                      )}
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <Info
-                      size={16}
-                      className="mt-0.5 shrink-0 text-[var(--status-info)]"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <div className="min-w-0 space-y-1">
-                    <p className="text-[13px] font-medium text-[var(--foreground)]">
-                      {isScopeUnavailable
-                        ? '日志统计口径异常，指标暂不可用'
-                        : '仅返回所选自然日汇总计数'}
-                    </p>
-                    <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                      {calls.trendUnavailableReason ||
-                        (isScopeUnavailable
-                          ? '日志汇总、计数或模型分面的统计口径不一致，已隐藏不可靠指标，避免误判。'
-                          : '兼容路径仅提供所选区间汇总与模型计数，不拉取全量明细、不补造零线序列。')}
-                    </p>
-                    <p className="text-[11.5px] text-[var(--subtle-foreground)] num-tabular">
-                      统计窗口：{calls.chartWindowDescription}
-                      {calls.scope === 'window'
-                        ? ' · 当前为窗口样本，非全区间完整统计'
-                        : ''}
-                    </p>
-                  </div>
-                </div>
-              </div>
+                    ? '当前统计暂不可用'
+                    : '仅提供所选区间汇总计数'
+                }
+                description={
+                  calls.trendUnavailableReason ||
+                  (isScopeUnavailable
+                    ? '统计数据暂不一致，已隐藏不可靠指标。'
+                    : `${calls.chartWindowDescription}${calls.scope === 'window' ? ' · 当前为部分样本' : ''}`)
+                }
+                className="min-h-[164px] py-4"
+              />
 
               <div
                 aria-label="当前区间调用摘要"
@@ -862,7 +820,7 @@ function LegacyOverviewCharts({
                 {realSummaryChips.map((chip) => (
                   <div
                     key={chip.label}
-                    className="rounded-lg border border-[var(--border)] bg-[var(--canvas)]/70 px-3 py-2"
+                    className="rounded-lg border border-[var(--border)] bg-[var(--background)]/70 px-3 py-2"
                   >
                     <div className="text-[11px] text-[var(--muted-foreground)]">
                       {chip.label}
@@ -883,21 +841,14 @@ function LegacyOverviewCharts({
         </CardContent>
       </Card>
 
-      {/* 右卡（4 列）：模型占比（支持渠道拆分时提供模型/渠道双视角切换） */}
+      {/* 右卡（4 列）：模型占比（卡头同行左右对齐；空态双轴居中） */}
       <Card className="flex min-w-0 flex-col lg:col-span-4">
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2 pt-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <PieChart
-              size={15}
-              className="shrink-0 text-[var(--chart-6)]"
-              aria-hidden="true"
-            />
-            <CardTitle>
-              {effectiveBreakdownMode === 'models'
-                ? '模型调用占比'
-                : '渠道调用占比'}
-            </CardTitle>
-          </div>
+        <CardHeader className="flex min-h-[50px] flex-row items-center justify-between gap-2 px-4 pt-3 pb-2">
+          <CardTitle className="text-section-title truncate">
+            {effectiveBreakdownMode === 'models'
+              ? '模型调用占比'
+              : '渠道调用占比'}
+          </CardTitle>
           {canShowChannelBreakdown && (
             <SegmentedControl
               value={effectiveBreakdownMode}
@@ -908,39 +859,37 @@ function LegacyOverviewCharts({
               options={BREAKDOWN_OPTIONS}
               ariaLabel="占比构成视角"
               size="xs"
+              className="shrink-0"
             />
           )}
         </CardHeader>
 
-        <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-1 pb-3.5">
+        <CardContent className="flex flex-1 flex-col px-4 pt-1 pb-3.5">
           {isScopeUnavailable ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/30 px-4 py-8 text-center">
-              <AlertTriangle
-                size={18}
-                className="text-[var(--status-abnormal)]"
-                aria-hidden="true"
-              />
-              <p className="text-[13px] font-medium text-[var(--foreground)]">
-                模型分布暂不可用
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                日志统计口径异常，指标暂不可用
-              </p>
-            </div>
+            <EmptyState
+              slot="chart-empty-state"
+              variant="table"
+              tone="neutral"
+              icon={<PieChart strokeWidth={1.75} />}
+              title="模型分布暂不可用"
+              description="统计数据暂不一致，已隐藏不可靠指标。"
+              className="flex min-h-[224px] flex-1 flex-col items-center justify-center py-6"
+            />
           ) : effectiveBreakdownMode === 'models' ? (
             validModelShares.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border)] bg-[var(--canvas)]/50 px-4 py-8 text-center">
-                <p className="text-[13px] font-medium text-[var(--foreground)]">
-                  当前区间暂无模型调用记录
-                </p>
-                {calls.totalCalls !== null && calls.totalCalls > 0 && (
-                  <p className="text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                    具名样本分母 0 次，总调用{' '}
-                    {calls.totalCalls.toLocaleString('zh-CN')}{' '}
-                    次（与总调用存在并发/未具名差异，不补差）
-                  </p>
-                )}
-              </div>
+              <EmptyState
+                slot="chart-empty-state"
+                variant="table"
+                tone="neutral"
+                icon={<PieChart strokeWidth={1.75} />}
+                title="当前区间暂无模型调用记录"
+                description={
+                  calls.totalCalls !== null && calls.totalCalls > 0
+                    ? `具名样本 0 次，总调用 ${calls.totalCalls.toLocaleString('zh-CN')} 次`
+                    : undefined
+                }
+                className="flex min-h-[224px] flex-1 flex-col items-center justify-center py-6"
+              />
             ) : (
               <div className="space-y-3">
                 {/* 顶部集中度摘要行 */}

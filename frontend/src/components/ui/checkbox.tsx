@@ -13,11 +13,13 @@ export const Checkbox = React.forwardRef<
 >(({ className, checked, ...props }, ref) => (
   <CheckboxPrimitive.Root
     ref={ref}
+    data-slot="checkbox"
     checked={checked}
     className={cn(
-      'peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border border-[var(--border-strong)] bg-[var(--card)] transition-colors cursor-pointer',
-      'data-[state=checked]:border-[var(--primary-solid)] data-[state=checked]:bg-[var(--primary-solid)] data-[state=checked]:text-[var(--primary-solid-foreground)]',
-      'data-[state=indeterminate]:border-[var(--primary-solid)] data-[state=indeterminate]:bg-[var(--primary-solid)] data-[state=indeterminate]:text-[var(--primary-solid-foreground)]',
+      'peer inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-[5px] border border-[var(--border-strong)] bg-[var(--card)] transition-[border-color,background-color,box-shadow] duration-150 outline-none cursor-pointer',
+      'focus-visible:border-[var(--primary)] focus-visible:outline-none focus-visible:ring-[3px] focus-visible:ring-[var(--focus-soft)]',
+      'data-[state=checked]:border-[var(--primary)] data-[state=checked]:bg-[var(--primary)] data-[state=checked]:text-[var(--primary-foreground)]',
+      'data-[state=indeterminate]:border-[var(--primary)] data-[state=indeterminate]:bg-[var(--primary)] data-[state=indeterminate]:text-[var(--primary-foreground)]',
       'disabled:cursor-not-allowed disabled:opacity-50',
       className,
     )}

@@ -46,6 +46,19 @@ export interface AccountAddModalProps {
   onCreated: () => Promise<void> | void
 }
 
+function routeLineSummarySubtitle(line: AccountRouteLine): string {
+  switch (line) {
+    case 'web':
+      return '网页端线路 · 默认 free'
+    case 'codex':
+      return 'Codex 线路 · 默认 plus'
+    case 'vivify':
+      return 'Vivify 凭据线路'
+    case 'igly':
+      return 'igly 凭据线路'
+  }
+}
+
 function defaultAccountTypeForLine(line: AccountRouteLine): string {
   const matched = ACCOUNT_ROUTE_LINE_OPTIONS.find((opt) => opt.value === line)
   return matched?.defaultAccountType ?? 'free'
@@ -283,7 +296,7 @@ function AccountAddModalBody({
                 >
                   <div className="text-[12.5px] font-semibold">{opt.label}</div>
                   <div className="mt-0.5 text-[11px] text-[var(--muted-foreground)]">
-                    source_type={opt.value}
+                    {routeLineSummarySubtitle(opt.value)}
                   </div>
                 </button>
               )
@@ -537,8 +550,8 @@ function AccountAddModalBody({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="global">继承默认 / 分组代理</SelectItem>
-                <SelectItem value="direct">显式直连 (direct)</SelectItem>
-                <SelectItem value="group">代理组 (group:&lt;id&gt;)</SelectItem>
+                <SelectItem value="direct">显式直连</SelectItem>
+                <SelectItem value="group">指定代理组</SelectItem>
                 <SelectItem value="custom">自定义代理地址</SelectItem>
               </SelectContent>
             </Select>

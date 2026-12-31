@@ -6,6 +6,7 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { formatUtc8DateTime } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Button } from '@/components/ui/button'
 import { resolveSafeMutationErrorMessage } from './accountFormUtils'
 
@@ -182,18 +183,13 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
       )}
 
       {items.length === 0 ? (
-        <div className="flex flex-col items-center justify-center gap-1.5 px-4 py-10 text-center">
-          <Inbox
-            className="size-7 text-[var(--subtle-foreground)]"
-            aria-hidden="true"
-          />
-          <p className="text-[13px] font-medium text-[var(--foreground)]">
-            暂无用量记录
-          </p>
-          <p className="text-[12px] text-[var(--muted-foreground)]">
-            该账号尚无已记账的渠道生图或编辑用量流水。
-          </p>
-        </div>
+        <EmptyState
+          variant="table"
+          tone="neutral"
+          icon={<Inbox strokeWidth={1.75} />}
+          title="暂无用量记录"
+          description="该账号尚无已记账的渠道生图或编辑用量流水。"
+        />
       ) : (
         <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
           {items.map((entry) => (

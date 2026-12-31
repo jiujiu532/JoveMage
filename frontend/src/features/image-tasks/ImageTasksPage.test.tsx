@@ -279,7 +279,7 @@ afterEach(() => {
 })
 
 describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => {
-  it('裸进读本地页长偏好、带参不覆写偏好；明确区分总任务数、本页计数、快照时间且不含孤立防重记录', async () => {
+  it('裸进读本地页长偏好、带参不覆写偏好；仅保留服务端真实总任务统计与精简 HH:mm:ss 快照时间，无孤立信息按钮', async () => {
     writeImageTasksPageSizePreference(50)
     const auth = createTestAuth()
     const dataSource = createMockDataSource()
@@ -312,7 +312,7 @@ describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => 
     const onUpdateShared = vi.fn()
     const { container } = render(
       <ConsoleServicesProvider value={{ dataSource, auth }}>
-        <TooltipProvider>
+        <TooltipProvider delayDuration={0}>
           <LogsPage
             activeTab="tasks"
             tasksUrlSearch={{ channel: 'chatgpt' } as ImageTasksUrlSearch}
@@ -336,17 +336,20 @@ describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => 
 
     const stats = await screen.findByTestId('image-tasks-stats')
     expect(stats).toHaveTextContent(/总任务\s*42/)
-    expect(stats).toHaveTextContent(/成功\s*1/)
-    expect(stats).toHaveTextContent(/待核验\s*1/)
-    expect(stats).toHaveTextContent(/待结算\s*0/)
-    expect(stats).toHaveTextContent(/失败\s*0/)
-    expect(stats).toHaveTextContent(/快照/)
+    // 已彻底移除 4 枚仅统计本页的误导性胶囊
+    expect(stats).not.toHaveTextContent('本页成功')
+    expect(stats).not.toHaveTextContent('本页待核验')
+    expect(stats).not.toHaveTextContent('本页待结算')
+    expect(stats).not.toHaveTextContent('本页失败')
+
+    // 右侧维护簇呈现精简 HH:mm:ss 快照时间（无 YYYY-MM-DD 日期前缀）且无孤立 ⓘ 按钮
+    const snapshotEl = screen.getByTestId('image-tasks-snapshot-time')
+    expect(snapshotEl.textContent?.trim()).toMatch(/^快照 \d{2}:\d{2}:\d{2}$/)
+    expect(snapshotEl.textContent).not.toMatch(/\d{4}-\d{2}-\d{2}/)
     expect(
-      screen.getByRole('button', { name: '查看图片任务口径说明' }),
-    ).toHaveAttribute(
-      'title',
-      expect.stringContaining('仅展示可见图片任务，不含孤立防重记录'),
-    )
+      screen.queryByRole('button', { name: '查看图片任务口径说明' }),
+    ).not.toBeInTheDocument()
+
     // 视图列显隐按钮位于 Row 2 右侧维护簇
     expect(
       screen.getByRole('button', { name: '自定义显示列' }),
@@ -366,7 +369,7 @@ describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => 
 
     const { container } = render(
       <ConsoleServicesProvider value={{ dataSource, auth }}>
-        <TooltipProvider>
+        <TooltipProvider delayDuration={0}>
           <LogsPage
             activeTab="tasks"
             tasksUrlSearch={{ page_size: 20 }}
@@ -428,7 +431,7 @@ describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => 
         items: [makeTaskSummary({ taskId: 'Task_Case_01' })],
         total: 1,
         page: 1,
-        pageSize: 20,
+        pageSize: 20 as const,
         asOf: '2026-12-30T08:10:00Z',
       }),
     )
@@ -456,25 +459,22 @@ describe('ImageTasksPanel 列表、精确任务号校验与偏好隔离', () => 
     })
 
     const input = screen.getByLabelText('精确任务号查询')
-    // 1. 含 .. 的非法任务号 -> 行内报错且零新请求
-    await user.type(input, 'bad..task')
-    await user.click(screen.getByRole('button', { name: '查询' }))
+    // 1. 含 .. 的非法任务号 -> 回车即查行内报错且零新请求（已移除独立查询方块按钮）
+    await user.type(input, 'bad..task{Enter}')
     expect(await screen.findByText(/不能为 "\." 或包含 "\.\."/)).toBeInTheDocument()
     expect(listTasksMock).toHaveBeenCalledTimes(1)
 
     // 2. 含斜杠的非法任务号 -> 行内报错且零新请求
     await user.clear(input)
-    await user.type(input, 'task/slash')
-    await user.keyboard('{Enter}')
+    await user.type(input, 'task/slash{Enter}')
     expect(
       await screen.findByText(/仅支持大小写字母、数字及/),
     ).toBeInTheDocument()
     expect(listTasksMock).toHaveBeenCalledTimes(1)
 
-    // 3. 合法大小写精确任务号 -> 触发精确查询，且不写入 URL
+    // 3. 合法大小写精确任务号 -> 回车触发精确查询，且不写入 URL
     await user.clear(input)
-    await user.type(input, 'Task_Case_01')
-    await user.click(screen.getByRole('button', { name: '查询' }))
+    await user.type(input, 'Task_Case_01{Enter}')
 
     await waitFor(() => {
       expect(listTasksMock).toHaveBeenCalledTimes(2)
@@ -991,20 +991,18 @@ describe('ImageTasksPanel 精确任务号响应二次核验与空末页回正回
 
     expect(await screen.findByText('Task_Alpha_01')).toBeInTheDocument()
 
-    // 1. 返回 2 条重复记录 -> 拒显并告警
+    // 1. 返回 2 条重复记录 -> 回车提交后拒显并告警
     const input = screen.getByLabelText('精确任务号查询')
-    await user.type(input, 'Task_Dup_01')
-    await user.click(screen.getByRole('button', { name: '查询' }))
+    await user.type(input, 'Task_Dup_01{Enter}')
 
     expect(
       await screen.findByText('精确任务号查询返回重复记录，已拒绝展示'),
     ).toBeInTheDocument()
     expect(document.querySelectorAll('[data-task-row]')).toHaveLength(0)
 
-    // 2. 返回大小写错配记录 -> 拒显并告警
+    // 2. 返回大小写错配记录 -> 回车提交后拒显并告警
     await user.clear(input)
-    await user.type(input, 'Task_Case_01')
-    await user.click(screen.getByRole('button', { name: '查询' }))
+    await user.type(input, 'Task_Case_01{Enter}')
 
     expect(
       await screen.findByText('精确任务号核验错配，已拒绝展示'),
@@ -1049,5 +1047,95 @@ describe('ImageTasksPanel 精确任务号响应二次核验与空末页回正回
         { replace: true },
       )
     })
+  })
+
+  it('从图片任务台账打开详情弹窗支持 DrawerPagerNav 本页连续翻阅，空态保留表头并渲染 EmptyState', async () => {
+    const user = userEvent.setup()
+    const auth = createTestAuth()
+    const getDetailMock = vi.fn(async (taskId: string) =>
+      makeDetailResponse({
+        item: {
+          ...makeDetailResponse().item,
+          taskId,
+        },
+      }),
+    )
+    const dataSource = createMockDataSource({
+      getImageTaskDetail: getDetailMock,
+    })
+
+    const { unmount } = render(
+      <ConsoleServicesProvider value={{ dataSource, auth }}>
+        <TooltipProvider>
+          <LogsPage
+            activeTab="tasks"
+            tasksUrlSearch={{ page_size: 20 }}
+            onUpdateTasksUrlSearch={vi.fn()}
+            onNavigateToTasks={vi.fn()}
+            onNavigateToLogs={vi.fn()}
+            onHandoffToGallery={vi.fn()}
+            onHandoffToDebugPending={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    await user.click(
+      await screen.findByRole('button', { name: '查看任务详情 Task_Alpha_01' }),
+    )
+    const modal = await screen.findByTestId('image-task-detail-modal')
+    expect(within(modal).getByText('1/2')).toBeInTheDocument()
+    await user.click(
+      within(modal).getByRole('button', { name: '下一条 (Alt+↓)' }),
+    )
+    expect(within(modal).getByText('2/2')).toBeInTheDocument()
+    await waitFor(() => {
+      expect(getDetailMock).toHaveBeenCalledWith(
+        'Task_Pending_02',
+        expect.any(AbortSignal),
+      )
+    })
+    unmount()
+
+    // 空态保留吸顶表头并渲染表内 EmptyState
+    const emptyDs = createMockDataSource({
+      listImageTasks: vi.fn(async () => ({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 20 as const,
+        asOf: '2026-12-30T08:10:00Z',
+      })),
+    })
+    render(
+      <ConsoleServicesProvider value={{ dataSource: emptyDs, auth }}>
+        <TooltipProvider>
+          <LogsPage
+            activeTab="tasks"
+            tasksUrlSearch={{ page_size: 20 }}
+            onUpdateTasksUrlSearch={vi.fn()}
+            onNavigateToTasks={vi.fn()}
+            onNavigateToLogs={vi.fn()}
+            onHandoffToGallery={vi.fn()}
+            onHandoffToDebugPending={vi.fn()}
+          />
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    expect(await screen.findByText('暂无图片生成任务')).toBeInTheDocument()
+    expect(
+      screen.getByText(
+        '发起图片生成或编辑请求后，任务状态与结算记录将显示在此处',
+      ),
+    ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/孤立防重记录/),
+    ).not.toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: '生成状态' }),
+    ).toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="empty-state"][data-variant="table"]'),
+    ).not.toBeNull()
   })
 })

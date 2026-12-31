@@ -1,3 +1,4 @@
+import { flushSync } from 'react-dom'
 import {
   readThemePreference,
   writeThemePreference,
@@ -12,11 +13,19 @@ let currentMode: ThemeMode = 'dark'
 let initialized = false
 let systemMedia: MediaQueryList | null = null
 let transitionSeq = 0
+let unfreezeFrame: number | null = null
 const listeners = new Set<ThemeListener>()
 
 function prefersReducedMotion(): boolean {
   if (typeof window === 'undefined' || !window.matchMedia) return false
   return window.matchMedia('(prefers-reduced-motion: reduce)').matches
+}
+
+function clearPendingUnfreeze(): void {
+  if (unfreezeFrame !== null && typeof window !== 'undefined') {
+    window.cancelAnimationFrame(unfreezeFrame)
+    unfreezeFrame = null
+  }
 }
 
 export function resolveTheme(mode: ThemeMode): ResolvedTheme {
@@ -65,6 +74,35 @@ function notify(): void {
   listeners.forEach((fn) => fn())
 }
 
+function applyWithFreeze(nextResolved: ResolvedTheme, seq: number): void {
+  if (typeof document === 'undefined') {
+    notify()
+    return
+  }
+  const root = document.documentElement
+  root.classList.add('theme-transitioning')
+  applyThemeToDocument(nextResolved)
+  notify()
+
+  if (
+    typeof window !== 'undefined' &&
+    typeof window.requestAnimationFrame === 'function'
+  ) {
+    unfreezeFrame = window.requestAnimationFrame(() => {
+      unfreezeFrame = null
+      void root.offsetWidth
+      if (seq === transitionSeq) {
+        root.classList.remove('theme-transitioning')
+      }
+    })
+  } else {
+    void root.offsetWidth
+    if (seq === transitionSeq) {
+      root.classList.remove('theme-transitioning')
+    }
+  }
+}
+
 export function initTheme(): void {
   if (initialized) return
   initialized = true
@@ -74,12 +112,17 @@ export function initTheme(): void {
 }
 
 export function resetThemeForTest(): void {
+  clearPendingUnfreeze()
   if (systemMedia) {
     systemMedia.removeEventListener('change', handleSystemChange)
     systemMedia = null
   }
+  if (typeof document !== 'undefined') {
+    document.documentElement.classList.remove('theme-transitioning')
+  }
   initialized = false
   currentMode = 'dark'
+  transitionSeq = 0
 }
 
 export function getThemeSnapshot(): { mode: ThemeMode; resolved: ResolvedTheme } {
@@ -112,40 +155,59 @@ export function setThemeMode(
   writeThemePreference(nextMode)
   syncSystemListener()
 
-  const doc = document as Document & {
-    startViewTransition?: (cb: () => void) => ViewTransitionLike
-  }
-
-  const canAnimate =
-    typeof doc.startViewTransition === 'function' &&
-    !prefersReducedMotion() &&
-    prevResolved !== nextResolved &&
-    origin !== undefined
-
-  if (!canAnimate) {
+  // 实际解析明暗未变时直接通知，不打断分段控件或菜单交互过渡
+  if (prevResolved === nextResolved) {
     applyThemeToDocument(nextResolved)
     notify()
     return
   }
 
-  const { x, y } = origin
+  if (typeof window === 'undefined' || typeof document === 'undefined') {
+    notify()
+    return
+  }
+
+  const seq = ++transitionSeq
+  clearPendingUnfreeze()
+
+  const doc = document as Document & {
+    startViewTransition?: (cb: () => void) => ViewTransitionLike
+  }
+
+  // 不支持 View Transitions 或用户偏好减弱动效时，以短帧冻结防止子元素乱闪
+  if (typeof doc.startViewTransition !== 'function' || prefersReducedMotion()) {
+    applyWithFreeze(nextResolved, seq)
+    return
+  }
+
+  // 无点击坐标（如命令面板切换）时默认从视口顶部居中发起平滑扩散
+  const { x, y } = origin ?? { x: window.innerWidth / 2, y: 28 }
   const endRadius =
     Math.hypot(
       Math.max(x, window.innerWidth - x),
       Math.max(y, window.innerHeight - y),
     ) * 1.04
 
-  const seq = ++transitionSeq
-  document.documentElement.classList.add('theme-transitioning')
-  const transition = doc.startViewTransition!(() => {
-    applyThemeToDocument(nextResolved)
-    notify()
-  })
+  const root = document.documentElement
+  root.classList.add('theme-transitioning')
+
+  let transition: ViewTransitionLike
+  try {
+    transition = doc.startViewTransition(() => {
+      flushSync(() => {
+        applyThemeToDocument(nextResolved)
+        notify()
+      })
+    })
+  } catch {
+    applyWithFreeze(nextResolved, seq)
+    return
+  }
 
   transition.ready
     .then(() => {
       if (seq !== transitionSeq) return
-      document.documentElement.animate(
+      root.animate(
         {
           clipPath: [
             `circle(0px at ${x}px ${y}px)`,
@@ -170,7 +232,7 @@ export function setThemeMode(
     })
     .finally(() => {
       if (seq === transitionSeq) {
-        document.documentElement.classList.remove('theme-transitioning')
+        root.classList.remove('theme-transitioning')
       }
     })
 }

@@ -1,13 +1,6 @@
 import * as React from 'react'
 import { zodResolver } from '@hookform/resolvers/zod'
-import {
-  AlertCircle,
-  Eye,
-  EyeOff,
-  KeyRound,
-  Loader2,
-  LockKeyhole,
-} from 'lucide-react'
+import { AlertCircle, Loader2 } from 'lucide-react'
 import { useForm } from 'react-hook-form'
 import { z } from 'zod'
 import { Button } from '@/components/ui/button'
@@ -18,6 +11,7 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
+import { PasswordEyeButton } from '@/components/ui/password-eye-button'
 import { ConsoleServiceError } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 
@@ -251,10 +245,11 @@ function ChangePasswordDialogBody({
         <div
           role="alert"
           aria-live="polite"
-          className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
+          className="flex items-start gap-2 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
         >
           <AlertCircle
-            className="mt-0.5 h-3.5 w-3.5 shrink-0"
+            className="mt-0.5 size-3.5 shrink-0"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <span>{submitError}</span>
@@ -265,15 +260,11 @@ function ChangePasswordDialogBody({
       <div className="space-y-1.5">
         <label
           htmlFor="change-current-password"
-          className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--foreground)]"
+          className="block text-[13px] font-medium text-[var(--foreground)]"
         >
-          <LockKeyhole
-            className="h-3.5 w-3.5 text-[var(--muted-foreground)]"
-            aria-hidden="true"
-          />
-          <span>当前管理员密码</span>
+          当前管理员密码
         </label>
-        <div className="relative">
+        <div className="relative flex items-center">
           <Input
             id="change-current-password"
             type={showCurrent ? 'text' : 'password'}
@@ -289,7 +280,7 @@ function ChangePasswordDialogBody({
                 ? 'change-current-password-error'
                 : undefined
             }
-            className="h-10 pr-10 text-[14px]"
+            className="h-9 rounded-lg pr-9"
             {...currentPasswordField}
             onChange={(event) => {
               if (submitError) setSubmitError(null)
@@ -301,19 +292,14 @@ function ChangePasswordDialogBody({
               currentPasswordRef.current = element
             }}
           />
-          <button
-            type="button"
-            onClick={() => setShowCurrent((prev) => !prev)}
-            aria-label={showCurrent ? '隐藏当前密码' : '显示当前密码'}
-            aria-pressed={showCurrent}
-            className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-          >
-            {showCurrent ? (
-              <EyeOff className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
+          <PasswordEyeButton
+            revealed={showCurrent}
+            disabled={submitting}
+            showLabel="显示当前密码"
+            hideLabel="隐藏当前密码"
+            onToggle={() => setShowCurrent((prev) => !prev)}
+            className="absolute right-1.5"
+          />
         </div>
         {errors.currentPassword?.message && (
           <p
@@ -333,7 +319,7 @@ function ChangePasswordDialogBody({
         >
           新管理员密码
         </label>
-        <div className="relative">
+        <div className="relative flex items-center">
           <Input
             id="change-new-password"
             type={showNew ? 'text' : 'password'}
@@ -341,13 +327,13 @@ function ChangePasswordDialogBody({
             autoCapitalize="off"
             autoCorrect="off"
             spellCheck={false}
-            placeholder="去首尾空白后至少 8 字节（UTF-8）"
+            placeholder="至少 8 字节，不含纯空白"
             readOnly={submitting}
             aria-invalid={Boolean(errors.newPassword)}
             aria-describedby={
               errors.newPassword ? 'change-new-password-error' : undefined
             }
-            className="h-10 pr-10 text-[14px]"
+            className="h-9 rounded-lg pr-9"
             {...newPasswordField}
             onChange={(event) => {
               if (submitError) setSubmitError(null)
@@ -355,19 +341,14 @@ function ChangePasswordDialogBody({
               void registerNewOnChange(event)
             }}
           />
-          <button
-            type="button"
-            onClick={() => setShowNew((prev) => !prev)}
-            aria-label={showNew ? '隐藏新密码' : '显示新密码'}
-            aria-pressed={showNew}
-            className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-          >
-            {showNew ? (
-              <EyeOff className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
+          <PasswordEyeButton
+            revealed={showNew}
+            disabled={submitting}
+            showLabel="显示新密码"
+            hideLabel="隐藏新密码"
+            onToggle={() => setShowNew((prev) => !prev)}
+            className="absolute right-1.5"
+          />
         </div>
         {errors.newPassword?.message && (
           <p
@@ -387,7 +368,7 @@ function ChangePasswordDialogBody({
         >
           确认新密码
         </label>
-        <div className="relative">
+        <div className="relative flex items-center">
           <Input
             id="change-confirm-password"
             type={showConfirm ? 'text' : 'password'}
@@ -403,7 +384,7 @@ function ChangePasswordDialogBody({
                 ? 'change-confirm-password-error'
                 : undefined
             }
-            className="h-10 pr-10 text-[14px]"
+            className="h-9 rounded-lg pr-9"
             {...confirmPasswordField}
             onChange={(event) => {
               if (submitError) setSubmitError(null)
@@ -411,19 +392,14 @@ function ChangePasswordDialogBody({
               void registerConfirmOnChange(event)
             }}
           />
-          <button
-            type="button"
-            onClick={() => setShowConfirm((prev) => !prev)}
-            aria-label={showConfirm ? '隐藏确认新密码' : '显示确认新密码'}
-            aria-pressed={showConfirm}
-            className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-          >
-            {showConfirm ? (
-              <EyeOff className="h-4 w-4" aria-hidden="true" />
-            ) : (
-              <Eye className="h-4 w-4" aria-hidden="true" />
-            )}
-          </button>
+          <PasswordEyeButton
+            revealed={showConfirm}
+            disabled={submitting}
+            showLabel="显示确认新密码"
+            hideLabel="隐藏确认新密码"
+            onToggle={() => setShowConfirm((prev) => !prev)}
+            className="absolute right-1.5"
+          />
         </div>
         {errors.confirmPassword?.message && (
           <p
@@ -455,7 +431,11 @@ function ChangePasswordDialogBody({
         >
           {submitting ? (
             <>
-              <Loader2 className="h-4 w-4 animate-spin" aria-hidden="true" />
+              <Loader2
+                className="size-4 animate-spin"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
               <span>正在更新密码...</span>
             </>
           ) : (
@@ -505,15 +485,9 @@ export function ChangePasswordDialog({
         className="w-[min(440px,calc(100vw-24px))] p-6"
       >
         <div className="pr-8">
-          <DialogTitle className="flex items-center gap-2 text-[17px]">
-            <KeyRound
-              className="h-4 w-4 shrink-0 text-[var(--primary)]"
-              aria-hidden="true"
-            />
-            <span>修改管理员密码</span>
-          </DialogTitle>
-          <DialogDescription className="mt-1.5 leading-relaxed">
-            密码更新成功后，当前及所有既有管理员会话将立即撤销，需要使用新密码重新登录。
+          <DialogTitle className="text-[16px]">修改管理员密码</DialogTitle>
+          <DialogDescription className="mt-1 leading-relaxed">
+            修改成功后将退出当前及所有已登录会话，需使用新密码重新登录。
           </DialogDescription>
         </div>
 

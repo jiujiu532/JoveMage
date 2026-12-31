@@ -775,7 +775,10 @@ describe('KeysPage (F3 W3)', () => {
       allowedRoutes: null,
     })
 
-    // 明文弹窗开启，包含不可再查提醒与只读明文
+    // 明文弹窗开启：采用 DawmUI .dk-secret-receipt 单层平铺质感，包含无框琥珀提醒行与只读明文凹槽
+    expect(
+      document.querySelector('[data-slot="secret-receipt"]'),
+    ).not.toBeNull()
     const secretInput = screen.getByLabelText('一次性完整密钥明文') as HTMLInputElement
     expect(secretInput.value).toBe(secretPlain)
     expect(
@@ -1061,9 +1064,7 @@ describe('KeysPage (F3 W3)', () => {
 
     // 弹出冲突差异比对弹窗，展示他人改动与我的待提交修改
     await waitFor(() => {
-      expect(
-        screen.getByText(/版本冲突（409 generation_conflict）/),
-      ).toBeInTheDocument()
+      expect(screen.getByText('配置版本冲突')).toBeInTheDocument()
       expect(screen.getByText('203.0.113.99')).toBeInTheDocument()
       expect(screen.getByText('生产画图主网关-V2')).toBeInTheDocument()
     })
@@ -1146,7 +1147,7 @@ describe('KeysPage (F3 W3)', () => {
     await user.click(screen.getByRole('button', { name: '创建并签发密钥' }))
     await waitFor(() => {
       expect(
-        screen.getByText(/幂等键冲突（409 idempotency_conflict）/),
+        screen.getByText(/该请求已处理或与此前提交参数不一致/),
       ).toBeInTheDocument()
     })
     expect(idemHarness.mocks.createApiKey).toHaveBeenCalledTimes(1)
@@ -1308,7 +1309,7 @@ describe('KeysPage (F3 W3)', () => {
     })
     await waitFor(() => {
       expect(
-        screen.getByText(/当前密钥列表缺少有效版本号（generation）/),
+        screen.getByText(/当前密钥列表缺少有效同步版本/),
       ).toBeInTheDocument()
     })
     expect(screen.getByRole('button', { name: '新建密钥' })).toBeDisabled()
@@ -1329,7 +1330,7 @@ describe('KeysPage (F3 W3)', () => {
     expect(document.querySelector('table')).toBeNull()
     expect(screen.getByRole('button', { name: '新建密钥' })).toBeDisabled()
 
-    // 点击“查看”打开抽屉，无保存按钮
+    // 点击“查看”打开抽屉，只读模式隐藏底栏（无保存按钮、无孤立关闭按钮与“未修改任何字段”）
     await user.click(
       screen.getByRole('button', { name: '查看密钥 生产画图主网关' }),
     )
@@ -1337,6 +1338,7 @@ describe('KeysPage (F3 W3)', () => {
     expect(
       screen.queryByRole('button', { name: '保存修改' }),
     ).not.toBeInTheDocument()
+    expect(screen.queryByText('未修改任何字段')).not.toBeInTheDocument()
     mobileReadOnly.unmount()
 
     // 短横屏（667x320，高 <=400px）也切换为卡片流
@@ -1581,10 +1583,10 @@ describe('KeysPage (F3 W3)', () => {
       expect(screen.getByText('生产画图主网关')).toBeInTheDocument()
     })
 
-    // 桌面搜索框完整可见占位符（R2-W6）
+    // 桌面搜索框完整可见占位符（避免 208px 宽度裁切）
     expect(
       screen.getByRole('textbox', { name: '搜索应用密钥' }),
-    ).toHaveAttribute('placeholder', '搜索名称、前缀、ID、渠道或 IP…')
+    ).toHaveAttribute('placeholder', '搜索名称、前缀、ID 或 IP…')
 
     await user.click(screen.getByRole('button', { name: '新建密钥' }))
     await user.type(screen.getByLabelText(/密钥名称/), '中断前的创建')
@@ -1743,7 +1745,7 @@ describe('KeysPage (F3 W3)', () => {
         screen.getByText(/操作已生效，但刷新最新列表与累计用量失败/),
       ).toBeInTheDocument()
       expect(
-        screen.getByText(/当前密钥列表缺少有效版本号（generation）/),
+        screen.getByText(/当前密钥列表缺少有效同步版本/),
       ).toBeInTheDocument()
     })
 
@@ -1802,9 +1804,7 @@ describe('KeysPage (F3 W3)', () => {
     // 重载期间按 Esc 关闭冲突框，草稿继续保留
     await user.keyboard('{Escape}')
     await waitFor(() => {
-      expect(
-        screen.queryByText(/版本冲突（409 generation_conflict）/),
-      ).not.toBeInTheDocument()
+      expect(screen.queryByText('配置版本冲突')).not.toBeInTheDocument()
     })
 
     // 迟到的冲突重载响应结算 -> 绝不重新弹出冲突框
@@ -1818,9 +1818,7 @@ describe('KeysPage (F3 W3)', () => {
       await Promise.resolve()
     })
 
-    expect(
-      screen.queryByText(/版本冲突（409 generation_conflict）/),
-    ).not.toBeInTheDocument()
+    expect(screen.queryByText('配置版本冲突')).not.toBeInTheDocument()
     expect(
       (screen.getByLabelText(/密钥名称/) as HTMLInputElement).value,
     ).toBe('生产画图主网关-迟到测试')
@@ -1899,9 +1897,14 @@ describe('KeysPage (F3 W3)', () => {
     expect(statPills[2]?.textContent).toBe('禁用1')
     expect(container.textContent).not.toContain('版本 #5')
 
-    // 3. 操作列每行严格 3 个图标按钮（编辑 + 启停 + 更多操作）
+    // 3. 操作列每行严格 3 个图标按钮（编辑 + 启停 + 更多操作），首列配备 MicroCopyButton 原位微复制
     const firstRow = container.querySelector('[data-key-row="key-prod-01"]')
     expect(firstRow).not.toBeNull()
+    expect(
+      within(firstRow as HTMLElement).getByRole('button', {
+        name: '复制密钥 ID key-prod-01',
+      }),
+    ).toHaveAttribute('data-slot', 'micro-copy-button')
     const actionCell = firstRow?.lastElementChild as HTMLElement
     expect(within(actionCell).getAllByRole('button')).toHaveLength(3)
 
@@ -1932,14 +1935,63 @@ describe('KeysPage (F3 W3)', () => {
     expect(window.localStorage.getItem('jm-console:cols:keys')).toBeNull()
     await user.keyboard('{Escape}')
 
-    // 5. KeyFormDrawer 去套卡且密钥状态使用 dk-seg-solid
+    // 5. KeyFormDrawer 去套卡、换装真版 StretchSwitch、清扫协议术语，并支持 DrawerPagerNav 连续翻阅与脏态守卫
     await user.click(
       screen.getByRole('button', { name: '编辑密钥 生产画图主网关' }),
     )
     const drawer = await screen.findByRole('dialog')
-    const statusSeg = within(drawer).getByRole('group', { name: '密钥启用状态' })
-    expect(statusSeg.className).toContain('dk-seg-solid')
+    const statusSwitch = within(drawer).getByRole('switch', {
+      name: '密钥启用状态',
+    })
+    expect(statusSwitch.className).toContain('dk-stretch-sw')
+    expect(statusSwitch).toHaveAttribute('aria-checked', 'true')
+    // 彻底清扫后端协议废话：不暴露「基线版本 #N」「向后端提交 null」与「口径说明：」说明书文字
+    expect(drawer.textContent).not.toContain('基线版本 #')
+    expect(drawer.textContent).not.toContain('向后端提交 null')
+    expect(drawer.textContent).not.toContain('口径说明：')
     expect(drawer.textContent).not.toContain('当前数据源仅提供只读展示')
+
+    // 本页连续翻阅（干净态直接切往下一条；脏态切条先经离页守卫拦截）
+    expect(within(drawer).getByText('1/3')).toBeInTheDocument()
+    await user.click(
+      within(drawer).getByRole('button', { name: '下一条 (Alt+↓)' }),
+    )
+    expect(within(drawer).getByText('2/3')).toBeInTheDocument()
+    expect(
+      (within(drawer).getByLabelText(/密钥名称/) as HTMLInputElement).value,
+    ).toBe('设计协作端')
+
+    // 修改开关变为脏态，再点上一条 -> 先弹出未保存守卫确认框
+    await user.click(
+      within(drawer).getByRole('switch', { name: '密钥启用状态' }),
+    )
+    await user.click(
+      within(drawer).getByRole('button', { name: '上一条 (Alt+↑)' }),
+    )
+    expect(
+      await screen.findByText('放弃未保存的密钥修改？'),
+    ).toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '继续编辑' }))
+    expect(within(drawer).getByText('2/3')).toBeInTheDocument()
+    await user.click(
+      within(drawer).getByRole('button', { name: '上一条 (Alt+↑)' }),
+    )
+    await user.click(screen.getByRole('button', { name: '放弃并继续' }))
+    expect(within(drawer).getByText('1/3')).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // 6. 空态保留表头并居中渲染 EmptyState variant="table"（零按钮零虚线框），状态下拉传递 data-filtered
+    await user.type(
+      screen.getByRole('textbox', { name: '搜索应用密钥' }),
+      '不存在的密钥关键词',
+    )
+    expect(await screen.findByText('没有符合条件的密钥')).toBeInTheDocument()
+    expect(
+      screen.getByRole('columnheader', { name: '密钥名称 / 前缀' }),
+    ).toBeInTheDocument()
+    const emptyEl = container.querySelector('[data-slot="empty-state"]')
+    expect(emptyEl).toHaveAttribute('data-variant', 'table')
+    expect(within(emptyEl as HTMLElement).queryAllByRole('button')).toHaveLength(0)
   })
 
   it('T2-W1: 更多操作 Popover 打开删除/轮换确认框无焦点竞争，取消回焦该行更多操作按钮，删除后安全回退', async () => {

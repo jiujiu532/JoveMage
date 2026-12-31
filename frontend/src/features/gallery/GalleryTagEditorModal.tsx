@@ -265,7 +265,7 @@ function TagEditorBody({
           setFeedback({
             tone: 'warning',
             kind: 'maintenance',
-            title: '系统处于维护模式（503 maintenance_mode）',
+            title: '系统处于维护模式',
             message: classified.message,
           })
           return
@@ -383,7 +383,7 @@ function TagEditorBody({
             aria-hidden="true"
           />
           <span>
-            系统当前处于维护模式（503 maintenance_mode），已禁止修改图片标签。
+            系统当前处于维护模式，已暂停修改图片标签。
           </span>
         </div>
       )}
@@ -499,8 +499,8 @@ function TagEditorBody({
               ))}
             </div>
           ) : (
-            <p className="rounded-lg border border-dashed border-[var(--border)] px-2.5 py-1.5 text-[11.5px] text-[var(--muted-foreground)]">
-              当前草稿为空；保存后将清空该图片的全部标签（提交空集合 []）。
+            <p className="rounded-lg border border-[var(--border)] bg-[var(--canvas)]/60 px-2.5 py-1.5 text-[11.5px] text-[var(--muted-foreground)]">
+              当前草稿为空；保存后将清空该图片的全部标签。
             </p>
           )}
         </div>

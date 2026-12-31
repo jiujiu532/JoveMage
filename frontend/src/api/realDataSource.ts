@@ -657,7 +657,7 @@ function assertValidExpectedGeneration(
     throw new ConsoleServiceError({
       kind: 'validation',
       code: 'invalid_expected_generation',
-      message: `${actionLabel}缺少有效的当前版本号（generation），已阻止写入；请先刷新最新状态后再试。`,
+      message: `${actionLabel}缺少有效的当前同步版本，已阻止写入；请先刷新最新状态后再试。`,
       outcomeUnknown: false,
     })
   }
@@ -2938,7 +2938,7 @@ export function createRealDataSource(
             kind: 'validation',
             code: 'empty_retry_target',
             message:
-              '按作业重试必须提供至少一个有效的 job_id，已阻止意外扩大为全量重试。',
+              '按作业重试必须提供至少一个有效的作业编号，已阻止意外扩大为全量重试。',
             outcomeUnknown: false,
           })
         }

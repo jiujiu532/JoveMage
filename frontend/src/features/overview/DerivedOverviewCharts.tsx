@@ -1,13 +1,5 @@
 import { useId, useMemo, useState } from 'react'
-import {
-  AlertTriangle,
-  BarChart3,
-  Clock,
-  Info,
-  Layers,
-  PieChart,
-  TrendingUp,
-} from 'lucide-react'
+import { BarChart3, PieChart, TrendingUp } from 'lucide-react'
 import {
   Area,
   AreaChart,
@@ -19,6 +11,7 @@ import {
   XAxis,
   YAxis,
 } from 'recharts'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import {
   Card,
@@ -27,6 +20,13 @@ import {
   CardTitle,
 } from '@/components/ui/card'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
 import type {
   OverviewStatsBucket,
   OverviewStatsSnapshot,
@@ -358,6 +358,120 @@ function DerivedChartTooltip({
   )
 }
 
+interface DonutSegment {
+  key: string
+  label: string
+  value: number
+  sharePercent: number
+  color: string
+}
+
+/**
+ * 紧凑高对比 SVG 圆环占比图：支持悬停扇区与下方排行明细双向联动高亮。
+ */
+function DonutShareRing({
+  segments,
+  hoveredKey,
+  onHover,
+  centerValue,
+  centerLabel,
+  ariaLabel,
+}: {
+  segments: readonly DonutSegment[]
+  hoveredKey: string | null
+  onHover: (key: string | null) => void
+  centerValue: string
+  centerLabel: string
+  ariaLabel: string
+}) {
+  const radius = 34
+  const circumference = 2 * Math.PI * radius
+  const total = segments.reduce((sum, seg) => sum + Math.max(seg.value, 0), 0)
+  const hoveredSeg = hoveredKey
+    ? segments.find((seg) => seg.key === hoveredKey)
+    : undefined
+
+  const arcs = useMemo(() => {
+    if (total <= 0) return []
+    let accRatio = 0
+    return segments.map((seg) => {
+      const ratio = Math.max(seg.value, 0) / total
+      const dashLen = ratio * circumference
+      const gap = segments.length > 1 ? Math.min(1.6, dashLen * 0.25) : 0
+      const visibleLen = Math.max(0.8, dashLen - gap)
+      const dashOffset = -accRatio * circumference
+      accRatio += ratio
+      return {
+        ...seg,
+        visibleLen,
+        dashOffset,
+      }
+    })
+  }, [segments, total, circumference])
+
+  return (
+    <div
+      className="relative flex size-[88px] shrink-0 items-center justify-center"
+      role="img"
+      aria-label={ariaLabel}
+    >
+      <svg
+        viewBox="0 0 88 88"
+        className="size-[88px] -rotate-90 overflow-visible"
+        aria-hidden="true"
+      >
+        <circle
+          cx="44"
+          cy="44"
+          r={radius}
+          fill="none"
+          stroke="var(--elevated)"
+          strokeWidth="10"
+        />
+        {arcs.map((arc) => {
+          const isHovered = hoveredKey === arc.key
+          const dimmed = hoveredKey !== null && !isHovered
+          return (
+            <circle
+              key={arc.key}
+              cx="44"
+              cy="44"
+              r={radius}
+              fill="none"
+              stroke={arc.color}
+              strokeWidth={isHovered ? 12 : 10}
+              strokeDasharray={`${arc.visibleLen} ${circumference}`}
+              strokeDashoffset={arc.dashOffset}
+              strokeLinecap="butt"
+              className="cursor-pointer transition-all duration-150"
+              style={{ opacity: dimmed ? 0.3 : 1 }}
+              onMouseEnter={() => onHover(arc.key)}
+              onMouseLeave={() => onHover(null)}
+            >
+              <title>{`${arc.label}：${arc.value.toLocaleString('zh-CN')} 次（${arc.sharePercent.toFixed(1)}%）`}</title>
+            </circle>
+          )
+        })}
+      </svg>
+      <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center text-center num-tabular">
+        <span className="text-[14px] leading-none font-semibold tracking-tight text-[var(--foreground)]">
+          {hoveredSeg ? `${hoveredSeg.sharePercent.toFixed(1)}%` : centerValue}
+        </span>
+        <span className="mt-1 max-w-[56px] truncate text-[10px] leading-none text-[var(--muted-foreground)]">
+          {hoveredSeg ? hoveredSeg.label : centerLabel}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+function getSuccessRateToneClass(rate: number | null): string {
+  if (rate === null) return 'text-[var(--subtle-foreground)]'
+  if (rate >= 90) return 'text-[var(--status-normal)]'
+  if (rate >= 80) return 'text-[var(--status-limited)]'
+  return 'text-[var(--status-abnormal)]'
+}
+
 export function DerivedOverviewCharts({
   stats,
   channelCatalogMap,
@@ -487,26 +601,38 @@ export function DerivedOverviewCharts({
   const hasOtherModel = models.some((m) => m.isOther)
   const namedChannelCount = channels.filter((c) => c.present && c.total > 0).length
 
-  const emptyChartReason = (() => {
+  const emptyChartState: { title: string; description?: string } | null = (() => {
     if (allUncovered) {
       return isInvalidated
-        ? '历史统计代次正在重建，当前区间尚无已覆盖时间桶，不绘制假 0 曲线。'
-        : '历史统计回填尚未覆盖当前区间，已断开未覆盖时段，不绘制假 0 曲线。'
+        ? {
+            title: '历史统计正在重建',
+            description: coverage.notice || '重建完成后将自动展示趋势曲线。',
+          }
+        : {
+            title: '所选区间尚在回填中',
+            description: coverage.notice || '未覆盖时段已留白，待回填后展示。',
+          }
     }
     if (buckets.length === 0) {
-      return '当前所选范围暂无可展示时间桶。'
+      return { title: '当前区间暂无趋势数据' }
     }
     if (view === 'success_rate' && !hasSuccessRatePoint) {
-      return '当前区间暂无已记录调用，成功率无有效样本（—），不绘制假 0%。'
+      return {
+        title: '当前区间暂无调用记录',
+        description: '暂无有效成功率样本。',
+      }
     }
     if (view === 'avg_duration' && !hasDurationPoint) {
-      return '当前区间无有效耗时样本（平均耗时：—），不绘制假 0ms。'
+      return {
+        title: '当前区间暂无耗时样本',
+        description: '暂无可统计的响应耗时数据。',
+      }
     }
     if (view === 'channels' && channelSeries.length === 0) {
-      return '当前区间暂无分渠道已记录调用数据。'
+      return { title: '当前区间暂无渠道调用数据' }
     }
     if (view === 'models' && normalizedModelSeries.length === 0) {
-      return '当前区间暂无模型请求分布数据。'
+      return { title: '当前区间暂无模型调用数据' }
     }
     return null
   })()
@@ -541,47 +667,41 @@ export function DerivedOverviewCharts({
       aria-label="调用趋势与模型占比"
       className="grid grid-cols-1 gap-[12px] lg:grid-cols-12"
     >
-      {/* 左卡（8 列）：5 视角分析趋势图 + 面积/柱状切换 */}
+      {/* 左卡（8 列）：分析趋势图（卡头同行对齐，窄屏优雅折行） */}
       <Card className="flex min-w-0 flex-col lg:col-span-8">
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 pb-2 pt-3.5">
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            {view === 'avg_duration' ? (
-              <Clock
-                size={15}
-                className="shrink-0 text-[var(--chart-4)]"
-                aria-hidden="true"
-              />
-            ) : view === 'channels' || view === 'models' ? (
-              <Layers
-                size={15}
-                className="shrink-0 text-[var(--primary)]"
-                aria-hidden="true"
-              />
-            ) : (
-              <TrendingUp
-                size={15}
-                className="shrink-0 text-[var(--primary)]"
-                aria-hidden="true"
-              />
-            )}
-            <CardTitle>{VIEW_TITLES[view]}</CardTitle>
-            <span className="rounded-md bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] font-medium text-[var(--muted-foreground)] num-tabular">
-              {stats.chartRangeLabel} ·{' '}
-              {stats.granularity === 'hour' ? '按小时' : '按日'}
+        <CardHeader className="flex min-h-[50px] flex-row flex-wrap items-center justify-between gap-x-3 gap-y-2 px-4 pt-3 pb-2">
+          <div className="flex min-w-0 flex-wrap items-baseline gap-2.5">
+            <CardTitle className="text-section-title">
+              {VIEW_TITLES[view]}
+            </CardTitle>
+            <span className="font-sans text-[12px] text-[var(--muted-foreground)] tabular-nums">
+              {stats.chartRangeLabel} · {totals.total.toLocaleString('zh-CN')} 次
             </span>
           </div>
 
-          <div className="flex flex-wrap items-center gap-1.5">
-            <SegmentedControl
+          <div className="ml-auto flex shrink-0 flex-wrap items-center gap-2">
+            <Select
               value={view}
               onValueChange={(next) => {
-                setView(next)
+                setView(next as DerivedTrendView)
                 setSolo(null)
               }}
-              options={VIEW_OPTIONS}
-              ariaLabel="趋势分析维度"
-              size="xs"
-            />
+            >
+              <SelectTrigger
+                size="sm"
+                aria-label="趋势分析维度"
+                className="h-[30px] min-w-[6.5rem] rounded-lg px-2.5 text-[12px]"
+              >
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
+                {VIEW_OPTIONS.map((option) => (
+                  <SelectItem key={option.value} value={option.value}>
+                    {option.label}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
             <SegmentedControl
               value={chartShape}
               onValueChange={onChartShapeChange}
@@ -592,58 +712,34 @@ export function DerivedOverviewCharts({
           </div>
         </CardHeader>
 
-        <CardContent className="flex flex-1 flex-col justify-between gap-2 pt-1 pb-3">
+        <CardContent className="flex flex-1 flex-col justify-between gap-2 px-4 pt-1 pb-3">
           {hasPartialCoverageBanner && (
             <div
               role="status"
-              className={cn(
-                'flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border px-2.5 py-1.5 text-[11.5px] num-tabular',
-                coverage.status === 'invalidated'
-                  ? 'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/40 text-[var(--foreground)]'
-                  : coverage.status === 'building'
-                    ? 'border-[var(--status-info-border)] bg-[var(--status-info-bg)]/40 text-[var(--foreground)]'
-                    : 'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 text-[var(--foreground)]',
-              )}
+              className="flex flex-wrap items-center gap-x-2 gap-y-1 rounded-lg border border-[var(--border)] bg-[var(--background)]/75 px-3 py-1.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular"
             >
-              <Badge
-                variant={coverageBadge.variant}
-                className="h-[19px] px-1.5 text-[10.5px]"
-              >
+              <span className="font-medium text-[var(--foreground)]">
                 {coverageBadge.label}
-              </Badge>
-              <span className="text-[var(--muted-foreground)]">
+              </span>
+              <span>
                 {uncoveredCount > 0
-                  ? `${uncoveredCount}/${buckets.length} 个未覆盖时段已断开留白（不补零）`
+                  ? `${uncoveredCount}/${buckets.length} 个未覆盖时段已自动留白`
                   : coverage.notice || '当前区间尚未完全覆盖'}
                 {coveredBoundaryText ? ` · 已覆盖 ${coveredBoundaryText}` : ''}
               </span>
             </div>
           )}
 
-          {emptyChartReason ? (
-            <div className="flex h-[224px] flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border-strong)] bg-[var(--canvas)]/55 px-4 text-center">
-              {isInvalidated || coverage.status === 'lagging' ? (
-                <AlertTriangle
-                  size={18}
-                  className="text-[var(--status-limited)]"
-                  aria-hidden="true"
-                />
-              ) : (
-                <Info
-                  size={18}
-                  className="text-[var(--status-info)]"
-                  aria-hidden="true"
-                />
-              )}
-              <p className="text-[13px] font-medium text-[var(--foreground)]">
-                {emptyChartReason}
-              </p>
-              {coverage.notice && (
-                <p className="max-w-[520px] text-[11.5px] text-[var(--muted-foreground)]">
-                  {coverage.notice}
-                </p>
-              )}
-            </div>
+          {emptyChartState ? (
+            <EmptyState
+              slot="chart-empty-state"
+              variant="table"
+              tone="neutral"
+              icon={<BarChart3 strokeWidth={1.75} />}
+              title={emptyChartState.title}
+              description={emptyChartState.description}
+              className="min-h-[224px] py-6"
+            />
           ) : (
             <div
               className="h-[224px] w-full min-w-0 num-tabular"
@@ -1591,19 +1687,12 @@ export function DerivedOverviewCharts({
         </CardContent>
       </Card>
 
-      {/* 右卡（4 列）：模型 / 渠道占比分析（显式分母、绝不猜模型归属渠道） */}
+      {/* 右卡（4 列）：模型 / 渠道占比与聚合排行（卡头同行左右对齐；上半圆环占比 + 下半紧凑排行；空态双轴居中） */}
       <Card className="flex min-w-0 flex-col lg:col-span-4">
-        <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 pb-2 pt-3.5">
-          <div className="flex min-w-0 items-center gap-2">
-            <PieChart
-              size={15}
-              className="shrink-0 text-[var(--chart-6)]"
-              aria-hidden="true"
-            />
-            <CardTitle>
-              {breakdownMode === 'models' ? '模型调用占比' : '渠道调用占比'}
-            </CardTitle>
-          </div>
+        <CardHeader className="flex min-h-[50px] flex-row items-center justify-between gap-2 px-4 pt-3 pb-2">
+          <CardTitle className="text-section-title truncate">
+            {breakdownMode === 'models' ? '模型调用占比' : '渠道调用占比'}
+          </CardTitle>
           <SegmentedControl
             value={breakdownMode}
             onValueChange={(next) => {
@@ -1613,89 +1702,113 @@ export function DerivedOverviewCharts({
             options={BREAKDOWN_OPTIONS}
             ariaLabel="占比构成视角"
             size="xs"
+            className="shrink-0"
           />
         </CardHeader>
 
-        <CardContent className="flex flex-1 flex-col justify-between gap-3 pt-1 pb-3.5">
+        <CardContent className="flex flex-1 flex-col px-4 pt-1 pb-3.5">
           {allUncovered ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border)] bg-[var(--canvas)]/50 px-4 py-8 text-center">
-              <p className="text-[13px] font-medium text-[var(--foreground)]">
-                {isInvalidated ? '统计代次重建中' : '等待回填覆盖'}
-              </p>
-              <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                尚无已覆盖时间桶，暂不展示占比构成
-              </p>
-            </div>
+            <EmptyState
+              slot="chart-empty-state"
+              variant="table"
+              tone="neutral"
+              icon={<PieChart strokeWidth={1.75} />}
+              title={isInvalidated ? '历史统计正在重建' : '等待回填覆盖'}
+              description="暂无已覆盖统计数据，暂不展示占比构成。"
+              className="flex min-h-[224px] flex-1 flex-col items-center justify-center py-6"
+            />
           ) : breakdownMode === 'models' ? (
             models.length === 0 ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border)] bg-[var(--canvas)]/50 px-4 py-8 text-center">
-                <p className="text-[13px] font-medium text-[var(--foreground)]">
-                  当前区间暂无模型调用记录
-                </p>
-                <p className="text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                  占比分母：总已记录调用 {totals.total.toLocaleString('zh-CN')}{' '}
-                  次
-                </p>
-              </div>
+              <EmptyState
+                slot="chart-empty-state"
+                variant="table"
+                tone="neutral"
+                icon={<PieChart strokeWidth={1.75} />}
+                title="当前区间暂无模型调用记录"
+                description={`总已记录调用 ${totals.total.toLocaleString('zh-CN')} 次`}
+                className="flex min-h-[224px] flex-1 flex-col items-center justify-center py-6"
+              />
             ) : (
-              <div className="space-y-2.5">
-                <div className="flex items-baseline justify-between gap-2 num-tabular">
-                  <div className="flex items-baseline gap-1.5">
-                    <span className="text-[20px] font-semibold leading-none tracking-tight text-[var(--foreground)]">
-                      {topModel ? `${topModel.sharePercent.toFixed(1)}%` : '—'}
-                    </span>
-                    <span className="text-[12px] text-[var(--muted-foreground)]">
-                      Top 1 占比
-                    </span>
+              <div className="flex flex-1 flex-col gap-3">
+                {/* 上半：圆环占比 + 聚合核心指标 */}
+                <div className="flex items-center gap-3.5 pt-0.5 num-tabular">
+                  <DonutShareRing
+                    segments={models.map((item, idx) => ({
+                      key: `${item.present ? 'p' : 'u'}-${item.isOther ? 'o' : 'n'}-${item.model}`,
+                      label: formatStatsModelLabel(item),
+                      value: item.total,
+                      sharePercent: item.sharePercent,
+                      color: getStatsModelColor(item, idx),
+                    }))}
+                    hoveredKey={hoveredKey}
+                    onHover={setHoveredKey}
+                    centerValue={
+                      topModel ? `${topModel.sharePercent.toFixed(1)}%` : '—'
+                    }
+                    centerLabel="Top 1"
+                    ariaLabel={`模型调用占比圆环，展示 ${models.length} 项`}
+                  />
+
+                  <div className="min-w-0 flex-1 space-y-1">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[12px] text-[var(--muted-foreground)]">
+                        活跃模型
+                      </span>
+                      <span className="text-[14px] font-semibold text-[var(--foreground)]">
+                        {totals.activeModelCount} 款
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                      <span className="text-[var(--muted-foreground)]">
+                        整体成功率
+                      </span>
+                      <span
+                        className={cn(
+                          'font-medium',
+                          getSuccessRateToneClass(
+                            totals.total > 0 ? totals.successRate : null,
+                          ),
+                        )}
+                      >
+                        {formatRatePercent(
+                          totals.total > 0 ? totals.successRate : null,
+                        )}
+                      </span>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                      <span className="text-[var(--muted-foreground)]">
+                        平均耗时
+                      </span>
+                      <span className="font-medium text-[var(--foreground)]">
+                        {formatDurationMs(
+                          totals.avgDurationMs,
+                          totals.durationSampleCount,
+                        )}
+                      </span>
+                    </div>
+                    <p
+                      className="truncate pt-0.5 text-[11px] text-[var(--subtle-foreground)]"
+                      title={`共 ${totals.total.toLocaleString('zh-CN')} 次（具名 ${totals.namedModelCallsTotal.toLocaleString('zh-CN')}${totals.unnamedModelCallsTotal > 0 ? ` · 未标 ${totals.unnamedModelCallsTotal.toLocaleString('zh-CN')}` : ''}${hasOtherModel ? ' · 含其他模型' : ''}）`}
+                    >
+                      共 {totals.total.toLocaleString('zh-CN')} 次（具名{' '}
+                      {totals.namedModelCallsTotal.toLocaleString('zh-CN')}
+                      {totals.unnamedModelCallsTotal > 0
+                        ? ` · 未标 ${totals.unnamedModelCallsTotal.toLocaleString('zh-CN')}`
+                        : ''}
+                      {hasOtherModel ? ' · 含其他模型' : ''}）
+                    </p>
                   </div>
-                  <span className="text-[12px] text-[var(--muted-foreground)]">
-                    活跃 {totals.activeModelCount} 款模型
-                  </span>
                 </div>
 
-                {/* 显式标注占比分母与构成（具名 / 未标 / 其他） */}
-                <p className="rounded-md bg-[var(--elevated)]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--muted-foreground)] num-tabular">
-                  占比分母：总已记录调用 {totals.total.toLocaleString('zh-CN')}{' '}
-                  次（具名样本 {totals.namedModelCallsTotal.toLocaleString('zh-CN')}
-                  {totals.unnamedModelCallsTotal > 0
-                    ? ` · 未标模型 ${totals.unnamedModelCallsTotal.toLocaleString('zh-CN')}`
-                    : ''}
-                  {hasOtherModel ? ' · 长尾归入其他模型' : ''}）
-                </p>
-
-                <div
-                  className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-[var(--elevated)]"
-                  role="img"
-                  aria-label={`模型调用占比分布，展示 ${models.length} 项`}
-                >
-                  {models.map((item, idx) => {
-                    const key = `${item.present ? 'p' : 'u'}-${item.isOther ? 'o' : 'n'}-${item.model}`
-                    const label = formatStatsModelLabel(item)
-                    const color = getStatsModelColor(item, idx)
-                    const dimmed = hoveredKey !== null && hoveredKey !== key
-                    return (
-                      <div
-                        key={key}
-                        onMouseEnter={() => setHoveredKey(key)}
-                        onMouseLeave={() => setHoveredKey(null)}
-                        title={`${label}：${item.total} 次（${item.sharePercent.toFixed(1)}%）`}
-                        className="h-full rounded-[2px] transition-opacity duration-150"
-                        style={{
-                          flex: `${Math.max(item.total, 1)} 1 0`,
-                          backgroundColor: color,
-                          opacity: dimmed ? 0.3 : 1,
-                        }}
-                      />
-                    )
-                  })}
-                </div>
-
-                <ul className="console-scroll max-h-[210px] divide-y divide-[var(--border)]/70 overflow-y-auto">
+                {/* 下半：紧凑模型排行明细（排名、调用次数、占比、成功率、平均耗时） */}
+                <ul className="console-scroll max-h-[196px] flex-1 divide-y divide-[var(--border)]/60 overflow-y-auto border-t border-[var(--border)]/70 pt-1">
                   {models.map((item, idx) => {
                     const key = `${item.present ? 'p' : 'u'}-${item.isOther ? 'o' : 'n'}-${item.model}`
                     const label = formatStatsModelLabel(item)
                     const color = getStatsModelColor(item, idx)
                     const isSpecial = !item.present || item.isOther
+                    const rankText = isSpecial ? '—' : `${idx + 1}`
+                    const effectiveRate = item.total > 0 ? item.successRate : null
                     const dimmed = hoveredKey !== null && hoveredKey !== key
                     return (
                       <li key={key}>
@@ -1703,15 +1816,18 @@ export function DerivedOverviewCharts({
                           onMouseEnter={() => setHoveredKey(key)}
                           onMouseLeave={() => setHoveredKey(null)}
                           className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-[8px] text-left text-[12.5px] transition-colors',
+                            'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[12px] transition-colors',
                             hoveredKey === key && 'bg-[var(--hover)]',
-                            dimmed && 'opacity-50',
+                            dimmed && 'opacity-45',
                           )}
                         >
                           <div className="min-w-0 flex-1">
-                            <div className="flex min-w-0 items-center gap-2">
+                            <div className="flex min-w-0 items-center gap-1.5">
+                              <span className="w-4 shrink-0 text-center text-[11px] text-[var(--subtle-foreground)] num-tabular">
+                                {rankText}
+                              </span>
                               <span
-                                className="h-2 w-2 shrink-0 rounded-full"
+                                className="size-2 shrink-0 rounded-full"
                                 style={{ backgroundColor: color }}
                                 aria-hidden="true"
                               />
@@ -1731,16 +1847,37 @@ export function DerivedOverviewCharts({
                                 </span>
                               )}
                             </div>
-                            <div className="mt-0.5 pl-4 text-[11px] text-[var(--subtle-foreground)] num-tabular">
-                              成功率 {formatRatePercent(item.successRate)} · 均耗{' '}
-                              {formatDurationMs(
-                                item.avgDurationMs,
-                                item.durationSampleCount,
-                              )}
+                            <div
+                              className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-[26px] text-[11px] text-[var(--muted-foreground)] num-tabular"
+                              title={
+                                item.total > 0
+                                  ? `成功 ${item.success} / 失败 ${item.failed} / 限流 ${item.limited}${item.unknown > 0 ? ` / 未知 ${item.unknown}` : ''}`
+                                  : undefined
+                              }
+                            >
+                              <span>
+                                成功率{' '}
+                                <span
+                                  className={cn(
+                                    'font-medium',
+                                    getSuccessRateToneClass(effectiveRate),
+                                  )}
+                                >
+                                  {formatRatePercent(effectiveRate)}
+                                </span>
+                              </span>
+                              <span>·</span>
+                              <span>
+                                均耗{' '}
+                                {formatDurationMs(
+                                  item.avgDurationMs,
+                                  item.durationSampleCount,
+                                )}
+                              </span>
                             </div>
                           </div>
                           <div className="flex shrink-0 flex-col items-end num-tabular">
-                            <span className="font-medium text-[var(--foreground)]">
+                            <span className="font-semibold text-[var(--foreground)]">
                               {item.total.toLocaleString('zh-CN')} 次
                             </span>
                             <span className="text-[11px] text-[var(--muted-foreground)]">
@@ -1755,64 +1892,85 @@ export function DerivedOverviewCharts({
               </div>
             )
           ) : channels.length === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 rounded-xl border border-dashed border-[var(--border)] bg-[var(--canvas)]/50 px-4 py-8 text-center">
-              <p className="text-[13px] font-medium text-[var(--foreground)]">
-                当前区间暂无渠道调用记录
-              </p>
-            </div>
+            <EmptyState
+              slot="chart-empty-state"
+              variant="table"
+              tone="neutral"
+              icon={<PieChart strokeWidth={1.75} />}
+              title="当前区间暂无渠道调用记录"
+              className="flex min-h-[224px] flex-1 flex-col items-center justify-center py-6"
+            />
           ) : (
-            <div className="space-y-2.5">
-              <div className="flex items-baseline justify-between gap-2 num-tabular">
-                <div className="flex items-baseline gap-1.5">
-                  <span className="text-[20px] font-semibold leading-none tracking-tight text-[var(--foreground)]">
-                    {topChannel ? `${topChannel.sharePercent.toFixed(1)}%` : '—'}
-                  </span>
-                  <span className="text-[12px] text-[var(--muted-foreground)]">
-                    主力渠道占比
-                  </span>
+            <div className="flex flex-1 flex-col gap-3">
+              {/* 上半：渠道圆环占比 + 汇总指标 */}
+              <div className="flex items-center gap-3.5 pt-0.5 num-tabular">
+                <DonutShareRing
+                  segments={channels.map((ch, idx) => ({
+                    key: `${ch.present ? 'p' : 'u'}-${ch.channelId}`,
+                    label: formatStatsChannelLabel(ch, channelCatalogMap),
+                    value: ch.total,
+                    sharePercent: ch.sharePercent,
+                    color: ch.present
+                      ? getChannelColor(ch.channelId, idx)
+                      : 'var(--status-disabled-bar)',
+                  }))}
+                  hoveredKey={hoveredKey}
+                  onHover={setHoveredKey}
+                  centerValue={
+                    topChannel ? `${topChannel.sharePercent.toFixed(1)}%` : '—'
+                  }
+                  centerLabel="主力渠道"
+                  ariaLabel={`渠道调用占比圆环，共 ${channels.length} 项`}
+                />
+
+                <div className="min-w-0 flex-1 space-y-1">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[12px] text-[var(--muted-foreground)]">
+                      活跃渠道
+                    </span>
+                    <span className="text-[14px] font-semibold text-[var(--foreground)]">
+                      {namedChannelCount} 个
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                    <span className="text-[var(--muted-foreground)]">
+                      整体成功率
+                    </span>
+                    <span
+                      className={cn(
+                        'font-medium',
+                        getSuccessRateToneClass(
+                          totals.total > 0 ? totals.successRate : null,
+                        ),
+                      )}
+                    >
+                      {formatRatePercent(
+                        totals.total > 0 ? totals.successRate : null,
+                      )}
+                    </span>
+                  </div>
+                  <div className="flex items-baseline justify-between gap-2 text-[12px]">
+                    <span className="text-[var(--muted-foreground)]">
+                      平均耗时
+                    </span>
+                    <span className="font-medium text-[var(--foreground)]">
+                      {formatDurationMs(
+                        totals.avgDurationMs,
+                        totals.durationSampleCount,
+                      )}
+                    </span>
+                  </div>
+                  <p className="truncate pt-0.5 text-[11px] text-[var(--subtle-foreground)]">
+                    共 {totals.total.toLocaleString('zh-CN')} 次
+                    {totals.unnamedChannelCallsTotal > 0
+                      ? `（具名 ${totals.namedChannelCallsTotal.toLocaleString('zh-CN')} · 未标 ${totals.unnamedChannelCallsTotal.toLocaleString('zh-CN')}）`
+                      : ''}
+                  </p>
                 </div>
-                <span className="text-[12px] text-[var(--muted-foreground)]">
-                  {namedChannelCount} 个活跃渠道
-                </span>
               </div>
 
-              <p className="rounded-md bg-[var(--elevated)]/80 px-2.5 py-1.5 text-[11px] leading-snug text-[var(--muted-foreground)] num-tabular">
-                占比分母：总已记录调用 {totals.total.toLocaleString('zh-CN')} 次
-                {totals.unnamedChannelCallsTotal > 0
-                  ? `（具名渠道 ${totals.namedChannelCallsTotal.toLocaleString('zh-CN')} · 未标渠道 ${totals.unnamedChannelCallsTotal.toLocaleString('zh-CN')}）`
-                  : ''}
-              </p>
-
-              <div
-                className="flex h-2.5 w-full gap-[2px] overflow-hidden rounded-full bg-[var(--elevated)]"
-                role="img"
-                aria-label={`渠道调用占比分布，共 ${channels.length} 项`}
-              >
-                {channels.map((ch, idx) => {
-                  const key = `${ch.present ? 'p' : 'u'}-${ch.channelId}`
-                  const label = formatStatsChannelLabel(ch, channelCatalogMap)
-                  const color = ch.present
-                    ? getChannelColor(ch.channelId, idx)
-                    : 'var(--status-disabled-bar)'
-                  const dimmed = hoveredKey !== null && hoveredKey !== key
-                  return (
-                    <div
-                      key={key}
-                      onMouseEnter={() => setHoveredKey(key)}
-                      onMouseLeave={() => setHoveredKey(null)}
-                      title={`${label}：${ch.total} 次（${ch.sharePercent.toFixed(1)}%）`}
-                      className="h-full rounded-[2px] transition-opacity duration-150"
-                      style={{
-                        flex: `${Math.max(ch.total, 1)} 1 0`,
-                        backgroundColor: color,
-                        opacity: dimmed ? 0.3 : 1,
-                      }}
-                    />
-                  )
-                })}
-              </div>
-
-              <ul className="console-scroll max-h-[210px] divide-y divide-[var(--border)]/70 overflow-y-auto">
+              {/* 下半：紧凑渠道排行明细（调用次数、占比、成功率、平均耗时 + 可下钻） */}
+              <ul className="console-scroll max-h-[196px] flex-1 divide-y divide-[var(--border)]/60 overflow-y-auto border-t border-[var(--border)]/70 pt-1">
                 {channels.map((ch, idx) => {
                   const key = `${ch.present ? 'p' : 'u'}-${ch.channelId}`
                   const label = formatStatsChannelLabel(ch, channelCatalogMap)
@@ -1823,13 +1981,19 @@ export function DerivedOverviewCharts({
                     ch.present && isRetainedAccountChannel(ch.channelId)
                       ? ch.channelId
                       : null
+                  const rankText = ch.present ? `${idx + 1}` : '—'
+                  const effectiveRate = ch.total > 0 ? ch.successRate : null
+                  const failedAndLimited = ch.failed + ch.limited
                   const dimmed = hoveredKey !== null && hoveredKey !== key
                   const rowInner = (
                     <>
                       <div className="min-w-0 flex-1">
-                        <div className="flex min-w-0 items-center gap-2">
+                        <div className="flex min-w-0 items-center gap-1.5">
+                          <span className="w-4 shrink-0 text-center text-[11px] text-[var(--subtle-foreground)] num-tabular">
+                            {rankText}
+                          </span>
                           <span
-                            className="h-2.5 w-2.5 shrink-0 rounded-full"
+                            className="size-2 shrink-0 rounded-full"
                             style={{ backgroundColor: color }}
                             aria-hidden="true"
                           />
@@ -1846,11 +2010,40 @@ export function DerivedOverviewCharts({
                             </span>
                           )}
                         </div>
-                        <div className="mt-0.5 pl-4 text-[11px] text-[var(--subtle-foreground)] num-tabular">
-                          成功率 {formatRatePercent(ch.successRate)} · 均耗{' '}
-                          {formatDurationMs(
-                            ch.avgDurationMs,
-                            ch.durationSampleCount,
+                        <div
+                          className="mt-0.5 flex flex-wrap items-center gap-x-2 pl-[26px] text-[11px] text-[var(--muted-foreground)] num-tabular"
+                          title={
+                            ch.total > 0
+                              ? `成功 ${ch.success} / 失败 ${ch.failed} / 限流 ${ch.limited}${ch.unknown > 0 ? ` / 未知 ${ch.unknown}` : ''}`
+                              : undefined
+                          }
+                        >
+                          <span>
+                            成功率{' '}
+                            <span
+                              className={cn(
+                                'font-medium',
+                                getSuccessRateToneClass(effectiveRate),
+                              )}
+                            >
+                              {formatRatePercent(effectiveRate)}
+                            </span>
+                          </span>
+                          <span>·</span>
+                          <span>
+                            均耗{' '}
+                            {formatDurationMs(
+                              ch.avgDurationMs,
+                              ch.durationSampleCount,
+                            )}
+                          </span>
+                          {failedAndLimited > 0 && (
+                            <>
+                              <span>·</span>
+                              <span className="text-[var(--status-abnormal)]">
+                                异常 {failedAndLimited}
+                              </span>
+                            </>
                           )}
                         </div>
                       </div>
@@ -1876,9 +2069,9 @@ export function DerivedOverviewCharts({
                             onDrilldownAccounts?.({ channel: drilldownChannel })
                           }
                           className={cn(
-                            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-[9px] text-left text-[12.5px] transition-colors',
+                            'flex w-full cursor-pointer items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[12px] transition-colors',
                             hoveredKey === key && 'bg-[var(--hover)]',
-                            dimmed && 'opacity-50',
+                            dimmed && 'opacity-45',
                           )}
                         >
                           {rowInner}
@@ -1888,9 +2081,9 @@ export function DerivedOverviewCharts({
                           onMouseEnter={() => setHoveredKey(key)}
                           onMouseLeave={() => setHoveredKey(null)}
                           className={cn(
-                            'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-[9px] text-left text-[12.5px] transition-colors',
+                            'flex w-full items-center justify-between gap-2 rounded-md px-1.5 py-1.5 text-left text-[12px] transition-colors',
                             hoveredKey === key && 'bg-[var(--hover)]',
-                            dimmed && 'opacity-50',
+                            dimmed && 'opacity-45',
                           )}
                         >
                           {rowInner}

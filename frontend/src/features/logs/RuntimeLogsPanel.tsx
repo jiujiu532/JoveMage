@@ -1,25 +1,20 @@
 import * as React from 'react'
 import {
   AlertTriangle,
+  ArrowUpToLine,
   Check,
   ChevronDown,
+  ChevronRight,
   Copy,
   Download,
-  FunnelX,
-  Inbox,
-  Info,
-  Lock,
-  Pause,
-  Play,
-  Search,
   SlidersHorizontal,
-  Unlock,
-  X,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { isAbortError } from '@/api/http'
-import { StatPills, type StatPillItem } from '@/components/console/StatPills'
-import { Badge } from '@/components/ui/badge'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -27,13 +22,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   Select,
   SelectContent,
@@ -41,6 +34,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   Tooltip,
   TooltipContent,
@@ -73,9 +67,125 @@ import {
 } from './logsFormat'
 
 type RuntimeLevelFilter = 'all' | RuntimeLogLevel
+type TerminalLevelTone = 'info' | 'warn' | 'error' | 'debug'
 
 const AUTO_REFRESH_INTERVAL_MS = 8_000
 const DEFAULT_MEMORY_CAPACITY = 1000
+const FOLLOW_PAUSE_THRESHOLD_PX = 24
+const FOLLOW_RESUME_THRESHOLD_PX = 16
+const MAX_INLINE_KV_VALUE_LEN = 96
+
+interface ParsedStructuredLog {
+  readonly headline: string
+  readonly pairs: ReadonlyArray<{ readonly key: string; readonly value: string }>
+  readonly prettyJson: string
+}
+
+function resolveTerminalLevelTone(level: string | undefined): TerminalLevelTone {
+  const normalized = String(level ?? '')
+    .trim()
+    .toLowerCase()
+  switch (normalized) {
+    case 'error':
+    case 'fatal':
+    case 'critical':
+      return 'error'
+    case 'warn':
+    case 'warning':
+      return 'warn'
+    case 'debug':
+      return 'debug'
+    case 'info':
+    default:
+      return 'info'
+  }
+}
+
+function formatCompactJsonValue(value: unknown): string {
+  if (value === null) return 'null'
+  if (value === undefined) return ''
+  if (typeof value === 'string') {
+    const clean = value.replace(/\s+/g, ' ').trim()
+    if (clean.length > MAX_INLINE_KV_VALUE_LEN) {
+      return `${clean.slice(0, MAX_INLINE_KV_VALUE_LEN - 1)}…`
+    }
+    return clean
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value)
+  }
+  try {
+    const serialized = JSON.stringify(value)
+    if (serialized.length > MAX_INLINE_KV_VALUE_LEN) {
+      return `${serialized.slice(0, MAX_INLINE_KV_VALUE_LEN - 1)}…`
+    }
+    return serialized
+  } catch {
+    return String(value)
+  }
+}
+
+/**
+ * 识别 JSON 格式的运行日志正文：
+ * - 自动提取 `event` / `msg` / `message` 作为高亮主事件文案；
+ * - 其余字段转为紧凑 `key=value` 列表，点击整行或展开键可原地展开格式化 JSON。
+ */
+function parseStructuredRuntimeMessage(
+  message: string,
+): ParsedStructuredLog | null {
+  const trimmed = message.trim()
+  if (!trimmed.startsWith('{') || !trimmed.endsWith('}')) {
+    return null
+  }
+  try {
+    const parsed: unknown = JSON.parse(trimmed)
+    if (
+      parsed === null ||
+      typeof parsed !== 'object' ||
+      Array.isArray(parsed)
+    ) {
+      return null
+    }
+    const record = parsed as Record<string, unknown>
+    const eventVal =
+      typeof record.event === 'string' && record.event.trim()
+        ? record.event.trim()
+        : ''
+    const msgVal =
+      typeof record.msg === 'string' && record.msg.trim()
+        ? record.msg.trim()
+        : typeof record.message === 'string' && record.message.trim()
+          ? record.message.trim()
+          : ''
+
+    const headlineParts: string[] = []
+    if (eventVal) headlineParts.push(eventVal)
+    if (msgVal && msgVal !== eventVal) headlineParts.push(msgVal)
+    const headline = headlineParts.join(' · ')
+
+    const consumedKeys = new Set<string>()
+    if (eventVal) consumedKeys.add('event')
+    if (typeof record.msg === 'string' && record.msg.trim()) {
+      consumedKeys.add('msg')
+    } else if (typeof record.message === 'string' && record.message.trim()) {
+      consumedKeys.add('message')
+    }
+
+    const pairs: Array<{ key: string; value: string }> = []
+    for (const [k, v] of Object.entries(record)) {
+      if (consumedKeys.has(k) || v === undefined) continue
+      pairs.push({ key: k, value: formatCompactJsonValue(v) })
+    }
+
+    return {
+      headline,
+      pairs,
+      prettyJson: JSON.stringify(record, null, 2),
+    }
+  } catch {
+    return null
+  }
+}
 
 /** 安全高亮关键词命中片段（纯文本切片，无正则注入或 HTML 拼接） */
 function renderHighlightedMessage(
@@ -97,7 +207,9 @@ function renderHighlightedMessage(
       parts.push(message.slice(cursor, idx))
     }
     parts.push(
-      <mark key={`hl-${keySeq++}`}>{message.slice(idx, idx + needle.length)}</mark>,
+      <mark key={`hl-${keySeq++}`}>
+        {message.slice(idx, idx + needle.length)}
+      </mark>,
     )
     cursor = idx + needle.length
     idx = lowerMsg.indexOf(lowerNeedle, cursor)
@@ -108,14 +220,20 @@ function renderHighlightedMessage(
   return parts
 }
 
+function hasActiveTextSelection(): boolean {
+  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+    return false
+  }
+  return Boolean(window.getSelection()?.toString())
+}
+
 /**
  * 运行日志面板（`/logs` 页内标签，所有参数仅驻留内存，绝不写入 URL）：
- * - 严格按后端返回 `sources` 展示真实来源（仅内存日志时绝不虚构磁盘文件读取选项）；
- * - 明确展示内存环形缓冲上限（最多 1000 条）与当前过滤命中数 `total`；
- * - 最新日志在前，默认刷新跟随顶部；「锁定滚动」仅停止自动回顶、不停止刷新；
- * - 可选「8 秒自动刷新」采用单飞串行 `setTimeout(8000)`（上一次请求彻底结束后才调度），
- *   切页签/离页/失活/维护态/401 立即清除定时器与 abort 在途请求；
- * - 仅支持复制当前面板与导出当前返回窗口 JSON，不提供文件读取、删除或无限翻页。
+ * - 单行紧凑工具栏 + DawmUI 深色终端视口 `.dk-log-console`；
+ * - 行号经 `.dk-logline::before { content: attr(data-line); }` 渲染，用户拖选/复制正文零行号污染；
+ * - JSON 行自动提取 `event`/`msg` 与紧凑 `key=value`，支持原地点击展开格式化 JSON；
+ * - 可选「8 秒自动刷新」采用单飞串行 `setTimeout(8000)`，切页签/离页/失活/维护态/401 立即清除定时器与 abort；
+ * - 底部 28px 终端状态脚条呈现内存环形缓冲计数与跟随最新状态。
  */
 export function RuntimeLogsPanel() {
   const { dataSource } = useConsoleServices()
@@ -123,19 +241,23 @@ export function RuntimeLogsPanel() {
   const isMobile = useIsMobileViewport()
 
   const [level, setLevel] = React.useState<RuntimeLevelFilter>('all')
-  const [source, setSource] = React.useState<string>('memory')
   const [searchInput, setSearchInput] = React.useState('')
   const [committedSearch, setCommittedSearch] = React.useState('')
   const [limit, setLimit] = React.useState<RuntimeLogsLimit>(() =>
     readRuntimeLogsLimitPreference(),
   )
-  const [scrollLocked, setScrollLocked] = React.useState(false)
+  // 智能跟随最新日志意图（最新日志在顶部）：用户离开顶部时自动暂停跟随，滚回顶部自动恢复
+  const [followLatest, setFollowLatest] = React.useState(true)
   const [autoRefresh, setAutoRefresh] = React.useState(false)
-  const [copiedLogs, setCopiedLogs] = React.useState(false)
   const [exportMenuOpen, setExportMenuOpen] = React.useState(false)
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false)
+  const [copiedWindow, setCopiedWindow] = React.useState(false)
+  const [expandedJsonState, setExpandedJsonState] = React.useState<{
+    scopeKey: string
+    ids: ReadonlySet<string>
+  }>({ scopeKey: '', ids: new Set() })
 
-  const scopeKey = `${session.sessionEpoch}|${level}|${source}|${committedSearch}|${limit}`
+  const scopeKey = `${session.sessionEpoch}|${level}|memory|${committedSearch}|${limit}`
 
   const [snapshotEntry, setSnapshotEntry] = React.useState<{
     scopeKey: string
@@ -152,23 +274,24 @@ export function RuntimeLogsPanel() {
   )
 
   const scrollContainerRef = React.useRef<HTMLDivElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const isComposingRef = React.useRef(false)
   const searchTimerRef = React.useRef<number | null>(null)
+  const copyFeedbackTimerRef = React.useRef<number | null>(null)
   const autoTimerRef = React.useRef<number | null>(null)
-  const copyTimerRef = React.useRef<number | null>(null)
   const activeAbortRef = React.useRef<AbortController | null>(null)
   const reqSeqRef = React.useRef(0)
   const inFlightRef = React.useRef(false)
   const mountedRef = React.useRef(true)
   const autoRefreshRef = React.useRef(autoRefresh)
-  const scrollLockedRef = React.useRef(scrollLocked)
+  const followLatestRef = React.useRef(followLatest)
   const sessionEpochRef = React.useRef(session.sessionEpoch)
   const authenticatedRef = React.useRef(session.authenticated)
   const suspendedRef = React.useRef(false)
 
   React.useLayoutEffect(() => {
     autoRefreshRef.current = autoRefresh
-    scrollLockedRef.current = scrollLocked
+    followLatestRef.current = followLatest
     sessionEpochRef.current = session.sessionEpoch
     authenticatedRef.current = session.authenticated
   })
@@ -200,9 +323,9 @@ export function RuntimeLogsPanel() {
         window.clearTimeout(searchTimerRef.current)
         searchTimerRef.current = null
       }
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = null
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
+        copyFeedbackTimerRef.current = null
       }
     }
   }, [abortActiveRequest, clearAutoTimer])
@@ -243,7 +366,7 @@ export function RuntimeLogsPanel() {
           const res = await listFn(
             {
               level: level !== 'all' ? level : undefined,
-              source: source || undefined,
+              source: 'memory',
               search: committedSearch || undefined,
               limit,
             },
@@ -263,8 +386,8 @@ export function RuntimeLogsPanel() {
           setSnapshotEntry({ scopeKey: targetScopeKey, data: res })
           setErrorEntry({ scopeKey: targetScopeKey, message: null })
 
-          // 最新日志在前：未锁定滚动时自动跟随顶部
-          if (!scrollLockedRef.current) {
+          // 最新日志在前：处于自动跟随态时随刷新定位至顶部，用户离开顶部浏览旧日志时不打断
+          if (followLatestRef.current) {
             scrollContainerRef.current?.scrollTo?.({ top: 0 })
           }
         } catch (err) {
@@ -337,7 +460,6 @@ export function RuntimeLogsPanel() {
       fetchingStore,
       level,
       limit,
-      source,
     ],
   )
 
@@ -426,14 +548,16 @@ export function RuntimeLogsPanel() {
         window.clearTimeout(searchTimerRef.current)
         searchTimerRef.current = null
       }
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = null
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
+        copyFeedbackTimerRef.current = null
       }
       setAutoRefresh(false)
-      setCopiedLogs(false)
+      setFollowLatest(true)
       setExportMenuOpen(false)
       setMobileFilterOpen(false)
+      setCopiedWindow(false)
+      setExpandedJsonState({ scopeKey: '', ids: new Set() })
       setSnapshotEntry({ scopeKey: '', data: null })
       setErrorEntry({ scopeKey: '', message: null })
     }
@@ -463,54 +587,25 @@ export function RuntimeLogsPanel() {
 
   const memoryCapacity = snapshot?.memoryCapacity ?? DEFAULT_MEMORY_CAPACITY
   const items = snapshot?.items ?? []
+  const activeExpandedIds =
+    expandedJsonState.scopeKey === scopeKey
+      ? expandedJsonState.ids
+      : new Set<string>()
 
-  const statPillItems = React.useMemo<StatPillItem[]>(
-    () => [
-      {
-        id: 'capacity',
-        label: '缓冲上限',
-        value: memoryCapacity,
-        tone: 'neutral',
-      },
-      {
-        id: 'total',
-        label: '命中',
-        value: snapshot ? snapshot.total : '—',
-        tone: 'primary',
-      },
-      {
-        id: 'shown',
-        label: '展示',
-        value: items.length,
-        tone: 'info',
-      },
-    ],
-    [items.length, memoryCapacity, snapshot],
+  const toggleExpandJsonRow = React.useCallback(
+    (id: string) => {
+      setExpandedJsonState((prev) => {
+        const nextSet = new Set(prev.scopeKey === scopeKey ? prev.ids : [])
+        if (nextSet.has(id)) {
+          nextSet.delete(id)
+        } else {
+          nextSet.add(id)
+        }
+        return { scopeKey, ids: nextSet }
+      })
+    },
+    [scopeKey],
   )
-
-  // 来源选项严格以服务端真实返回 sources 为准，绝不虚构磁盘文件选项
-  const sourceOptions = React.useMemo(() => {
-    const opts: Array<{ value: string; label: string }> = []
-    const hasMemory = snapshot ? snapshot.sources.memory : true
-    if (hasMemory) {
-      opts.push({ value: 'memory', label: '内存日志' })
-    }
-    const files = snapshot?.sources.files ?? []
-    for (const file of files) {
-      const clean = file.trim()
-      if (clean) {
-        opts.push({ value: clean, label: `文件：${clean}` })
-      }
-    }
-    if (opts.length === 0) {
-      opts.push({ value: 'memory', label: '内存日志' })
-    }
-    return opts
-  }, [snapshot])
-
-  const effectiveSource = sourceOptions.some((o) => o.value === source)
-    ? source
-    : (sourceOptions[0]?.value ?? 'memory')
 
   const scheduleSearch = (nextVal: string) => {
     if (searchTimerRef.current !== null) {
@@ -529,25 +624,48 @@ export function RuntimeLogsPanel() {
     setLimit(parsed)
   }
 
-  const handleCopyPanel = async () => {
-    if (items.length === 0) {
-      toast.info('当前面板无可复制日志')
-      return
+  const handleViewportScroll = (event: React.UIEvent<HTMLDivElement>) => {
+    const top = event.currentTarget.scrollTop
+    if (top > FOLLOW_PAUSE_THRESHOLD_PX && followLatestRef.current) {
+      followLatestRef.current = false
+      setFollowLatest(false)
+    } else if (top <= FOLLOW_RESUME_THRESHOLD_PX && !followLatestRef.current) {
+      followLatestRef.current = true
+      setFollowLatest(true)
     }
+  }
+
+  const handleJumpToLatest = () => {
+    followLatestRef.current = true
+    setFollowLatest(true)
+    scrollContainerRef.current?.scrollTo?.({ top: 0 })
+  }
+
+  const handleToggleFollow = () => {
+    if (followLatestRef.current) {
+      followLatestRef.current = false
+      setFollowLatest(false)
+    } else {
+      handleJumpToLatest()
+    }
+  }
+
+  const handleCopyWindow = async () => {
+    if (items.length === 0) return
     const text = items.map(formatRuntimeLogLine).join('\n')
     const ok = await copyTextSafely(text)
     if (ok) {
-      setCopiedLogs(true)
-      toast.success(`已复制当前窗口 ${items.length} 条运行日志`)
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
+      setCopiedWindow(true)
+      if (copyFeedbackTimerRef.current !== null) {
+        window.clearTimeout(copyFeedbackTimerRef.current)
       }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedLogs(false)
-        copyTimerRef.current = null
+      copyFeedbackTimerRef.current = window.setTimeout(() => {
+        copyFeedbackTimerRef.current = null
+        setCopiedWindow(false)
       }, 1500)
+      toast.success(`已复制当前 ${items.length} 条运行日志`)
     } else {
-      toast.error('复制失败，请检查浏览器剪贴板权限')
+      toast.error('复制运行日志失败，请检查剪贴板权限')
     }
   }
 
@@ -565,9 +683,7 @@ export function RuntimeLogsPanel() {
 
   const hasActiveFilters = level !== 'all' || Boolean(committedSearch)
   const mobileSheetBadgeCount =
-    (level !== 'all' ? 1 : 0) +
-    (scrollLocked ? 1 : 0) +
-    (autoRefresh ? 1 : 0)
+    (level !== 'all' ? 1 : 0) + (autoRefresh ? 1 : 0)
 
   const handleResetFilters = () => {
     if (searchTimerRef.current !== null) {
@@ -579,8 +695,42 @@ export function RuntimeLogsPanel() {
     setCommittedSearch('')
   }
 
+  const handleSearchChange = (val: string) => {
+    setSearchInput(val)
+    if (!isComposingRef.current) {
+      scheduleSearch(val)
+    }
+  }
+
+  const handleSearchClear = () => {
+    if (searchTimerRef.current !== null) {
+      window.clearTimeout(searchTimerRef.current)
+      searchTimerRef.current = null
+    }
+    setSearchInput('')
+    setCommittedSearch('')
+  }
+
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.key === 'Enter' &&
+      !isComposingRef.current &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault()
+      if (searchTimerRef.current !== null) {
+        window.clearTimeout(searchTimerRef.current)
+        searchTimerRef.current = null
+      }
+      setCommittedSearch(searchInput.trim())
+    }
+  }
+
   const refreshButton = (
-    <RefreshButton
+    <RefreshIconButton
+      compact={!isMobile}
+      fetching={isFetching}
+      stale={isRefreshError}
       label="刷新运行日志"
       onRefresh={() => fetchRuntimeLogs(scopeKey, 'manual')}
     />
@@ -591,18 +741,20 @@ export function RuntimeLogsPanel() {
       variant="outline"
       size="sm"
       disabled={items.length === 0}
-      onClick={() => void handleCopyPanel()}
-      className="h-7 px-2.5 text-[12px]"
+      onClick={() => void handleCopyWindow()}
+      aria-label="复制运行日志"
+      className="h-7 gap-1 px-2.5 text-[12px]"
     >
-      {copiedLogs ? (
+      {copiedWindow ? (
         <Check
           className="size-3.5 text-[var(--status-normal)]"
+          strokeWidth={1.75}
           aria-hidden="true"
         />
       ) : (
-        <Copy className="size-3.5" aria-hidden="true" />
+        <Copy className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
       )}
-      <span>{copiedLogs ? '已复制' : '复制'}</span>
+      <span>{copiedWindow ? '已复制' : '复制'}</span>
     </Button>
   )
 
@@ -616,9 +768,9 @@ export function RuntimeLogsPanel() {
           aria-label="导出运行日志"
           className="h-7 gap-1 px-2.5 text-[12px]"
         >
-          <Download className="size-3.5" aria-hidden="true" />
+          <Download className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
           <span>导出</span>
-          <ChevronDown className="size-3" aria-hidden="true" />
+          <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -639,34 +791,51 @@ export function RuntimeLogsPanel() {
           <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--foreground)]">
             <Download
               className="size-3.5 text-[var(--primary-text)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>导出当前窗口 JSON</span>
           </span>
           <span className="pl-5 text-[11px] text-[var(--muted-foreground)] num-tabular">
-            共 {items.length} 条内存运行日志
+            共 {items.length} 条运行日志
           </span>
         </button>
       </PopoverContent>
     </Popover>
   )
 
-  const clearAllButton = hasActiveFilters && (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="清除全部运行日志筛选"
-          onClick={handleResetFilters}
-          className="shrink-0 text-[var(--primary-text)] hover:bg-[var(--primary-soft)]"
-        >
-          <FunnelX className="size-4" aria-hidden="true" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-    </Tooltip>
+  const followStatusControl = !followLatest ? (
+    <Button
+      variant="subtle"
+      size="sm"
+      onClick={handleJumpToLatest}
+      aria-label="已暂停自动跟随，点击回到最新日志"
+      className="h-7 gap-1.5 px-2.5 text-[12px]"
+    >
+      <ArrowUpToLine className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+      <span>回到最新</span>
+    </Button>
+  ) : (
+    <Button
+      variant="ghost"
+      size="sm"
+      onClick={handleToggleFollow}
+      data-slot="runtime-follow-indicator"
+      aria-label="跟随最新，点击暂停自动跟随"
+      title="最新日志显示在顶部；点击可暂停自动跟随，向下滚动也会自动暂停"
+      className="h-7 gap-1.5 px-2 text-[12px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+    >
+      <span
+        aria-hidden="true"
+        className="size-1.5 rounded-full bg-[var(--status-normal-bar)]"
+      />
+      <span>跟随最新</span>
+    </Button>
   )
+
+  const totalText = snapshot ? snapshot.total.toLocaleString('en-US') : '—'
+  const shownText = snapshot ? items.length.toLocaleString('en-US') : '—'
+  const capacityText = memoryCapacity.toLocaleString('en-US')
 
   return (
     <div
@@ -675,194 +844,97 @@ export function RuntimeLogsPanel() {
         !isMobile && 'h-full min-h-0 flex-1',
       )}
     >
-      {/* DawmUI 双行工具栏：桌面 .dk-toolbar-box（无横线）；移动端紧凑双行 + 底部筛选 Sheet */}
+      {/* DawmUI 紧凑单行工具栏（桌面 .dk-toolbar-box 单行；移动端紧凑单行 + 底部筛选 Sheet） */}
       <section
         aria-label="运行日志筛选与控制工具栏"
         className="flex shrink-0 flex-col gap-2"
       >
         {isMobile ? (
-          <>
-            <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="运行日志关键词搜索"
-                  placeholder="搜索内存运行日志…"
-                  className="pl-8 pr-8"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                  }}
-                  onCompositionEnd={(e) => {
-                    isComposingRef.current = false
-                    const val = e.currentTarget.value
-                    setSearchInput(val)
-                    scheduleSearch(val)
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchInput(val)
-                    if (!isComposingRef.current) {
-                      scheduleSearch(val)
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault()
-                      if (searchTimerRef.current !== null) {
-                        window.clearTimeout(searchTimerRef.current)
-                        searchTimerRef.current = null
-                      }
-                      setCommittedSearch(searchInput.trim())
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空运行日志搜索"
-                    onClick={() => {
-                      if (searchTimerRef.current !== null) {
-                        window.clearTimeout(searchTimerRef.current)
-                        searchTimerRef.current = null
-                      }
-                      setSearchInput('')
-                      setCommittedSearch('')
-                    }}
-                    className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <ExpandableSearchInput
+              value={searchInput}
+              onChange={handleSearchChange}
+              onClear={handleSearchClear}
+              onCompositionStart={() => {
+                isComposingRef.current = true
+              }}
+              onCompositionEnd={(e) => {
+                isComposingRef.current = false
+                const val = e.currentTarget.value
+                setSearchInput(val)
+                scheduleSearch(val)
+              }}
+              onKeyDown={handleSearchKeyDown}
+              inputRef={searchInputRef}
+              ariaLabel="运行日志关键词搜索"
+              placeholder="搜索运行日志…"
+              clearLabel="清空运行日志搜索"
+            />
 
-              <Button
-                variant={mobileSheetBadgeCount > 0 ? 'subtle' : 'secondary'}
-                size="md"
-                onClick={() => setMobileFilterOpen(true)}
-                aria-label={
-                  mobileSheetBadgeCount > 0
-                    ? `筛选（已启用 ${mobileSheetBadgeCount} 项）`
-                    : '筛选'
-                }
-                className="shrink-0 px-3"
-              >
-                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-                <span>筛选</span>
-                {mobileSheetBadgeCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[11px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
-                    {mobileSheetBadgeCount}
-                  </span>
-                )}
-              </Button>
+            <Button
+              variant={mobileSheetBadgeCount > 0 ? 'subtle' : 'secondary'}
+              size="sm"
+              onClick={() => setMobileFilterOpen(true)}
+              aria-label={
+                mobileSheetBadgeCount > 0
+                  ? `筛选（已启用 ${mobileSheetBadgeCount} 项）`
+                  : '筛选'
+              }
+              className="h-8 shrink-0 px-2.5"
+            >
+              <SlidersHorizontal
+                className="size-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>筛选</span>
+              {mobileSheetBadgeCount > 0 && (
+                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
+                  {mobileSheetBadgeCount}
+                </span>
+              )}
+            </Button>
 
+            <div className="ml-auto flex shrink-0 items-center gap-1.5">
+              {!followLatest && followStatusControl}
               {refreshButton}
+              {copyButton}
+              {exportDropdown}
             </div>
-
-            <div className="flex items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2">
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="runtime-logs-meta"
-                className="console-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-[var(--muted-foreground)] num-tabular"
-              >
-                缓冲上限{' '}
-                <strong className="text-[var(--foreground)]">
-                  {memoryCapacity}
-                </strong>{' '}
-                · 命中{' '}
-                <strong className="text-[var(--foreground)]">
-                  {snapshot ? snapshot.total : '—'}
-                </strong>{' '}
-                · 展示{' '}
-                <strong className="text-[var(--foreground)]">
-                  {items.length}
-                </strong>
-              </div>
-              <div className="flex shrink-0 items-center gap-1.5">
-                {copyButton}
-                {exportDropdown}
-              </div>
-            </div>
-          </>
+          </div>
         ) : (
-          <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            {/* Row 1：弹性搜索 + 级别/来源/上限下拉 + 按需 FunnelX + 右侧锁定滚动/自动刷新 */}
-            <div className="flex flex-wrap items-center gap-2">
-              <div className="relative w-[200px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[260px]">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="运行日志关键词搜索"
-                  placeholder="搜索内存运行日志…"
-                  className="h-8 pl-8 pr-7 text-[12.5px]"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                  }}
-                  onCompositionEnd={(e) => {
-                    isComposingRef.current = false
-                    const val = e.currentTarget.value
-                    setSearchInput(val)
-                    scheduleSearch(val)
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchInput(val)
-                    if (!isComposingRef.current) {
-                      scheduleSearch(val)
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault()
-                      if (searchTimerRef.current !== null) {
-                        window.clearTimeout(searchTimerRef.current)
-                        searchTimerRef.current = null
-                      }
-                      setCommittedSearch(searchInput.trim())
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空运行日志搜索"
-                    onClick={() => {
-                      if (searchTimerRef.current !== null) {
-                        window.clearTimeout(searchTimerRef.current)
-                        searchTimerRef.current = null
-                      }
-                      setSearchInput('')
-                      setCommittedSearch('')
-                    }}
-                    className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+          <div className="dk-toolbar-box flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:py-1">
+            {/* 左侧：弹性搜索 + 级别 + 上限 + 清筛 */}
+            <div className="flex min-w-0 flex-wrap items-center gap-2">
+              <ExpandableSearchInput
+                value={searchInput}
+                onChange={handleSearchChange}
+                onClear={handleSearchClear}
+                onCompositionStart={() => {
+                  isComposingRef.current = true
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false
+                  const val = e.currentTarget.value
+                  setSearchInput(val)
+                  scheduleSearch(val)
+                }}
+                onKeyDown={handleSearchKeyDown}
+                inputRef={searchInputRef}
+                ariaLabel="运行日志关键词搜索"
+                placeholder="搜索运行日志…"
+                clearLabel="清空运行日志搜索"
+              />
 
               <Select
                 value={level}
                 onValueChange={(v) => setLevel(v as RuntimeLevelFilter)}
               >
                 <SelectTrigger
+                  size="sm"
+                  filtered={level !== 'all'}
                   aria-label="筛选运行日志级别"
-                  className="h-8 w-[104px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[108px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -875,26 +947,11 @@ export function RuntimeLogsPanel() {
                 </SelectContent>
               </Select>
 
-              <Select value={effectiveSource} onValueChange={setSource}>
-                <SelectTrigger
-                  aria-label="运行日志来源"
-                  className="h-8 w-[108px] shrink-0 px-2 text-[12.5px]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {sourceOptions.map((opt) => (
-                    <SelectItem key={opt.value} value={opt.value}>
-                      {opt.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-
               <Select value={String(limit)} onValueChange={handleLimitChange}>
                 <SelectTrigger
+                  size="sm"
                   aria-label="请求窗口条数上限"
-                  className="h-8 w-[112px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[112px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -907,95 +964,40 @@ export function RuntimeLogsPanel() {
                 </SelectContent>
               </Select>
 
-              <div className="size-8 shrink-0">{clearAllButton}</div>
-
-              <div className="ml-auto flex shrink-0 items-center gap-1.5">
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant={scrollLocked ? 'subtle' : 'outline'}
-                      size="sm"
-                      aria-pressed={scrollLocked}
-                      onClick={() => setScrollLocked((prev) => !prev)}
-                      className="h-8 gap-1.5 px-2.5 text-[12px]"
-                    >
-                      {scrollLocked ? (
-                        <Lock className="size-3.5" aria-hidden="true" />
-                      ) : (
-                        <Unlock className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>{scrollLocked ? '已锁定滚动' : '锁定滚动'}</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">
-                    开启后刷新不自动回顶（不影响刷新本身）
-                  </TooltipContent>
-                </Tooltip>
-
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant={autoRefresh ? 'subtle' : 'outline'}
-                      size="sm"
-                      aria-pressed={autoRefresh}
-                      onClick={() => {
-                        suspendedRef.current = false
-                        setAutoRefresh((prev) => !prev)
-                      }}
-                      className="h-8 gap-1.5 px-2.5 text-[12px]"
-                    >
-                      {autoRefresh ? (
-                        <Pause className="size-3.5" aria-hidden="true" />
-                      ) : (
-                        <Play className="size-3.5" aria-hidden="true" />
-                      )}
-                      <span>{autoRefresh ? '停止刷新' : '自动刷新'}</span>
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom" className="max-w-xs">
-                    每次请求彻底结束后间隔 8 秒单飞刷新，切页签或失活自动停止
-                  </TooltipContent>
-                </Tooltip>
-              </div>
+              <ClearFiltersButton
+                visible={hasActiveFilters}
+                onClear={handleResetFilters}
+                label="清除全部运行日志筛选"
+                focusAfterClearRef={searchInputRef}
+              />
             </div>
 
-            {/* Row 2：无横线，左独立 28px 彩色竖条统计胶囊 + 信息提示，右维护簇（复制 → 刷新 → 导出下拉） */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div
-                role="status"
-                aria-live="polite"
-                data-testid="runtime-logs-meta"
-                className="flex min-w-0 flex-wrap items-center gap-2"
-              >
-                <StatPills
-                  items={statPillItems}
-                  ariaLabel="运行日志窗口统计"
-                />
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <button
-                      type="button"
-                      aria-label="查看运行日志窗口说明"
-                      className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--subtle-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                    >
-                      <Info className="size-3.5" aria-hidden="true" />
-                    </button>
-                  </TooltipTrigger>
-                  <TooltipContent
-                    side="bottom"
-                    className="max-w-xs text-[11.5px] leading-relaxed"
-                  >
-                    最新日志在前（默认跟随顶部）；仅读取服务端内存环形缓冲（最多{' '}
-                    {memoryCapacity} 条），不提供文件读取、删除或无限翻页。
-                  </TooltipContent>
-                </Tooltip>
-              </div>
+            {/* 右侧：自动刷新 + 跟随最新切换/回底 + 刷新 + 复制 + 导出 */}
+            <div className="dk-toolbar-maint flex shrink-0 flex-wrap items-center gap-2">
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-[var(--foreground)] select-none">
+                    <StretchSwitch
+                      size="sm"
+                      checked={autoRefresh}
+                      aria-label="自动刷新"
+                      onCheckedChange={(checked) => {
+                        suspendedRef.current = false
+                        setAutoRefresh(checked)
+                      }}
+                    />
+                    <span>自动刷新</span>
+                  </label>
+                </TooltipTrigger>
+                <TooltipContent side="bottom" className="max-w-xs">
+                  开启后每次请求结束间隔 8 秒自动更新，切页或离开自动停止
+                </TooltipContent>
+              </Tooltip>
 
-              <div className="dk-toolbar-maint flex shrink-0 items-center gap-1.5">
-                {copyButton}
-                {refreshButton}
-                {exportDropdown}
-              </div>
+              {followStatusControl}
+              {refreshButton}
+              {copyButton}
+              {exportDropdown}
             </div>
           </div>
         )}
@@ -1029,11 +1031,12 @@ export function RuntimeLogsPanel() {
         </div>
       )}
 
-      {/* 运行日志列表主容器 */}
+      {/* DawmUI 深色终端日志视口（.dk-log-console）：暖深炭背景 + 零行号复制 + 28px 底部终端状态脚条 */}
       <div
+        data-testid="runtime-log-console"
         className={cn(
-          'relative min-w-0',
-          !isMobile && 'flex min-h-0 flex-1 flex-col',
+          'dk-log-console',
+          !isMobile ? 'min-h-0 flex-1' : 'min-h-[360px]',
         )}
       >
         <div
@@ -1041,25 +1044,22 @@ export function RuntimeLogsPanel() {
           role="region"
           aria-label="运行日志输出窗口"
           aria-busy={isInitialLoading}
-          className={cn(
-            'flex min-w-0 flex-col rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]',
-            !isMobile &&
-              'console-scroll min-h-0 flex-1 overflow-auto overscroll-contain',
-          )}
+          onScroll={handleViewportScroll}
+          className="dk-log-console-body"
         >
           {isInitialError ? (
             <div
               role="alert"
               className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center"
             >
-              <div className="inline-flex size-10 items-center justify-center rounded-full bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]">
+              <div className="inline-flex size-10 items-center justify-center rounded-full bg-[rgba(235,107,98,0.16)] text-[#f0847c]">
                 <AlertTriangle className="size-5" aria-hidden="true" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-[14.5px] font-semibold text-[var(--foreground)]">
+                <h2 className="text-[14.5px] font-semibold text-[#f3efe6]">
                   运行日志读取失败
                 </h2>
-                <p className="max-w-md text-[12px] text-[var(--muted-foreground)]">
+                <p className="max-w-md text-[12px] text-[#969eae]">
                   {loadError}
                 </p>
               </div>
@@ -1073,77 +1073,150 @@ export function RuntimeLogsPanel() {
             </div>
           ) : isInitialLoading ? (
             showSkeleton ? (
-              <div className="space-y-2 p-3.5" data-testid="runtime-logs-skeleton">
+              <div
+                className="space-y-2 p-3.5"
+                data-testid="runtime-logs-skeleton"
+              >
                 {Array.from({ length: 8 }, (_, idx) => (
                   <div
                     key={`rt-skel-${idx}`}
-                    className="console-skeleton h-6 rounded"
+                    className="h-5 animate-pulse rounded bg-white/[0.06]"
                   />
                 ))}
               </div>
             ) : (
-              <div className="flex min-h-[160px] flex-1 items-center justify-center text-[12.5px] text-[var(--muted-foreground)]">
+              <div className="flex min-h-[160px] flex-1 items-center justify-center text-[12.5px] text-[#969eae]">
                 正在读取运行日志…
               </div>
             )
           ) : items.length === 0 ? (
-            <div className="flex min-h-[200px] flex-1 flex-col items-center justify-center gap-1.5 px-4 py-10 text-center">
-              <Inbox
-                className="size-8 text-[var(--subtle-foreground)]"
-                aria-hidden="true"
+            <div className="flex min-h-[220px] flex-1 flex-col items-center justify-center">
+              <EmptyState
+                variant="table"
+                tone="neutral"
+                title={
+                  hasActiveFilters ? '没有符合条件的运行日志' : '暂无运行日志'
+                }
+                description={
+                  hasActiveFilters
+                    ? '请调整级别或关键词筛选条件后重试'
+                    : '最新产生的服务运行日志将实时显示在此处'
+                }
               />
-              <p className="text-[14px] font-medium text-[var(--foreground)]">
-                当前内存窗口无匹配运行日志
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                请尝试放宽级别或关键词过滤条件
-              </p>
             </div>
           ) : (
-            <ol className="divide-y divide-[var(--border)]/60 p-2 font-mono-tech text-[12px]">
+            <ol className="dk-log-console-list">
               {items.map((item, index) => {
                 const lvlMeta = formatRuntimeLevelMeta(item.level)
-                const normalizedLevel = String(item.level ?? '')
-                  .trim()
-                  .toLowerCase()
-                const isErrorLine =
-                  normalizedLevel === 'error' ||
-                  normalizedLevel === 'fatal' ||
-                  normalizedLevel === 'critical'
-                const isWarningLine =
-                  normalizedLevel === 'warn' || normalizedLevel === 'warning'
+                const tone = resolveTerminalLevelTone(item.level)
+                const structured = parseStructuredRuntimeMessage(item.message)
+                const isExpanded =
+                  structured !== null && activeExpandedIds.has(item.id)
 
                 return (
                   <li
                     key={item.id}
                     data-runtime-log-id={item.id}
                     data-line={index + 1}
-                    className={cn(
-                      'dk-logline flex items-baseline rounded-md px-2 py-1.5 transition-colors hover:bg-[var(--hover)]',
-                      isErrorLine && 'bg-[var(--status-abnormal-bg)]/35',
-                      isWarningLine && 'bg-[var(--status-limited-bg)]/30',
-                    )}
+                    data-level={tone}
+                    data-expandable={structured ? 'true' : undefined}
+                    data-expanded={isExpanded ? 'true' : undefined}
+                    onClick={
+                      structured
+                        ? () => {
+                            if (hasActiveTextSelection()) return
+                            toggleExpandJsonRow(item.id)
+                          }
+                        : undefined
+                    }
+                    className="dk-logline"
                   >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-2.5">
-                      <div className="flex shrink-0 items-center gap-1.5">
-                        <span className="text-[11px] text-[var(--subtle-foreground)] num-tabular">
-                          {item.time || '—'}
-                        </span>
-                        <Badge
-                          variant={lvlMeta.variant}
-                          className="h-[19px] px-1.5 text-[10.5px]"
-                        >
-                          {lvlMeta.label}
-                        </Badge>
-                        {item.source && (
-                          <span className="rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[10.5px] text-[var(--muted-foreground)]">
-                            {item.source}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex flex-col gap-1 sm:flex-row sm:items-baseline sm:gap-2.5">
+                        <div className="flex shrink-0 items-center gap-2">
+                          <span className="dk-log-ts">{item.time || '—'}</span>
+                          <span className="dk-log-lvl" data-level={tone}>
+                            {lvlMeta.label}
+                          </span>
+                        </div>
+
+                        {structured ? (
+                          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
+                            <div className="min-w-0 flex-1 break-words">
+                              {structured.headline && (
+                                <span className="dk-log-event">
+                                  {renderHighlightedMessage(
+                                    structured.headline,
+                                    committedSearch,
+                                  )}
+                                </span>
+                              )}
+                              {structured.pairs.map((pair) => (
+                                <span key={pair.key} className="dk-log-kv">
+                                  <span className="dk-log-kv-key">
+                                    {pair.key}
+                                  </span>
+                                  <span className="dk-log-kv-eq">=</span>
+                                  <span className="dk-log-kv-val">
+                                    {renderHighlightedMessage(
+                                      pair.value,
+                                      committedSearch,
+                                    )}
+                                  </span>
+                                </span>
+                              ))}
+                            </div>
+                            <button
+                              type="button"
+                              aria-expanded={isExpanded}
+                              aria-label={
+                                isExpanded
+                                  ? '收起格式化 JSON'
+                                  : '展开格式化 JSON'
+                              }
+                              onClick={(event) => {
+                                event.stopPropagation()
+                                toggleExpandJsonRow(item.id)
+                              }}
+                              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-[#7d8595] transition-colors hover:bg-white/10 hover:text-[#f3efe6]"
+                            >
+                              {isExpanded ? (
+                                <ChevronDown
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                              ) : (
+                                <ChevronRight
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                              )}
+                            </button>
+                          </div>
+                        ) : (
+                          <span className="min-w-0 flex-1 break-words text-[#e6e3dc]">
+                            {renderHighlightedMessage(
+                              item.message,
+                              committedSearch,
+                            )}
                           </span>
                         )}
                       </div>
-                      <span className="min-w-0 flex-1 break-words text-[var(--foreground)]">
-                        {renderHighlightedMessage(item.message, committedSearch)}
-                      </span>
+
+                      {structured && isExpanded && (
+                        <pre
+                          data-testid={`runtime-log-json-${item.id}`}
+                          onClick={(event) => event.stopPropagation()}
+                          className="dk-log-json-pre"
+                        >
+                          {renderHighlightedMessage(
+                            structured.prettyJson,
+                            committedSearch,
+                          )}
+                        </pre>
+                      )}
                     </div>
                   </li>
                 )
@@ -1151,6 +1224,30 @@ export function RuntimeLogsPanel() {
             </ol>
           )}
         </div>
+
+        {/* 底部 28px 终端状态脚条 */}
+        <footer className="dk-log-console-footer">
+          <div
+            role="status"
+            aria-live="polite"
+            data-testid="runtime-logs-meta"
+            className="min-w-0 truncate"
+          >
+            内存环形缓冲 · 命中 {totalText} / 展示 {shownText}（上限{' '}
+            {capacityText}）
+          </div>
+          <div
+            data-testid="runtime-logs-follow-status"
+            className="dk-log-console-footer-status"
+          >
+            <span
+              aria-hidden="true"
+              className="dk-log-console-dot"
+              data-paused={!followLatest ? 'true' : undefined}
+            />
+            <span>{followLatest ? '跟随最新' : '已暂停置顶跟随'}</span>
+          </div>
+        </footer>
       </div>
 
       {/* 移动端底部筛选与控制 Sheet */}
@@ -1162,7 +1259,8 @@ export function RuntimeLogsPanel() {
           <div className="border-b border-[var(--border)] px-5 py-4 pr-12">
             <DialogTitle>运行日志筛选与控制</DialogTitle>
             <DialogDescription className="mt-1">
-              所有运行日志参数仅驻留内存，最新日志在前（最多 {memoryCapacity} 条）。
+              所有运行日志参数仅驻留内存，最新日志在前（最多 {memoryCapacity}{' '}
+              条）。
             </DialogDescription>
           </div>
 
@@ -1194,19 +1292,19 @@ export function RuntimeLogsPanel() {
 
               <div className="space-y-1.5">
                 <span className="block text-[12px] font-medium text-[var(--muted-foreground)]">
-                  日志来源
+                  请求窗口条数上限
                 </span>
-                <Select value={effectiveSource} onValueChange={setSource}>
+                <Select value={String(limit)} onValueChange={handleLimitChange}>
                   <SelectTrigger
-                    aria-label="移动端运行日志来源"
+                    aria-label="移动端请求窗口条数上限"
                     className="w-full"
                   >
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
-                    {sourceOptions.map((opt) => (
-                      <SelectItem key={opt.value} value={opt.value}>
-                        {opt.label}
+                    {ALLOWED_RUNTIME_LOGS_LIMITS.map((opt) => (
+                      <SelectItem key={opt} value={String(opt)}>
+                        上限 {opt} 条
                       </SelectItem>
                     ))}
                   </SelectContent>
@@ -1214,60 +1312,24 @@ export function RuntimeLogsPanel() {
               </div>
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block text-[12px] font-medium text-[var(--muted-foreground)]">
-                请求窗口条数上限
-              </span>
-              <Select value={String(limit)} onValueChange={handleLimitChange}>
-                <SelectTrigger
-                  aria-label="移动端请求窗口条数上限"
-                  className="w-full"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ALLOWED_RUNTIME_LOGS_LIMITS.map((opt) => (
-                    <SelectItem key={opt} value={String(opt)}>
-                      上限 {opt} 条
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
-            </div>
-
-            <div className="grid grid-cols-2 gap-2">
-              <Button
-                variant={scrollLocked ? 'subtle' : 'outline'}
-                size="md"
-                aria-pressed={scrollLocked}
-                onClick={() => setScrollLocked((prev) => !prev)}
-                className="w-full justify-center"
-              >
-                {scrollLocked ? (
-                  <Lock className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <Unlock className="size-3.5" aria-hidden="true" />
-                )}
-                <span>{scrollLocked ? '已锁定滚动' : '锁定滚动'}</span>
-              </Button>
-
-              <Button
-                variant={autoRefresh ? 'subtle' : 'outline'}
-                size="md"
-                aria-pressed={autoRefresh}
-                onClick={() => {
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--canvas)]/60 px-3.5 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[13px] font-medium text-[var(--foreground)]">
+                  自动刷新
+                </span>
+                <span className="block text-[11.5px] text-[var(--muted-foreground)]">
+                  每 8 秒自动拉取最新日志，离开页面自动停止
+                </span>
+              </div>
+              <StretchSwitch
+                size="sm"
+                checked={autoRefresh}
+                aria-label="移动端自动刷新"
+                onCheckedChange={(checked) => {
                   suspendedRef.current = false
-                  setAutoRefresh((prev) => !prev)
+                  setAutoRefresh(checked)
                 }}
-                className="w-full justify-center"
-              >
-                {autoRefresh ? (
-                  <Pause className="size-3.5" aria-hidden="true" />
-                ) : (
-                  <Play className="size-3.5" aria-hidden="true" />
-                )}
-                <span>{autoRefresh ? '停止刷新' : '自动刷新'}</span>
-              </Button>
+              />
             </div>
           </div>
 
@@ -1277,8 +1339,8 @@ export function RuntimeLogsPanel() {
               size="sm"
               onClick={() => {
                 handleResetFilters()
-                setScrollLocked(false)
                 setAutoRefresh(false)
+                handleJumpToLatest()
               }}
             >
               重置

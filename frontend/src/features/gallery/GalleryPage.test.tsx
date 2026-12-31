@@ -1115,9 +1115,10 @@ describe('GalleryPage', () => {
       screen.getByRole('button', { name: '编辑标签 missing-rel.png' }),
     ).toBeDisabled()
 
-    // RefreshButton 在非手动刷新时 aria-busy="false"
+    // RefreshIconButton 在非手动刷新时 data-state="idle" 且不标 aria-busy
     const refreshBtn = screen.getByRole('button', { name: '刷新图库' })
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+    expect(refreshBtn).toHaveAttribute('data-state', 'idle')
+    expect(refreshBtn).not.toHaveAttribute('aria-busy', 'true')
 
     // 点击卡片标签即时筛选（不写入 URL，且回第 1 页）
     fireEvent.click(screen.getByRole('button', { name: '特写' }))
@@ -1128,19 +1129,28 @@ describe('GalleryPage', () => {
       )
     })
     expect(onUpdateUrlSearch).toHaveBeenCalledWith({ page_size: 24 }, undefined)
-    expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+    expect(refreshBtn).toHaveAttribute('data-state', 'idle')
+    // 筛选空态严格零按钮（清除筛选由工具栏 FunnelX 承担）
+    expect(
+      screen.queryByRole('button', { name: '清除筛选条件' }),
+    ).not.toBeInTheDocument()
+    expect(
+      document.querySelector('[data-slot="empty-state"][data-variant="table"]'),
+    ).not.toBeNull()
 
-    // 手动点击 RefreshButton -> 仅在手动刷新期间 aria-busy="true"
+    // 手动点击 RefreshIconButton -> 仅在手动刷新期间 aria-busy="true"
     fireEvent.click(refreshBtn)
     await waitFor(() => {
       expect(refreshBtn).toHaveAttribute('aria-busy', 'true')
+      expect(refreshBtn).toHaveAttribute('data-state', 'busy')
     })
     await act(async () => {
       manualDeferred.resolve(makeGalleryResponse([]))
       await Promise.resolve()
     })
     await waitFor(() => {
-      expect(refreshBtn).toHaveAttribute('aria-busy', 'false')
+      expect(refreshBtn).not.toHaveAttribute('aria-busy', 'true')
+      expect(refreshBtn).toHaveAttribute('data-state', 'idle')
     })
   })
 
@@ -1336,7 +1346,7 @@ describe('GalleryPage', () => {
 
     fireEvent.click(saveBtn)
     expect(
-      await within(dialog).findByText('系统处于维护模式（503 maintenance_mode）'),
+      await within(dialog).findByText('系统处于维护模式'),
     ).toBeInTheDocument()
     expect(saveBtn).toBeDisabled()
   })
@@ -1900,11 +1910,19 @@ describe('GalleryPage', () => {
     expect(document.querySelectorAll('input[type="date"]')).toHaveLength(0)
     expect(document.querySelectorAll('select')).toHaveLength(0)
 
-    // 2. 顶部统一紧凑 KPI 条：四类口径独立且数值不带 font-mono-tech
-    const kpiRegion = screen.getByRole('region', { name: '图库与存储摘要' })
-    const filteredCountEl = within(kpiRegion).getByText('48 张')
-    const diskCountEl = within(kpiRegion).getByText('95 张')
-    const catalogCountEl = within(kpiRegion).getByText('142 条')
+    // 2. 单张 .dk-toolbar-box Row 2 只读 StatPills：四类口径独立且数值不带 font-mono-tech
+    const toolbarRegion = screen.getByRole('region', { name: '图库筛选工具栏' })
+    const toolbarBox = toolbarRegion.querySelector('.dk-toolbar-box')
+    expect(toolbarBox).not.toBeNull()
+    expect(
+      screen.queryByRole('region', { name: '图库与存储摘要' }),
+    ).not.toBeInTheDocument()
+    const kpiGroup = within(toolbarRegion).getByRole('group', {
+      name: '图库统计摘要',
+    })
+    const filteredCountEl = within(kpiGroup).getByText('48 张')
+    const diskCountEl = within(kpiGroup).getByText('95 张')
+    const catalogCountEl = within(kpiGroup).getByText('142 条')
     for (const el of [filteredCountEl, diskCountEl, catalogCountEl]) {
       expect(el).toHaveClass('num-tabular')
       expect(el).not.toHaveClass('font-mono-tech')
@@ -1940,11 +1958,16 @@ describe('GalleryPage', () => {
       )
     })
 
-    // 4. 灯箱排版：序号/分辨率/字节大小用无衬线 num-tabular，技术标识 rel 与 taskId 保留 font-mono-tech
+    // 4. 灯箱排版：中性深暗房视口 (#14171d) + 序号/分辨率/字节大小用无衬线 num-tabular，技术标识保留 font-mono-tech
     fireEvent.click(
       screen.getByRole('button', { name: '打开灯箱预览 photo.webp' }),
     )
     const lightbox = await screen.findByRole('dialog')
+    const darkroom = lightbox.querySelector(
+      '[data-slot="lightbox-darkroom"]',
+    ) as HTMLElement | null
+    expect(darkroom).not.toBeNull()
+    expect(darkroom?.className).toContain('bg-[#14171d]')
     const posEl = within(lightbox).getByText('1 / 3')
     const dimEl = within(lightbox).getByText('1024 × 1024')
     const sizeEl = within(lightbox).getByText('200.0 KB')
@@ -2083,5 +2106,97 @@ describe('GalleryPage', () => {
         value: originalMatchMedia,
       })
     }
+  })
+
+  it('【方案 A 对齐】单张 .dk-toolbar-box 两行结构、存储管理同步指示点、主画布空态与 total=0 固定底部分页栏', async () => {
+    // 1. 无筛选且 total=0：单张 .dk-toolbar-box 两行结构 + 同步中指示点 + 主画布居中空态 + 底部固定分页器
+    const { dataSource: dsEmpty } = createMockDataSource({
+      listGalleryImages: vi.fn(async () => makeGalleryResponse([], { total: 0 })),
+      getStorageSyncStatus: vi.fn(async () => ({
+        ...DEFAULT_SYNC_STATUS,
+        pending: 2,
+        running: 1,
+        failed: 0,
+      })),
+    })
+    const emptyView = renderGalleryPage({ dataSource: dsEmpty })
+
+    // 主画布舞台（gallery-stage）内双轴居中展示无筛选空态
+    const stageSection = await screen.findByRole('region', {
+      name: '图库图片列表',
+    })
+    expect(stageSection).toHaveAttribute('data-slot', 'gallery-stage')
+    expect(
+      await within(stageSection).findByText('暂无图片记录'),
+    ).toBeInTheDocument()
+    expect(
+      within(stageSection).getByText(
+        '通过接口或单图检测生成图片后，将在此处展示并支持管理',
+      ),
+    ).toBeInTheDocument()
+
+    // 单张 .dk-toolbar-box 两行四象限结构
+    const toolbarRegion = screen.getByRole('region', { name: '图库筛选工具栏' })
+    const toolbarBox = toolbarRegion.querySelector('.dk-toolbar-box')
+    expect(toolbarBox).not.toBeNull()
+    expect(toolbarBox?.querySelector('.dk-tb-filters')).not.toBeNull()
+    const tbActions = toolbarBox?.querySelector('.dk-tb-actions') as HTMLElement
+    expect(tbActions).not.toBeNull()
+    const storageBtn = within(tbActions).getByRole('button', {
+      name: '存储管理（当前有 3 项同步中）',
+    })
+    expect(
+      storageBtn.querySelector('[data-slot="storage-sync-indicator"]'),
+    ).not.toBeNull()
+
+    const tbMaint = toolbarBox?.querySelector('.dk-toolbar-maint') as HTMLElement
+    expect(tbMaint).not.toBeNull()
+    expect(
+      within(tbMaint).getByRole('button', { name: '刷新图库' }),
+    ).toBeInTheDocument()
+
+    // 即使 total === 0，底部固定渲染统一 DataTablePagination（共 0 条 + 24/48/96 + 翻页控件）
+    const pagination = screen.getByRole('contentinfo', { name: '图库分页' })
+    expect(pagination).toHaveTextContent('共 0 条')
+    expect(
+      within(pagination).getByRole('combobox', { name: '每页显示条数' }),
+    ).toHaveTextContent('24')
+    expect(
+      within(pagination).getByRole('button', { name: '上一页' }),
+    ).toBeDisabled()
+    expect(
+      within(pagination).getByRole('button', { name: '下一页' }),
+    ).toBeDisabled()
+    emptyView.unmount()
+
+    // 2. 有筛选命中 0：展示「没有符合条件的图片」且同步空闲时无脉冲指示点，底部仍稳定保留分页器
+    const { dataSource: dsFilteredEmpty } = createMockDataSource({
+      listGalleryImages: vi.fn(async () => makeGalleryResponse([], { total: 0 })),
+      getStorageSyncStatus: vi.fn(async () => ({
+        ...DEFAULT_SYNC_STATUS,
+        pending: 0,
+        running: 0,
+        cleanupStaging: 0,
+        failed: 0,
+      })),
+    })
+    renderGalleryPage({
+      urlSearch: { channel: 'chatgpt', page_size: 24 },
+      dataSource: dsFilteredEmpty,
+    })
+
+    expect(
+      await screen.findByText('没有符合条件的图片'),
+    ).toBeInTheDocument()
+    const idleStorageBtn = screen.getByRole('button', { name: '存储管理' })
+    expect(
+      idleStorageBtn.querySelector('[data-slot="storage-sync-indicator"]'),
+    ).toBeNull()
+    expect(
+      screen.getByRole('button', { name: '清除全部筛选' }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('contentinfo', { name: '图库分页' }),
+    ).toHaveTextContent('共 0 条')
   })
 })

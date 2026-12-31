@@ -264,6 +264,7 @@ function AccountCredentialsInner({
         >
           <ShieldAlert
             className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <span>{errorMessage}</span>
@@ -332,12 +333,13 @@ function AccountCredentialsInner({
                   {isLoading ? (
                     <Loader2
                       className="size-3.5 animate-spin"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                   ) : isRevealedVisible ? (
-                    <EyeOff className="size-3.5" aria-hidden="true" />
+                    <EyeOff className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   ) : (
-                    <Eye className="size-3.5" aria-hidden="true" />
+                    <Eye className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   )}
                   <span>{isRevealedVisible ? '隐藏' : '查看'}</span>
                 </Button>
@@ -355,10 +357,11 @@ function AccountCredentialsInner({
                   {copiedField === field.key ? (
                     <Check
                       className="size-3.5 text-[var(--status-normal)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                   ) : (
-                    <Copy className="size-3.5" aria-hidden="true" />
+                    <Copy className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   )}
                   <span>{copiedField === field.key ? '已复制' : '复制'}</span>
                 </Button>

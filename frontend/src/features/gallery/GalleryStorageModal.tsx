@@ -29,9 +29,9 @@ import { onForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import { formatReplicaDateTime, sanitizeSyncError } from '@/lib/mediaReplica'
 import { cn } from '@/lib/utils'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
+import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Checkbox } from '@/components/ui/checkbox'
 import {
   Dialog,
   DialogContent,
@@ -45,6 +45,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   classifyGalleryError,
   formatGalleryBytes,
@@ -1555,7 +1556,7 @@ export function GalleryStorageModal({
                 />
                 <DialogTitle>多副本存储与同步运维</DialogTitle>
                 {maintenanceMode && (
-                  <Badge variant="abnormal">503 全局维护中</Badge>
+                  <Badge variant="abnormal">系统维护中</Badge>
                 )}
                 {!maintenanceMode && syncStatus?.paused && (
                   <Badge variant="limited">队列已暂停</Badge>
@@ -1565,7 +1566,7 @@ export function GalleryStorageModal({
                 )}
               </div>
               <DialogDescription className="text-[12.5px] leading-relaxed">
-                独立查看本地磁盘、SQL 目录、WebDAV 补传队列与批次进度；存储模式、节点凭据与保留天数请在「系统设置 → 图片存储」配置。
+                独立查看本地磁盘、全目录统计、WebDAV 补传队列与批次进度；存储模式、节点凭据与保留天数请在「系统设置 → 图片存储」配置。
               </DialogDescription>
             </div>
           </header>
@@ -1585,7 +1586,7 @@ export function GalleryStorageModal({
                   />
                   <div className="space-y-0.5">
                     <p className="font-semibold text-[var(--status-abnormal)]">
-                      全局维护模式（503 maintenance_mode）
+                      系统维护模式中
                     </p>
                     <p className="leading-relaxed text-[var(--muted-foreground)]">
                       服务端正在维护或执行恢复，已停止自动轮询并禁止全部存储写操作。待维护恢复后，请先点击「重新读取状态」核实最新状态，切勿重放旧写请求。
@@ -1672,7 +1673,7 @@ export function GalleryStorageModal({
                     <span>本地磁盘与图库计数（独立口径）</span>
                   </h3>
                   <p className="text-[12px] text-[var(--muted-foreground)]">
-                    本地原图计数、SQL 全目录计数（含仅远端）与当前筛选命中数严格分列展示，绝不混算。
+                    本地原图计数、全目录记录（含仅远端）与当前筛选命中数严格分列展示，绝不混算。
                   </p>
                 </div>
               </div>
@@ -1761,7 +1762,7 @@ export function GalleryStorageModal({
                 </div>
                 <div>
                   <span className="text-[var(--muted-foreground)]">
-                    SQL 全目录记录：
+                    全目录记录：
                   </span>
                   <strong className="num-tabular text-[var(--foreground)]">
                     {storageSummary && storageSummary.catalogCount !== null
@@ -1977,9 +1978,12 @@ export function GalleryStorageModal({
                 )}
 
                 {!nodesLoading && !nodesError && enabledNodes.length === 0 && (
-                  <p className="rounded-lg border border-dashed border-[var(--border-strong)] px-3 py-2 text-[12px] text-[var(--muted-foreground)]">
-                    当前暂无已启用的 WebDAV 节点，已禁用历史补传；请前往「系统设置 → 图片存储」添加并启用节点。
-                  </p>
+                  <EmptyState
+                    variant="quiet"
+                    tone="neutral"
+                    title="当前暂无已启用的 WebDAV 节点"
+                    description="已禁用历史补传；请前往「系统设置 → 图片存储」添加并启用节点。"
+                  />
                 )}
 
                 {!nodesLoading &&
@@ -2175,12 +2179,14 @@ export function GalleryStorageModal({
 
                 <div className="flex flex-col gap-2.5 border-t border-[var(--border)] pt-3 sm:flex-row sm:items-center sm:justify-between">
                   <div className="flex flex-wrap items-center gap-2.5">
-                    <label className="inline-flex cursor-pointer items-center gap-2 text-[12px] text-[var(--foreground)]">
-                      <Checkbox
+                    <label className="inline-flex cursor-pointer items-center gap-2.5 text-[12.5px] text-[var(--foreground)] select-none">
+                      <StretchSwitch
+                        size="sm"
                         checked={verifyRemoteOnReconcile}
                         disabled={writesGloballyDisabled || !canReconcile}
+                        aria-label="同时核验 WebDAV 远端副本"
                         onCheckedChange={(checked) =>
-                          setVerifyRemoteOnReconcile(checked === true)
+                          setVerifyRemoteOnReconcile(checked)
                         }
                       />
                       <span>同时核验 WebDAV 远端副本</span>
@@ -2420,7 +2426,7 @@ export function GalleryStorageModal({
                   {failedErrorItems.length > 0 && (
                     <div className="space-y-2">
                       <p className="text-[11.5px] font-semibold text-[var(--status-abnormal)]">
-                        失败作业（仅具合法 job_id 支持单作业重试，缺 job_id 禁止降级全量）
+                        失败作业（仅具合法作业编号支持单作业重试，缺少作业编号禁止降级全量）
                       </p>
                       {failedErrorItems.map((errItem, idx) => {
                         const rowKey = errorItemKey(errItem, idx)
@@ -2474,7 +2480,7 @@ export function GalleryStorageModal({
                               }
                               title={
                                 !hasJobId
-                                  ? '该记录缺少作业 ID（job_id），已禁用单作业重试以防降级全量'
+                                  ? '该记录缺少作业编号，已禁用单作业重试以防误触发全量重试'
                                   : syncError
                                     ? '同步队列状态刷新失败，快照已陈旧，已锁定单作业重试，请先刷新队列恢复'
                                     : undefined

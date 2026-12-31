@@ -11,6 +11,7 @@ import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { SearchableSelect } from '@/components/ui/searchable-select'
 import {
   Select,
   SelectContent,
@@ -280,7 +281,7 @@ export function AccountEditTab({
               基础属性与代理配置
             </h3>
             <p className="mt-0.5 text-[11.5px] text-[var(--muted-foreground)]">
-              仅按稳定不透明 ID 原地更新；替换凭据输入框默认留空，不填则保留原有凭据不变。
+              替换凭据输入框默认留空，不填则保留原有凭据不变。
             </p>
           </div>
 
@@ -291,6 +292,7 @@ export function AccountEditTab({
             >
               <AlertTriangle
                 className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                strokeWidth={1.75}
                 aria-hidden="true"
               />
               <span>{formError}</span>
@@ -353,22 +355,20 @@ export function AccountEditTab({
               >
                 所属分组
               </label>
-              <Select value={groupId} onValueChange={setGroupId}>
-                <SelectTrigger
-                  id={`edit-group-${account.id}`}
-                  aria-label="编辑账号所属分组"
-                  className="w-full"
-                >
-                  <SelectValue placeholder="未分组" />
-                </SelectTrigger>
-                <SelectContent>
-                  {groupChoices.map((opt) => (
-                    <SelectItem key={opt.id} value={opt.id}>
-                      {opt.name}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+              <SearchableSelect
+                value={groupId}
+                onValueChange={setGroupId}
+                options={groupChoices.map((opt) => ({
+                  value: opt.id,
+                  label: opt.name,
+                }))}
+                searchThreshold={8}
+                placeholder="未分组"
+                searchPlaceholder="搜索分组…"
+                emptyText="无匹配分组"
+                ariaLabel="编辑账号所属分组"
+                className="h-9 w-full text-[13px]"
+              />
             </div>
 
             <div className="space-y-1">
@@ -419,7 +419,7 @@ export function AccountEditTab({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="global">继承默认 / 分组代理</SelectItem>
-                <SelectItem value="direct">显式直连 (direct)</SelectItem>
+                <SelectItem value="direct">显式直连</SelectItem>
                 <SelectItem value="group">指定代理组</SelectItem>
                 <SelectItem value="custom">自定义代理地址</SelectItem>
               </SelectContent>
@@ -590,9 +590,9 @@ export function AccountEditTab({
             aria-busy={submitting}
           >
             {submitting ? (
-              <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+              <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} aria-hidden="true" />
             ) : (
-              <Save className="size-3.5" aria-hidden="true" />
+              <Save className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             )}
             <span>{submitting ? '保存中…' : '保存修改'}</span>
           </Button>

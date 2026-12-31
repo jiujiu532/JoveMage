@@ -867,7 +867,7 @@ export function classifyKeyWriteError(
       return {
         kind: 'generation_conflict',
         message:
-          '密钥列表版本已变更（409 generation_conflict），已保留您的输入草稿，请核对最新内容后再决定是否重提。',
+          '密钥配置版本已变更，已保留您的输入草稿，请核对最新内容后再决定是否重提。',
         conflictGeneration: isValidGeneration(error.conflictGeneration)
           ? error.conflictGeneration
           : null,
@@ -877,7 +877,7 @@ export function classifyKeyWriteError(
       return {
         kind: 'idempotency_conflict',
         message:
-          '幂等键冲突（409 idempotency_conflict）：同一幂等键已被不同请求参数占用。系统不会自动更换幂等键重发，请刷新核对当前状态后再操作。',
+          '该请求已处理或与此前提交参数不一致，系统不会自动重发，请刷新核对当前状态后再操作。',
         conflictGeneration: null,
       }
     }

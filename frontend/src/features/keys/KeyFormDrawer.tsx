@@ -8,9 +8,12 @@ import {
   ShieldAlert,
 } from 'lucide-react'
 import type { ApiKeyRecord, ChannelCatalogEntry } from '@/contracts/console'
+import type { DrawerPagerState } from '@/hooks/useDrawerPager'
 import { formatUtc8DateTime } from '@/lib/formatters'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { cn } from '@/lib/utils'
+import { CopyIconButton } from '@/components/console/CollapsibleErrorBar'
+import { DrawerPagerNav } from '@/components/console/DrawerPagerNav'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -22,6 +25,7 @@ import {
 } from '@/components/ui/dialog'
 import { Input } from '@/components/ui/input'
 import { SegmentedControl } from '@/components/ui/segmented-control'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   FALLBACK_CHANNEL_CATALOG,
   SINGLE_KEY_IP_POLICY_HINT,
@@ -65,6 +69,8 @@ export interface KeyFormDrawerProps {
   outcomeUnknownLocked: boolean
   drawerError: KeyDrawerErrorBanner | null
   hasUpperOverlay: boolean
+  /** 本页连续翻阅状态（编辑/查看模式由宿主 useDrawerPager 提供，新建模式为 null） */
+  pager?: DrawerPagerState | null
   currentDraftRef: React.MutableRefObject<KeyFormDraft | null>
   onDirtyChange: (dirty: boolean) => void
   onRequestClose: () => void
@@ -76,11 +82,6 @@ export interface KeyFormDrawerProps {
   ) => void
   onRefreshVerify: () => void
 }
-
-const ENABLED_OPTIONS = [
-  { value: 'enabled', label: '已启用' },
-  { value: 'disabled', label: '已禁用' },
-] as const
 
 const ROUTE_OPTIONS: ReadonlyArray<{ value: KeyRouteMode; label: string }> = [
   { value: 'auto', label: '自动分流' },
@@ -96,6 +97,7 @@ interface KeyFormDrawerBodyProps {
   submitting: boolean
   outcomeUnknownLocked: boolean
   drawerError: KeyDrawerErrorBanner | null
+  pager?: DrawerPagerState | null
   currentDraftRef: React.MutableRefObject<KeyFormDraft | null>
   onDirtyChange: (dirty: boolean) => void
   onRequestClose: () => void
@@ -116,6 +118,7 @@ function KeyFormDrawerBody({
   submitting,
   outcomeUnknownLocked,
   drawerError,
+  pager = null,
   currentDraftRef,
   onDirtyChange,
   onRequestClose,
@@ -294,32 +297,39 @@ function KeyFormDrawerBody({
       noValidate
       className="flex min-h-0 flex-1 flex-col overflow-hidden"
     >
-      {/* 抽屉顶栏 */}
-      <div className="shrink-0 space-y-1 border-b border-[var(--border)] px-5 py-4 pr-12">
-        <DialogTitle>
-          {isCreate
-            ? '新建应用 API 密钥'
-            : isReadOnly
-              ? '查看应用 API 密钥'
-              : '编辑应用 API 密钥'}
-        </DialogTitle>
-        <DialogDescription className="flex flex-wrap items-center gap-2 text-[12px]">
-          {isCreate ? (
-            <span>创建后将仅在本次弹窗展示完整密钥明文一次。</span>
-          ) : (
-            <span>
-              稳定 ID：
-              <code className="font-mono-tech text-[11.5px] text-[var(--foreground)]">
-                {baseItem?.id}
-              </code>
-            </span>
-          )}
-          {hasValidGeneration && (
-            <Badge variant="neutral" className="num-tabular">
-              基线版本 #{baseGeneration}
-            </Badge>
-          )}
-        </DialogDescription>
+      {/* 抽屉顶栏：纯净标题 + 本页连续翻阅控件（不暴露内部基线版本号） */}
+      <div className="shrink-0 border-b border-[var(--border)] px-5 py-4 pr-12">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0 flex-1 space-y-1">
+            <DialogTitle>
+              {isCreate
+                ? '新建应用 API 密钥'
+                : isReadOnly
+                  ? '查看应用 API 密钥'
+                  : '编辑应用 API 密钥'}
+            </DialogTitle>
+            <DialogDescription className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              {isCreate ? (
+                <span>创建后将仅在本次弹窗展示完整密钥明文一次。</span>
+              ) : baseItem ? (
+                <>
+                  <span>
+                    ID：
+                    <code className="font-mono-tech text-[11.5px] text-[var(--foreground)]">
+                      {baseItem.id}
+                    </code>
+                  </span>
+                  <CopyIconButton
+                    value={baseItem.id}
+                    label="复制密钥 ID"
+                    copiedText="已复制密钥 ID"
+                  />
+                </>
+              ) : null}
+            </DialogDescription>
+          </div>
+          {!isCreate && <DrawerPagerNav pager={pager} className="shrink-0" />}
+        </div>
       </div>
 
       {/* 抽屉滚动正文：DawmUI 去套卡平铺分区，仅以 1px 细线与垂直留白分层 */}
@@ -331,10 +341,11 @@ function KeyFormDrawerBody({
           >
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>
-              当前密钥列表缺少有效版本号（generation），保存功能已锁定；请关闭抽屉并刷新列表后重试。
+              当前密钥列表缺少有效同步版本，保存功能已暂停；请关闭抽屉并刷新列表后重试。
             </span>
           </div>
         )}
@@ -351,7 +362,11 @@ function KeyFormDrawerBody({
             )}
           >
             <div className="flex items-start gap-2">
-              <ShieldAlert className="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+              <ShieldAlert
+                className="mt-0.5 size-4 shrink-0"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
               <span>{drawerError.message}</span>
             </div>
             {(drawerError.kind === 'outcome_unknown' ||
@@ -364,7 +379,11 @@ function KeyFormDrawerBody({
                   onClick={onRefreshVerify}
                   className="h-7 px-2.5 text-[12px]"
                 >
-                  <RefreshCw className="size-3.5" aria-hidden="true" />
+                  <RefreshCw
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   <span>刷新列表核验</span>
                 </Button>
               </div>
@@ -386,7 +405,10 @@ function KeyFormDrawerBody({
                 </code>
               </div>
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <span className="text-[var(--muted-foreground)]">
+                <span
+                  className="text-[var(--muted-foreground)]"
+                  title="按密钥历史累计调用次数"
+                >
                   累计调用统计
                 </span>
                 <span className="font-medium text-[var(--foreground)] num-tabular">
@@ -415,13 +437,10 @@ function KeyFormDrawerBody({
                   </dd>
                 </div>
               </dl>
-              <p className="text-[11px] text-[var(--subtle-foreground)]">
-                口径说明：该统计为按密钥 ID 历史累计调用次数，并非图片产出张数或当页合计。
-              </p>
             </section>
           )}
 
-          {/* 1. 名称与启用状态 */}
+          {/* 1. 名称与启用状态（布尔开关使用真版 04-18 StretchSwitch） */}
           <section className="space-y-4 py-4 first:pt-0">
             <div className="space-y-1.5">
               <label
@@ -449,21 +468,27 @@ function KeyFormDrawerBody({
               )}
             </div>
 
-            <div className="space-y-1.5">
-              <span className="block text-[12.5px] font-medium text-[var(--foreground)]">
-                密钥状态
-              </span>
-              <div className={cn(formDisabled && 'pointer-events-none opacity-60')}>
-                <SegmentedControl
-                  variant="solid"
-                  value={currentDraft.enabled ? 'enabled' : 'disabled'}
-                  onValueChange={(next) =>
-                    setDraftField('enabled', next === 'enabled')
-                  }
-                  options={ENABLED_OPTIONS}
-                  ariaLabel="密钥启用状态"
-                />
+            <div className="flex items-center justify-between gap-4">
+              <div className="space-y-0.5">
+                <label
+                  htmlFor="key-form-enabled"
+                  className="block text-[12.5px] font-medium text-[var(--foreground)]"
+                >
+                  密钥状态
+                </label>
+                <p className="text-[11.5px] text-[var(--muted-foreground)]">
+                  {currentDraft.enabled
+                    ? '已启用，可正常调用已授权渠道接口'
+                    : '已禁用，调用将被拒绝但保留历史记录'}
+                </p>
               </div>
+              <StretchSwitch
+                id="key-form-enabled"
+                checked={currentDraft.enabled}
+                disabled={formDisabled}
+                aria-label="密钥启用状态"
+                onCheckedChange={(checked) => setDraftField('enabled', checked)}
+              />
             </div>
           </section>
 
@@ -487,8 +512,7 @@ function KeyFormDrawerBody({
 
             {currentDraft.channelMode === 'all' && (
               <p className="text-[12px] text-[var(--muted-foreground)]">
-                允许调用当前全部已启用渠道（向后端提交{' '}
-                <code className="font-mono-tech text-[11px]">null</code>）。
+                允许调用当前全部已启用渠道。
               </p>
             )}
 
@@ -499,10 +523,11 @@ function KeyFormDrawerBody({
               >
                 <AlertTriangle
                   className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                  strokeWidth={1.75}
                   aria-hidden="true"
                 />
                 <span>
-                  历史零授权（原授权渠道已全部下线，当前不可调用任何渠道）。若仅修改名称、状态或 IP 名单，保存时将省略渠道字段以维持原状，绝不会自动扩大授权；如需恢复调用权限，请切换为“全部渠道”或指定渠道。
+                  历史零授权（原授权渠道已全部下线，当前不可调用任何渠道）。若仅修改名称、状态或 IP 名单，保存时将维持原状，绝不会自动扩大授权；如需恢复调用权限，请切换为“全部渠道”或指定渠道。
                 </span>
               </div>
             )}
@@ -563,7 +588,11 @@ function KeyFormDrawerBody({
 
             {willClearStaleRoutes && (
               <p className="flex items-start gap-1.5 text-[11.5px] text-[var(--status-info)]">
-                <Info className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                <Info
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 <span>
                   已移除 ChatGPT 渠道授权，保存时将同步清空原有 ChatGPT 线路限制。
                 </span>
@@ -605,6 +634,7 @@ function KeyFormDrawerBody({
               >
                 <Info
                   className="mt-0.5 size-3.5 shrink-0 text-[var(--subtle-foreground)]"
+                  strokeWidth={1.75}
                   aria-hidden="true"
                 />
                 <span>{SINGLE_KEY_IP_POLICY_HINT}</span>
@@ -692,26 +722,26 @@ function KeyFormDrawerBody({
         </div>
       </div>
 
-      {/* 抽屉底栏 */}
-      <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--card)] px-5 py-3">
-        <span className="text-[11.5px] text-[var(--muted-foreground)]">
-          {!isCreate && editDiff && editDiff.editedFields.length > 0
-            ? `已修改 ${editDiff.editedFields.length} 项（仅提交改动字段）`
-            : isCreate
-              ? '创建后将立即生成一次性完整密钥'
-              : '未修改任何字段'}
-        </span>
+      {/* 抽屉底栏（只读模式下隐藏，避免孤立关闭键与冗余提示） */}
+      {!isReadOnly && (
+        <div className="flex shrink-0 items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--popover)] px-5 py-3">
+          <span className="text-[11.5px] text-[var(--muted-foreground)]">
+            {!isCreate && editDiff && editDiff.editedFields.length > 0
+              ? `已修改 ${editDiff.editedFields.length} 项`
+              : isCreate
+                ? '创建后将立即生成一次性完整密钥'
+                : '未修改任何字段'}
+          </span>
 
-        <div className="flex items-center gap-2">
-          <Button
-            variant="ghost"
-            size="sm"
-            disabled={submitting}
-            onClick={onRequestClose}
-          >
-            {isReadOnly ? '关闭' : '取消'}
-          </Button>
-          {!isReadOnly && (
+          <div className="flex items-center gap-2">
+            <Button
+              variant="ghost"
+              size="sm"
+              disabled={submitting}
+              onClick={onRequestClose}
+            >
+              取消
+            </Button>
             <Button
               type="submit"
               variant="primary"
@@ -720,7 +750,11 @@ function KeyFormDrawerBody({
               aria-busy={submitting}
             >
               {submitting && (
-                <Loader2 className="size-3.5 animate-spin" aria-hidden="true" />
+                <Loader2
+                  className="size-3.5 animate-spin"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
               )}
               <span>
                 {submitting
@@ -730,9 +764,9 @@ function KeyFormDrawerBody({
                     : '保存修改'}
               </span>
             </Button>
-          )}
+          </div>
         </div>
-      </div>
+      )}
     </form>
   )
 }
@@ -747,6 +781,7 @@ export function KeyFormDrawer({
   outcomeUnknownLocked,
   drawerError,
   hasUpperOverlay,
+  pager = null,
   currentDraftRef,
   onDirtyChange,
   onRequestClose,
@@ -867,6 +902,7 @@ export function KeyFormDrawer({
             submitting={submitting}
             outcomeUnknownLocked={outcomeUnknownLocked}
             drawerError={drawerError}
+            pager={pager}
             currentDraftRef={currentDraftRef}
             onDirtyChange={onDirtyChange}
             onRequestClose={onRequestClose}

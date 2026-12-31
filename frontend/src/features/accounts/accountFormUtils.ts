@@ -262,7 +262,7 @@ export function formatProxyDisplayLabel(
 ): string {
   const raw = String(rawProxy ?? '').trim()
   if (!raw || raw.toLowerCase() === 'global') return '继承默认 / 分组'
-  if (raw.toLowerCase() === 'direct') return '显式直连 (direct)'
+  if (raw.toLowerCase() === 'direct') return '显式直连'
   if (raw.toLowerCase().startsWith('group:')) {
     const gid = raw.slice('group:'.length).trim()
     const matched = proxyGroups?.find((g) => g.id === gid)

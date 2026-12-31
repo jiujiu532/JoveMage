@@ -36,36 +36,59 @@
   font-display: swap;
 }
 
+:root {
+  /* 全字重现代中文无衬线回退链；等宽栈尾部也补齐中文黑体，避免 Windows 下切换非 friendly 预设后中文掉回宋体 */
+  --dawmui-cjk-sans:
+    'Noto Sans SC', 'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC',
+    'MiSans', 'Hiragino Sans GB', -apple-system, BlinkMacSystemFont, sans-serif;
+}
+
 :root,
-:root[data-font='friendly'] {
+:root[data-font='friendly'],
+[data-font='friendly'] {
   --jm-font-sans:
-    'Plus Jakarta Sans Variable', 'Noto Sans SC', 'Source Han Sans SC',
-    'HarmonyOS Sans SC', 'PingFang SC', 'MiSans', 'Hiragino Sans GB',
-    system-ui, -apple-system, sans-serif;
+    'Plus Jakarta Sans Variable', 'Plus Jakarta Sans', var(--dawmui-cjk-sans);
   --jm-font-mono:
-    'Geist Mono Variable', ui-monospace, SFMono-Regular, Menlo, Monaco,
-    Consolas, 'Noto Sans SC', 'PingFang SC', monospace;
+    'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo,
+    Monaco, Consolas, var(--dawmui-cjk-sans), monospace;
+  --dawmui-font-sans: var(--jm-font-sans);
+  --dawmui-font-mono: var(--jm-font-mono);
 }
 
-:root[data-font='technical'] {
+:root[data-font='technical'],
+[data-font='technical'] {
   --jm-font-sans:
-    'IBM Plex Sans Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
-    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
+    'IBM Plex Sans Variable', 'IBM Plex Sans', 'Plus Jakarta Sans Variable',
+    var(--dawmui-cjk-sans);
   --jm-font-mono:
-    'JetBrains Mono Variable', 'Geist Mono Variable', ui-monospace, monospace;
+    'JetBrains Mono Variable', 'JetBrains Mono', 'Geist Mono Variable',
+    ui-monospace, SFMono-Regular, Menlo, Consolas, var(--dawmui-cjk-sans),
+    monospace;
+  --dawmui-font-sans: var(--jm-font-sans);
+  --dawmui-font-mono: var(--jm-font-mono);
 }
 
-:root[data-font='warm'] {
+:root[data-font='warm'],
+[data-font='warm'] {
   --jm-font-sans:
-    'Public Sans Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
-    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
-  --jm-font-mono: 'Geist Mono Variable', ui-monospace, monospace;
+    'Public Sans Variable', 'Public Sans', 'Plus Jakarta Sans Variable',
+    var(--dawmui-cjk-sans);
+  --jm-font-mono:
+    'Geist Mono Variable', 'Geist Mono', ui-monospace, SFMono-Regular, Menlo,
+    Consolas, var(--dawmui-cjk-sans), monospace;
+  --dawmui-font-sans: var(--jm-font-sans);
+  --dawmui-font-mono: var(--jm-font-mono);
 }
 
-:root[data-font='swiss'] {
+:root[data-font='swiss'],
+[data-font='swiss'] {
   --jm-font-sans:
-    'Inter Variable', 'Plus Jakarta Sans Variable', 'Noto Sans SC',
-    'Source Han Sans SC', 'HarmonyOS Sans SC', 'PingFang SC', sans-serif;
+    'Inter Variable', 'Inter', 'Plus Jakarta Sans Variable',
+    var(--dawmui-cjk-sans);
   --jm-font-mono:
-    'JetBrains Mono Variable', 'Geist Mono Variable', ui-monospace, monospace;
+    'JetBrains Mono Variable', 'JetBrains Mono', 'Geist Mono Variable',
+    ui-monospace, SFMono-Regular, Menlo, Consolas, var(--dawmui-cjk-sans),
+    monospace;
+  --dawmui-font-sans: var(--jm-font-sans);
+  --dawmui-font-mono: var(--jm-font-mono);
 }

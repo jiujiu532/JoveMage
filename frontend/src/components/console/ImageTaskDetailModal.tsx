@@ -15,10 +15,16 @@ import { toast } from 'sonner'
 import { isAbortError } from '@/api/http'
 import { sanitizeSafeErrorText } from '@/api/schemas'
 import {
+  CollapsibleErrorBar,
+  CopyIconButton,
+} from '@/components/console/CollapsibleErrorBar'
+import { DrawerPagerNav } from '@/components/console/DrawerPagerNav'
+import {
   PrivateMediaImage,
   buildCopyablePrivateMediaLink,
   downloadPrivateMedia,
 } from '@/components/console/PrivateMediaImage'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -27,7 +33,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   ConsoleServiceError,
   type ImageTaskArtifactItem,
@@ -36,6 +41,7 @@ import {
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useDrawerPager } from '@/hooks/useDrawerPager'
 import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import {
   buildArtifactDownloadFilename,
@@ -62,6 +68,9 @@ export interface ImageTaskDetailModalProps {
   taskId: string | null
   expectedChannel?: string | null
   expectedCallerKind?: string | null
+  /** 从图片任务台账打开时传入当前页有序任务 ID 列表；从单条日志/图库深链打开时传空自动隐藏翻阅器 */
+  orderedTaskIds?: readonly string[]
+  onSelectTaskId?: (nextTaskId: string) => void
   onOpenChange: (open: boolean) => void
   onOpenInGallery: (taskId: string, imageIndex?: number) => void
   onOpenInPendingVerification: (taskId: string) => void
@@ -192,6 +201,8 @@ export function ImageTaskDetailModal({
   taskId,
   expectedChannel,
   expectedCallerKind,
+  orderedTaskIds,
+  onSelectTaskId,
   onOpenChange,
   onOpenInGallery,
   onOpenInPendingVerification,
@@ -222,8 +233,8 @@ export function ImageTaskDetailModal({
   const [downloadingIndex, setDownloadingIndex] = React.useState<number | null>(
     null,
   )
-  const [copiedId, setCopiedId] = React.useState(false)
   const [copiedPreviewLink, setCopiedPreviewLink] = React.useState(false)
+  const [manualRefreshing, setManualRefreshing] = React.useState(false)
 
   const requestSeqRef = React.useRef(0)
   const activeControllerRef = React.useRef<AbortController | null>(null)
@@ -232,7 +243,6 @@ export function ImageTaskDetailModal({
   const previewReturnFocusRef = React.useRef<HTMLElement | null>(null)
   const wasOpenRef = React.useRef(false)
   const handledOuterFocusRef = React.useRef(false)
-  const copyTimerRef = React.useRef<number | null>(null)
   const previewCopyTimerRef = React.useRef<number | null>(null)
   const mountedRef = React.useRef(true)
   const isOpenRef = React.useRef(isOpen)
@@ -247,6 +257,17 @@ export function ImageTaskDetailModal({
 
   const activePreview =
     previewScoped && previewScoped.scopeKey === scopeKey ? previewScoped : null
+
+  const pager = useDrawerPager({
+    open: isOpen,
+    activeId: trimmedTaskId || null,
+    orderedIds: orderedTaskIds ?? [],
+    onSelect: (nextId) => {
+      setPreviewScoped(null)
+      onSelectTaskId?.(nextId)
+    },
+    shortcutDisabled: Boolean(activePreview),
+  })
 
   const abortActiveFetch = React.useCallback(() => {
     requestSeqRef.current += 1
@@ -278,10 +299,6 @@ export function ImageTaskDetailModal({
       isOpenRef.current = false
       abortActiveFetch()
       abortActiveDownload()
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = null
-      }
       if (previewCopyTimerRef.current !== null) {
         window.clearTimeout(previewCopyTimerRef.current)
         previewCopyTimerRef.current = null
@@ -297,17 +314,13 @@ export function ImageTaskDetailModal({
       isOpenRef.current = false
       abortActiveFetch()
       abortActiveDownload()
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-        copyTimerRef.current = null
-      }
       if (previewCopyTimerRef.current !== null) {
         window.clearTimeout(previewCopyTimerRef.current)
         previewCopyTimerRef.current = null
       }
       setDownloadingIndex(null)
-      setCopiedId(false)
       setCopiedPreviewLink(false)
+      setManualRefreshing(false)
       setPreviewScoped(null)
       setEntry({ scopeKey: '', state: { status: 'loading' } })
       previewReturnFocusRef.current = null
@@ -503,12 +516,19 @@ export function ImageTaskDetailModal({
 
   const handleManualRefresh = React.useCallback(async () => {
     if (!isOpen || !scopeKey || !trimmedTaskId) return
-    await executeFetch(
-      scopeKey,
-      trimmedTaskId,
-      normalizedExpectedChannel,
-      normalizedExpectedCallerKind,
-    )
+    setManualRefreshing(true)
+    try {
+      await executeFetch(
+        scopeKey,
+        trimmedTaskId,
+        normalizedExpectedChannel,
+        normalizedExpectedCallerKind,
+      )
+    } finally {
+      if (mountedRef.current) {
+        setManualRefreshing(false)
+      }
+    }
   }, [
     executeFetch,
     isOpen,
@@ -517,25 +537,6 @@ export function ImageTaskDetailModal({
     scopeKey,
     trimmedTaskId,
   ])
-
-  const handleCopyTaskId = async () => {
-    if (!detail) return
-    const ok = await copyTextSafely(detail.item.taskId)
-    if (!mountedRef.current || !isOpenRef.current) return
-    if (ok) {
-      setCopiedId(true)
-      toast.success('已复制任务 ID')
-      if (copyTimerRef.current !== null) {
-        window.clearTimeout(copyTimerRef.current)
-      }
-      copyTimerRef.current = window.setTimeout(() => {
-        setCopiedId(false)
-        copyTimerRef.current = null
-      }, 1500)
-    } else {
-      toast.error('复制失败，请手动复制任务 ID')
-    }
-  }
 
   const handleDownloadArtifact = async (
     artifact: ImageTaskArtifactItem,
@@ -700,29 +701,22 @@ export function ImageTaskDetailModal({
           )}
         >
           {/* 顶栏 */}
-          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-4 pr-12">
+          <header className="flex shrink-0 items-start justify-between gap-3 border-b border-[var(--border)] px-5 py-3.5 pr-12">
             <div className="min-w-0 space-y-1">
-              <DialogTitle>图片任务详情</DialogTitle>
-              <DialogDescription className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              <div className="flex flex-wrap items-center gap-2">
+                <DialogTitle>图片任务详情</DialogTitle>
+                <DrawerPagerNav pager={pager} />
+              </div>
+              <DialogDescription className="flex flex-wrap items-center gap-1 text-[12px]">
                 <span className="font-mono-tech break-all text-[var(--foreground)]">
                   {trimmedTaskId}
                 </span>
                 {detail && (
-                  <button
-                    type="button"
-                    aria-label="复制任务 ID"
-                    onClick={() => void handleCopyTaskId()}
-                    className="inline-flex size-6 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)]"
-                  >
-                    {copiedId ? (
-                      <Check
-                        className="size-3.5 text-[var(--status-normal)]"
-                        aria-hidden="true"
-                      />
-                    ) : (
-                      <Copy className="size-3.5" aria-hidden="true" />
-                    )}
-                  </button>
+                  <CopyIconButton
+                    value={detail.item.taskId}
+                    label="复制任务 ID"
+                    copiedText="已复制任务 ID"
+                  />
                 )}
               </DialogDescription>
             </div>
@@ -737,7 +731,11 @@ export function ImageTaskDetailModal({
                     onOpenInGallery(detail.item.taskId)
                   }}
                 >
-                  <FolderSearch className="size-3.5" aria-hidden="true" />
+                  <FolderSearch
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   <span>在图库查看此任务</span>
                 </Button>
               )}
@@ -750,11 +748,17 @@ export function ImageTaskDetailModal({
                     onOpenInPendingVerification(detail.item.taskId)
                   }}
                 >
-                  <ExternalLink className="size-3.5" aria-hidden="true" />
+                  <ExternalLink
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                   <span>前往待核验处理</span>
                 </Button>
               )}
-              <RefreshButton
+              <RefreshIconButton
+                compact
+                fetching={manualRefreshing}
                 label="刷新图片任务详情"
                 onRefresh={handleManualRefresh}
               />
@@ -1163,9 +1167,14 @@ export function ImageTaskDetailModal({
                             >
                               <div className="min-w-0 flex-1 space-y-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <span className="font-mono-tech text-[12.5px] font-semibold text-[var(--foreground)]">
-                                    图 #{artifact.imageIndex + 1}（index:{' '}
-                                    {artifact.imageIndex}）
+                                  <span className="text-[12.5px] font-semibold text-[var(--foreground)] num-tabular">
+                                    <span aria-hidden="true">
+                                      图 #{artifact.imageIndex + 1}
+                                    </span>
+                                    <span className="sr-only">
+                                      图 #{artifact.imageIndex + 1}（index:{' '}
+                                      {artifact.imageIndex}）
+                                    </span>
                                   </span>
                                   <Badge
                                     variant={meta.variant}
@@ -1173,30 +1182,23 @@ export function ImageTaskDetailModal({
                                   >
                                     {meta.label}
                                   </Badge>
-                                  <Badge
-                                    variant={
-                                      artifact.readable ? 'normal' : 'abnormal'
-                                    }
-                                  >
-                                    {artifact.readable ? '可读' : '不可读'}
-                                  </Badge>
-                                  {artifact.storageMode && (
-                                    <Badge variant="neutral">
-                                      模式 {artifact.storageMode}
-                                    </Badge>
+                                  {!artifact.readable && (
+                                    <Badge variant="abnormal">不可读</Badge>
                                   )}
                                   {artifact.width && artifact.height && (
-                                    <Badge variant="neutral">
+                                    <span className="text-[11.5px] text-[var(--muted-foreground)] num-tabular">
                                       {artifact.width}×{artifact.height}
-                                    </Badge>
+                                    </span>
                                   )}
                                   {sizeLabel && (
-                                    <Badge variant="neutral">{sizeLabel}</Badge>
+                                    <span className="text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                                      {sizeLabel}
+                                    </span>
                                   )}
                                   {artifact.webdavNodeId && (
-                                    <Badge variant="neutral">
+                                    <span className="text-[11.5px] text-[var(--muted-foreground)]">
                                       节点 {artifact.webdavNodeId}
-                                    </Badge>
+                                    </span>
                                   )}
                                 </div>
 
@@ -1250,11 +1252,6 @@ export function ImageTaskDetailModal({
                                           ? '已过期'
                                           : '无'}
                                   </span>
-                                  {artifact.statusCode && (
-                                    <span className="font-mono-tech text-[11px] text-[var(--subtle-foreground)]">
-                                      status={artifact.statusCode}
-                                    </span>
-                                  )}
                                 </div>
 
                                 <p className="text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
@@ -1262,9 +1259,15 @@ export function ImageTaskDetailModal({
                                 </p>
 
                                 {meta.replica.sanitizedError && (
-                                  <p className="text-[11.5px] text-[var(--status-abnormal)]">
-                                    最近同步错误：{meta.replica.sanitizedError}
-                                  </p>
+                                  <CollapsibleErrorBar
+                                    title="同步失败原因"
+                                    summary={meta.replica.sanitizedError}
+                                    detail={meta.replica.sanitizedError}
+                                    copyValue={meta.replica.sanitizedError}
+                                    copyLabel="复制同步错误信息"
+                                    copiedText="已复制同步错误信息"
+                                    resetKey={`${detail.item.taskId}-${artifact.imageIndex}`}
+                                  />
                                 )}
                               </div>
 
@@ -1449,6 +1452,7 @@ export function ImageTaskDetailModal({
       >
         <DialogContent
           side="center"
+          overlayClassName="z-[69]"
           data-testid="image-task-artifact-preview-modal"
           onCloseAutoFocus={(event) => {
             event.preventDefault()
@@ -1464,10 +1468,12 @@ export function ImageTaskDetailModal({
                 <div className="min-w-0">
                   <DialogTitle className="text-[14.5px]">
                     原图预览 · 图 #{activePreview.artifact.imageIndex + 1}
-                    （index: {activePreview.artifact.imageIndex}）
                   </DialogTitle>
                   <DialogDescription className="truncate font-mono-tech text-[11.5px]">
-                    {activePreview.artifact.rel || detail.item.taskId}
+                    {activePreview.artifact.rel
+                      ? activePreview.artifact.rel.split('/').pop() ||
+                        activePreview.artifact.rel
+                      : detail.item.taskId}
                   </DialogDescription>
                 </div>
                 <div className="flex items-center gap-1.5">

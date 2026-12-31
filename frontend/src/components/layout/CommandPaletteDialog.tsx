@@ -2,15 +2,16 @@ import * as React from 'react'
 import {
   Activity,
   Check,
+  FileText,
   FlaskConical,
   HelpCircle,
   Images,
   KeyRound,
   LayoutDashboard,
   ListChecks,
+  Monitor,
   Moon,
   Network,
-  ScrollText,
   Search,
   Sun,
   Type,
@@ -25,6 +26,7 @@ import {
 } from '@/components/ui/dialog'
 import { useTheme } from '@/hooks/useTheme'
 import { FONT_PRESETS, setFontPreset, useFontPreset } from '@/lib/font'
+import type { ThemeMode } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
 import type { ConsoleNavPath, ConsoleShellCurrentPath } from './ConsoleShell'
 
@@ -36,6 +38,11 @@ export interface CommandPaletteDialogProps {
   onOpenShortcutsHelp: () => void
 }
 
+type CommandIcon = React.ComponentType<{
+  className?: string
+  strokeWidth?: number
+}>
+
 interface CommandItem {
   id: string
   group: 'navigation' | 'actions'
@@ -43,7 +50,7 @@ interface CommandItem {
   subtitle?: string
   pathHint?: string
   keywords: string
-  icon: React.ComponentType<{ className?: string }>
+  icon: CommandIcon
   previewFont?: string
   active?: boolean
   onSelect: () => void
@@ -54,7 +61,7 @@ const ROUTE_COMMANDS: readonly {
   label: string
   subtitle: string
   keywords: string
-  icon: React.ComponentType<{ className?: string }>
+  icon: CommandIcon
 }[] = [
   {
     to: '/',
@@ -96,7 +103,7 @@ const ROUTE_COMMANDS: readonly {
     label: '日志管理',
     subtitle: '系统调用日志与内存运行日志窗口',
     keywords: 'logs system runtime 日志 系统日志 运行日志 /logs',
-    icon: ScrollText,
+    icon: FileText,
   },
   {
     to: '/logs/tasks',
@@ -121,9 +128,40 @@ const ROUTE_COMMANDS: readonly {
   },
 ] as const
 
+const THEME_COMMANDS: readonly {
+  mode: ThemeMode
+  label: string
+  subtitle: string
+  keywords: string
+  icon: CommandIcon
+}[] = [
+  {
+    mode: 'light',
+    label: '外观主题 · 浅色',
+    subtitle: '切换至暖棉纸浅色外观',
+    keywords: 'theme light appearance 主题 外观 明暗 浅色 暖棉纸 切换',
+    icon: Sun,
+  },
+  {
+    mode: 'dark',
+    label: '外观主题 · 暗色',
+    subtitle: '切换至黑曜石石墨暗色外观',
+    keywords: 'theme dark appearance 主题 外观 明暗 暗色 黑曜石 切换',
+    icon: Moon,
+  },
+  {
+    mode: 'system',
+    label: '外观主题 · 跟随系统',
+    subtitle: '自动跟随操作系统浅色或暗色外观',
+    keywords: 'theme system auto appearance 主题 外观 跟随系统 自动 切换',
+    icon: Monitor,
+  },
+] as const
+
 function matchesQuery(item: CommandItem, tokens: readonly string[]): boolean {
   if (tokens.length === 0) return true
-  const haystack = `${item.label} ${item.subtitle ?? ''} ${item.pathHint ?? ''} ${item.keywords}`.toLowerCase()
+  const haystack =
+    `${item.label} ${item.subtitle ?? ''} ${item.pathHint ?? ''} ${item.keywords}`.toLowerCase()
   return tokens.every((token) => haystack.includes(token))
 }
 
@@ -133,7 +171,7 @@ function CommandPaletteContent({
   onNavigate,
   onOpenShortcutsHelp,
 }: Omit<CommandPaletteDialogProps, 'open'>) {
-  const { resolved, setMode } = useTheme()
+  const { mode, setMode } = useTheme()
   const fontPreset = useFontPreset()
   const [query, setQuery] = React.useState('')
   const [activeIndex, setActiveIndex] = React.useState(0)
@@ -159,17 +197,17 @@ function CommandPaletteContent({
       onSelect: closeAnd(() => onNavigate(route.to)),
     }))
 
-    const dark = resolved === 'dark'
     const actionItems: CommandItem[] = [
-      {
-        id: 'action:toggle-theme',
+      ...THEME_COMMANDS.map<CommandItem>((opt) => ({
+        id: `action:theme:${opt.mode}`,
         group: 'actions',
-        label: dark ? '切换到暖棉纸浅色主题' : '切换到黑曜石暗色主题',
-        subtitle: dark ? '当前为暗色外观，切换至浅色' : '当前为浅色外观，切换至暗色',
-        keywords: 'theme dark light appearance 主题 外观 明暗 浅色 暗色 切换',
-        icon: dark ? Sun : Moon,
-        onSelect: closeAnd(() => setMode(dark ? 'light' : 'dark')),
-      },
+        label: opt.label,
+        subtitle: opt.subtitle,
+        keywords: opt.keywords,
+        icon: opt.icon,
+        active: mode === opt.mode,
+        onSelect: closeAnd(() => setMode(opt.mode)),
+      })),
       ...FONT_PRESETS.map<CommandItem>((preset) => ({
         id: `action:font:${preset.id}`,
         group: 'actions',
@@ -193,7 +231,15 @@ function CommandPaletteContent({
     ]
 
     return [...navItems, ...actionItems]
-  }, [currentPath, fontPreset, onNavigate, onOpenChange, onOpenShortcutsHelp, resolved, setMode])
+  }, [
+    currentPath,
+    fontPreset,
+    mode,
+    onNavigate,
+    onOpenChange,
+    onOpenShortcutsHelp,
+    setMode,
+  ])
 
   const filteredItems = React.useMemo(() => {
     const tokens = query
@@ -208,7 +254,8 @@ function CommandPaletteContent({
     filteredItems.length === 0
       ? -1
       : Math.min(Math.max(0, activeIndex), filteredItems.length - 1)
-  const activeItem = safeActiveIndex >= 0 ? filteredItems[safeActiveIndex] : undefined
+  const activeItem =
+    safeActiveIndex >= 0 ? filteredItems[safeActiveIndex] : undefined
 
   React.useEffect(() => {
     if (!activeItem) return
@@ -284,6 +331,7 @@ function CommandPaletteContent({
                 role="option"
                 tabIndex={-1}
                 aria-selected={highlighted}
+                aria-current={item.active ? 'true' : undefined}
                 onMouseDown={(event) => event.preventDefault()}
                 onMouseEnter={() => setActiveIndex(index)}
                 onClick={item.onSelect}
@@ -295,6 +343,7 @@ function CommandPaletteContent({
                 )}
               >
                 <Icon
+                  strokeWidth={1.75}
                   className={cn(
                     'size-4 shrink-0',
                     highlighted || item.active
@@ -327,6 +376,7 @@ function CommandPaletteContent({
                 )}
                 {item.active && (
                   <Check
+                    strokeWidth={1.75}
                     className="size-3.5 shrink-0 text-[var(--primary)]"
                     aria-hidden="true"
                   />
@@ -348,6 +398,7 @@ function CommandPaletteContent({
 
       <div className="flex items-center gap-2 border-b border-[var(--border)] px-3.5 py-2.5">
         <Search
+          strokeWidth={1.75}
           className="size-4 shrink-0 text-[var(--muted-foreground)]"
           aria-hidden="true"
         />
@@ -382,7 +433,7 @@ function CommandPaletteContent({
             }}
             className="grid size-6 shrink-0 cursor-pointer place-items-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
           >
-            <X className="size-3.5" aria-hidden="true" />
+            <X className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
           </button>
         )}
         <kbd className="font-mono-tech shrink-0 rounded-[5px] border border-[var(--border)] bg-[var(--canvas)] px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-[var(--subtle-foreground)]">
@@ -399,6 +450,7 @@ function CommandPaletteContent({
         {filteredItems.length === 0 ? (
           <div className="flex flex-col items-center justify-center px-6 py-10 text-center">
             <Search
+              strokeWidth={1.75}
               className="mb-2 size-5 text-[var(--subtle-foreground)]"
               aria-hidden="true"
             />

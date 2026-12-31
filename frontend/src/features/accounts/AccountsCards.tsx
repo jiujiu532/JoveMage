@@ -4,6 +4,7 @@ import type { AccountQuota, AccountRecord } from '@/contracts/console'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import type { CardDensity } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { AccountStatusBadge } from '@/components/ui/status-badge'
@@ -14,6 +15,7 @@ export interface AccountsCardsProps {
   cardDensity: CardDensity
   isInitialLoading: boolean
   showSkeleton: boolean
+  privacyMasked?: boolean
   onToggleRow: (id: string, checked: boolean, shiftKey: boolean) => void
   onOpenDetail: (id: string) => void
 }
@@ -28,14 +30,14 @@ function formatChannelRoute(item: AccountRecord): string {
 function CardQuotaDisplay({ quota }: { quota: AccountQuota }) {
   if (quota.kind === 'unlimited') {
     return (
-      <span className="inline-flex items-center rounded-md border border-[var(--primary-soft-border)] bg-[var(--primary-soft)] px-1.5 py-0.5 text-[12px] font-medium text-[var(--primary-text)]">
+      <span className="inline-flex h-[22px] items-center rounded-[6px] bg-[var(--primary-soft)] px-2 text-[12px] font-medium text-[var(--primary-text)]">
         {quota.label}
       </span>
     )
   }
   if (quota.kind === 'unknown') {
     return (
-      <span className="inline-flex items-center rounded-md border border-dashed border-[var(--border-strong)] px-1.5 py-0.5 text-[12px] text-[var(--muted-foreground)]">
+      <span className="inline-flex h-[22px] items-center rounded-[6px] bg-[var(--status-disabled-bg)] px-2 text-[12px] text-[var(--status-disabled)]">
         {quota.label}
       </span>
     )
@@ -61,6 +63,7 @@ export function AccountsCards({
   cardDensity,
   isInitialLoading,
   showSkeleton,
+  privacyMasked = false,
   onToggleRow,
   onOpenDetail,
 }: AccountsCardsProps) {
@@ -80,23 +83,23 @@ export function AccountsCards({
         {Array.from({ length: 4 }).map((_, idx) => (
           <div
             key={`card-skeleton-${idx}`}
-            className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)] space-y-3"
+            className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
           >
             <div className="flex items-start justify-between gap-3">
               <div className="flex items-start gap-2.5">
-                <div className="mt-0.5 h-4 w-4 rounded-[5px] console-skeleton" />
-                <div className="h-4 w-32 rounded console-skeleton" />
+                <div className="console-skeleton mt-0.5 h-4 w-4 rounded-[5px]" />
+                <div className="console-skeleton h-4 w-32 rounded" />
               </div>
-              <div className="h-5 w-16 rounded-full console-skeleton" />
+              <div className="console-skeleton h-5 w-16 rounded-full" />
             </div>
             <div className="grid grid-cols-2 gap-2.5 pt-1">
-              <div className="h-4 w-24 rounded console-skeleton" />
-              <div className="h-4 w-20 rounded console-skeleton" />
-              <div className="col-span-2 h-4 w-48 rounded console-skeleton" />
+              <div className="console-skeleton h-4 w-24 rounded" />
+              <div className="console-skeleton h-4 w-20 rounded" />
+              <div className="console-skeleton col-span-2 h-4 w-48 rounded" />
             </div>
             <div className="flex items-center justify-between border-t border-[var(--border)] pt-3">
-              <div className="h-3 w-28 rounded console-skeleton" />
-              <div className="h-7 w-20 rounded-md console-skeleton" />
+              <div className="console-skeleton h-3 w-28 rounded" />
+              <div className="console-skeleton h-7 w-20 rounded-md" />
             </div>
           </div>
         ))}
@@ -108,23 +111,19 @@ export function AccountsCards({
     <div className={gridClass} data-card-density={cardDensity}>
       {items.map((item) => {
         const isSelected = selectedIds.has(item.id)
+        const labelTarget = privacyMasked ? item.id : item.identifier
         return (
           <article
             key={item.id}
             data-selected={isSelected ? 'true' : undefined}
-            className={cn(
-              'flex flex-col justify-between gap-3 rounded-xl border bg-[var(--card)] p-4 shadow-[var(--shadow-sm)] transition-colors',
-              isSelected
-                ? 'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/30'
-                : 'border-[var(--border)] hover:border-[var(--border-strong)]',
-            )}
+            className="dk-mob-dl-card justify-between gap-3 p-4 shadow-[var(--shadow-sm)]"
           >
             <div className="space-y-3">
               <div className="flex items-start justify-between gap-2.5">
                 <div className="flex min-w-0 flex-1 items-start gap-2.5">
                   <Checkbox
                     checked={isSelected}
-                    aria-label={`选择账号 ${item.identifier}`}
+                    aria-label={`选择账号 ${labelTarget}`}
                     className="mt-0.5"
                     onClick={(event) => {
                       shiftKeyRef.current = event.shiftKey
@@ -135,12 +134,22 @@ export function AccountsCards({
                       onToggleRow(item.id, checked === true, withShift)
                     }}
                   />
-                  <h3
-                    className="min-w-0 flex-1 wrap-anywhere text-[13px] font-semibold leading-snug text-[var(--foreground)]"
-                    title={item.identifier}
-                  >
-                    {item.identifier}
-                  </h3>
+                  <div className="dk-copyable min-w-0 flex-1">
+                    <h3
+                      data-sensitive=""
+                      className="min-w-0 flex-1 wrap-anywhere text-[13px] leading-snug font-semibold text-[var(--foreground)]"
+                      title={privacyMasked ? undefined : item.identifier}
+                    >
+                      {item.identifier}
+                    </h3>
+                    {!privacyMasked && (
+                      <MicroCopyButton
+                        value={item.identifier}
+                        label={`复制账号标识 ${item.identifier}`}
+                        copiedText="已复制账号标识"
+                      />
+                    )}
+                  </div>
                 </div>
                 <AccountStatusBadge status={item.status} className="shrink-0" />
               </div>
@@ -151,7 +160,7 @@ export function AccountsCards({
                     渠道 / 线路
                   </dt>
                   <dd className="mt-0.5">
-                    <span className="inline-flex items-center rounded-md border border-[var(--border)] bg-[var(--elevated)] px-2 py-0.5 text-[12px] font-medium text-[var(--foreground)]">
+                    <span className="inline-flex h-[22px] items-center rounded-[6px] bg-[var(--elevated)]/80 px-2 text-[12px] font-medium text-[var(--foreground)]">
                       {formatChannelRoute(item)}
                     </span>
                   </dd>
@@ -188,11 +197,11 @@ export function AccountsCards({
                 variant="outline"
                 size="sm"
                 data-account-detail-trigger={item.id}
-                aria-label={`查看 ${item.identifier} 详情`}
+                aria-label={`查看 ${labelTarget} 详情`}
                 onClick={() => onOpenDetail(item.id)}
                 className="shrink-0"
               >
-                <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                <Eye className="h-3.5 w-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>查看详情</span>
               </Button>
             </div>

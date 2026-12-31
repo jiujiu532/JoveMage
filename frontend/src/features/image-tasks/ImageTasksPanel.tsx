@@ -2,16 +2,17 @@ import * as React from 'react'
 import {
   AlertTriangle,
   Eye,
-  FunnelX,
-  Inbox,
-  Info,
-  Search,
   SlidersHorizontal,
   X,
 } from 'lucide-react'
 import { isAbortError } from '@/api/http'
 import { CalendarDateRangePicker } from '@/components/console/CalendarDateRangePicker'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { StatPills, type StatPillItem } from '@/components/console/StatPills'
 import {
   TableColumnMenu,
@@ -26,8 +27,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   Select,
   SelectContent,
@@ -35,11 +34,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import type {
   ImageTaskSummaryItem,
   ImageTasksListResponse,
@@ -92,7 +86,10 @@ export interface ImageTasksPanelProps {
     next: ImageTasksUrlSearch,
     options?: { replace?: boolean },
   ) => void
-  onOpenTaskDetail: (taskId: string) => void
+  onOpenTaskDetail: (
+    taskId: string,
+    orderedTaskIds?: readonly string[],
+  ) => void
 }
 
 const EMPTY_TASKS: readonly ImageTaskSummaryItem[] = []
@@ -114,11 +111,18 @@ const DEFAULT_IMAGE_TASKS_COLUMNS: Record<string, boolean> = {
   createdAt: true,
 }
 
+/** 提取 UTC+8 快照时间的精简 `HH:mm:ss` 展示（去掉 `YYYY-MM-DD ` 日期前缀） */
+function formatSnapshotTimeUtc8(value: number | string | null | undefined): string {
+  const full = formatTaskTimestampUtc8(value, { includeSeconds: true })
+  const parts = full.split(' ')
+  return parts.length >= 2 ? parts[parts.length - 1]! : full
+}
+
 /**
  * 图片任务台账面板（`/logs/tasks`）：
  * - URL 白名单同步 `channel/status/start_date/end_date/page/page_size`（20/50/100，默认 20）；
  * - 精确任务号查询驻留内存草稿（绝不进入 URL），经 `validateTaskIdDraft` 校验，非法立即行内报错且零请求；
- * - 明确区分总任务数 `total`、快照时间 `asOf` 与「本页计数」，标注仅展示可见图片任务不含孤立防重记录；
+ * - 仅展示服务端真实全集总任务数 `total` 与精简快照时间 `asOf`（不混排本页计数）；
  * - 每行独立呈现生成状态、计量状态、恢复状态与逐图存储摘要，不提供导出或日志删除。
  */
 export function ImageTasksPanel({
@@ -181,6 +185,7 @@ export function ImageTasksPanel({
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false)
 
   const listScrollRef = React.useRef<HTMLDivElement | null>(null)
+  const taskIdInputRef = React.useRef<HTMLInputElement | null>(null)
 
   // 3. 按 sessionEpoch + 查询作用域严格隔离快照与错误态
   const scopeKey = [
@@ -412,69 +417,27 @@ export function ImageTasksPanel({
     session.authenticated && hasListApi && fetchingScope === scopeKey
 
   const items = snapshot?.items ?? EMPTY_TASKS
+  const orderedTaskIds = React.useMemo(
+    () => items.map((item) => item.taskId),
+    [items],
+  )
   const isInitialLoading = !snapshot && isFetching
   const showSkeleton = useDelayedLoading(isInitialLoading, 150)
   const isInitialError = !snapshot && Boolean(loadError)
   const isRefreshError = Boolean(snapshot && loadError)
   const isEmpty = Boolean(snapshot && items.length === 0)
 
-  // 本页计数（与服务端 total 及 asOf 明确区分）
-  const pageCounts = React.useMemo(() => {
-    let succeeded = 0
-    let pending = 0
-    let resultSaved = 0
-    let failed = 0
-    for (const item of items) {
-      const st = item.status.trim().toLowerCase()
-      if (st === 'succeeded') succeeded += 1
-      else if (st === 'pending_verification') pending += 1
-      else if (st === 'result_saved') resultSaved += 1
-      else if (st === 'failed') failed += 1
-    }
-    return { succeeded, pending, resultSaved, failed }
-  }, [items])
-
+  // 仅保留服务端真实全集统计（总任务数），不渲染仅统计本页的误导性胶囊
   const statPillItems = React.useMemo<StatPillItem[]>(
-    () =>
-      snapshot
-        ? [
-            {
-              id: 'total',
-              label: '总任务',
-              value: snapshot.total,
-              tone: 'primary',
-            },
-            {
-              id: 'succeeded',
-              label: '成功',
-              value: pageCounts.succeeded,
-              tone: 'ok',
-              title: '当前页生成成功任务数',
-            },
-            {
-              id: 'pending',
-              label: '待核验',
-              value: pageCounts.pending,
-              tone: 'warn',
-              title: '当前页待核验任务数',
-            },
-            {
-              id: 'resultSaved',
-              label: '待结算',
-              value: pageCounts.resultSaved,
-              tone: 'info',
-              title: '当前页已保存待结算任务数',
-            },
-            {
-              id: 'failed',
-              label: '失败',
-              value: pageCounts.failed,
-              tone: 'err',
-              title: '当前页明确失败任务数',
-            },
-          ]
-        : [],
-    [pageCounts, snapshot],
+    () => [
+      {
+        id: 'total',
+        label: '总任务',
+        value: snapshot?.total,
+        tone: 'primary',
+      },
+    ],
+    [snapshot?.total],
   )
 
   const updateUrlFilters = React.useCallback(
@@ -566,48 +529,13 @@ export function ImageTasksPanel({
     (startDate || endDate ? 1 : 0)
 
   const refreshButton = (
-    <RefreshButton
+    <RefreshIconButton
+      compact={!isMobile}
+      fetching={isFetching}
+      stale={isRefreshError}
       label="刷新图片任务列表"
       onRefresh={() => fetchTasks(scopeKey)}
     />
-  )
-
-  const clearAllButton = hasActiveFilters && (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="清除全部任务筛选"
-          onClick={handleResetAllFilters}
-          className="shrink-0 text-[var(--primary-text)] hover:bg-[var(--primary-soft)]"
-        >
-          <FunnelX className="size-4" aria-hidden="true" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-    </Tooltip>
-  )
-
-  const scopeInfoButton = (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <button
-          type="button"
-          aria-label="查看图片任务口径说明"
-          title="仅展示可见图片任务，不含孤立防重记录；按 UTC+8 创建日期过滤"
-          className="inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--subtle-foreground)] hover:text-[var(--foreground)]"
-        >
-          <Info className="size-3.5" aria-hidden="true" />
-        </button>
-      </TooltipTrigger>
-      <TooltipContent
-        side="bottom"
-        className="max-w-xs text-[11.5px] leading-relaxed"
-      >
-        仅展示可见图片任务，不含孤立防重记录；按 UTC+8 创建日期（含首尾）过滤
-      </TooltipContent>
-    </Tooltip>
   )
 
   return (
@@ -625,66 +553,44 @@ export function ImageTasksPanel({
         {isMobile ? (
           <>
             <div className="flex items-center gap-2">
-              <form
-                onSubmit={handleApplyTaskId}
-                className="flex min-w-0 flex-1 items-center gap-1.5"
-              >
-                <div className="relative min-w-0 flex-1">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    value={taskIdDraft}
-                    aria-label="精确任务号查询"
-                    aria-invalid={Boolean(taskIdError)}
-                    placeholder="精确任务 ID（回车查询）"
-                    className={cn(
-                      'pl-8 pr-7 font-mono-tech text-[12px]',
-                      taskIdError && 'border-[var(--status-abnormal)]',
-                    )}
-                    onChange={(e) => {
-                      setTaskIdDraft(e.target.value)
-                      if (taskIdError) setTaskIdError('')
-                    }}
-                  />
-                  {(taskIdDraft.length > 0 || appliedTaskId.length > 0) && (
-                    <button
-                      type="button"
-                      aria-label="清空精确任务号"
-                      onClick={handleClearTaskId}
-                      className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)]"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                <Button
-                  type="submit"
-                  variant="secondary"
-                  size="md"
-                  className="shrink-0 px-2.5 text-[12.5px]"
-                >
-                  查询
-                </Button>
-              </form>
+              <ExpandableSearchInput
+                asForm
+                value={taskIdDraft}
+                onChange={(val) => {
+                  setTaskIdDraft(val)
+                  if (taskIdError) setTaskIdError('')
+                }}
+                onClear={handleClearTaskId}
+                onSubmit={() => handleApplyTaskId()}
+                inputRef={taskIdInputRef}
+                ariaLabel="精确任务号查询"
+                placeholder="精确任务 ID（回车查询）"
+                clearLabel="清空精确任务号"
+                className={cn(
+                  taskIdError &&
+                    '[&_input]:border-[var(--status-abnormal)]',
+                )}
+              />
 
               <Button
                 variant={mobileSheetFilterCount > 0 ? 'subtle' : 'secondary'}
-                size="md"
+                size="sm"
                 onClick={() => setMobileFilterOpen(true)}
                 aria-label={
                   mobileSheetFilterCount > 0
                     ? `筛选（已选 ${mobileSheetFilterCount} 项）`
                     : '筛选'
                 }
-                className="shrink-0 px-3"
+                className="h-8 shrink-0 px-2.5"
               >
-                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                <SlidersHorizontal
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 <span>筛选</span>
                 {mobileSheetFilterCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[11px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
                     {mobileSheetFilterCount}
                   </span>
                 )}
@@ -704,7 +610,7 @@ export function ImageTasksPanel({
                       onClick={handleClearTaskId}
                       className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--hover)]"
                     >
-                      <X className="size-3" aria-hidden="true" />
+                      <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
                     </button>
                   </Badge>
                 )}
@@ -724,42 +630,33 @@ export function ImageTasksPanel({
                 role="status"
                 aria-live="polite"
                 data-testid="image-tasks-stats"
-                className="console-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-[var(--muted-foreground)] num-tabular"
+                className="min-w-0 flex-1 overflow-x-auto"
               >
-                {snapshot ? (
-                  <span>
-                    共{' '}
-                    <strong className="text-[var(--foreground)]">
-                      {snapshot.total}
-                    </strong>{' '}
-                    项 · 本页 成功{' '}
-                    <strong className="text-[var(--status-normal)]">
-                      {pageCounts.succeeded}
-                    </strong>{' '}
-                    / 待核验{' '}
-                    <strong className="text-[var(--status-limited)]">
-                      {pageCounts.pending}
-                    </strong>{' '}
-                    / 待结算{' '}
-                    <strong className="text-[var(--status-info)]">
-                      {pageCounts.resultSaved}
-                    </strong>{' '}
-                    / 失败{' '}
-                    <strong className="text-[var(--status-abnormal)]">
-                      {pageCounts.failed}
-                    </strong>{' '}
-                    · 快照 {formatTaskTimestampUtc8(snapshot.asOf)}
+                {isInitialError ? (
+                  <span className="text-[11.5px] text-[var(--muted-foreground)]">
+                    统计暂不可用
                   </span>
                 ) : (
-                  <span>{isInitialError ? '统计暂不可用' : '加载统计中…'}</span>
+                  <StatPills
+                    items={statPillItems}
+                    loading={isInitialLoading}
+                    ariaLabel="图片任务统计"
+                  />
                 )}
               </div>
-              {scopeInfoButton}
+              {snapshot && (
+                <span
+                  data-testid="image-tasks-snapshot-time"
+                  className="shrink-0 text-[11.5px] text-[var(--subtle-foreground)] num-tabular"
+                >
+                  快照 {formatSnapshotTimeUtc8(snapshot.asOf)}
+                </span>
+              )}
             </div>
           </>
         ) : (
           <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            {/* Row 1：纯筛选行（日期范围 → 精确任务 ID 表单 → 渠道 / 状态 → 按需 FunnelX） */}
+            {/* Row 1：纯筛选行（日期范围 → 果冻弹性精确任务 ID 回车即查 → 渠道 / 状态 → 按需 FunnelX） */}
             <div className="flex flex-wrap items-center gap-2">
               <CalendarDateRangePicker
                 startDate={startDate}
@@ -771,50 +668,25 @@ export function ImageTasksPanel({
                 className="max-w-[200px] shrink-0"
               />
 
-              <form
-                onSubmit={handleApplyTaskId}
-                className="flex items-center gap-1.5"
-              >
-                <div className="relative w-[216px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[264px]">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    value={taskIdDraft}
-                    aria-label="精确任务号查询"
-                    aria-invalid={Boolean(taskIdError)}
-                    placeholder="精确任务 ID（回车查询）"
-                    className={cn(
-                      'h-8 pl-8 pr-7 font-mono-tech text-[12px]',
-                      taskIdError && 'border-[var(--status-abnormal)]',
-                    )}
-                    onChange={(e) => {
-                      setTaskIdDraft(e.target.value)
-                      if (taskIdError) setTaskIdError('')
-                    }}
-                  />
-                  {(taskIdDraft.length > 0 || appliedTaskId.length > 0) && (
-                    <button
-                      type="button"
-                      aria-label="清空精确任务号"
-                      onClick={handleClearTaskId}
-                      className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)]"
-                    >
-                      <X className="size-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
-
-                <Button
-                  type="submit"
-                  variant="secondary"
-                  size="sm"
-                  className="h-8 shrink-0 px-2.5 text-[12px]"
-                >
-                  查询
-                </Button>
-              </form>
+              <ExpandableSearchInput
+                asForm
+                value={taskIdDraft}
+                onChange={(val) => {
+                  setTaskIdDraft(val)
+                  if (taskIdError) setTaskIdError('')
+                }}
+                onClear={handleClearTaskId}
+                onSubmit={() => handleApplyTaskId()}
+                inputRef={taskIdInputRef}
+                ariaLabel="精确任务号查询"
+                placeholder="精确任务 ID（回车查询）"
+                clearLabel="清空精确任务号"
+                className={cn(
+                  '[&_input]:font-mono-tech [&_input]:text-[12px] [&_input]:placeholder:font-sans',
+                  taskIdError &&
+                    '[&_input]:border-[var(--status-abnormal)]',
+                )}
+              />
 
               <Select
                 value={channel}
@@ -823,8 +695,10 @@ export function ImageTasksPanel({
                 }
               >
                 <SelectTrigger
+                  size="sm"
+                  filtered={channel !== 'all'}
                   aria-label="筛选任务渠道"
-                  className="h-8 w-[104px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[108px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -846,8 +720,10 @@ export function ImageTasksPanel({
                 }
               >
                 <SelectTrigger
+                  size="sm"
+                  filtered={status !== 'all'}
                   aria-label="筛选任务状态"
-                  className="h-8 w-[122px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[126px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -863,7 +739,12 @@ export function ImageTasksPanel({
                 </SelectContent>
               </Select>
 
-              <div className="size-8 shrink-0">{clearAllButton}</div>
+              <ClearFiltersButton
+                visible={hasActiveFilters}
+                onClear={handleResetAllFilters}
+                label="清除全部任务筛选"
+                focusAfterClearRef={taskIdInputRef}
+              />
             </div>
 
             {(appliedTaskId || taskIdError) && (
@@ -877,7 +758,7 @@ export function ImageTasksPanel({
                       onClick={handleClearTaskId}
                       className="inline-flex size-3.5 cursor-pointer items-center justify-center rounded-full hover:bg-[var(--hover)]"
                     >
-                      <X className="size-3" aria-hidden="true" />
+                      <X className="size-3" strokeWidth={1.75} aria-hidden="true" />
                     </button>
                   </Badge>
                 )}
@@ -892,7 +773,7 @@ export function ImageTasksPanel({
               </div>
             )}
 
-            {/* Row 2：无横线，左独立 28px 彩色竖条统计胶囊 + 快照时间 + Info 提示，右维护簇（刷新 → 视图列显隐） */}
+            {/* Row 2：无横线，左仅保留服务端真实全集统计，右淡灰快照时间（HH:mm:ss）→ 刷新 → 视图 */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="status"
@@ -900,25 +781,28 @@ export function ImageTasksPanel({
                 data-testid="image-tasks-stats"
                 className="flex min-w-0 flex-wrap items-center gap-2"
               >
-                {snapshot ? (
-                  <>
-                    <StatPills
-                      items={statPillItems}
-                      ariaLabel="图片任务统计（总任务与本页状态计数）"
-                    />
-                    <span className="inline-flex h-7 shrink-0 items-center rounded-full border border-[var(--border)] bg-[var(--elevated)]/70 px-2.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                      快照 {formatTaskTimestampUtc8(snapshot.asOf)}
-                    </span>
-                  </>
-                ) : (
-                  <span className="inline-flex h-7 items-center rounded-full border border-[var(--border)] bg-[var(--card)] px-3 text-[12px] text-[var(--muted-foreground)]">
-                    {isInitialError ? '统计暂不可用' : '加载统计中…'}
+                {isInitialError ? (
+                  <span className="text-[12px] text-[var(--muted-foreground)]">
+                    统计暂不可用
                   </span>
+                ) : (
+                  <StatPills
+                    items={statPillItems}
+                    loading={isInitialLoading}
+                    ariaLabel="图片任务统计"
+                  />
                 )}
-                {scopeInfoButton}
               </div>
 
               <div className="dk-toolbar-maint flex shrink-0 items-center gap-1.5">
+                {snapshot && (
+                  <span
+                    data-testid="image-tasks-snapshot-time"
+                    className="mr-1 text-[11.5px] text-[var(--subtle-foreground)] num-tabular"
+                  >
+                    快照 {formatSnapshotTimeUtc8(snapshot.asOf)}
+                  </span>
+                )}
                 {refreshButton}
                 <TableColumnMenu
                   columns={IMAGE_TASKS_COLUMNS}
@@ -1006,203 +890,29 @@ export function ImageTasksPanel({
                 重试
               </Button>
             </div>
-          ) : isEmpty ? (
-            <div
-              className={cn(
-                'flex min-h-[200px] flex-1 flex-col items-center justify-center gap-1.5 px-4 py-10 text-center',
-                isMobile &&
-                  'rounded-xl border border-[var(--border)] bg-[var(--card)]',
-              )}
-            >
-              <Inbox
-                className="size-8 text-[var(--subtle-foreground)]"
-                aria-hidden="true"
-              />
-              <p className="text-[14px] font-medium text-[var(--foreground)]">
-                {hasActiveFilters ? '没有符合条件的图片任务' : '暂无可见图片任务'}
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                {hasActiveFilters
-                  ? '请核对任务号大小写或放宽筛选条件后重试'
-                  : '仅展示可见图片任务，不含孤立防重记录'}
-              </p>
-            </div>
           ) : isMobile ? (
-            <div className="space-y-2.5">
-              {isInitialLoading
-                ? showSkeleton &&
-                  Array.from({ length: 4 }, (_, idx) => (
-                    <div
-                      key={`task-card-skel-${idx}`}
-                      className="console-skeleton h-32 rounded-xl"
-                    />
-                  ))
-                : items.map((task) => {
-                    const genMeta = generationStateMeta(
-                      task.generationState || task.status,
-                    )
-                    const settleMeta = settlementStateMeta(task.settlementState)
-                    const recMeta = recoveryStateMeta(task.recoveryState)
-                    const storageMeta = storageSummaryMeta(task.storageSummary)
-                    return (
-                      <article
-                        key={task.taskId}
-                        data-task-row={task.taskId}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 shadow-[var(--shadow-sm)]"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
-                            <div className="font-mono-tech break-all text-[12.5px] font-semibold text-[var(--foreground)]">
-                              {task.taskId}
-                            </div>
-                            <div className="flex flex-wrap items-center gap-1">
-                              <Badge variant="primary">
-                                {formatTaskChannelLabel(task.channelId)}
-                              </Badge>
-                              {task.lineId && (
-                                <Badge variant="neutral">{task.lineId}</Badge>
-                              )}
-                              <Badge variant="info">
-                                {formatTaskOperationLabel(task.operation)}
-                              </Badge>
-                              <Badge variant="neutral">
-                                {task.model || '—'}
-                              </Badge>
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[11px] text-[var(--muted-foreground)] num-tabular">
-                            {formatTaskElapsed(task.elapsedMs)}
-                          </span>
-                        </div>
-
-                        <div className="mt-2.5 grid grid-cols-2 gap-1.5 text-[11.5px]">
-                          <div className="flex items-center gap-1">
-                            <span className="text-[var(--muted-foreground)]">
-                              生成：
-                            </span>
-                            <Badge variant={genMeta.variant}>
-                              {genMeta.label}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className="text-[var(--muted-foreground)]">
-                              计量：
-                            </span>
-                            <Badge variant={settleMeta.variant}>
-                              {settleMeta.label}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className="text-[var(--muted-foreground)]">
-                              恢复：
-                            </span>
-                            <Badge variant={recMeta.variant}>
-                              {recMeta.label}
-                            </Badge>
-                          </div>
-                          <div className="flex items-center gap-1">
-                            <span className="text-[var(--muted-foreground)]">
-                              存储：
-                            </span>
-                            <Badge variant={storageMeta.variant}>
-                              {storageMeta.label}
-                            </Badge>
-                          </div>
-                        </div>
-
-                        <div className="mt-2.5 flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                          <span>
-                            {formatTaskTimestampUtc8(task.createdAt)} · 成功{' '}
-                            {task.succeededCount}/{task.requestedCount}
-                          </span>
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            data-task-detail-trigger={task.taskId}
-                            onClick={() => onOpenTaskDetail(task.taskId)}
-                          >
-                            <Eye className="size-3.5" aria-hidden="true" />
-                            <span>详情</span>
-                          </Button>
-                        </div>
-                      </article>
-                    )
-                  })}
-            </div>
-          ) : (
-            <table className="w-full shrink-0 border-separate border-spacing-0 text-left">
-              <thead>
-                <tr>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-3 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                  >
-                    任务 ID / 渠道与模型
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                  >
-                    生成状态
-                  </th>
-                  {showSettlement && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      计量状态
-                    </th>
-                  )}
-                  {showRecovery && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      恢复状态
-                    </th>
-                  )}
-                  {showStorage && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      逐图存储摘要
-                    </th>
-                  )}
-                  {showCreatedAt && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      创建时间 / 耗时
-                    </th>
-                  )}
-                  <th
-                    scope="col"
-                    className="sticky top-0 right-0 z-20 h-9 w-[92px] border-b border-l border-[var(--border)] bg-[var(--elevated)] px-2.5 text-center text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] [border-left-style:dashed]"
-                  >
-                    操作
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
+            isEmpty ? (
+              <EmptyState
+                variant="fill"
+                tone="neutral"
+                title={
+                  hasActiveFilters ? '没有符合条件的图片任务' : '暂无图片生成任务'
+                }
+                description={
+                  hasActiveFilters
+                    ? '请核对任务号大小写或调整筛选条件后重试'
+                    : '发起图片生成或编辑请求后，任务状态与结算记录将显示在此处'
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
                 {isInitialLoading
                   ? showSkeleton &&
-                    Array.from({ length: 6 }, (_, idx) => (
-                      <tr key={`task-skel-${idx}`} aria-hidden="true">
-                        {Array.from(
-                          { length: visibleColumnCount },
-                          (__, colIdx) => (
-                            <td
-                              key={`tc-${colIdx}`}
-                              className="h-14 border-b border-[var(--border)] px-3"
-                            >
-                              <div className="console-skeleton h-4 w-3/4 rounded" />
-                            </td>
-                          ),
-                        )}
-                      </tr>
+                    Array.from({ length: 4 }, (_, idx) => (
+                      <div
+                        key={`task-card-skel-${idx}`}
+                        className="console-skeleton h-32 rounded-xl"
+                      />
                     ))
                   : items.map((task) => {
                       const genMeta = generationStateMeta(
@@ -1215,135 +925,400 @@ export function ImageTasksPanel({
                       const storageMeta = storageSummaryMeta(
                         task.storageSummary,
                       )
-                      const recoveryReason = formatRecoveryReason(
-                        task.recoveryReasonCode,
-                      )
+                      const isRecoveryActive =
+                        task.recoveryState.trim().toLowerCase() !== '' &&
+                        task.recoveryState.trim().toLowerCase() !== 'none'
+                      const isSettlementHighlight =
+                        task.settlementState === 'pending_settlement' ||
+                        task.settlementState === 'conflict'
 
                       return (
-                        <tr
+                        <article
                           key={task.taskId}
                           data-task-row={task.taskId}
-                          className="group/row transition-colors hover:bg-[var(--hover)] [&:not(:last-child)>td]:border-b"
+                          className="dk-mob-dl-card shadow-[var(--shadow-sm)]"
                         >
-                          <td className="max-w-[280px] border-[var(--border)] px-3 py-2.5 align-middle">
-                            <div className="space-y-1">
-                              <div
-                                className="truncate font-mono-tech text-[12.5px] font-medium text-[var(--foreground)]"
-                                title={task.taskId}
-                              >
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="min-w-0 space-y-1">
+                              <div className="font-mono-tech break-all text-[12.5px] font-semibold text-[var(--foreground)]">
                                 {task.taskId}
                               </div>
-                              <div className="flex flex-wrap items-center gap-1 text-[11px] text-[var(--muted-foreground)]">
-                                <Badge variant="primary">
-                                  {formatTaskChannelLabel(task.channelId)}
+                              <p className="text-[11.5px] text-[var(--muted-foreground)]">
+                                {[
+                                  formatTaskChannelLabel(task.channelId),
+                                  task.lineId,
+                                  formatTaskOperationLabel(task.operation),
+                                  task.model || '—',
+                                ]
+                                  .filter(Boolean)
+                                  .join(' · ')}
+                              </p>
+                            </div>
+                            <Badge variant={genMeta.variant}>
+                              {genMeta.label}
+                            </Badge>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--muted-foreground)]">
+                            <span>
+                              计量：
+                              {isSettlementHighlight ? (
+                                <Badge variant={settleMeta.variant}>
+                                  {settleMeta.label}
                                 </Badge>
-                                {task.lineId && (
-                                  <Badge variant="neutral">{task.lineId}</Badge>
-                                )}
-                                <span>
-                                  {formatTaskOperationLabel(task.operation)}
+                              ) : (
+                                <span className="text-[var(--foreground)]">
+                                  {settleMeta.label}
                                 </span>
-                                <span>·</span>
-                                <span className="font-mono-tech">
-                                  {task.model || '—'}
-                                </span>
-                                {task.callerKind && (
-                                  <>
-                                    <span>·</span>
-                                    <span>
-                                      {formatTaskCallerKindLabel(
-                                        task.callerKind,
-                                      )}
-                                      {task.callerLabel
-                                        ? ` (${task.callerLabel})`
-                                        : ''}
-                                    </span>
-                                  </>
-                                )}
-                              </div>
-                            </div>
-                          </td>
-
-                          <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
-                            <div className="space-y-0.5">
-                              <Badge variant={genMeta.variant}>
-                                {genMeta.label}
-                              </Badge>
-                              <div className="text-[11px] text-[var(--muted-foreground)] num-tabular">
-                                成功 {task.succeededCount} /{' '}
-                                {task.requestedCount}
-                              </div>
-                            </div>
-                          </td>
-
-                          {showSettlement && (
-                            <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
-                              <Badge
-                                variant={settleMeta.variant}
-                                title={settleMeta.description}
-                              >
-                                {settleMeta.label}
-                              </Badge>
-                            </td>
-                          )}
-
-                          {showRecovery && (
-                            <td className="max-w-[180px] border-[var(--border)] px-2.5 py-2.5 align-middle">
-                              <div className="space-y-0.5">
+                              )}
+                            </span>
+                            {isRecoveryActive && (
+                              <span>
+                                恢复：
                                 <Badge variant={recMeta.variant}>
                                   {recMeta.label}
                                 </Badge>
-                                {recoveryReason && (
-                                  <div
-                                    className="truncate text-[11px] text-[var(--muted-foreground)]"
-                                    title={recoveryReason}
-                                  >
-                                    {recoveryReason}
-                                  </div>
-                                )}
-                              </div>
-                            </td>
-                          )}
+                              </span>
+                            )}
+                            <span>
+                              存储：
+                              {storageMeta.variant === 'abnormal' ||
+                              storageMeta.variant === 'limited' ? (
+                                <Badge variant={storageMeta.variant}>
+                                  {storageMeta.label}
+                                </Badge>
+                              ) : (
+                                <span className="text-[var(--foreground)]">
+                                  {storageMeta.label}
+                                </span>
+                              )}
+                            </span>
+                          </div>
 
-                          {showStorage && (
-                            <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
-                              <Badge variant={storageMeta.variant}>
-                                {storageMeta.label}
-                              </Badge>
-                            </td>
-                          )}
-
-                          {showCreatedAt && (
-                            <td className="border-[var(--border)] px-2.5 py-2.5 align-middle whitespace-nowrap">
-                              <div className="space-y-0.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                                <div className="font-mono-tech">
-                                  {formatTaskTimestampUtc8(task.createdAt)}
-                                </div>
-                                <div>
-                                  耗时 {formatTaskElapsed(task.elapsedMs)}
-                                </div>
-                              </div>
-                            </td>
-                          )}
-
-                          <td className="sticky right-0 z-[2] border-l border-[var(--border)] bg-[var(--card)] px-2 py-2 text-center align-middle transition-colors [border-left-style:dashed] group-hover/row:bg-[var(--elevated)]">
+                          <div className="flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                            <span>
+                              {formatTaskTimestampUtc8(task.createdAt)} · 成功{' '}
+                              {task.succeededCount}/{task.requestedCount} ·{' '}
+                              {formatTaskElapsed(task.elapsedMs)}
+                            </span>
                             <Button
-                              variant="ghost"
+                              variant="outline"
                               size="sm"
                               data-task-detail-trigger={task.taskId}
-                              aria-label={`查看任务详情 ${task.taskId}`}
-                              onClick={() => onOpenTaskDetail(task.taskId)}
-                              className="h-7 px-2 text-[12px] hover:text-[var(--primary-text)]"
+                              onClick={() =>
+                                onOpenTaskDetail(task.taskId, orderedTaskIds)
+                              }
                             >
-                              <Eye className="size-3.5" aria-hidden="true" />
+                              <Eye
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
                               <span>详情</span>
                             </Button>
-                          </td>
-                        </tr>
+                          </div>
+                        </article>
                       )
                     })}
-              </tbody>
-            </table>
+              </div>
+            )
+          ) : (
+            <>
+              <table className="w-full shrink-0 border-separate border-spacing-0 text-left text-[13px]">
+                <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[inset_0_-1px_0_var(--border)]">
+                  <tr>
+                    <th
+                      scope="col"
+                      className="h-9 bg-[var(--card)] px-3 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                    >
+                      任务 ID / 渠道与模型
+                    </th>
+                    <th
+                      scope="col"
+                      className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                    >
+                      生成状态
+                    </th>
+                    {showSettlement && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        计量状态
+                      </th>
+                    )}
+                    {showRecovery && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        恢复状态
+                      </th>
+                    )}
+                    {showStorage && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        逐图存储摘要
+                      </th>
+                    )}
+                    {showCreatedAt && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        创建时间 / 耗时
+                      </th>
+                    )}
+                    <th
+                      scope="col"
+                      className="dk-col-pin h-9 w-[88px] bg-[var(--card)] px-2.5 text-center align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)] [thead_&]:bg-[var(--card)]"
+                    >
+                      操作
+                    </th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {isInitialLoading
+                    ? showSkeleton &&
+                      Array.from({ length: 6 }, (_, idx) => (
+                        <tr
+                          key={`task-skel-${idx}`}
+                          data-skeleton="true"
+                          aria-hidden="true"
+                          className="dk-sticky-row h-9 [&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-[var(--border)]"
+                        >
+                          {Array.from(
+                            { length: visibleColumnCount },
+                            (__, colIdx) => (
+                              <td
+                                key={`tc-${colIdx}`}
+                                className={cn(
+                                  'h-9 px-3 align-middle',
+                                  colIdx === visibleColumnCount - 1 &&
+                                    'dk-col-pin',
+                                )}
+                              >
+                                <div className="console-skeleton h-3.5 w-3/4 rounded" />
+                              </td>
+                            ),
+                          )}
+                        </tr>
+                      ))
+                    : items.map((task) => {
+                        const genMeta = generationStateMeta(
+                          task.generationState || task.status,
+                        )
+                        const settleMeta = settlementStateMeta(
+                          task.settlementState,
+                        )
+                        const recMeta = recoveryStateMeta(task.recoveryState)
+                        const storageMeta = storageSummaryMeta(
+                          task.storageSummary,
+                        )
+                        const recoveryReason = formatRecoveryReason(
+                          task.recoveryReasonCode,
+                        )
+                        const normalizedRecovery = task.recoveryState
+                          .trim()
+                          .toLowerCase()
+                        const showRecoveryBadge =
+                          normalizedRecovery !== '' &&
+                          normalizedRecovery !== 'none'
+                        const showSettlementBadge =
+                          task.settlementState === 'pending_settlement' ||
+                          task.settlementState === 'conflict'
+                        const showStorageBadge =
+                          storageMeta.variant === 'abnormal' ||
+                          storageMeta.variant === 'limited'
+
+                        return (
+                          <tr
+                            key={task.taskId}
+                            data-task-row={task.taskId}
+                            className="dk-sticky-row h-9 transition-colors [&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-[var(--border)]"
+                          >
+                            <td className="max-w-[300px] px-3 py-2 align-middle">
+                              <div className="space-y-0.5">
+                                <div className="dk-copyable">
+                                  <span
+                                    className="truncate font-mono-tech text-[12.5px] font-medium text-[var(--foreground)]"
+                                    title={task.taskId}
+                                  >
+                                    {task.taskId}
+                                  </span>
+                                  <MicroCopyButton
+                                    value={task.taskId}
+                                    label={`复制任务 ID ${task.taskId}`}
+                                    copiedText="已复制任务 ID"
+                                  />
+                                </div>
+                                <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--muted-foreground)]">
+                                  <span className="font-medium text-[var(--foreground)]/85">
+                                    {formatTaskChannelLabel(task.channelId)}
+                                    {task.lineId ? ` / ${task.lineId}` : ''}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {formatTaskOperationLabel(task.operation)}
+                                  </span>
+                                  <span aria-hidden="true">·</span>
+                                  <span className="font-mono-tech">
+                                    {task.model || '—'}
+                                  </span>
+                                  {task.callerKind && (
+                                    <>
+                                      <span aria-hidden="true">·</span>
+                                      <span className="truncate">
+                                        {formatTaskCallerKindLabel(
+                                          task.callerKind,
+                                        )}
+                                        {task.callerLabel
+                                          ? ` (${task.callerLabel})`
+                                          : ''}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+
+                            <td className="px-2.5 py-2 align-middle whitespace-nowrap">
+                              <div className="space-y-0.5">
+                                <Badge variant={genMeta.variant}>
+                                  {genMeta.label}
+                                </Badge>
+                                <div className="text-[11px] text-[var(--muted-foreground)] num-tabular">
+                                  成功 {task.succeededCount} /{' '}
+                                  {task.requestedCount}
+                                </div>
+                              </div>
+                            </td>
+
+                            {showSettlement && (
+                              <td className="px-2.5 py-2 align-middle whitespace-nowrap">
+                                {showSettlementBadge ? (
+                                  <Badge
+                                    variant={settleMeta.variant}
+                                    title={settleMeta.description}
+                                  >
+                                    {settleMeta.label}
+                                  </Badge>
+                                ) : (
+                                  <span
+                                    title={settleMeta.description}
+                                    className={cn(
+                                      'text-[12px] font-medium',
+                                      task.settlementState === 'settled'
+                                        ? 'text-[var(--status-normal)]'
+                                        : 'text-[var(--muted-foreground)]',
+                                    )}
+                                  >
+                                    {settleMeta.label}
+                                  </span>
+                                )}
+                              </td>
+                            )}
+
+                            {showRecovery && (
+                              <td className="max-w-[180px] px-2.5 py-2 align-middle">
+                                {showRecoveryBadge ? (
+                                  <div className="space-y-0.5">
+                                    <Badge variant={recMeta.variant}>
+                                      {recMeta.label}
+                                    </Badge>
+                                    {recoveryReason && (
+                                      <div
+                                        className="truncate text-[11px] text-[var(--muted-foreground)]"
+                                        title={recoveryReason}
+                                      >
+                                        {recoveryReason}
+                                      </div>
+                                    )}
+                                  </div>
+                                ) : (
+                                  <span className="text-[12px] text-[var(--subtle-foreground)]">
+                                    —
+                                  </span>
+                                )}
+                              </td>
+                            )}
+
+                            {showStorage && (
+                              <td className="px-2.5 py-2 align-middle whitespace-nowrap">
+                                {showStorageBadge ? (
+                                  <Badge variant={storageMeta.variant}>
+                                    {storageMeta.label}
+                                  </Badge>
+                                ) : (
+                                  <span className="text-[12px] text-[var(--muted-foreground)] num-tabular">
+                                    {storageMeta.label}
+                                  </span>
+                                )}
+                              </td>
+                            )}
+
+                            {showCreatedAt && (
+                              <td className="px-2.5 py-2 align-middle whitespace-nowrap">
+                                <div className="space-y-0.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                                  <div className="font-mono-tech text-[var(--foreground)]/90">
+                                    {formatTaskTimestampUtc8(task.createdAt)}
+                                  </div>
+                                  <div>
+                                    耗时 {formatTaskElapsed(task.elapsedMs)}
+                                  </div>
+                                </div>
+                              </td>
+                            )}
+
+                            <td className="dk-col-pin px-2 py-1.5 text-center align-middle">
+                              <Button
+                                variant="ghost"
+                                size="sm"
+                                data-task-detail-trigger={task.taskId}
+                                aria-label={`查看任务详情 ${task.taskId}`}
+                                onClick={() =>
+                                  onOpenTaskDetail(task.taskId, orderedTaskIds)
+                                }
+                                className="h-7 px-2 text-[12px] hover:text-[var(--primary-text)]"
+                              >
+                                <Eye
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>详情</span>
+                              </Button>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                </tbody>
+              </table>
+              {isEmpty && (
+                <div
+                  className="flex min-h-0 flex-1 flex-col items-center justify-center"
+                  aria-live="polite"
+                >
+                  <EmptyState
+                    variant="table"
+                    tone="neutral"
+                    title={
+                      hasActiveFilters
+                        ? '没有符合条件的图片任务'
+                        : '暂无图片生成任务'
+                    }
+                    description={
+                      hasActiveFilters
+                        ? '请核对任务号大小写或调整筛选条件后重试'
+                        : '发起图片生成或编辑请求后，任务状态与结算记录将显示在此处'
+                    }
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -1371,7 +1346,7 @@ export function ImageTasksPanel({
           <div className="border-b border-[var(--border)] px-5 py-4 pr-12">
             <DialogTitle>筛选图片任务</DialogTitle>
             <DialogDescription className="mt-1">
-              仅展示可见图片任务，不含孤立防重记录；按 UTC+8 创建日期过滤。
+              按创建日期、渠道或状态筛选图片任务。
             </DialogDescription>
           </div>
 

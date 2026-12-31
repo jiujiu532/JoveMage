@@ -3,14 +3,9 @@ import { zodResolver } from '@hookform/resolvers/zod'
 import {
   AlertCircle,
   AlertTriangle,
-  Database,
-  Eye,
-  EyeOff,
   Info,
   Loader2,
-  LockKeyhole,
   RefreshCw,
-  ShieldAlert,
 } from 'lucide-react'
 import { Controller, useForm, useWatch } from 'react-hook-form'
 import { z } from 'zod'
@@ -20,6 +15,7 @@ import { BrandMark } from '@/components/ui/brand-mark'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
+import { PasswordEyeButton } from '@/components/ui/password-eye-button'
 import {
   SegmentedControl,
   type SegmentedOption,
@@ -40,7 +36,6 @@ import {
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
-import { cn } from '@/lib/utils'
 
 export interface SetupPageProps {
   onSetupCompleted: () => void
@@ -675,6 +670,7 @@ export function SetupPage({
     (backend) => ({
       value: backend,
       label: BACKEND_LABEL_MAP[backend],
+      disabled: backendManagedByEnv || submitting || outcomeUnknownLocked,
     }),
   )
 
@@ -683,153 +679,217 @@ export function SetupPage({
   const isFormLocked = submitting || outcomeUnknownLocked
 
   return (
-    <div className="flex min-h-dvh flex-col bg-[var(--canvas)] text-[var(--foreground)]">
-      {/* 顶部轻栏：保持极简，仅提供主题切换 */}
-      <header className="flex h-14 shrink-0 items-center justify-end gap-3 px-4 sm:px-6">
+    <main className="relative flex min-h-svh w-full items-center justify-center bg-[var(--background)] px-4 py-10 text-[var(--foreground)]">
+      {/* 右上角轻量悬浮主题切换按钮 */}
+      <div className="absolute top-4 right-4 sm:top-5 sm:right-6">
         <ThemeControl />
-      </header>
+      </div>
 
-      <main className="flex flex-1 items-center justify-center px-4 py-8 sm:px-6">
-        <Card className="w-full max-w-[480px] border-[var(--border)] bg-[var(--card)] p-6 shadow-[var(--shadow-md)]">
-          <div className="flex items-center justify-between gap-2">
-            <div className="flex min-w-0 items-center gap-2.5">
-              <BrandMark size={32} />
-              <div className="flex min-w-0 items-baseline gap-1.5">
-                <span className="truncate text-[16px] font-semibold tracking-[-0.02em] text-[var(--foreground)]">
-                  JoveMage
-                </span>
-                <span className="font-mono-tech shrink-0 text-[11px] font-medium text-[var(--muted-foreground)]">
-                  v{__APP_VERSION__}
-                </span>
-              </div>
-            </div>
-            {isInterruptedView ? (
-              <Badge variant="abnormal" className="gap-1">
-                <ShieldAlert className="h-3 w-3" aria-hidden="true" />
-                <span>安装中断锁定</span>
-              </Badge>
-            ) : (
-              <Badge variant="info" className="gap-1">
-                <Database className="h-3 w-3" aria-hidden="true" />
-                <span>首次安装</span>
-              </Badge>
-            )}
+      <Card className="w-full max-w-[460px] rounded-2xl border border-[var(--border)] bg-[var(--card)] p-6 shadow-[var(--shadow-md)]">
+        <div className="flex flex-col gap-1.5">
+          <div className="flex items-center gap-2.5">
+            <span
+              aria-hidden="true"
+              className="flex size-8 shrink-0 items-center justify-center rounded-lg border border-[var(--border)] bg-[var(--background)] shadow-[var(--elevation-sm)]"
+            >
+              <BrandMark size={20} />
+            </span>
+            <h1 className="text-page-title tracking-[-0.02em] text-[var(--foreground)]">
+              {isInterruptedView ? '首次安装已中断锁定' : '初始化 JoveMage 实例'}
+            </h1>
+            <span className="font-mono-tech ml-auto shrink-0 text-[11px] font-medium text-[var(--muted-foreground)]">
+              v{__APP_VERSION__}
+            </span>
           </div>
+          <p className="text-[13px] leading-relaxed text-[var(--muted-foreground)]">
+            {isInterruptedView
+              ? '检测到上次初始化在写入阶段中断，当前实例已自动保护既有凭据状态。'
+              : '设置管理员密码并选择数据存储方式，完成后前往登录。'}
+          </p>
+        </div>
 
-          {isInterruptedView ? (
-            /* 视图 1：安装中途中断锁定视图（严禁渲染安装表单或提交按钮） */
-            <div className="mt-5 space-y-4">
-              <div>
-                <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
-                  首次安装已中断锁定
-                </h1>
-                <p className="mt-1 text-[13px] leading-relaxed text-[var(--muted-foreground)]">
-                  检测到初始化在写入阶段中途中断，当前实例已自动保护既有凭据状态。
-                </p>
+        {isInterruptedView ? (
+          /* 视图 1：安装中途中断锁定视图（严禁渲染安装表单或提交按钮） */
+          <div className="mt-5 space-y-4">
+            <div
+              role="alert"
+              aria-live="polite"
+              className="space-y-2 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
+            >
+              <div className="flex items-start gap-2 font-medium">
+                <AlertTriangle
+                  className="mt-0.5 size-4 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>
+                  首次安装在中途中断，已锁定已写入凭据禁止覆写或重新认领。
+                </span>
               </div>
+              <p className="pl-6">
+                请先检查目标数据库连通性与数据目录权限，然后重启 JoveMage
+                服务以自动续办未完成的同一次安装。
+              </p>
+            </div>
 
+            {recheckNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="flex items-start gap-2 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-info)]"
+              >
+                <Info
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{recheckNotice}</span>
+              </div>
+            )}
+
+            {recheckError && (
               <div
                 role="alert"
                 aria-live="polite"
-                className="space-y-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
+                className="flex items-start gap-2 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
               >
-                <div className="flex items-start gap-2 font-medium">
+                <AlertCircle
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{recheckError}</span>
+              </div>
+            )}
+
+            <Button
+              type="button"
+              variant="primary"
+              disabled={rechecking}
+              aria-busy={rechecking}
+              onClick={() => void handleRecheck()}
+              className="h-9 w-full rounded-lg font-medium"
+            >
+              {rechecking ? (
+                <>
+                  <Loader2
+                    className="size-4 animate-spin"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>正在检查安装状态...</span>
+                </>
+              ) : (
+                <>
+                  <RefreshCw
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>重新检查安装状态</span>
+                </>
+              )}
+            </Button>
+          </div>
+        ) : (
+          /* 视图 2：待安装初始化表单（干净 divide-y 分层，零套娃子卡） */
+          <>
+            {outcomeUnknownLocked && (
+              <div
+                role="alert"
+                aria-live="polite"
+                className="mt-4 space-y-3 rounded-xl border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--status-limited)]"
+              >
+                <div className="flex items-start gap-2">
                   <AlertTriangle
-                    className="mt-0.5 h-4 w-4 shrink-0"
+                    className="mt-0.5 size-4 shrink-0"
+                    strokeWidth={1.75}
                     aria-hidden="true"
                   />
                   <span>
-                    首次安装在中途中断，已锁定已写入凭据禁止覆写或重新认领。
+                    {outcomeUnknownMessage ??
+                      '安装结果未知，服务器可能已完成或正在写入，请先重新检查安装状态。'}
                   </span>
                 </div>
-                <p className="pl-6">
-                  请先检查目标数据库连通性与数据目录权限，然后重启 JoveMage
-                  服务以自动续办未完成的同一次安装。
-                </p>
+                <div className="pl-6">
+                  <Button
+                    type="button"
+                    variant="secondary"
+                    size="sm"
+                    disabled={rechecking}
+                    aria-busy={rechecking}
+                    onClick={() => void handleRecheck()}
+                  >
+                    {rechecking ? (
+                      <>
+                        <Loader2
+                          className="size-3.5 animate-spin"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>正在检查安装状态...</span>
+                      </>
+                    ) : (
+                      <>
+                        <RefreshCw
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>重新检查安装状态</span>
+                      </>
+                    )}
+                  </Button>
+                </div>
               </div>
+            )}
 
-              {recheckNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="flex items-start gap-2 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-info)]"
-                >
-                  <Info
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{recheckNotice}</span>
-                </div>
-              )}
-
-              {recheckError && (
-                <div
-                  role="alert"
-                  aria-live="polite"
-                  className="flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
-                >
-                  <AlertCircle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{recheckError}</span>
-                </div>
-              )}
-
-              <Button
-                type="button"
-                variant="primary"
-                size="lg"
-                disabled={rechecking}
-                aria-busy={rechecking}
-                onClick={() => void handleRecheck()}
-                className="w-full"
+            {recheckNotice && (
+              <div
+                role="status"
+                aria-live="polite"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-info)]"
               >
-                {rechecking ? (
-                  <>
-                    <Loader2
-                      className="h-4 w-4 animate-spin"
-                      aria-hidden="true"
-                    />
-                    <span>正在检查安装状态...</span>
-                  </>
-                ) : (
-                  <>
-                    <RefreshCw className="h-4 w-4" aria-hidden="true" />
-                    <span>重新检查安装状态</span>
-                  </>
-                )}
-              </Button>
-            </div>
-          ) : (
-            /* 视图 2：待安装初始化表单 */
-            <>
-              <div className="mt-5">
-                <h1 className="text-[20px] font-semibold tracking-[-0.015em] text-[var(--foreground)]">
-                  初始化 JoveMage 实例
-                </h1>
-                <p className="mt-1 text-[13px] leading-relaxed text-[var(--muted-foreground)]">
-                  设置管理员密码并确认存储后端后即可完成初始化；安装成功后需手动登录。
-                </p>
+                <Info
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{recheckNotice}</span>
               </div>
+            )}
 
-              {outcomeUnknownLocked && (
-                <div
-                  role="alert"
-                  aria-live="polite"
-                  className="mt-4 space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3.5 py-3 text-[12px] leading-relaxed text-[var(--status-limited)]"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertTriangle
-                      className="mt-0.5 h-4 w-4 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>
-                      {outcomeUnknownMessage ??
-                        '安装结果未知，服务器可能已完成或正在写入，请先重新检查安装状态。'}
-                    </span>
-                  </div>
-                  <div className="pl-6">
+            {recheckError && (
+              <div
+                role="alert"
+                aria-live="polite"
+                className="mt-4 flex items-start gap-2 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
+              >
+                <AlertCircle
+                  className="mt-0.5 size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>{recheckError}</span>
+              </div>
+            )}
+
+            {submitError && (
+              <div
+                role="alert"
+                aria-live="polite"
+                className="mt-4 space-y-2.5 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertCircle
+                    className="mt-0.5 size-3.5 shrink-0"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>{submitError}</span>
+                </div>
+                {inProgressConflict && (
+                  <div className="pl-5">
                     <Button
                       type="button"
                       variant="secondary"
@@ -841,7 +901,8 @@ export function SetupPage({
                       {rechecking ? (
                         <>
                           <Loader2
-                            className="h-3.5 w-3.5 animate-spin"
+                            className="size-3.5 animate-spin"
+                            strokeWidth={1.75}
                             aria-hidden="true"
                           />
                           <span>正在检查安装状态...</span>
@@ -849,7 +910,8 @@ export function SetupPage({
                       ) : (
                         <>
                           <RefreshCw
-                            className="h-3.5 w-3.5"
+                            className="size-3.5"
+                            strokeWidth={1.75}
                             aria-hidden="true"
                           />
                           <span>重新检查安装状态</span>
@@ -857,101 +919,25 @@ export function SetupPage({
                       )}
                     </Button>
                   </div>
-                </div>
-              )}
+                )}
+              </div>
+            )}
 
-              {recheckNotice && (
-                <div
-                  role="status"
-                  aria-live="polite"
-                  className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--status-info-border)] bg-[var(--status-info-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-info)]"
-                >
-                  <Info
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{recheckNotice}</span>
-                </div>
-              )}
-
-              {recheckError && (
-                <div
-                  role="alert"
-                  aria-live="polite"
-                  className="mt-4 flex items-start gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
-                >
-                  <AlertCircle
-                    className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                    aria-hidden="true"
-                  />
-                  <span>{recheckError}</span>
-                </div>
-              )}
-
-              {submitError && (
-                <div
-                  role="alert"
-                  aria-live="polite"
-                  className="mt-4 space-y-2.5 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3.5 py-2.5 text-[12px] leading-relaxed text-[var(--status-abnormal)]"
-                >
-                  <div className="flex items-start gap-2">
-                    <AlertCircle
-                      className="mt-0.5 h-3.5 w-3.5 shrink-0"
-                      aria-hidden="true"
-                    />
-                    <span>{submitError}</span>
-                  </div>
-                  {inProgressConflict && (
-                    <div className="pl-5">
-                      <Button
-                        type="button"
-                        variant="secondary"
-                        size="sm"
-                        disabled={rechecking}
-                        aria-busy={rechecking}
-                        onClick={() => void handleRecheck()}
-                      >
-                        {rechecking ? (
-                          <>
-                            <Loader2
-                              className="h-3.5 w-3.5 animate-spin"
-                              aria-hidden="true"
-                            />
-                            <span>正在检查安装状态...</span>
-                          </>
-                        ) : (
-                          <>
-                            <RefreshCw
-                              className="h-3.5 w-3.5"
-                              aria-hidden="true"
-                            />
-                            <span>重新检查安装状态</span>
-                          </>
-                        )}
-                      </Button>
-                    </div>
-                  )}
-                </div>
-              )}
-
-              <form
-                onSubmit={handleFormSubmit}
-                noValidate
-                className="mt-5 space-y-4"
-              >
-                {/* 管理员密码 */}
+            <form
+              onSubmit={handleFormSubmit}
+              noValidate
+              className="mt-5 divide-y divide-[var(--border)]"
+            >
+              {/* 第一层：管理员密码 */}
+              <div className="space-y-3.5 pb-4">
                 <div className="space-y-1.5">
                   <label
                     htmlFor="setup-admin-password"
-                    className="flex items-center gap-1.5 text-[13px] font-medium text-[var(--foreground)]"
+                    className="block text-[13px] font-medium text-[var(--foreground)]"
                   >
-                    <LockKeyhole
-                      className="h-3.5 w-3.5 text-[var(--muted-foreground)]"
-                      aria-hidden="true"
-                    />
-                    <span>设置管理员密码</span>
+                    设置管理员密码
                   </label>
-                  <div className="relative">
+                  <div className="relative flex items-center">
                     <Input
                       id="setup-admin-password"
                       type={showAdminPassword ? 'text' : 'password'}
@@ -959,7 +945,7 @@ export function SetupPage({
                       autoCapitalize="off"
                       autoCorrect="off"
                       spellCheck={false}
-                      placeholder="去首尾空白后至少 8 字节（UTF-8）"
+                      placeholder="至少 8 字节，不含纯空白"
                       readOnly={isFormLocked}
                       aria-invalid={Boolean(errors.adminPassword)}
                       aria-describedby={
@@ -967,24 +953,17 @@ export function SetupPage({
                           ? 'setup-admin-password-error'
                           : undefined
                       }
-                      className="h-10 pr-10 text-[14px]"
+                      className="h-9 rounded-lg pr-9"
                       {...register('adminPassword')}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowAdminPassword((prev) => !prev)}
-                      aria-label={
-                        showAdminPassword ? '隐藏管理员密码' : '显示管理员密码'
-                      }
-                      aria-pressed={showAdminPassword}
-                      className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-                    >
-                      {showAdminPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
+                    <PasswordEyeButton
+                      revealed={showAdminPassword}
+                      disabled={isFormLocked}
+                      showLabel="显示管理员密码"
+                      hideLabel="隐藏管理员密码"
+                      onToggle={() => setShowAdminPassword((prev) => !prev)}
+                      className="absolute right-1.5"
+                    />
                   </div>
                   {errors.adminPassword?.message && (
                     <p
@@ -996,7 +975,6 @@ export function SetupPage({
                   )}
                 </div>
 
-                {/* 确认管理员密码 */}
                 <div className="space-y-1.5">
                   <label
                     htmlFor="setup-confirm-password"
@@ -1004,7 +982,7 @@ export function SetupPage({
                   >
                     确认管理员密码
                   </label>
-                  <div className="relative">
+                  <div className="relative flex items-center">
                     <Input
                       id="setup-confirm-password"
                       type={showConfirmPassword ? 'text' : 'password'}
@@ -1020,24 +998,17 @@ export function SetupPage({
                           ? 'setup-confirm-password-error'
                           : undefined
                       }
-                      className="h-10 pr-10 text-[14px]"
+                      className="h-9 rounded-lg pr-9"
                       {...register('confirmPassword')}
                     />
-                    <button
-                      type="button"
-                      onClick={() => setShowConfirmPassword((prev) => !prev)}
-                      aria-label={
-                        showConfirmPassword ? '隐藏确认密码' : '显示确认密码'
-                      }
-                      aria-pressed={showConfirmPassword}
-                      className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-                    >
-                      {showConfirmPassword ? (
-                        <EyeOff className="h-4 w-4" aria-hidden="true" />
-                      ) : (
-                        <Eye className="h-4 w-4" aria-hidden="true" />
-                      )}
-                    </button>
+                    <PasswordEyeButton
+                      revealed={showConfirmPassword}
+                      disabled={isFormLocked}
+                      showLabel="显示确认密码"
+                      hideLabel="隐藏确认密码"
+                      onToggle={() => setShowConfirmPassword((prev) => !prev)}
+                      className="absolute right-1.5"
+                    />
                   </div>
                   {errors.confirmPassword?.message && (
                     <p
@@ -1048,341 +1019,298 @@ export function SetupPage({
                     </p>
                   )}
                 </div>
+              </div>
 
-                {/* 数据库存储配置区 */}
-                <div className="space-y-3.5 rounded-xl border border-[var(--border)] bg-[var(--elevated)]/45 p-4">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <div className="flex flex-wrap items-center gap-2">
-                      <span className="text-[13px] font-medium text-[var(--foreground)]">
-                        数据库后端
-                      </span>
-                      <Badge variant="info">
-                        {BACKEND_LABEL_MAP[selectedBackend]}
-                      </Badge>
-                      {(backendManagedByEnv || dsnManagedByEnv) && (
-                        <Badge variant="limited">环境变量接管</Badge>
-                      )}
-                    </div>
-                  </div>
-
-                  {dsnManagedByEnv ? (
-                    <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                      数据库连接已由环境变量接管，敏感连接串不在此页面回显，提交时不会提交外部连接覆盖字段。
-                    </p>
-                  ) : (
-                    <>
-                      <div className="space-y-1.5">
-                        {backendManagedByEnv || isFormLocked ? (
-                          <div
-                            role="group"
-                            aria-label="选择数据库类型"
-                            className="inline-flex w-fit items-center rounded-[9px] border border-[var(--border)] bg-[var(--seg-track)] p-[2.5px] opacity-75"
-                          >
-                            {backendOptions.map((option) => {
-                              const active = option.value === selectedBackend
-                              return (
-                                <button
-                                  key={option.value}
-                                  type="button"
-                                  disabled
-                                  aria-pressed={active}
-                                  className={cn(
-                                    'inline-flex h-[27px] items-center justify-center rounded-[6.5px] px-3 text-[12.5px] font-medium whitespace-nowrap disabled:cursor-not-allowed',
-                                    active
-                                      ? 'border border-[var(--seg-thumb-border)] bg-[var(--seg-thumb)] text-[var(--primary-text)] shadow-[var(--shadow-sm)]'
-                                      : 'border border-transparent text-[var(--muted-foreground)]',
-                                  )}
-                                >
-                                  {option.label}
-                                </button>
-                              )
-                            })}
-                          </div>
-                        ) : (
-                          <SegmentedControl
-                            value={selectedBackend}
-                            onValueChange={handleBackendChange}
-                            options={backendOptions}
-                            ariaLabel="选择数据库类型"
-                          />
-                        )}
-
-                        {backendManagedByEnv && (
-                          <p className="text-[12px] text-[var(--muted-foreground)]">
-                            数据库类型已由环境变量接管，当前仅可只读查看。
-                          </p>
-                        )}
-                      </div>
-
-                      {selectedBackend === 'sqlite' ? (
-                        <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                          零外置依赖，将自动在数据目录创建并初始化 SQLite
-                          数据库。
-                        </p>
-                      ) : null}
-
-                      {requiresExternalDb && (
-                        <div className="space-y-3 border-t border-[var(--border)] pt-3.5">
-                          <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                            请填写已创建的全新空库连接参数，提交初始化时自动校验连接并建表。
-                          </p>
-
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-                            <div className="space-y-1 sm:col-span-2">
-                              <label
-                                htmlFor="setup-db-host"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                主机地址
-                              </label>
-                              <Input
-                                id="setup-db-host"
-                                type="text"
-                                autoComplete="off"
-                                autoCapitalize="off"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                placeholder="127.0.0.1"
-                                readOnly={isFormLocked}
-                                aria-invalid={Boolean(errors.host)}
-                                aria-describedby={
-                                  errors.host ? 'setup-db-host-error' : undefined
-                                }
-                                {...register('host')}
-                              />
-                              {errors.host?.message && (
-                                <p
-                                  id="setup-db-host-error"
-                                  className="text-[11.5px] text-[var(--status-abnormal)]"
-                                >
-                                  {errors.host.message}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="setup-db-port"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                端口
-                              </label>
-                              <Input
-                                id="setup-db-port"
-                                type="text"
-                                inputMode="numeric"
-                                autoComplete="off"
-                                placeholder={defaultPortForBackend(
-                                  selectedBackend,
-                                )}
-                                readOnly={isFormLocked}
-                                aria-invalid={Boolean(errors.port)}
-                                aria-describedby={
-                                  errors.port ? 'setup-db-port-error' : undefined
-                                }
-                                className="num-tabular"
-                                {...register('port')}
-                              />
-                              {errors.port?.message && (
-                                <p
-                                  id="setup-db-port-error"
-                                  className="text-[11.5px] text-[var(--status-abnormal)]"
-                                >
-                                  {errors.port.message}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="setup-db-name"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                数据库名称
-                              </label>
-                              <Input
-                                id="setup-db-name"
-                                type="text"
-                                autoComplete="off"
-                                autoCapitalize="off"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                placeholder="jovemage"
-                                readOnly={isFormLocked}
-                                aria-invalid={Boolean(errors.database)}
-                                aria-describedby={
-                                  errors.database
-                                    ? 'setup-db-name-error'
-                                    : undefined
-                                }
-                                {...register('database')}
-                              />
-                              {errors.database?.message && (
-                                <p
-                                  id="setup-db-name-error"
-                                  className="text-[11.5px] text-[var(--status-abnormal)]"
-                                >
-                                  {errors.database.message}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="setup-db-tls"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                TLS / SSL 模式
-                              </label>
-                              <Controller
-                                control={control}
-                                name="tlsMode"
-                                render={({ field }) => (
-                                  <Select
-                                    key={selectedBackend}
-                                    value={field.value}
-                                    onValueChange={field.onChange}
-                                    disabled={isFormLocked}
-                                  >
-                                    <SelectTrigger
-                                      id="setup-db-tls"
-                                      aria-label="TLS / SSL 模式"
-                                      aria-invalid={Boolean(errors.tlsMode)}
-                                      className="w-full"
-                                    >
-                                      <SelectValue placeholder="请选择加密模式" />
-                                    </SelectTrigger>
-                                    <SelectContent>
-                                      {tlsOptions.map((item) => (
-                                        <SelectItem
-                                          key={item.value}
-                                          value={item.value}
-                                        >
-                                          {item.label}
-                                        </SelectItem>
-                                      ))}
-                                    </SelectContent>
-                                  </Select>
-                                )}
-                              />
-                              {errors.tlsMode?.message && (
-                                <p
-                                  id="setup-db-tls-error"
-                                  className="text-[11.5px] text-[var(--status-abnormal)]"
-                                >
-                                  {errors.tlsMode.message}
-                                </p>
-                              )}
-                            </div>
-                          </div>
-
-                          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="setup-db-user"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                用户名
-                              </label>
-                              <Input
-                                id="setup-db-user"
-                                type="text"
-                                autoComplete="off"
-                                autoCapitalize="off"
-                                autoCorrect="off"
-                                spellCheck={false}
-                                placeholder={
-                                  selectedBackend === 'mysql'
-                                    ? 'root'
-                                    : 'postgres'
-                                }
-                                readOnly={isFormLocked}
-                                aria-invalid={Boolean(errors.username)}
-                                aria-describedby={
-                                  errors.username
-                                    ? 'setup-db-user-error'
-                                    : undefined
-                                }
-                                {...register('username')}
-                              />
-                              {errors.username?.message && (
-                                <p
-                                  id="setup-db-user-error"
-                                  className="text-[11.5px] text-[var(--status-abnormal)]"
-                                >
-                                  {errors.username.message}
-                                </p>
-                              )}
-                            </div>
-
-                            <div className="space-y-1">
-                              <label
-                                htmlFor="setup-db-password"
-                                className="block text-[12px] font-medium text-[var(--foreground)]"
-                              >
-                                数据库密码
-                              </label>
-                              <div className="relative">
-                                <Input
-                                  id="setup-db-password"
-                                  type={showDbPassword ? 'text' : 'password'}
-                                  autoComplete="new-password"
-                                  autoCapitalize="off"
-                                  autoCorrect="off"
-                                  spellCheck={false}
-                                  placeholder="选填，按实际库配置"
-                                  readOnly={isFormLocked}
-                                  className="pr-9"
-                                  {...register('dbPassword')}
-                                />
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    setShowDbPassword((prev) => !prev)
-                                  }
-                                  aria-label={
-                                    showDbPassword
-                                      ? '隐藏数据库密码'
-                                      : '显示数据库密码'
-                                  }
-                                  aria-pressed={showDbPassword}
-                                  className="absolute right-1.5 top-1/2 inline-flex h-7 w-7 -translate-y-1/2 items-center justify-center rounded-md text-[var(--muted-foreground)] transition-colors hover:bg-[var(--elevated)] hover:text-[var(--foreground)] cursor-pointer"
-                                >
-                                  {showDbPassword ? (
-                                    <EyeOff
-                                      className="h-3.5 w-3.5"
-                                      aria-hidden="true"
-                                    />
-                                  ) : (
-                                    <Eye
-                                      className="h-3.5 w-3.5"
-                                      aria-hidden="true"
-                                    />
-                                  )}
-                                </button>
-                              </div>
-                            </div>
-                          </div>
-                        </div>
-                      )}
-                    </>
+              {/* 第二层：数据存储（扁平无嵌套子卡） */}
+              <div className="space-y-3 py-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-[13px] font-medium text-[var(--foreground)]">
+                    数据存储
+                  </span>
+                  {(backendManagedByEnv || dsnManagedByEnv) && (
+                    <Badge variant="limited">环境变量接管</Badge>
                   )}
                 </div>
 
+                {dsnManagedByEnv ? (
+                  <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
+                    数据库连接已由环境变量接管，连接凭据不在此回显，提交时将直接沿用当前环境配置。
+                  </p>
+                ) : (
+                  <>
+                    <div className="space-y-1.5">
+                      <SegmentedControl
+                        value={selectedBackend}
+                        onValueChange={handleBackendChange}
+                        options={backendOptions}
+                        ariaLabel="选择数据库类型"
+                      />
+
+                      {backendManagedByEnv && (
+                        <p className="text-[12px] text-[var(--muted-foreground)]">
+                          存储类型已由环境变量固定，当前为只读状态。
+                        </p>
+                      )}
+                    </div>
+
+                    {selectedBackend === 'sqlite' ? (
+                      <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
+                        使用内置 SQLite 数据库，无需额外部署外置服务。
+                      </p>
+                    ) : null}
+
+                    {requiresExternalDb && (
+                      <div className="space-y-3 pt-1">
+                        <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
+                          填写已创建的空库连接信息，提交时自动校验连接并初始化。
+                        </p>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+                          <div className="space-y-1 sm:col-span-2">
+                            <label
+                              htmlFor="setup-db-host"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              主机地址
+                            </label>
+                            <Input
+                              id="setup-db-host"
+                              type="text"
+                              autoComplete="off"
+                              autoCapitalize="off"
+                              autoCorrect="off"
+                              spellCheck={false}
+                              placeholder="127.0.0.1"
+                              readOnly={isFormLocked}
+                              aria-invalid={Boolean(errors.host)}
+                              aria-describedby={
+                                errors.host ? 'setup-db-host-error' : undefined
+                              }
+                              className="h-9 rounded-lg"
+                              {...register('host')}
+                            />
+                            {errors.host?.message && (
+                              <p
+                                id="setup-db-host-error"
+                                className="text-[11.5px] text-[var(--status-abnormal)]"
+                              >
+                                {errors.host.message}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="setup-db-port"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              端口
+                            </label>
+                            <Input
+                              id="setup-db-port"
+                              type="text"
+                              inputMode="numeric"
+                              autoComplete="off"
+                              placeholder={defaultPortForBackend(
+                                selectedBackend,
+                              )}
+                              readOnly={isFormLocked}
+                              aria-invalid={Boolean(errors.port)}
+                              aria-describedby={
+                                errors.port ? 'setup-db-port-error' : undefined
+                              }
+                              className="num-tabular h-9 rounded-lg"
+                              {...register('port')}
+                            />
+                            {errors.port?.message && (
+                              <p
+                                id="setup-db-port-error"
+                                className="text-[11.5px] text-[var(--status-abnormal)]"
+                              >
+                                {errors.port.message}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="setup-db-name"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              数据库名称
+                            </label>
+                            <Input
+                              id="setup-db-name"
+                              type="text"
+                              autoComplete="off"
+                              autoCapitalize="off"
+                              autoCorrect="off"
+                              spellCheck={false}
+                              placeholder="jovemage"
+                              readOnly={isFormLocked}
+                              aria-invalid={Boolean(errors.database)}
+                              aria-describedby={
+                                errors.database
+                                  ? 'setup-db-name-error'
+                                  : undefined
+                              }
+                              className="h-9 rounded-lg"
+                              {...register('database')}
+                            />
+                            {errors.database?.message && (
+                              <p
+                                id="setup-db-name-error"
+                                className="text-[11.5px] text-[var(--status-abnormal)]"
+                              >
+                                {errors.database.message}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="setup-db-tls"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              TLS / SSL 模式
+                            </label>
+                            <Controller
+                              control={control}
+                              name="tlsMode"
+                              render={({ field }) => (
+                                <Select
+                                  key={selectedBackend}
+                                  value={field.value}
+                                  onValueChange={field.onChange}
+                                  disabled={isFormLocked}
+                                >
+                                  <SelectTrigger
+                                    id="setup-db-tls"
+                                    aria-label="TLS / SSL 模式"
+                                    aria-invalid={Boolean(errors.tlsMode)}
+                                    className="w-full"
+                                  >
+                                    <SelectValue placeholder="请选择加密模式" />
+                                  </SelectTrigger>
+                                  <SelectContent>
+                                    {tlsOptions.map((item) => (
+                                      <SelectItem
+                                        key={item.value}
+                                        value={item.value}
+                                      >
+                                        {item.label}
+                                      </SelectItem>
+                                    ))}
+                                  </SelectContent>
+                                </Select>
+                              )}
+                            />
+                            {errors.tlsMode?.message && (
+                              <p
+                                id="setup-db-tls-error"
+                                className="text-[11.5px] text-[var(--status-abnormal)]"
+                              >
+                                {errors.tlsMode.message}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+
+                        <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="setup-db-user"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              用户名
+                            </label>
+                            <Input
+                              id="setup-db-user"
+                              type="text"
+                              autoComplete="off"
+                              autoCapitalize="off"
+                              autoCorrect="off"
+                              spellCheck={false}
+                              placeholder={
+                                selectedBackend === 'mysql'
+                                  ? 'root'
+                                  : 'postgres'
+                              }
+                              readOnly={isFormLocked}
+                              aria-invalid={Boolean(errors.username)}
+                              aria-describedby={
+                                errors.username
+                                  ? 'setup-db-user-error'
+                                  : undefined
+                              }
+                              className="h-9 rounded-lg"
+                              {...register('username')}
+                            />
+                            {errors.username?.message && (
+                              <p
+                                id="setup-db-user-error"
+                                className="text-[11.5px] text-[var(--status-abnormal)]"
+                              >
+                                {errors.username.message}
+                              </p>
+                            )}
+                          </div>
+
+                          <div className="space-y-1">
+                            <label
+                              htmlFor="setup-db-password"
+                              className="block text-[12px] font-medium text-[var(--foreground)]"
+                            >
+                              数据库密码
+                            </label>
+                            <div className="relative flex items-center">
+                              <Input
+                                id="setup-db-password"
+                                type={showDbPassword ? 'text' : 'password'}
+                                autoComplete="new-password"
+                                autoCapitalize="off"
+                                autoCorrect="off"
+                                spellCheck={false}
+                                placeholder="选填，按实际库配置"
+                                readOnly={isFormLocked}
+                                className="h-9 rounded-lg pr-9"
+                                {...register('dbPassword')}
+                              />
+                              <PasswordEyeButton
+                                revealed={showDbPassword}
+                                disabled={isFormLocked}
+                                showLabel="显示数据库密码"
+                                hideLabel="隐藏数据库密码"
+                                onToggle={() =>
+                                  setShowDbPassword((prev) => !prev)
+                                }
+                                className="absolute right-1.5"
+                              />
+                            </div>
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </>
+                )}
+              </div>
+
+              {/* 第三层：提交动作与简洁提示 */}
+              <div className="space-y-3 pt-4">
                 <Button
                   type="submit"
                   variant="primary"
-                  size="lg"
                   disabled={submitting || outcomeUnknownLocked}
                   aria-busy={submitting}
-                  className="w-full"
+                  className="h-9 w-full rounded-lg font-medium"
                 >
                   {submitting ? (
                     <>
                       <Loader2
-                        className="h-4 w-4 animate-spin"
+                        className="size-4 animate-spin"
+                        strokeWidth={1.75}
                         aria-hidden="true"
                       />
                       <span>正在初始化实例...</span>
@@ -1393,13 +1321,13 @@ export function SetupPage({
                 </Button>
 
                 <p className="text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
-                  安全提示：未初始化实例如直接暴露公网，首个完成提交者将取得管理员权限；公网部署建议在内网完成初始化。
+                  公网部署建议在内网完成首次初始化，避免未保护实例被提前认领。
                 </p>
-              </form>
-            </>
-          )}
-        </Card>
-      </main>
-    </div>
+              </div>
+            </form>
+          </>
+        )}
+      </Card>
+    </main>
   )
 }

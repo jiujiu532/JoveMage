@@ -16,9 +16,15 @@ import type {
   AccountRecord,
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
+import type { DrawerPagerState } from '@/hooks/useDrawerPager'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
+import {
+  CollapsibleErrorBar,
+  CopyIconButton,
+} from '@/components/console/CollapsibleErrorBar'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
+import { DrawerPagerNav } from '@/components/console/DrawerPagerNav'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -39,7 +45,7 @@ import {
 const READ_ONLY_NOTICE =
   '当前数据源仅提供只读账号台账与诊断状态展示，未启用账号编辑、凭据查看与写操作能力。'
 
-type DrawerTab = 'overview' | 'edit' | 'usage'
+export type AccountDrawerTab = 'overview' | 'edit' | 'usage'
 
 const DRAWER_TAB_OPTIONS = [
   { value: 'overview', label: '概览与状态' },
@@ -49,11 +55,16 @@ const DRAWER_TAB_OPTIONS = [
 
 export interface AccountDetailDrawerProps {
   accountId: string | null
+  /** 打开/翻阅序号，用于在切条或指定打开某页签时重置激活页签 */
+  openRevision?: number
+  initialTab?: AccountDrawerTab
   /** 直接复用当前页已投影记录，严守零额外请求 */
   selectedRecord?: AccountRecord | null
   availableGroups?: readonly AccountGroupOption[]
   canManage?: boolean
   isMobile: boolean
+  /** 本页连续翻阅状态（由宿主 useDrawerPager 提供） */
+  pager?: DrawerPagerState | null
   onClose: () => void
   onAccountMutated?: () => Promise<void> | void
 }
@@ -139,22 +150,26 @@ function describeQuotaExplanation(quota: AccountQuota): string {
 
 export function AccountDetailDrawer({
   accountId,
+  openRevision = 0,
+  initialTab = 'overview',
   selectedRecord = null,
   availableGroups = [],
   canManage = false,
   isMobile,
+  pager = null,
   onClose,
   onAccountMutated,
 }: AccountDetailDrawerProps) {
   const { dataSource } = useConsoleServices()
   const detail: AccountRecord | null = selectedRecord
   const isOpen = Boolean(accountId) && Boolean(detail)
+  const tabScopeKey = `${accountId ?? ''}|${openRevision}`
 
   const [tabState, setTabState] = useState<{
-    accountId: string | null
-    tab: DrawerTab
+    scopeKey: string
+    tab: AccountDrawerTab
   }>({
-    accountId: null,
+    scopeKey: '',
     tab: 'overview',
   })
   const [actionBusy, setActionBusy] = useState<
@@ -198,13 +213,14 @@ export function AccountDetailDrawer({
   const wasOpenRef = useRef(false)
   const handledCloseFocusRef = useRef(false)
 
-  const activeTab: DrawerTab =
-    canManage && isOpen && tabState.accountId === accountId
+  const activeTab: AccountDrawerTab = !canManage || !isOpen
+    ? 'overview'
+    : tabState.scopeKey === tabScopeKey
       ? tabState.tab
-      : 'overview'
+      : initialTab
 
-  const setActiveTab = (nextTab: DrawerTab) => {
-    setTabState({ accountId, tab: nextTab })
+  const setActiveTab = (nextTab: AccountDrawerTab) => {
+    setTabState({ scopeKey: tabScopeKey, tab: nextTab })
   }
 
   useLayoutEffect(() => {
@@ -285,7 +301,7 @@ export function AccountDetailDrawer({
         toast.info('该账号当前无生效冷却或暂停状态，无需变更')
         showActionFeedback({
           tone: 'info',
-          message: '当前无生效冷却或待验证暂停状态（cleared=false），账号状态保持不变。',
+          message: '当前无生效冷却或待验证暂停状态，账号状态保持不变。',
         })
       }
       await onAccountMutated?.()
@@ -372,6 +388,10 @@ export function AccountDetailDrawer({
   }
 
   const meterInfo = detail ? describeAccountMeterClassification(detail) : null
+  const isErrorOrLimited =
+    detail !== null &&
+    (detail.status === 'abnormal' || detail.status === 'limited')
+  const showOverviewFooter = canManage && detail !== null && activeTab === 'overview'
 
   return (
     <Dialog
@@ -389,25 +409,29 @@ export function AccountDetailDrawer({
           focusSafelyAfterClose(lastOpenedIdRef.current)
         }}
       >
-        <div className="space-y-3 border-b border-[var(--border)] px-5 py-4 pr-12">
-          <div>
-            <DialogTitle className="break-words">
-              {detail ? detail.identifier : canManage ? '账号详情与管理' : '账号只读详情'}
-            </DialogTitle>
-            <DialogDescription className="mt-1 flex flex-wrap items-center gap-2">
-              {detail ? (
-                <>
-                  <span className="font-mono-tech">{detail.id}</span>
-                  <AccountStatusBadge status={detail.status} />
-                </>
-              ) : (
-                <span>查看脱敏后的账号信息</span>
-              )}
-            </DialogDescription>
+        {/* 顶栏：标识 + 稳定 ID + 状态 + 本页翻阅控件 DrawerPagerNav */}
+        <div className="shrink-0 space-y-3 border-b border-[var(--border)] px-5 py-4 pr-12">
+          <div className="flex items-start justify-between gap-2">
+            <div className="min-w-0 flex-1">
+              <DialogTitle className="break-words">
+                {detail ? detail.identifier : canManage ? '账号详情与管理' : '账号只读详情'}
+              </DialogTitle>
+              <DialogDescription className="mt-1 flex flex-wrap items-center gap-2">
+                {detail ? (
+                  <>
+                    <span className="font-mono-tech">{detail.id}</span>
+                    <AccountStatusBadge status={detail.status} />
+                  </>
+                ) : (
+                  <span>查看脱敏后的账号信息</span>
+                )}
+              </DialogDescription>
+            </div>
+            <DrawerPagerNav pager={pager} className="shrink-0" />
           </div>
 
           {canManage && detail && (
-            <SegmentedControl<DrawerTab>
+            <SegmentedControl<AccountDrawerTab>
               value={activeTab}
               onValueChange={setActiveTab}
               options={DRAWER_TAB_OPTIONS}
@@ -417,7 +441,8 @@ export function AccountDetailDrawer({
           )}
         </div>
 
-        <div className="console-scroll flex-1 overflow-y-auto px-5 py-4">
+        {/* 滚动正文：去套卡平铺，异常/限流状态原因接入 CollapsibleErrorBar */}
+        <div className="console-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4">
           {detail ? (
             activeTab === 'edit' && canManage ? (
               <AccountEditTab
@@ -439,133 +464,74 @@ export function AccountDetailDrawer({
               <div className="divide-y divide-[var(--border)]">
                 {effectiveActionFeedback && (
                   <div className="pb-4">
-                    <div
-                      role={
-                        effectiveActionFeedback.tone === 'error'
-                          ? 'alert'
-                          : 'status'
-                      }
-                      className={cn(
-                        'rounded-xl border px-3.5 py-2.5 text-[12px]',
-                        effectiveActionFeedback.tone === 'error' &&
-                          'border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] text-[var(--foreground)]',
-                        effectiveActionFeedback.tone === 'warning' &&
-                          'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] text-[var(--foreground)]',
-                        effectiveActionFeedback.tone === 'info' &&
-                          'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/50 text-[var(--foreground)]',
-                      )}
-                    >
-                      {effectiveActionFeedback.message}
-                    </div>
+                    {effectiveActionFeedback.tone === 'error' ? (
+                      <CollapsibleErrorBar
+                        resetKey={`${detail.id}:${effectiveActionFeedback.message}`}
+                        title="操作未完成"
+                        summary={effectiveActionFeedback.message}
+                        detail={effectiveActionFeedback.message}
+                        copyValue={effectiveActionFeedback.message}
+                        copyLabel="复制失败原因"
+                        copiedText="已复制失败原因"
+                        detailMono={false}
+                      />
+                    ) : (
+                      <div
+                        role="status"
+                        className={cn(
+                          'rounded-lg border px-3 py-2 text-[12px]',
+                          effectiveActionFeedback.tone === 'warning'
+                            ? 'border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] text-[var(--foreground)]'
+                            : 'border-[var(--primary-soft-border)] bg-[var(--primary-soft)]/50 text-[var(--foreground)]',
+                        )}
+                      >
+                        {effectiveActionFeedback.message}
+                      </div>
+                    )}
                   </div>
                 )}
 
-                {/* 当前状态与诊断说明（平铺无套卡） */}
-                <section className="space-y-1.5 py-4 first:pt-0">
-                  <div className="flex flex-wrap items-center justify-between gap-2">
-                    <span className="text-[12px] font-medium text-[var(--muted-foreground)]">
-                      当前状态与诊断说明
-                    </span>
-                    <AccountStatusBadge status={detail.status} />
-                  </div>
-                  <p className="text-[13px] font-medium text-[var(--foreground)]">
-                    {detail.statusSummary}
-                  </p>
-                  {detail.statusReason && (
-                    <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                      {detail.statusReason}
-                    </p>
+                {/* 当前状态与诊断说明：异常/限流使用紧凑折叠诊断栏，正常/禁用平铺说明 */}
+                <section className="space-y-2 py-4 first:pt-0">
+                  {isErrorOrLimited ? (
+                    <CollapsibleErrorBar
+                      resetKey={detail.id}
+                      title={detail.statusSummary}
+                      summary={detail.statusReason ?? undefined}
+                      detail={detail.statusReason ?? undefined}
+                      category={
+                        detail.reasonCode && detail.reasonCode !== 'normal'
+                          ? detail.reasonCode
+                          : undefined
+                      }
+                      copyValue={
+                        detail.statusReason
+                          ? `${detail.statusSummary}：${detail.statusReason}`
+                          : detail.statusSummary
+                      }
+                      copyLabel="复制诊断信息"
+                      copiedText="已复制诊断信息"
+                      detailMono={false}
+                    />
+                  ) : (
+                    <>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <span className="text-[12px] font-medium text-[var(--muted-foreground)]">
+                          当前状态与诊断说明
+                        </span>
+                        <AccountStatusBadge status={detail.status} />
+                      </div>
+                      <p className="text-[13px] font-medium text-[var(--foreground)]">
+                        {detail.statusSummary}
+                      </p>
+                      {detail.statusReason && (
+                        <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
+                          {detail.statusReason}
+                        </p>
+                      )}
+                    </>
                   )}
                 </section>
-
-                {/* 行级安全操作区（平铺无套卡） */}
-                {canManage && (
-                  <section
-                    aria-label="单账号快捷运维操作"
-                    className="flex flex-wrap items-center gap-2 py-3.5"
-                  >
-                    {typeof dataSource.updateAccount === 'function' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={actionBusy !== null}
-                        onClick={() => void handleToggleDisable()}
-                      >
-                        {actionBusy === 'toggle' ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Power className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>
-                          {detail.status === 'disabled' ? '启用账号' : '禁用账号'}
-                        </span>
-                      </Button>
-                    )}
-
-                    {typeof dataSource.clearAccountCooldown === 'function' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={actionBusy !== null}
-                        onClick={() => void handleClearCooldown()}
-                      >
-                        {actionBusy === 'cooldown' ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <Snowflake className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>解除冷却</span>
-                      </Button>
-                    )}
-
-                    {typeof dataSource.refreshAccounts === 'function' && (
-                      <Button
-                        variant="outline"
-                        size="sm"
-                        disabled={actionBusy !== null}
-                        onClick={() => setConfirmRefreshOpen(true)}
-                      >
-                        {actionBusy === 'refresh' ? (
-                          <Loader2
-                            className="size-3.5 animate-spin"
-                            aria-hidden="true"
-                          />
-                        ) : (
-                          <RefreshCw className="size-3.5" aria-hidden="true" />
-                        )}
-                        <span>刷新授权凭据</span>
-                      </Button>
-                    )}
-
-                    {typeof dataSource.deleteAccounts === 'function' && (
-                      <Button
-                        variant="destructive"
-                        size="sm"
-                        disabled={actionBusy !== null}
-                        onClick={() => setConfirmDeleteOpen(true)}
-                      >
-                        <Trash2 className="size-3.5" aria-hidden="true" />
-                        <span>删除账号</span>
-                      </Button>
-                    )}
-
-                    <Button
-                      variant="subtle"
-                      size="sm"
-                      disabled={actionBusy !== null}
-                      onClick={() => setActiveTab('edit')}
-                    >
-                      <KeyRound className="size-3.5" aria-hidden="true" />
-                      <span>编辑 / 查看凭据</span>
-                    </Button>
-                  </section>
-                )}
 
                 {/* 脱敏元数据清单（平铺细线分隔，零套卡） */}
                 <dl className="divide-y divide-[var(--border)] py-1 text-[13px]">
@@ -573,8 +539,15 @@ export function AccountDetailDrawer({
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       账号标识
                     </dt>
-                    <dd className="break-all font-medium text-[var(--foreground)]">
-                      {detail.identifier}
+                    <dd className="flex items-center justify-between gap-2">
+                      <span className="min-w-0 break-all font-medium text-[var(--foreground)]">
+                        {detail.identifier}
+                      </span>
+                      <CopyIconButton
+                        value={detail.identifier}
+                        label="复制账号标识"
+                        copiedText="已复制账号标识"
+                      />
                     </dd>
                   </div>
 
@@ -582,8 +555,15 @@ export function AccountDetailDrawer({
                     <dt className="text-[12px] text-[var(--muted-foreground)]">
                       不透明 ID
                     </dt>
-                    <dd className="font-mono-tech text-[12px] text-[var(--foreground)]">
-                      {detail.id}
+                    <dd className="flex items-center justify-between gap-2">
+                      <span className="font-mono-tech min-w-0 break-all text-[12px] text-[var(--foreground)]">
+                        {detail.id}
+                      </span>
+                      <CopyIconButton
+                        value={detail.id}
+                        label="复制账号 ID"
+                        copiedText="已复制账号 ID"
+                      />
                     </dd>
                   </div>
 
@@ -652,6 +632,7 @@ export function AccountDetailDrawer({
                       {detail.imageCooldownUntil && (
                         <Clock
                           className="h-3.5 w-3.5 shrink-0"
+                          strokeWidth={1.75}
                           aria-hidden="true"
                         />
                       )}
@@ -674,6 +655,7 @@ export function AccountDetailDrawer({
                       {detail.uploadCooldownUntil && (
                         <Clock
                           className="h-3.5 w-3.5 shrink-0"
+                          strokeWidth={1.75}
                           aria-hidden="true"
                         />
                       )}
@@ -727,6 +709,7 @@ export function AccountDetailDrawer({
                   <p className="flex items-start gap-2 pt-3.5 text-[12px] leading-relaxed text-[var(--muted-foreground)]">
                     <Info
                       className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--subtle-foreground)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                     <span>{readOnlyNotice}</span>
@@ -737,11 +720,127 @@ export function AccountDetailDrawer({
           ) : null}
         </div>
 
-        <div className="flex items-center justify-end border-t border-[var(--border)] px-5 py-3">
-          <Button variant="outline" size="sm" onClick={onClose}>
-            关闭
-          </Button>
-        </div>
+        {/* 抽屉底栏：仅在概览管理态收口单账号操作（左次要 / 右高频 + danger-ghost 删除），无多余重复「关闭」按钮 */}
+        {showOverviewFooter && (
+          <div
+            role="group"
+            aria-label="单账号快捷运维操作"
+            className="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-[var(--border)] bg-[var(--popover)] px-4 pt-2.5 pb-[max(0.625rem,env(safe-area-inset-bottom))]"
+          >
+            <div className="flex flex-wrap items-center gap-1.5">
+              {typeof dataSource.clearAccountCooldown === 'function' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={actionBusy !== null}
+                  onClick={() => void handleClearCooldown()}
+                  className="h-7 gap-1 px-2.5 text-[12px]"
+                >
+                  {actionBusy === 'cooldown' ? (
+                    <Loader2
+                      className="size-3.5 animate-spin"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Snowflake
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>解除冷却</span>
+                </Button>
+              )}
+
+              {typeof dataSource.refreshAccounts === 'function' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={actionBusy !== null}
+                  onClick={() => setConfirmRefreshOpen(true)}
+                  className="h-7 gap-1 px-2.5 text-[12px]"
+                >
+                  {actionBusy === 'refresh' ? (
+                    <Loader2
+                      className="size-3.5 animate-spin"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <RefreshCw
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>刷新授权凭据</span>
+                </Button>
+              )}
+
+              <Button
+                variant="ghost"
+                size="sm"
+                disabled={actionBusy !== null}
+                onClick={() => setActiveTab('edit')}
+                className="h-7 gap-1 px-2.5 text-[12px]"
+              >
+                <KeyRound
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>编辑 / 查看凭据</span>
+              </Button>
+            </div>
+
+            <div className="flex items-center gap-1.5">
+              {typeof dataSource.updateAccount === 'function' && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={actionBusy !== null}
+                  onClick={() => void handleToggleDisable()}
+                  className="h-7 gap-1 px-2.5 text-[12px]"
+                >
+                  {actionBusy === 'toggle' ? (
+                    <Loader2
+                      className="size-3.5 animate-spin"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Power
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>
+                    {detail.status === 'disabled' ? '启用账号' : '禁用账号'}
+                  </span>
+                </Button>
+              )}
+
+              {typeof dataSource.deleteAccounts === 'function' && (
+                <Button
+                  variant="danger-ghost"
+                  size="sm"
+                  disabled={actionBusy !== null}
+                  onClick={() => setConfirmDeleteOpen(true)}
+                  className="h-7 gap-1 px-2.5 text-[12px]"
+                >
+                  <Trash2
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>删除账号</span>
+                </Button>
+              )}
+            </div>
+          </div>
+        )}
 
         {/* 单号刷新授权凭据二次确认 */}
         {canManage && detail && (

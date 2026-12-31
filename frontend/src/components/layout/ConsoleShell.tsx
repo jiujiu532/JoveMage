@@ -3,33 +3,33 @@ import {
   Activity,
   Check,
   ChevronRight,
+  FileText,
   FlaskConical,
   HelpCircle,
   Images,
   KeyRound,
   LayoutDashboard,
   LogOut,
-  Menu,
   Monitor,
   Moon,
   Network,
+  PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
-  ScrollText,
   Search,
   Sun,
   UserRound,
   Users,
 } from 'lucide-react'
 import { BrandMark } from '@/components/ui/brand-mark'
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogTitle,
-  DialogTrigger,
-} from '@/components/ui/dialog'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetTitle,
+  SheetTrigger,
+} from '@/components/ui/sheet'
 import { Tooltip, TooltipContent, TooltipTrigger } from '@/components/ui/tooltip'
 import { useConsoleServices } from '@/contracts/context'
 import { ChangePasswordDialog } from '@/features/auth/ChangePasswordDialog'
@@ -75,16 +75,26 @@ export interface ConsoleShellProps {
 
 type SidebarNavPath = Exclude<ConsoleNavPath, '/logs/tasks'>
 
+type LucideIconComponent = React.ComponentType<{
+  className?: string
+  strokeWidth?: number
+}>
+
 interface SidebarNavItem {
   readonly to: SidebarNavPath
   readonly label: string
-  readonly icon: React.ComponentType<{ className?: string }>
+  readonly icon: LucideIconComponent
 }
 
 interface SidebarNavGroup {
   readonly id: string
   readonly label: string
   readonly items: readonly SidebarNavItem[]
+}
+
+interface BreadcrumbSegment {
+  readonly label: string
+  readonly to?: ConsoleNavPath
 }
 
 const NAV_GROUPS: readonly SidebarNavGroup[] = [
@@ -109,7 +119,7 @@ const NAV_GROUPS: readonly SidebarNavGroup[] = [
     id: 'operations',
     label: '运维',
     items: [
-      { to: '/logs', label: '日志管理', icon: ScrollText },
+      { to: '/logs', label: '日志管理', icon: FileText },
       { to: '/gallery', label: '图片管理', icon: Images },
       { to: '/debug', label: '单图检测', icon: FlaskConical },
     ],
@@ -123,7 +133,7 @@ const ALL_SIDEBAR_ITEMS: readonly SidebarNavItem[] = NAV_GROUPS.flatMap(
 const THEME_OPTIONS: readonly {
   readonly mode: ThemeMode
   readonly label: string
-  readonly icon: React.ComponentType<{ className?: string }>
+  readonly icon: LucideIconComponent
 }[] = [
   { mode: 'light', label: '浅色', icon: Sun },
   { mode: 'dark', label: '暗色', icon: Moon },
@@ -144,6 +154,46 @@ function isNavItemActive(
   // `/logs/tasks` 属日志管理视图，侧栏高亮「日志管理」且不另增导航项
   if (navTo === '/logs' && currentPath === '/logs/tasks') return true
   return false
+}
+
+function resolveBreadcrumbs(
+  currentPath: ConsoleShellCurrentPath,
+  pageTitle: string,
+): readonly BreadcrumbSegment[] {
+  if (currentPath === '/logs') {
+    const trimmedTitle = pageTitle.trim()
+    const leafLabel =
+      !trimmedTitle || trimmedTitle === '日志管理' ? '系统日志' : trimmedTitle
+    return [
+      { label: '运维' },
+      { label: '日志管理', to: '/logs' },
+      { label: leafLabel },
+    ]
+  }
+  if (currentPath === '/logs/tasks') {
+    return [
+      { label: '运维' },
+      { label: '日志管理', to: '/logs' },
+      { label: '图片任务' },
+    ]
+  }
+  for (const group of NAV_GROUPS) {
+    const matched = group.items.find((item) => item.to === currentPath)
+    if (matched) {
+      return [{ label: group.label }, { label: matched.label }]
+    }
+  }
+  return [{ label: pageTitle }]
+}
+
+function isMacPlatform(): boolean {
+  if (typeof navigator === 'undefined') return false
+  const nav = navigator as Navigator & {
+    userAgentData?: { platform?: string }
+  }
+  const platform =
+    nav.userAgentData?.platform || navigator.platform || navigator.userAgent || ''
+  return /mac|iphone|ipad|ipod/i.test(platform)
 }
 
 function isEditableElement(target: EventTarget | null): boolean {
@@ -169,6 +219,14 @@ function hasBlockingBusinessModal(): boolean {
     }
   }
   return false
+}
+
+function hasAnyOpenOverlay(): boolean {
+  return Boolean(
+    document.querySelector(
+      '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"], [data-slot="popover-content"][data-state="open"], [data-slot="select-content"][data-state="open"]',
+    ),
+  )
 }
 
 function getButtonClickOrigin(event: React.MouseEvent<HTMLButtonElement>) {
@@ -311,7 +369,10 @@ function SidebarNav({
     >
       <div
         ref={trackRef}
-        className="group/navtrack relative flex flex-col gap-[14px]"
+        className={cn(
+          'group/navtrack relative flex flex-col',
+          collapsed ? 'gap-0' : 'gap-[14px]',
+        )}
       >
         <span
           ref={pillRef}
@@ -320,7 +381,7 @@ function SidebarNav({
           className="dk-nav-pill"
           style={{ opacity: 0 }}
         />
-        {NAV_GROUPS.map((group) => (
+        {NAV_GROUPS.map((group, groupIndex) => (
           <div
             key={group.id}
             role="group"
@@ -328,12 +389,15 @@ function SidebarNav({
             className="flex flex-col"
           >
             {collapsed ? (
-              <div
-                aria-hidden="true"
-                className="flex h-6 w-9 shrink-0 items-center justify-center"
-              >
-                <span className="h-px w-5 rounded-full bg-[var(--border)]" />
-              </div>
+              groupIndex > 0 ? (
+                <div
+                  aria-hidden="true"
+                  data-slot="sidebar-group-divider"
+                  className="flex h-5 w-9 shrink-0 items-center justify-center"
+                >
+                  <span className="h-px w-5 rounded-full bg-[var(--border)]" />
+                </div>
+              ) : null
             ) : (
               <div className="flex h-6 shrink-0 items-center px-2 text-[11.5px] font-semibold tracking-[0.02em] text-[var(--subtle-foreground)]">
                 {group.label}
@@ -372,6 +436,7 @@ function SidebarNav({
                       />
                     )}
                     <Icon
+                      strokeWidth={1.75}
                       className={cn(
                         'size-4 shrink-0',
                         active && 'text-[var(--primary-text)]',
@@ -434,12 +499,17 @@ function AdminMenu({
         <PopoverTrigger asChild>
           <button
             type="button"
+            data-slot="topbar-user-trigger"
             aria-label="管理员菜单"
             title="管理员菜单"
-            className="grid size-[34px] cursor-pointer place-items-center rounded-lg transition-colors hover:bg-[var(--hover)] pointer-coarse:size-10"
+            className="grid size-[34px] shrink-0 cursor-pointer place-items-center rounded-lg border border-transparent transition-colors hover:border-[var(--border)] hover:bg-[var(--hover)] data-[state=open]:border-[var(--border)] data-[state=open]:bg-[var(--hover)] pointer-coarse:size-10"
           >
-            <span className="grid size-7 place-items-center rounded-[7px] bg-[var(--primary-solid)] text-[var(--primary-solid-foreground)]">
-              <UserRound className="size-4" aria-hidden="true" />
+            <span className="grid size-7 place-items-center rounded-[7px] border border-[var(--border-strong)] bg-[var(--solid-pill,var(--primary-solid))] text-[var(--solid-pill-foreground,var(--primary-solid-foreground))] shadow-[var(--shadow-sm)]">
+              <UserRound
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </span>
           </button>
         </PopoverTrigger>
@@ -450,7 +520,7 @@ function AdminMenu({
         >
           <div className="flex items-center justify-between border-b border-[var(--border)] px-2.5 py-2 text-[13px] font-semibold">
             管理员
-            <span className="font-mono-tech rounded-full border border-[var(--border)] px-1.5 py-0.5 text-[11px] font-normal text-[var(--muted-foreground)]">
+            <span className="dk-ver-badge font-mono-tech rounded-md border border-[var(--border)] bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] leading-none font-medium text-[var(--muted-foreground)] num-tabular">
               {versionLabel}
             </span>
           </div>
@@ -482,7 +552,11 @@ function AdminMenu({
                         : 'border-transparent text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]',
                     )}
                   >
-                    <Icon className="size-3.5 shrink-0" aria-hidden="true" />
+                    <Icon
+                      className="size-3.5 shrink-0"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                     <span className="truncate">{opt.label}</span>
                   </button>
                 )
@@ -524,6 +598,7 @@ function AdminMenu({
                     </span>
                     {active && (
                       <Check
+                        strokeWidth={1.75}
                         className="size-3.5 shrink-0 text-[var(--primary)]"
                         aria-hidden="true"
                       />
@@ -544,17 +619,28 @@ function AdminMenu({
                   setPasswordOpen(true)
                 }}
               >
-                <KeyRound className="size-4" aria-hidden="true" />
+                <KeyRound
+                  className="size-4"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 修改密码
               </button>
             )}
             <button
               type="button"
               disabled={loggingOut}
-              className={rowClass}
+              className={cn(
+                rowClass,
+                'text-[var(--err-text,var(--status-abnormal))] hover:bg-[var(--err-soft,var(--status-abnormal-bg))]',
+              )}
               onClick={() => void handleLogoutClick()}
             >
-              <LogOut className="size-4" aria-hidden="true" />
+              <LogOut
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
               {loggingOut ? '退出中…' : '退出登录'}
             </button>
           </div>
@@ -589,41 +675,85 @@ function PageCanvas({
     (currentPath === '/accounts' ||
       currentPath === '/keys' ||
       currentPath === '/logs' ||
-      currentPath === '/logs/tasks') &&
+      currentPath === '/logs/tasks' ||
+      currentPath === '/gallery') &&
     !mobile
   const canvasRef = React.useRef<HTMLElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const [longPage, setLongPage] = React.useState(false)
+  const [scrolledState, setScrolledState] = React.useState<{
+    path: ConsoleShellCurrentPath
+    scrolled: boolean
+  }>({ path: currentPath, scrolled: false })
+  const scrolled =
+    !fixedList &&
+    scrolledState.path === currentPath &&
+    scrolledState.scrolled
 
-  // 分别观察视口和自然高度正文，异步快照、折叠换行和窗口缩放都会改变屏数。
+  // 路由切换在绘制前归零主画布滚动位，避免从已滚动页面切换时页头底线闪现。
+  React.useLayoutEffect(() => {
+    const canvas = canvasRef.current
+    if (canvas) {
+      canvas.scrollTop = 0
+    }
+  }, [currentPath])
+
+  // 分别观察视口和自然高度正文，异步快照、折叠换行和窗口缩放都会改变 1.6 屏阈值状态。
   React.useLayoutEffect(() => {
     const canvas = canvasRef.current
     const content = contentRef.current
-    if (fixedList || !canvas || !content || typeof ResizeObserver === 'undefined')
+    if (
+      fixedList ||
+      !canvas ||
+      !content ||
+      typeof ResizeObserver === 'undefined'
+    ) {
       return
-    const observer = new ResizeObserver(() => {
-      setLongPage(canvas.scrollHeight > canvas.clientHeight * 1.6)
-    })
+    }
+    const update = () => {
+      const isLong =
+        canvas.clientHeight > 0 &&
+        canvas.scrollHeight > canvas.clientHeight * 1.6
+      setLongPage((prev) => (prev === isLong ? prev : isLong))
+    }
+    const observer = new ResizeObserver(update)
     observer.observe(canvas)
     observer.observe(content)
     return () => observer.disconnect()
   }, [fixedList])
 
+  const handleScroll = React.useCallback(() => {
+    if (fixedList) return
+    const canvas = canvasRef.current
+    if (!canvas) return
+    const next = canvas.scrollTop > 4
+    setScrolledState((prev) =>
+      prev.path === currentPath && prev.scrolled === next
+        ? prev
+        : { path: currentPath, scrolled: next },
+    )
+  }, [currentPath, fixedList])
+
   return (
     <main
       ref={canvasRef}
+      data-slot="app-canvas"
+      data-scroll-long={!fixedList && longPage ? 'true' : 'false'}
+      data-canvas-scrolled={scrolled ? 'true' : undefined}
+      onScroll={handleScroll}
+      style={fixedList ? { overflow: 'hidden' } : undefined}
       className={cn(
-        'relative min-h-0 min-w-0 flex-1 border-t bg-[var(--canvas)] min-[961px]:rounded-tl-2xl min-[961px]:border-l',
+        'dk-inset relative min-h-0 min-w-0 flex-1 border-t bg-[var(--canvas)] min-[961px]:rounded-tl-2xl min-[961px]:border-l',
         fixedList
           ? 'flex flex-col overflow-hidden'
-          : 'scroll-pt-[58px] overflow-x-hidden overflow-y-auto overscroll-contain',
-        !fixedList &&
-          (longPage
-            ? 'console-scroll'
-            : '[scrollbar-width:none] [&::-webkit-scrollbar]:hidden'),
+          : 'scroll-pt-[58px] overflow-x-hidden overflow-y-scroll overscroll-contain',
       )}
     >
-      <div className="dk-page-header sticky top-0 z-20 flex min-h-[58px] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 bg-[var(--canvas)] px-4 pt-[18px] pb-3 sm:px-6">
+      <div
+        data-slot="page-header"
+        data-scrolled={scrolled ? 'true' : undefined}
+        className="dk-page-header sticky top-0 z-[25] flex min-h-[58px] shrink-0 flex-wrap items-center justify-between gap-x-4 gap-y-2 border-b border-transparent bg-[var(--canvas)] px-4 pt-[18px] pb-3 transition-[border-color] duration-180 data-[scrolled=true]:border-[var(--border)] sm:px-6"
+      >
         <h1
           id="console-page-heading"
           tabIndex={-1}
@@ -631,9 +761,7 @@ function PageCanvas({
         >
           {pageTitle}
         </h1>
-        {headerRight && (
-          <div className="dk-seg-page shrink-0">{headerRight}</div>
-        )}
+        {headerRight && <div className="shrink-0">{headerRight}</div>}
       </div>
       <div
         ref={contentRef}
@@ -672,6 +800,17 @@ export function ConsoleShell({
   const toggleLabel = collapsed ? '展开侧栏' : '收起侧栏'
   const rawVersion = (session.version || __APP_VERSION__).replace(/^v/i, '')
   const versionLabel = `v${rawVersion}`
+  const sidebarInset = isDrawerViewport ? '0px' : collapsed ? '60px' : '228px'
+  const breadcrumbs = resolveBreadcrumbs(currentPath, pageTitle)
+  const shortcutHint = isMacPlatform() ? '⌘K' : 'Ctrl K'
+
+  const toggleDesktopSidebar = React.useCallback(() => {
+    setDesktopCollapsed((prev) => {
+      const next = !prev
+      writeSidebarCollapsedPreference(next)
+      return next
+    })
+  }, [])
 
   // 拉宽后再缩回，抽屉仍应关闭，不改变桌面折叠偏好。
   React.useEffect(() => {
@@ -684,10 +823,12 @@ export function ConsoleShell({
     return () => mql.removeEventListener('change', onViewportChange)
   }, [])
 
-  // 全局快捷键：Ctrl/⌘ + K 切换命令面板（不与业务弹窗叠加）；非输入态且无浮层时 ? 打开快捷键帮助。
+  // 全局快捷键：Ctrl/⌘ + K 切换命令面板；非输入态且无浮层时 `[` 折叠/展开桌面侧栏，`?` 打开快捷键帮助。
   React.useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.isComposing) return
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229) {
+        return
+      }
 
       if (
         (event.metaKey || event.ctrlKey) &&
@@ -712,6 +853,21 @@ export function ConsoleShell({
       }
 
       if (
+        event.key === '[' &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey &&
+        !isDrawerViewport
+      ) {
+        if (isEditableElement(event.target)) return
+        if (commandOpen || helpOpen || drawerOpen) return
+        if (hasAnyOpenOverlay()) return
+        event.preventDefault()
+        toggleDesktopSidebar()
+        return
+      }
+
+      if (
         event.key === '?' &&
         !event.ctrlKey &&
         !event.metaKey &&
@@ -719,13 +875,7 @@ export function ConsoleShell({
       ) {
         if (isEditableElement(event.target)) return
         if (commandOpen || helpOpen || drawerOpen) return
-        if (
-          document.querySelector(
-            '[role="dialog"], [role="alertdialog"], [role="listbox"], [role="menu"], [data-radix-popper-content-wrapper]',
-          )
-        ) {
-          return
-        }
+        if (hasAnyOpenOverlay()) return
         event.preventDefault()
         setHelpOpen(true)
       }
@@ -733,7 +883,13 @@ export function ConsoleShell({
 
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
-  }, [commandOpen, drawerOpen, helpOpen])
+  }, [
+    commandOpen,
+    drawerOpen,
+    helpOpen,
+    isDrawerViewport,
+    toggleDesktopSidebar,
+  ])
 
   const handleNavClick = (
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -753,7 +909,14 @@ export function ConsoleShell({
   }
 
   return (
-    <div className="flex h-dvh w-full overflow-hidden bg-[var(--shell)] text-[var(--foreground)]">
+    <div
+      data-slot="app-frame"
+      style={{ '--dk-sidebar-inset': sidebarInset } as React.CSSProperties}
+      className={cn(
+        'dk-app-frame flex h-dvh w-full overflow-hidden bg-[var(--shell)] text-[var(--foreground)]',
+        collapsed && 'is-collapsed',
+      )}
+    >
       {!isDrawerViewport && (
         <aside
           aria-label="主导航"
@@ -771,10 +934,10 @@ export function ConsoleShell({
                 className="flex min-w-0 items-center gap-1.5 rounded-lg"
               >
                 <BrandMark size={28} />
-                <span className="truncate text-[17px] font-bold tracking-[-0.02em]">
+                <span className="shrink-0 text-[15.5px] font-bold tracking-[-0.02em]">
                   JoveMage
                 </span>
-                <span className="font-mono-tech shrink-0 text-[11px] text-[var(--muted-foreground)]">
+                <span className="dk-ver-inline font-mono-tech shrink-0 text-[10.5px] text-[var(--muted-foreground)]">
                   {versionLabel}
                 </span>
               </a>
@@ -784,28 +947,39 @@ export function ConsoleShell({
               aria-label={toggleLabel}
               title={toggleLabel}
               aria-expanded={!collapsed}
-              onClick={() => {
-                writeSidebarCollapsedPreference(!collapsed)
-                setDesktopCollapsed(!collapsed)
-              }}
+              onClick={toggleDesktopSidebar}
               className={cn(
-                'group/toggle relative grid shrink-0 cursor-pointer place-items-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]',
-                collapsed ? 'size-9' : 'size-[30px]',
+                'group/toggle relative grid shrink-0 cursor-pointer place-items-center rounded-lg border border-transparent text-[var(--muted-foreground)] transition-[background-color,border-color,color] duration-150',
+                collapsed
+                  ? 'dk-collapsed-toggle size-9 hover:border-[var(--border)] hover:bg-[var(--card)] hover:text-[var(--foreground)] group-hover/sidebar:border-[var(--border)] group-hover/sidebar:bg-[var(--card)] focus-visible:border-[var(--border)] focus-visible:bg-[var(--card)]'
+                  : 'size-7 hover:bg-[var(--hover)] hover:text-[var(--foreground)]',
               )}
             >
               {collapsed ? (
                 <>
-                  <BrandMark
-                    size={28}
-                    className="transition-opacity group-hover/sidebar:opacity-0 group-focus-visible/toggle:opacity-0"
-                  />
-                  <PanelLeftOpen
-                    className="absolute size-4 opacity-0 transition-opacity group-hover/sidebar:opacity-100 group-focus-visible/toggle:opacity-100"
+                  <span
                     aria-hidden="true"
-                  />
+                    className="dk-collapsed-logo pointer-events-none absolute inset-0 grid place-items-center transition-[opacity,transform] duration-180 ease-[var(--dk-ease)] group-hover/sidebar:scale-[0.82] group-hover/sidebar:opacity-0 group-focus-visible/toggle:scale-[0.82] group-focus-visible/toggle:opacity-0"
+                  >
+                    <BrandMark size={28} />
+                  </span>
+                  <span
+                    aria-hidden="true"
+                    className="dk-collapsed-expand pointer-events-none absolute inset-0 grid scale-[0.82] place-items-center opacity-0 transition-[opacity,transform] duration-180 ease-[var(--dk-ease)] group-hover/sidebar:scale-100 group-hover/sidebar:opacity-100 group-focus-visible/toggle:scale-100 group-focus-visible/toggle:opacity-100"
+                  >
+                    <PanelLeftOpen
+                      className="size-4"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </span>
                 </>
               ) : (
-                <PanelLeftClose className="size-4" aria-hidden="true" />
+                <PanelLeftClose
+                  className="size-4"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
               )}
             </button>
           </div>
@@ -822,33 +996,37 @@ export function ConsoleShell({
         <header className="flex h-14 shrink-0 items-center justify-between gap-2 pr-3 pl-1.5 sm:pr-4">
           <div className="flex min-w-0 items-center gap-2">
             {isDrawerViewport && (
-              <Dialog open={drawerOpen} onOpenChange={setDrawerOpen}>
-                <DialogTrigger asChild>
+              <Sheet open={drawerOpen} onOpenChange={setDrawerOpen}>
+                <SheetTrigger asChild>
                   <button
                     type="button"
                     aria-label="打开导航菜单"
-                    className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-lg transition-colors hover:bg-[var(--hover)]"
+                    className="grid size-10 shrink-0 cursor-pointer place-items-center rounded-lg border border-transparent text-[var(--muted-foreground)] transition-colors hover:border-[var(--border)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
                   >
-                    <Menu className="size-[18px]" aria-hidden="true" />
+                    <PanelLeft
+                      className="size-[18px]"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                   </button>
-                </DialogTrigger>
-                <DialogContent
+                </SheetTrigger>
+                <SheetContent
                   side="left"
                   data-shell-dialog="nav-drawer"
                   className="p-0"
                 >
                   <div className="flex h-14 shrink-0 items-center gap-2 px-4 pr-12">
                     <BrandMark size={28} />
-                    <DialogTitle className="truncate text-[17px] font-bold tracking-[-0.02em]">
+                    <SheetTitle className="shrink-0 text-[16px] font-bold tracking-[-0.02em]">
                       JoveMage
-                    </DialogTitle>
-                    <span className="font-mono-tech shrink-0 text-[11px] text-[var(--muted-foreground)]">
+                    </SheetTitle>
+                    <span className="dk-ver-inline font-mono-tech shrink-0 text-[11px] text-[var(--muted-foreground)]">
                       {versionLabel}
                     </span>
                   </div>
-                  <DialogDescription className="sr-only">
+                  <SheetDescription className="sr-only">
                     选择要访问的控制台页面
-                  </DialogDescription>
+                  </SheetDescription>
                   <SidebarNav
                     currentPath={currentPath}
                     collapsed={false}
@@ -856,58 +1034,76 @@ export function ConsoleShell({
                     resolveHref={resolveHref}
                     onNavClick={handleNavClick}
                   />
-                </DialogContent>
-              </Dialog>
+                </SheetContent>
+              </Sheet>
             )}
             <nav
               aria-label="面包屑"
+              data-slot="breadcrumb"
               className="flex min-w-0 items-center gap-1.5 text-[13px]"
             >
-              <a
-                href={resolveHref('/')}
-                onClick={(event) => handleNavClick(event, '/')}
-                className="hidden shrink-0 rounded text-[var(--muted-foreground)] hover:text-[var(--foreground)] sm:inline"
-              >
-                JoveMage
-              </a>
-              <ChevronRight
-                aria-hidden="true"
-                className="hidden size-3.5 shrink-0 text-[var(--subtle-foreground)] sm:inline"
-              />
-              <span aria-current="page" className="truncate font-semibold">
-                {pageTitle}
-              </span>
+              {breadcrumbs.map((segment, index) => {
+                const isLast = index === breadcrumbs.length - 1
+                return (
+                  <React.Fragment key={`${segment.label}-${index}`}>
+                    {index > 0 && (
+                      <ChevronRight
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                        className="hidden size-3.5 shrink-0 text-[var(--subtle-foreground)] sm:inline"
+                      />
+                    )}
+                    {!isLast && segment.to ? (
+                      <a
+                        href={resolveHref(segment.to)}
+                        onClick={(event) => handleNavClick(event, segment.to!)}
+                        className="hidden shrink-0 truncate rounded px-1 py-0.5 text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] sm:inline"
+                      >
+                        {segment.label}
+                      </a>
+                    ) : isLast ? (
+                      <span
+                        aria-current="page"
+                        className="truncate font-semibold text-[var(--foreground)]"
+                      >
+                        {segment.label}
+                      </span>
+                    ) : (
+                      <span className="hidden shrink-0 truncate text-[var(--muted-foreground)] select-none sm:inline">
+                        {segment.label}
+                      </span>
+                    )}
+                  </React.Fragment>
+                )
+              })}
             </nav>
           </div>
           <div className="flex shrink-0 items-center gap-1">
             <button
               type="button"
+              data-slot="command-trigger"
+              data-open={commandOpen ? 'true' : undefined}
               onClick={() => {
                 setHelpOpen(false)
                 setCommandOpen(true)
               }}
-              title="打开命令面板 (Ctrl+K)"
-              className="dk-cmd-trigger hidden h-[34px] w-[184px] shrink-0 cursor-pointer items-center justify-between gap-2 rounded-[9px] border border-[var(--border)] bg-[var(--card)] px-2.5 text-[13px] text-[var(--muted-foreground)] transition-[width,border-color,background-color] duration-[280ms] ease-[var(--dk-ease)] hover:w-[224px] hover:border-[var(--border-strong)] hover:text-[var(--foreground)] focus-visible:w-[224px] sm:inline-flex lg:w-[210px] lg:hover:w-[258px] lg:focus-visible:w-[258px]"
+              aria-label={`搜索页面或命令 (${shortcutHint})`}
+              title={`搜索页面或命令 (${shortcutHint})`}
+              className="dk-cmdk-trigger inline-flex h-[34px] min-w-[34px] shrink-0 cursor-pointer items-center justify-center gap-2 rounded-[9px] border bg-[var(--card)]/85 px-2 text-[12.5px] text-[var(--muted-foreground)] outline-none hover:bg-[var(--card)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] pointer-coarse:h-10 pointer-coarse:min-w-10 lg:justify-between lg:px-2.5"
             >
-              <span className="flex min-w-0 items-center gap-2">
-                <Search className="size-3.5 shrink-0" aria-hidden="true" />
-                <span className="truncate">搜索页面或命令…</span>
+              <span className="inline-flex min-w-0 items-center gap-2">
+                <Search
+                  className="dk-cmdk-trigger-ico size-3.5 shrink-0"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span className="hidden truncate lg:inline">
+                  搜索页面或命令…
+                </span>
               </span>
-              <kbd className="font-mono-tech shrink-0 rounded-[5px] border border-[var(--border)] bg-[var(--canvas)] px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-[var(--subtle-foreground)]">
-                Ctrl K
+              <kbd className="font-mono-tech hidden shrink-0 rounded-[5px] border border-[var(--border)] bg-[var(--canvas)] px-1.5 py-0.5 text-[10.5px] leading-none font-medium text-[var(--subtle-foreground)] lg:inline">
+                {shortcutHint}
               </kbd>
-            </button>
-            <button
-              type="button"
-              aria-label="打开命令面板"
-              title="打开命令面板 (Ctrl+K)"
-              onClick={() => {
-                setHelpOpen(false)
-                setCommandOpen(true)
-              }}
-              className="inline-flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] pointer-coarse:size-10 sm:hidden"
-            >
-              <Search className="size-[17px]" aria-hidden="true" />
             </button>
             <button
               type="button"
@@ -917,9 +1113,13 @@ export function ConsoleShell({
                 setCommandOpen(false)
                 setHelpOpen(true)
               }}
-              className="inline-flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-lg text-[var(--muted-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)] pointer-coarse:size-10"
+              className="inline-flex size-[34px] shrink-0 cursor-pointer items-center justify-center rounded-lg border border-transparent text-[var(--muted-foreground)] transition-colors hover:border-[var(--border)] hover:bg-[var(--hover)] hover:text-[var(--foreground)] pointer-coarse:size-10"
             >
-              <HelpCircle className="size-[17px]" aria-hidden="true" />
+              <HelpCircle
+                className="size-[17px]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </button>
             <ThemeControl />
             <AdminMenu

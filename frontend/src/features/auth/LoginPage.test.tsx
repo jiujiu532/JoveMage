@@ -139,6 +139,7 @@ describe('LoginPage', () => {
     expect(input).toHaveAttribute('placeholder', '请输入管理员密码')
 
     const toggleBtn = screen.getByRole('button', { name: '显示密码' })
+    expect(toggleBtn).toHaveAttribute('data-slot', 'password-visibility-toggle')
     await user.click(toggleBtn)
     expect(input).toHaveAttribute('type', 'text')
     expect(

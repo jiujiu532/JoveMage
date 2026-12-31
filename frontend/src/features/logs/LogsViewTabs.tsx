@@ -24,7 +24,7 @@ export function LogsViewTabs({
       onValueChange={onChange}
       options={LOG_TAB_OPTIONS}
       ariaLabel="日志管理视图切换"
-      size="sm"
+      variant="page"
       className={className}
     />
   )

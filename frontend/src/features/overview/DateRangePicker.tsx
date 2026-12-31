@@ -1,4 +1,10 @@
-import { useLayoutEffect, useRef, useState, type KeyboardEvent } from 'react'
+import {
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react'
 import {
   AlertCircle,
   CalendarDays,
@@ -224,6 +230,8 @@ export type DateRangePickerProps = {
   todayDay?: string
   /** 派生统计默认支持滚动 24 小时；仅无 getOverviewStats 的兼容退路置为 false */
   supportsRolling24h?: boolean
+  /** 供工具栏清除筛选按钮在卸载时安全回焦 */
+  triggerRef?: RefObject<HTMLButtonElement | null>
 }
 
 export function DateRangePicker({
@@ -231,6 +239,7 @@ export function DateRangePicker({
   onChange,
   todayDay,
   supportsRolling24h = true,
+  triggerRef,
 }: DateRangePickerProps) {
   const [open, setOpen] = useState(false)
   const lastDay = resolveLastDay(todayDay)
@@ -239,20 +248,23 @@ export function DateRangePicker({
     <Popover modal open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button
+          ref={triggerRef}
           aria-label={triggerAriaLabel(value, lastDay, supportsRolling24h)}
-          className="group h-9 max-w-full gap-1.5 px-2 text-xs tabular-nums sm:gap-2 sm:px-3 sm:text-[13px]"
+          className="group h-8 max-w-full gap-1.5 rounded-lg px-2.5 text-[12.5px] tabular-nums sm:gap-2"
         >
           <CalendarDays
-            className="size-4 text-[var(--primary-text)]"
+            className="size-3.5 text-[var(--primary-text)]"
+            strokeWidth={1.75}
             aria-hidden
           />
           <span>{spanText(value, lastDay, supportsRolling24h)}</span>
-          <span className="rounded-full bg-[var(--primary-soft)] px-2 py-0.5 text-xs font-semibold text-[var(--primary-text)]">
+          <span className="rounded-full bg-[var(--primary-soft)] px-1.5 py-0.5 text-[11px] font-semibold text-[var(--primary-text)]">
             {durationText(value, lastDay, supportsRolling24h)}
           </span>
           <ChevronDown
             aria-hidden
-            className="size-3.5 motion-safe:transition-transform group-data-[state=open]:rotate-180"
+            strokeWidth={1.75}
+            className="size-3.5 text-[var(--muted-foreground)] motion-safe:transition-transform group-data-[state=open]:rotate-180"
           />
         </Button>
       </PopoverTrigger>

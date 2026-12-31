@@ -65,8 +65,8 @@ export interface DataTablePaginationProps {
 /**
  * DawmUI v4.4 贯通细线自适应分页条（.dk-pager-bar + .dk-cq-pager-stage）：
  * - 贯通 1px 顶部分隔线与淡底面，支持 bleed=false 适配弹层与子面板；
+ * - 激活页钮采用赤陶品牌主色 --primary 配 --primary-foreground 与 active:scale-95 按压微回弹；
  * - 容器查询 <=440px 自动折叠总条数与页码列为紧凑指示，<=280px 隐藏首末页按钮；
- * - 容量下拉使用非旋转双箭头（ChevronsUpDown）+ 纯数字紧凑项；
  * - 总页数 > 10 时按需展示紧凑「跳至 X 页」直达输入。
  */
 export function DataTablePagination({
@@ -200,9 +200,13 @@ export function DataTablePagination({
               title="首页"
               disabled={disabled || currentPage <= 1}
               onClick={() => onPageChange(1)}
-              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)] transition-transform active:scale-95"
             >
-              <ChevronsLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <ChevronsLeft
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Button>
 
             <Button
@@ -212,9 +216,13 @@ export function DataTablePagination({
               title="上一页"
               disabled={disabled || currentPage <= 1}
               onClick={() => onPageChange(currentPage - 1)}
-              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)] transition-transform active:scale-95"
             >
-              <ChevronLeft className="h-3.5 w-3.5" aria-hidden="true" />
+              <ChevronLeft
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Button>
 
             <div className="dk-pager-numbers inline-flex items-center gap-1.5">
@@ -233,8 +241,10 @@ export function DataTablePagination({
                       }
                     }}
                     className={cn(
-                      'h-8 min-w-8 rounded-lg px-2 num-tabular shadow-[var(--shadow-sm)]',
-                      token !== currentPage && 'bg-[var(--card)]',
+                      'h-8 min-w-8 rounded-lg px-2 num-tabular shadow-[var(--shadow-sm)] transition-transform active:scale-95',
+                      token === currentPage
+                        ? 'border-transparent bg-[var(--primary)] text-[var(--primary-foreground,var(--primary-solid-foreground))] hover:bg-[var(--primary)]/90'
+                        : 'bg-[var(--card)]',
                     )}
                   >
                     {token}
@@ -265,9 +275,13 @@ export function DataTablePagination({
               title="下一页"
               disabled={disabled || currentPage >= totalPages}
               onClick={() => onPageChange(currentPage + 1)}
-              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+              className="size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)] transition-transform active:scale-95"
             >
-              <ChevronRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ChevronRight
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Button>
 
             <Button
@@ -277,9 +291,13 @@ export function DataTablePagination({
               title="末页"
               disabled={disabled || currentPage >= totalPages}
               onClick={() => onPageChange(totalPages)}
-              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)]"
+              className="dk-pager-edge size-8 rounded-lg bg-[var(--card)] p-0 shadow-[var(--shadow-sm)] transition-transform active:scale-95"
             >
-              <ChevronsRight className="h-3.5 w-3.5" aria-hidden="true" />
+              <ChevronsRight
+                className="h-3.5 w-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
             </Button>
           </nav>
 

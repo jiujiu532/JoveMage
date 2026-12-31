@@ -574,7 +574,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       within(dialog).getByRole('combobox', { name: '新增账号代理模式' }),
     )
     await user.click(
-      screen.getByRole('option', { name: '显式直连 (direct)' }),
+      screen.getByRole('option', { name: '显式直连' }),
     )
 
     await user.click(within(dialog).getByRole('button', { name: '确认添加' }))
@@ -705,9 +705,17 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
 
     await screen.findByText('cg***@example.com')
 
-    // 1. 打开分组管理：新建分组（createOnly=true）+ 重名拦截 + 删除分组确认显示受影响账号数
-    await user.click(screen.getByRole('button', { name: '分组管理' }))
+    // 1. 通过「更多管理操作」打开分组管理：新建分组（createOnly=true）+ StretchSwitch + 重名拦截 + 删除分组确认显示受影响账号数
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '分组管理' }))
     const modal = await screen.findByRole('dialog')
+
+    // 确认启用开关换装为真正的 StretchSwitch (role="switch" + .dk-stretch-sw)
+    const groupEnableSwitch = within(modal).getByRole('switch', {
+      name: '启用该分组',
+    })
+    expect(groupEnableSwitch.className).toContain('dk-stretch-sw')
+    expect(groupEnableSwitch).toHaveAttribute('aria-checked', 'true')
 
     // 重名校验（忽略空白与大小写）拦截 0 请求
     await user.type(within(modal).getByLabelText('分组名称（必填）'), '  生产主力组 ')
@@ -724,7 +732,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       within(modal).getByRole('combobox', { name: '分组代理模式' }),
     )
     await user.click(
-      screen.getByRole('option', { name: '显式直连 (direct)' }),
+      screen.getByRole('option', { name: '显式直连' }),
     )
     await user.click(within(modal).getByRole('button', { name: '新建分组' }))
 
@@ -757,12 +765,13 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
 
     await user.click(within(modal).getByRole('button', { name: '关闭' }))
 
-    // 2. 底栏勾选解绑分组（__ungrouped__ -> ''）与禁用
+    // 2. BulkActionDock 勾选解绑分组（__ungrouped__ -> ''）与禁用
     await user.click(
       screen.getByRole('checkbox', { name: '选择账号 cg***@example.com' }),
     )
     const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
-    await user.click(within(bulkBar).getByRole('button', { name: '绑定分组' }))
+    expect(bulkBar).toHaveAttribute('data-slot', 'bulk-action-dock')
+    await user.click(within(bulkBar).getByRole('button', { name: '分组' }))
     await user.click(
       await screen.findByRole('button', { name: '取消分组（变为未分组）' }),
     )
@@ -794,7 +803,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     })
 
     await screen.findByText('cg***@example.com')
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog = await screen.findByRole('dialog')
 
     // 先验证 Vivify 与 igly 切换不串数据
@@ -894,7 +904,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     })
 
     await screen.findByText('cg***@example.com')
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog2 = await screen.findByRole('dialog')
     const area2 = within(importDialog2).getByLabelText(/粘贴多行 Access Token/)
     await user.click(area2)
@@ -968,7 +979,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       },
     })
     await screen.findByText('cg***@example.com')
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog3 = await screen.findByRole('dialog')
     const area3 = within(importDialog3).getByLabelText(/粘贴多行 Access Token/)
     await user.click(area3)
@@ -1031,7 +1043,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     await screen.findByText('cg***@example.com')
 
     // 1. 当前无任何筛选条件点击「删除当前筛选」→ 等价全池，自动升级强制输入 DELETE
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '删除当前筛选' }),
     )
@@ -1223,10 +1235,10 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
 
     await screen.findByText('cg***@example.com')
 
-    // 1. 全部渠道视图下，全局探活菜单严格仅提供「探活全池账号」，绝不伪装筛选/勾选/当前渠道探活
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    // 1. 全部渠道视图下，管理操作菜单严格仅提供「探活全池账号」，绝不伪装筛选/勾选/当前渠道探活
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     const globalMenu = await screen.findByRole('dialog', {
-      name: '全局探活与范围删除菜单',
+      name: '账号管理与批量操作菜单',
     })
     expect(
       within(globalMenu).getByRole('button', { name: '探活全池账号' }),
@@ -1262,12 +1274,18 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       within(probeResultDialog).getByRole('button', { name: '关闭' }),
     )
 
-    // 2. 打开详情：默认不请求用量；点击「解除冷却」正确处理 cleared=false；切到「用量记录」才发 1 次请求
+    // 2. 打开详情：默认不请求用量；底栏点击「解除冷却」正确处理无生效冷却；底栏无多余「关闭」按钮；删除按钮采用 danger-ghost；切到「用量记录」才发 1 次请求
     await user.click(
       screen.getByRole('button', { name: '查看 cg***@example.com 详情' }),
     )
     const drawer = await screen.findByRole('dialog')
     expect(spies.getAccountUsage).toHaveBeenCalledTimes(0)
+    expect(
+      within(drawer).queryByRole('button', { name: '关闭' }),
+    ).not.toBeInTheDocument()
+    expect(
+      within(drawer).getByRole('button', { name: '删除账号' }),
+    ).toHaveAttribute('data-variant', 'danger-ghost')
 
     await user.click(within(drawer).getByRole('button', { name: '解除冷却' }))
     await waitFor(() => {
@@ -1276,7 +1294,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       )
     })
     expect(
-      await within(drawer).findByText(/cleared=false/),
+      await within(drawer).findByText(/当前无生效冷却或待验证暂停状态/),
     ).toBeInTheDocument()
 
     // 切到用量记录页签 -> 触发懒加载，时间严格按 UTC+8 展示并标注 (UTC+8)
@@ -1324,7 +1342,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     ).toBeInTheDocument()
 
     // 1. 渠道探活确认显示渠道真实数 16 个账号（绝非筛选 2），点取消 0 请求
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '探活当前渠道（ChatGPT）' }),
     )
@@ -1334,7 +1352,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(spies.probeAccounts).toHaveBeenCalledTimes(0)
 
     // 2. 渠道删除返回空集合 -> 0 次删除请求；非空集合调用仅传 { channel: 'chatgpt' } 且强制输入 DELETE，点取消 0 请求
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '删除当前渠道（ChatGPT）' }),
     )
@@ -1346,7 +1364,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(spies.deleteAccounts).toHaveBeenCalledTimes(0)
 
     emptyIds = false
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '删除当前渠道（ChatGPT）' }),
     )
@@ -1358,10 +1376,14 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     await user.click(within(chDelConfirm).getByRole('button', { name: '取消' }))
     expect(spies.deleteAccounts).toHaveBeenCalledTimes(0)
 
-    // 3. 底栏勾选 2 条：确认后刷新授权凭据与一次提交删除所选
+    // 3. BulkActionDock 勾选 2 条：经「更多」弹窗确认刷新授权凭据，经「删除」一次提交删除所选
     await user.click(screen.getByRole('checkbox', { name: '全选本页账号' }))
     const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
-    await user.click(within(bulkBar).getByRole('button', { name: '刷新凭据' }))
+    await user.click(within(bulkBar).getByRole('button', { name: '更多' }))
+    const moreDialog = await screen.findByRole('dialog')
+    await user.click(
+      within(moreDialog).getByRole('button', { name: /刷新凭据/ }),
+    )
     const bulkRefreshConfirm = await screen.findByRole('dialog')
     await user.click(
       within(bulkRefreshConfirm).getByRole('button', { name: '确认刷新凭据' }),
@@ -1372,7 +1394,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       })
     })
 
-    await user.click(within(bulkBar).getByRole('button', { name: '删除所选' }))
+    await user.click(within(bulkBar).getByRole('button', { name: '删除' }))
     const bulkDeleteConfirm = await screen.findByRole('dialog')
     await user.click(
       within(bulkDeleteConfirm).getByRole('button', { name: '确认删除所选' }),
@@ -1427,7 +1449,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     await user.keyboard('{Escape}')
 
     // CPA JSON 多文件含坏 JSON：本地直接报错停止且 0 次 createAccounts 调用，错误信息不回显凭据
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog = await screen.findByRole('dialog')
     await user.click(
       within(importDialog).getByRole('tab', { name: /CPA JSON 文件/ }),
@@ -1460,7 +1483,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     })
 
     await screen.findByText('cg***@example.com')
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog = await screen.findByRole('dialog')
     const tokens41 = Array.from(
       { length: 41 },
@@ -1520,7 +1544,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
 
     await screen.findByText('cg***@example.com')
 
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '删除当前筛选' }),
     )
@@ -1612,7 +1636,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     })
 
     await screen.findByText('cg***@example.com')
-    await user.click(screen.getByRole('button', { name: '批量导入' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    await user.click(await screen.findByRole('button', { name: '批量导入' }))
     const importDialog = await screen.findByRole('dialog')
     const tokens25 = [
       secretToken,
@@ -1740,7 +1765,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     await screen.findByText('cg***@example.com')
 
     // Nit 1: 汇总降级时探活确认框阻断提交，确认按钮禁用且 0 次 probeAccounts 调用
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '探活当前渠道（ChatGPT）' }),
     )
@@ -1755,7 +1780,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(spies.probeAccounts).toHaveBeenCalledTimes(0)
 
     // W7: 发起「删除当前筛选」并在拉取 IDs 期间切换分组筛选 -> groupRef 校对检出变化并丢弃旧集合
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
     await user.click(
       await screen.findByRole('button', { name: '删除当前筛选' }),
     )
@@ -1796,7 +1821,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       await screen.findByText('筛选 0 / 渠道 0 / 已选 0'),
     ).toBeInTheDocument()
 
-    // 验证 Row 1 .dk-tb-actions 承接全部业务写入/全局操作与唯一主 CTA「添加账号」，Row 2 仅保留维护簇
+    // 验证 Row 1 .dk-tb-actions 收紧为克制「更多管理操作」菜单 + 唯一实心赤陶主 CTA「添加账号」，Row 2 仅保留维护簇
     const actionsCluster = document.querySelector('.dk-tb-actions')
     const maintCluster = document.querySelector('.dk-toolbar-maint')
     expect(actionsCluster).not.toBeNull()
@@ -1808,17 +1833,7 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     ).toBeInTheDocument()
     expect(
       within(actionsCluster as HTMLElement).getByRole('button', {
-        name: '批量导入',
-      }),
-    ).toBeInTheDocument()
-    expect(
-      within(actionsCluster as HTMLElement).getByRole('button', {
-        name: '分组管理',
-      }),
-    ).toBeInTheDocument()
-    expect(
-      within(actionsCluster as HTMLElement).getByRole('button', {
-        name: '全局操作',
+        name: '更多管理操作',
       }),
     ).toBeInTheDocument()
     expect(
@@ -1827,9 +1842,18 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       }),
     ).not.toBeInTheDocument()
 
-    await user.click(screen.getByRole('button', { name: '全局操作' }))
+    await user.click(screen.getByRole('button', { name: '更多管理操作' }))
+    const moreMenu = await screen.findByRole('dialog', {
+      name: '账号管理与批量操作菜单',
+    })
+    expect(
+      within(moreMenu).getByRole('button', { name: '批量导入' }),
+    ).toBeInTheDocument()
+    expect(
+      within(moreMenu).getByRole('button', { name: '分组管理' }),
+    ).toBeInTheDocument()
     await user.click(
-      await screen.findByRole('button', { name: '探活当前渠道（ChatGPT）' }),
+      within(moreMenu).getByRole('button', { name: '探活当前渠道（ChatGPT）' }),
     )
     const zeroProbeDialog = await screen.findByRole('dialog')
     expect(zeroProbeDialog).toHaveTextContent('暂无可用账号，无需发起探活')
@@ -1840,5 +1864,58 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       within(zeroProbeDialog).getByRole('button', { name: '取消' }),
     )
     expect(spies.probeAccounts).toHaveBeenCalledTimes(0)
+  })
+
+  it('DawmUI v4.4: 粘滞操作列升级 3 枚线性图标（详情 + 启停 + 更多菜单直达编辑/解除冷却）', async () => {
+    const user = userEvent.setup()
+    const { spies } = createF2AccountsHarness()
+
+    await screen.findByText('cg***@example.com')
+
+    const firstRow = document.querySelector<HTMLElement>(
+      '[data-account-row="acc-opaque-cgpt-01"]',
+    )
+    expect(firstRow).not.toBeNull()
+    const actionCell = firstRow!.lastElementChild as HTMLElement
+    expect(actionCell.className).toContain('dk-col-pin')
+    expect(within(actionCell).getAllByRole('button')).toHaveLength(3)
+
+    // 1. 行内直达禁用账号
+    await user.click(
+      within(actionCell).getByRole('button', {
+        name: '禁用账号 cg***@example.com',
+      }),
+    )
+    await waitFor(() => {
+      expect(spies.updateAccount).toHaveBeenCalledWith({
+        accountId: 'acc-opaque-cgpt-01',
+        status: '禁用',
+      })
+    })
+
+    // 2. 更多菜单直达「解除冷却」
+    await user.click(
+      within(actionCell).getByRole('button', {
+        name: '更多操作 cg***@example.com',
+      }),
+    )
+    await user.click(await screen.findByRole('button', { name: '解除冷却' }))
+    await waitFor(() => {
+      expect(spies.clearAccountCooldown).toHaveBeenCalledWith(
+        'acc-opaque-cgpt-01',
+      )
+    })
+
+    // 3. 更多菜单直达「编辑与凭据」页签
+    await user.click(
+      within(actionCell).getByRole('button', {
+        name: '更多操作 cg***@example.com',
+      }),
+    )
+    await user.click(await screen.findByRole('button', { name: '编辑与凭据' }))
+    const drawer = await screen.findByRole('dialog')
+    expect(
+      await within(drawer).findByLabelText('套餐 / 类型标识'),
+    ).toBeInTheDocument()
   })
 })

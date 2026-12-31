@@ -188,11 +188,11 @@ function AccountImportModalBody({
   }
 
   const targetSummaryLabel = (() => {
-    if (mode === 'vivify_credential') return 'Vivify（source_type=vivify）'
-    if (mode === 'igly_credential') return 'igly（source_type=igly）'
+    if (mode === 'vivify_credential') return 'Vivify 渠道'
+    if (mode === 'igly_credential') return 'igly 渠道'
     return chatgptLine === 'codex'
-      ? 'ChatGPT · Codex 线路（source_type=codex）'
-      : 'ChatGPT · Web 线路（source_type=web）'
+      ? 'ChatGPT · Codex 线路'
+      : 'ChatGPT · Web 线路'
   })()
 
   const importTitle = (() => {
@@ -294,10 +294,10 @@ function AccountImportModalBody({
               </SelectTrigger>
               <SelectContent>
                 <SelectItem value="web">
-                  ChatGPT · Web 线路（source_type=web，默认 free）
+                  ChatGPT · Web 线路（默认 free）
                 </SelectItem>
                 <SelectItem value="codex">
-                  ChatGPT · Codex 线路（source_type=codex，默认 plus）
+                  ChatGPT · Codex 线路（默认 plus）
                 </SelectItem>
               </SelectContent>
             </Select>

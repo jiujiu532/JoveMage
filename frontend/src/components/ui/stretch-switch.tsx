@@ -10,7 +10,7 @@ export interface StretchSwitchProps
   checked: boolean
   /** 开关状态变更回调 */
   onCheckedChange: (checked: boolean) => void
-  /** 尺寸规格：md 为 54×24px 黄金行程，sm 为 44×22px 紧凑行内 */
+  /** 尺寸规格：md 为 46×22px 黄金行程，sm 为 38×18px 紧凑行内 */
   size?: 'md' | 'sm'
   /** 乐观同步等待中脉冲环 */
   pending?: boolean

@@ -13,18 +13,12 @@ import {
   Download,
   ExternalLink,
   Eye,
-  FunnelX,
-  HardDrive,
   Image as ImageIcon,
-  Inbox,
-  Layers,
   Loader2,
   RotateCcw,
-  Search,
   ShieldAlert,
   SlidersHorizontal,
   Tag,
-  X,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type {
@@ -45,7 +39,6 @@ import type { F4ChannelFilter } from '@/lib/f4Query'
 import { formatUtc8DateTime } from '@/lib/formatters'
 import { buildPrivateMediaLogicalPathFromRel } from '@/lib/mediaPaths'
 import {
-  formatReplicaDuration,
   resolveReplicaState,
   sanitizeSyncError,
 } from '@/lib/mediaReplica'
@@ -67,12 +60,21 @@ import {
   CalendarDateRangePicker,
   type CalendarDateRangeValue,
 } from '@/components/console/CalendarDateRangePicker'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
 import {
   PrivateMediaImage,
   buildCopyablePrivateMediaLink,
   downloadPrivateMedia,
 } from '@/components/console/PrivateMediaImage'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
+import {
+  StatPills,
+  type StatPillItem,
+  type StatPillTone,
+} from '@/components/console/StatPills'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -81,8 +83,6 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   SearchableSelect,
   type SearchableSelectOption,
@@ -95,11 +95,6 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
-import {
   GALLERY_MEDIA_CHANNELS,
   classifyGalleryError,
   formatGalleryBytes,
@@ -108,6 +103,7 @@ import {
   galleryItemToLightboxMedia,
   getTaskGenerationBadge,
   getTaskSettlementBadge,
+  hasActiveStorageSyncWork,
   isMaintenanceError,
   replicaToneToBadgeVariant,
   resolveSafeOriginalMediaUrl,
@@ -333,6 +329,7 @@ export function GalleryPage({
 
   const searchTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const isComposingRef = useRef(false)
   const lastNormalizedSigRef = useRef<string | null>(null)
   const lastLoadedScopeKeyRef = useRef('')
@@ -870,7 +867,7 @@ export function GalleryPage({
             )
             if (!matched) {
               setFocusedPreviewNotice(
-                `未找到序号为 #${target.imageIndex + 1}（image_index=${target.imageIndex}）的产物，已拒绝以其他图片替代。`,
+                `未找到第 ${target.imageIndex + 1} 张产物，已拒绝以其他图片替代。`,
               )
               return
             }
@@ -1125,7 +1122,6 @@ export function GalleryPage({
   const filteredTotal = galleryData?.total ?? 0
   const filteredTotalSize = galleryData?.totalSize ?? 0
   const serverPage = galleryData?.page ?? urlPage
-  const serverPageCount = galleryData?.pageCount ?? 1
 
   const isFirstLoadNoData =
     galleryLoading && galleryData === null && !galleryError
@@ -1836,362 +1832,410 @@ export function GalleryPage({
     )
   }, [])
 
-  const paginationSummaryText = useMemo(() => {
-    if (filteredTotal === 0) return '共 0 张图片'
-    const startIdx = (serverPage - 1) * pageSize + 1
-    const endIdx = Math.min(
-      filteredTotal,
-      Math.max(startIdx, startIdx + galleryItems.length - 1),
-    )
-    return `显示第 ${startIdx}–${endIdx} 张，共 ${filteredTotal} 张（第 ${serverPage} / ${Math.max(1, serverPageCount)} 页）`
-  }, [filteredTotal, galleryItems.length, pageSize, serverPage, serverPageCount])
+  const isStorageSyncActive = useMemo(
+    () => hasActiveStorageSyncWork(syncStatusSummary),
+    [syncStatusSummary],
+  )
+
+  const storageSyncActiveCount = syncStatusSummary
+    ? syncStatusSummary.pending +
+      syncStatusSummary.running +
+      syncStatusSummary.cleanupStaging
+    : 0
+
+  const storageButtonAriaLabel = isStorageSyncActive
+    ? storageSyncActiveCount > 0
+      ? `存储管理（当前有 ${storageSyncActiveCount} 项同步中）`
+      : '存储管理（同步中）'
+    : undefined
+
+  // 顶部极简一行统计胶囊（位于 .dk-toolbar-box Row 2 左，三类独立口径分列、副查询失败各自独立降级）
+  const summaryStatItems = useMemo<StatPillItem[]>(() => {
+    const syncTone: StatPillTone = !syncBadgeSummary
+      ? 'neutral'
+      : syncBadgeSummary.variant === 'normal'
+        ? 'ok'
+        : syncBadgeSummary.variant === 'abnormal'
+          ? 'err'
+          : syncBadgeSummary.variant === 'limited'
+            ? 'warn'
+            : syncBadgeSummary.variant === 'info'
+              ? 'info'
+              : 'neutral'
+
+    const items: StatPillItem[] = [
+      {
+        id: 'filtered',
+        label: '当前命中',
+        value: galleryData ? `${filteredTotal} 张` : undefined,
+        tone: 'primary',
+        title: galleryData
+          ? `当前筛选命中 ${filteredTotal} 张 · 占用 ${formatGalleryBytes(filteredTotalSize)}`
+          : undefined,
+      },
+      {
+        id: 'disk',
+        label: '本地磁盘',
+        value: storageSummaryError
+          ? '磁盘摘要暂不可用'
+          : storageSummary
+            ? `${storageSummary.imageCount} 张`
+            : undefined,
+        tone: storageSummaryError ? 'warn' : 'neutral',
+        title: storageSummary
+          ? `本地占用 ${formatGalleryBytes(storageSummary.imageSizeBytes)} · 磁盘剩余 ${formatGalleryMb(storageSummary.diskFreeMb)}`
+          : storageSummaryError || undefined,
+      },
+    ]
+
+    if (storageSummary && storageSummary.catalogCount !== null) {
+      items.push({
+        id: 'catalog',
+        label: '全目录',
+        value: `${storageSummary.catalogCount} 条`,
+        tone: 'info',
+        title: '包含本地与仅远端存储的图片记录总数',
+      })
+    }
+
+    items.push({
+      id: 'sync',
+      label: '同步队列',
+      value: syncSummaryError
+        ? '同步摘要暂不可用'
+        : syncBadgeSummary?.label,
+      tone: syncTone,
+      title: syncStatusSummary
+        ? `待补传 ${syncStatusSummary.pending} · 失败 ${syncStatusSummary.failed} · 节点停用 ${syncStatusSummary.pausedNodeDisabled}`
+        : syncSummaryError || undefined,
+    })
+
+    return items
+  }, [
+    filteredTotal,
+    filteredTotalSize,
+    galleryData,
+    storageSummary,
+    storageSummaryError,
+    syncBadgeSummary,
+    syncStatusSummary,
+    syncSummaryError,
+  ])
+
+  const handleGallerySearchChange = useCallback(
+    (nextVal: string) => {
+      setMemoryFilters((prev) => ({ ...prev, searchInput: nextVal }))
+      if (!isComposingRef.current) {
+        scheduleDebouncedSearch(nextVal)
+      }
+    },
+    [scheduleDebouncedSearch],
+  )
 
   return (
-    <div className="flex w-full min-w-0 flex-col gap-4">
-      {/* 1. 顶部独立口径紧凑摘要条（单一卡片 2×2 / 4×1，数值严禁滥用等宽字体） */}
-      <section
-        aria-label="图库与存储摘要"
-        className="grid grid-cols-2 overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)] xl:grid-cols-4"
-      >
-        {/* 筛选命中 */}
-        <div className="flex min-w-0 items-center justify-between gap-2.5 border-r border-b border-[var(--border)] px-3.5 py-2.5 xl:border-b-0">
-          <div className="min-w-0 space-y-0.5">
-            <p className="truncate text-[11.5px] text-[var(--muted-foreground)]">
-              当前筛选命中
-            </p>
-            <p className="truncate text-[18px] font-semibold leading-tight num-tabular text-[var(--foreground)]">
-              {galleryData ? `${filteredTotal} 张` : galleryLoading ? '加载中…' : '—'}
-            </p>
-            <p className="truncate text-[11.5px] text-[var(--subtle-foreground)] num-tabular">
-              {galleryData
-                ? `筛选占用 ${formatGalleryBytes(filteredTotalSize)}`
-                : '服务端先筛后分页'}
-            </p>
-          </div>
-          <div className="hidden size-8 shrink-0 place-items-center rounded-lg bg-[var(--primary-soft)] text-[var(--primary-text)] sm:grid">
-            <ImageIcon className="size-4" aria-hidden="true" />
-          </div>
-        </div>
-
-        {/* 本地磁盘原图 */}
-        <div className="flex min-w-0 items-center justify-between gap-2.5 border-b border-[var(--border)] px-3.5 py-2.5 xl:border-r xl:border-b-0">
-          <div className="min-w-0 space-y-0.5">
-            <p className="truncate text-[11.5px] text-[var(--muted-foreground)]">
-              本地磁盘原图
-            </p>
-            <p className="truncate text-[18px] font-semibold leading-tight num-tabular text-[var(--foreground)]">
-              {storageSummary ? `${storageSummary.imageCount} 张` : '—'}
-            </p>
-            <p className="truncate text-[11.5px] text-[var(--subtle-foreground)] num-tabular">
-              {storageSummaryError
-                ? '磁盘摘要暂不可用'
-                : storageSummary
-                  ? `${formatGalleryBytes(storageSummary.imageSizeBytes)} · 剩余 ${formatGalleryMb(storageSummary.diskFreeMb)}`
-                  : '正在读取磁盘摘要…'}
-            </p>
-          </div>
-          <div className="hidden size-8 shrink-0 place-items-center rounded-lg bg-[var(--elevated)] text-[var(--foreground)] sm:grid">
-            <HardDrive className="size-4" aria-hidden="true" />
-          </div>
-        </div>
-
-        {/* SQL 全目录记录（与本地磁盘、筛选命中严格分列） */}
-        <div className="flex min-w-0 items-center justify-between gap-2.5 border-r border-[var(--border)] px-3.5 py-2.5">
-          <div className="min-w-0 space-y-0.5">
-            <p className="truncate text-[11.5px] text-[var(--muted-foreground)]">
-              SQL 全目录记录
-            </p>
-            <p className="truncate text-[18px] font-semibold leading-tight num-tabular text-[var(--foreground)]">
-              {storageSummary && storageSummary.catalogCount !== null
-                ? `${storageSummary.catalogCount} 条`
-                : '—'}
-            </p>
-            <p className="truncate text-[11.5px] text-[var(--subtle-foreground)]">
-              {storageSummaryError
-                ? '目录计数暂不可用'
-                : storageSummary && storageSummary.catalogCount !== null
-                  ? '含本地与仅远端 WebDAV 记录'
-                  : '服务端未返回独立目录计数'}
-            </p>
-          </div>
-          <div className="hidden size-8 shrink-0 place-items-center rounded-lg bg-[var(--status-info-bg)] text-[var(--status-info)] sm:grid">
-            <Layers className="size-4" aria-hidden="true" />
-          </div>
-        </div>
-
-        {/* 同步队列摘要与存储管理入口 */}
-        <div className="flex min-w-0 flex-col justify-between gap-1.5 px-3.5 py-2.5 sm:flex-row sm:items-center sm:gap-2.5">
-          <div className="min-w-0 space-y-0.5">
-            <div className="flex flex-wrap items-center gap-1.5">
-              <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                副本同步队列
-              </p>
-              {syncBadgeSummary && (
-                <Badge variant={syncBadgeSummary.variant}>
-                  {syncBadgeSummary.label}
-                </Badge>
-              )}
-            </div>
-            <p className="truncate text-[11.5px] text-[var(--subtle-foreground)] num-tabular">
-              {syncSummaryError
-                ? '同步摘要暂不可用'
-                : syncStatusSummary
-                  ? `待补传 ${syncStatusSummary.pending} · 失败 ${syncStatusSummary.failed} · 停用 ${syncStatusSummary.pausedNodeDisabled}`
-                  : '查看多副本同步与核验'}
-            </p>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => setStorageModalOpen(true)}
-            className="h-7 shrink-0 self-start px-2.5 text-[12px] sm:h-8 sm:self-center"
-          >
-            <Database className="size-3.5" aria-hidden="true" />
-            <span>存储管理</span>
-          </Button>
-        </div>
-      </section>
-
-      {/* 2. DawmUI 筛选工具栏（零原生 <select> 与 <input type="date">；桌面单行弹性搜索，移动折叠底部 Sheet） */}
+    <div
+      className={cn(
+        'flex w-full min-w-0 flex-col gap-2.5',
+        !isMobile && 'h-full min-h-0 flex-1',
+      )}
+    >
+      {/* 1. DawmUI 四象限工具栏（单张 .dk-toolbar-box 两行节奏，与账号/密钥/日志页 100% 统一） */}
       <section
         aria-label="图库筛选工具栏"
-        className="dk-toolbar-box rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-[var(--shadow-sm)]"
+        className="flex shrink-0 flex-col gap-2"
       >
-        {isMobile ? (
-          <div className="flex items-center gap-2">
-            <div className="relative min-w-0 flex-1">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                aria-hidden="true"
-              />
-              <Input
-                value={searchInput}
-                aria-label="搜索图库"
-                placeholder="搜索文件名、路径、标签…"
-                className="h-8 pl-8 pr-7 text-[13px]"
-                onCompositionStart={() => {
-                  isComposingRef.current = true
-                }}
-                onCompositionEnd={(event) => {
-                  isComposingRef.current = false
-                  const nextVal = event.currentTarget.value
-                  setMemoryFilters((prev) => ({ ...prev, searchInput: nextVal }))
-                  scheduleDebouncedSearch(nextVal)
-                }}
-                onChange={(event) => {
-                  const nextVal = event.target.value
-                  setMemoryFilters((prev) => ({ ...prev, searchInput: nextVal }))
-                  if (!isComposingRef.current) {
+        <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
+          {isMobile ? (
+            <>
+              <div className="flex items-center gap-2">
+                <ExpandableSearchInput
+                  value={searchInput}
+                  onChange={handleGallerySearchChange}
+                  onClear={() => commitSearchImmediately('')}
+                  onCompositionStart={() => {
+                    isComposingRef.current = true
+                  }}
+                  onCompositionEnd={(event) => {
+                    isComposingRef.current = false
+                    const nextVal = event.currentTarget.value
+                    setMemoryFilters((prev) => ({
+                      ...prev,
+                      searchInput: nextVal,
+                    }))
                     scheduleDebouncedSearch(nextVal)
+                  }}
+                  onKeyDown={(event) => {
+                    if (
+                      event.key === 'Enter' &&
+                      !isComposingRef.current &&
+                      !event.nativeEvent.isComposing
+                    ) {
+                      event.preventDefault()
+                      commitSearchImmediately(searchInput)
+                    }
+                  }}
+                  inputRef={searchInputRef}
+                  ariaLabel="搜索图库"
+                  placeholder="搜索文件名、路径、标签…"
+                  clearLabel="清空图库搜索"
+                />
+
+                <Button
+                  variant={activeSheetFilterCount > 0 ? 'subtle' : 'secondary'}
+                  size="sm"
+                  onClick={() => setMobileFilterSheetOpen(true)}
+                  aria-label={
+                    activeSheetFilterCount > 0
+                      ? `筛选（已选 ${activeSheetFilterCount} 项）`
+                      : '筛选'
                   }
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === 'Enter' &&
-                    !isComposingRef.current &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault()
-                    commitSearchImmediately(searchInput)
-                  }
-                }}
-              />
-              {searchInput.length > 0 && (
-                <button
-                  type="button"
-                  aria-label="清空图库搜索"
-                  onClick={() => commitSearchImmediately('')}
-                  className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+                  className="h-8 shrink-0 px-2.5 text-[12.5px]"
                 >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
+                  <SlidersHorizontal
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>筛选</span>
+                  {activeSheetFilterCount > 0 && (
+                    <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
+                      {activeSheetFilterCount}
+                    </span>
+                  )}
+                </Button>
 
-            <Button
-              variant={activeSheetFilterCount > 0 ? 'subtle' : 'secondary'}
-              size="sm"
-              onClick={() => setMobileFilterSheetOpen(true)}
-              aria-label={
-                activeSheetFilterCount > 0
-                  ? `筛选（已选 ${activeSheetFilterCount} 项）`
-                  : '筛选'
-              }
-              className="h-8 shrink-0 px-2.5 text-[12.5px]"
-            >
-              <SlidersHorizontal className="size-3.5" aria-hidden="true" />
-              <span>筛选</span>
-              {activeSheetFilterCount > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[11px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
-                  {activeSheetFilterCount}
-                </span>
-              )}
-            </Button>
+                <RefreshIconButton
+                  fetching={galleryLoading}
+                  stale={isRefreshError}
+                  label="刷新图库"
+                  onRefresh={handleManualRefresh}
+                />
+              </div>
 
-            <RefreshButton
-              label="刷新图库"
-              onRefresh={handleManualRefresh}
-            />
-          </div>
-        ) : (
-          <div className="flex flex-wrap items-center gap-2">
-            {/* UTC+8 自然日区间选择器（URL 白名单 start_date / end_date） */}
-            <CalendarDateRangePicker
-              startDate={startDate}
-              endDate={endDate}
-              onChange={handleDateRangeChange}
-              placeholder="全部时间"
-              ariaLabel="日期范围"
-              className="shrink-0"
-            />
-
-            {/* 内存关键词弹性搜索 */}
-            <div className="relative w-[216px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[276px]">
-              <Search
-                className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                aria-hidden="true"
-              />
-              <Input
-                value={searchInput}
-                aria-label="搜索图库"
-                placeholder="搜索文件名、路径、标签…"
-                className="h-8 pl-8 pr-7 text-[13px]"
-                onCompositionStart={() => {
-                  isComposingRef.current = true
-                }}
-                onCompositionEnd={(event) => {
-                  isComposingRef.current = false
-                  const nextVal = event.currentTarget.value
-                  setMemoryFilters((prev) => ({ ...prev, searchInput: nextVal }))
-                  scheduleDebouncedSearch(nextVal)
-                }}
-                onChange={(event) => {
-                  const nextVal = event.target.value
-                  setMemoryFilters((prev) => ({ ...prev, searchInput: nextVal }))
-                  if (!isComposingRef.current) {
-                    scheduleDebouncedSearch(nextVal)
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (
-                    event.key === 'Enter' &&
-                    !isComposingRef.current &&
-                    !event.nativeEvent.isComposing
-                  ) {
-                    event.preventDefault()
-                    commitSearchImmediately(searchInput)
-                  }
-                }}
-              />
-              {searchInput.length > 0 && (
-                <button
-                  type="button"
-                  aria-label="清空图库搜索"
-                  onClick={() => commitSearchImmediately('')}
-                  className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              <div className="flex items-center justify-between gap-2">
+                <div
+                  role="status"
+                  aria-live="polite"
+                  className="min-w-0 flex-1"
                 >
-                  <X className="size-3.5" aria-hidden="true" />
-                </button>
-              )}
-            </div>
+                  <StatPills
+                    items={summaryStatItems}
+                    loading={isFirstLoadNoData}
+                    ariaLabel="图库统计摘要"
+                  />
+                </div>
 
-            {/* 渠道筛选（Radix Select） */}
-            <Select
-              value={channel}
-              onValueChange={(value) =>
-                handleChannelChange(value as F4ChannelFilter)
-              }
-            >
-              <SelectTrigger
-                aria-label="按渠道筛选图库"
-                className="h-8 w-[112px] shrink-0 px-2.5 text-[12.5px]"
-              >
-                <SelectValue placeholder="全部渠道" />
-              </SelectTrigger>
-              <SelectContent>
-                {GALLERY_MEDIA_CHANNELS.map((opt) => (
-                  <SelectItem key={opt.value} value={opt.value}>
-                    {opt.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-
-            {/* 标签筛选（DawmUI SearchableSelect，>= 8 个业务标签自动开启内置搜索，即时生效仅内存） */}
-            <SearchableSelect
-              value={tagFilter}
-              onValueChange={handleTagFilterChange}
-              options={tagSearchableOptions}
-              allOption={{ value: 'all', label: '全部标签' }}
-              placeholder="全部标签"
-              searchPlaceholder="搜索标签…"
-              emptyText="无匹配标签"
-              ariaLabel="按标签筛选图库"
-              searchThreshold={8}
-              className="w-[132px] shrink-0"
-            />
-
-            {/* 固定 32px 槽位：按需显示清除全部筛选（FunnelX） */}
-            <div className="size-8 shrink-0">
-              {hasActiveFilters && (
-                <Tooltip>
-                  <TooltipTrigger asChild>
-                    <Button
-                      variant="ghost"
-                      size="icon-sm"
-                      aria-label="清除全部筛选"
-                      onClick={handleClearFilters}
-                      className="size-8 shrink-0 text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
+                <Button
+                  variant="primary"
+                  size="sm"
+                  onClick={() => setStorageModalOpen(true)}
+                  aria-label={storageButtonAriaLabel}
+                  className="h-8 shrink-0 gap-1.5 px-2.5 text-[12px]"
+                >
+                  <Database
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>存储管理</span>
+                  {isStorageSyncActive && (
+                    <span
+                      aria-hidden="true"
+                      data-slot="storage-sync-indicator"
+                      className="relative flex size-2 shrink-0 items-center justify-center"
                     >
-                      <FunnelX className="size-4" aria-hidden="true" />
-                    </Button>
-                  </TooltipTrigger>
-                  <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-                </Tooltip>
+                      <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--primary-foreground)] opacity-60" />
+                      <span className="relative inline-flex size-1.5 rounded-full bg-[var(--primary-foreground)]" />
+                    </span>
+                  )}
+                </Button>
+              </div>
+            </>
+          ) : (
+            <>
+              {/* Row 1：左 .dk-tb-filters（日期范围 → 弹性搜索 → 渠道 → 标签 → 按需 FunnelX），右 .dk-tb-actions 唯一主操作按钮「存储管理」 */}
+              <div className="flex flex-wrap items-center gap-2">
+                <div className="dk-tb-filters flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                  {/* UTC+8 自然日区间选择器（URL 白名单 start_date / end_date） */}
+                  <CalendarDateRangePicker
+                    startDate={startDate}
+                    endDate={endDate}
+                    onChange={handleDateRangeChange}
+                    placeholder="全部时间"
+                    ariaLabel="日期范围"
+                    className="shrink-0"
+                  />
+
+                  {/* 内存关键词零推挤果冻弹性搜索 */}
+                  <ExpandableSearchInput
+                    value={searchInput}
+                    onChange={handleGallerySearchChange}
+                    onClear={() => commitSearchImmediately('')}
+                    onCompositionStart={() => {
+                      isComposingRef.current = true
+                    }}
+                    onCompositionEnd={(event) => {
+                      isComposingRef.current = false
+                      const nextVal = event.currentTarget.value
+                      setMemoryFilters((prev) => ({
+                        ...prev,
+                        searchInput: nextVal,
+                      }))
+                      scheduleDebouncedSearch(nextVal)
+                    }}
+                    onKeyDown={(event) => {
+                      if (
+                        event.key === 'Enter' &&
+                        !isComposingRef.current &&
+                        !event.nativeEvent.isComposing
+                      ) {
+                        event.preventDefault()
+                        commitSearchImmediately(searchInput)
+                      }
+                    }}
+                    inputRef={searchInputRef}
+                    ariaLabel="搜索图库"
+                    placeholder="搜索文件名、路径、标签…"
+                    clearLabel="清空图库搜索"
+                  />
+
+                  {/* 渠道筛选（Radix Select + filtered 激活态） */}
+                  <Select
+                    value={channel}
+                    onValueChange={(value) =>
+                      handleChannelChange(value as F4ChannelFilter)
+                    }
+                  >
+                    <SelectTrigger
+                      size="sm"
+                      filtered={channel !== 'all'}
+                      aria-label="按渠道筛选图库"
+                      className="w-[116px] shrink-0 px-2.5 text-[12.5px]"
+                    >
+                      <SelectValue placeholder="全部渠道" />
+                    </SelectTrigger>
+                    <SelectContent>
+                      {GALLERY_MEDIA_CHANNELS.map((opt) => (
+                        <SelectItem key={opt.value} value={opt.value}>
+                          {opt.label}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+
+                  {/* 标签筛选（DawmUI SearchableSelect + filtered 激活态，>= 8 项自动开启内搜） */}
+                  <SearchableSelect
+                    value={tagFilter}
+                    onValueChange={handleTagFilterChange}
+                    options={tagSearchableOptions}
+                    allOption={{ value: 'all', label: '全部标签' }}
+                    placeholder="全部标签"
+                    searchPlaceholder="搜索标签…"
+                    emptyText="无匹配标签"
+                    ariaLabel="按标签筛选图库"
+                    filtered={tagFilter !== 'all'}
+                    searchThreshold={8}
+                    className="w-[136px] shrink-0"
+                  />
+
+                  <ClearFiltersButton
+                    visible={hasActiveFilters}
+                    onClear={handleClearFilters}
+                    label="清除全部筛选"
+                    focusAfterClearRef={searchInputRef}
+                  />
+                </div>
+
+                <div className="dk-tb-actions ml-auto flex shrink-0 items-center gap-1.5">
+                  <Button
+                    variant="primary"
+                    size="sm"
+                    onClick={() => setStorageModalOpen(true)}
+                    aria-label={storageButtonAriaLabel}
+                    className="h-8 gap-1.5 px-3 text-[12.5px]"
+                  >
+                    <Database
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>存储管理</span>
+                    {isStorageSyncActive && (
+                      <span
+                        aria-hidden="true"
+                        data-slot="storage-sync-indicator"
+                        className="relative flex size-2 shrink-0 items-center justify-center"
+                      >
+                        <span className="absolute inline-flex size-full animate-ping rounded-full bg-[var(--primary-foreground)] opacity-60" />
+                        <span className="relative inline-flex size-1.5 rounded-full bg-[var(--primary-foreground)]" />
+                      </span>
+                    )}
+                  </Button>
+                </div>
+              </div>
+
+              {/* Row 2：无横线，左只读 StatPills 独立口径摘要，右 .dk-toolbar-maint 紧凑刷新按钮 */}
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div role="status" aria-live="polite" className="min-w-0">
+                  <StatPills
+                    items={summaryStatItems}
+                    loading={isFirstLoadNoData}
+                    ariaLabel="图库统计摘要"
+                  />
+                </div>
+
+                <div className="dk-toolbar-maint ml-auto flex shrink-0 items-center gap-1.5">
+                  <RefreshIconButton
+                    compact
+                    fetching={galleryLoading}
+                    stale={isRefreshError}
+                    label="刷新图库"
+                    onRefresh={handleManualRefresh}
+                  />
+                </div>
+              </div>
+            </>
+          )}
+
+          {/* 独立副读降级提示（绝不清空主图库） */}
+          {(tagsError || maintenanceMode) && (
+            <div className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-2 text-[12px]">
+              {maintenanceMode && (
+                <span
+                  role="alert"
+                  className="inline-flex items-center gap-1.5 text-[var(--status-abnormal)]"
+                >
+                  <ShieldAlert
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>
+                    系统当前处于维护模式，已暂停标签与补传写操作，维护结束后请手动刷新。
+                  </span>
+                </span>
+              )}
+              {tagsError && (
+                <span
+                  role="status"
+                  className="inline-flex items-center gap-1 text-[var(--status-limited)]"
+                >
+                  <AlertTriangle
+                    className="size-3.5 shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span>标签候选读取降级：{tagsError}</span>
+                </span>
               )}
             </div>
-
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              <RefreshButton
-                label="刷新图库"
-                onRefresh={handleManualRefresh}
-              />
-            </div>
-          </div>
-        )}
-
-        {/* 独立副读降级提示（绝不清空主图库） */}
-        {(tagsError || maintenanceMode) && (
-          <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-2 text-[12px]">
-            {maintenanceMode && (
-              <span
-                role="alert"
-                className="inline-flex items-center gap-1.5 text-[var(--status-abnormal)]"
-              >
-                <ShieldAlert className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>
-                  系统当前处于 503 维护模式，已禁止标签与补传写操作，恢复后请手动刷新。
-                </span>
-              </span>
-            )}
-            {tagsError && (
-              <span
-                role="status"
-                className="inline-flex items-center gap-1 text-[var(--status-limited)]"
-              >
-                <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
-                <span>标签候选读取降级：{tagsError}</span>
-              </span>
-            )}
-          </div>
-        )}
+          )}
+        </div>
       </section>
 
       {/* 3. 跨页精确定位聚焦区（gallery_task handoff 消费端，独立于普通图库翻页与筛选） */}
       {focusTarget && (
         <section
           aria-label="已定位图片任务产物"
-          className="space-y-3 rounded-xl border-2 border-[var(--primary-soft-border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
+          className="console-scroll max-h-[38vh] shrink-0 space-y-3 overflow-y-auto rounded-xl border-2 border-[var(--primary-soft-border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
         >
           <div className="flex flex-wrap items-start justify-between gap-3">
             <div className="min-w-0 space-y-1.5">
@@ -2286,7 +2330,7 @@ export function GalleryPage({
           </div>
 
           {focusedTaskLoading && !focusedTaskDetail && (
-            <div className="flex items-center gap-2 rounded-lg border border-dashed border-[var(--border)] px-3.5 py-4 text-[12.5px] text-[var(--muted-foreground)]">
+            <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--canvas)]/60 px-3.5 py-4 text-[12.5px] text-[var(--muted-foreground)]">
               <Loader2 className="size-4 animate-spin" aria-hidden="true" />
               <span>正在按任务号精确读取图片产物与逐图副本状态…</span>
             </div>
@@ -2319,9 +2363,11 @@ export function GalleryPage({
           )}
 
           {focusedTaskDetail && focusedTaskDetail.artifacts.length === 0 && (
-            <p className="rounded-lg border border-dashed border-[var(--border)] px-3.5 py-4 text-center text-[12.5px] text-[var(--muted-foreground)]">
-              该任务暂无可见图片产物记录。
-            </p>
+            <EmptyState
+              variant="quiet"
+              tone="neutral"
+              title="该任务暂无可见图片产物记录"
+            />
           )}
 
           {focusedTaskDetail && focusedTaskDetail.artifacts.length > 0 && (
@@ -2413,7 +2459,7 @@ export function GalleryPage({
                       <div className="space-y-1">
                         <div className="flex items-center justify-between gap-2">
                           <span className="font-semibold num-tabular text-[var(--foreground)]">
-                            图 #{art.imageIndex + 1}（index={art.imageIndex}）
+                            图 #{art.imageIndex + 1}
                           </span>
                           {!art.readable && (
                             <Badge variant="abnormal">不可读</Badge>
@@ -2425,7 +2471,7 @@ export function GalleryPage({
                             cleanRel && 'font-mono-tech',
                           )}
                         >
-                          {cleanRel || '无 rel（仅只读展示）'}
+                          {cleanRel || '仅任务产物只读视图'}
                         </p>
                         <p className="text-[11px] text-[var(--subtle-foreground)] num-tabular">
                           {art.width && art.height
@@ -2562,12 +2608,16 @@ export function GalleryPage({
         </div>
       )}
 
-      {/* 4. 主图库主体（图片网格为主，局部延迟骨架 / 错误 / 空态 / 卡片网格 + 唯一分页） */}
-      <section aria-label="图库图片列表" className="min-w-0 space-y-4">
+      {/* 4. 主图库主体舞台（统一圆角主内容画布容器，承接骨架 / 错误 / 居中空态 / 响应式图片网格） */}
+      <section
+        aria-label="图库图片列表"
+        data-slot="gallery-stage"
+        className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]"
+      >
         {showSkeleton ? (
           <div
             aria-label="正在加载图库骨架"
-            className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4"
+            className="console-scroll grid min-h-0 flex-1 content-start grid-cols-1 gap-3.5 overflow-y-auto p-3.5 sm:grid-cols-2 sm:p-4 lg:grid-cols-3 xl:grid-cols-4"
           >
             {Array.from({ length: 8 }, (_, idx) => (
               <div
@@ -2586,14 +2636,17 @@ export function GalleryPage({
         ) : galleryError && !galleryData ? (
           <div
             role="alert"
-            className="flex flex-col items-center justify-center gap-3 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--card)] px-4 py-12 text-center"
+            className="flex min-h-[320px] flex-1 flex-col items-center justify-center gap-3 px-6 py-12 text-center"
           >
-            <AlertTriangle
-              className="size-8 text-[var(--status-abnormal)]"
-              aria-hidden="true"
-            />
+            <div className="inline-flex size-10 items-center justify-center rounded-full bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]">
+              <AlertTriangle
+                className="size-5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </div>
             <div className="space-y-1">
-              <p className="text-[14px] font-semibold text-[var(--foreground)]">
+              <p className="text-[14.5px] font-semibold text-[var(--foreground)]">
                 加载图库失败
               </p>
               <p className="max-w-md text-[12.5px] text-[var(--muted-foreground)]">
@@ -2601,7 +2654,7 @@ export function GalleryPage({
               </p>
             </div>
             <Button
-              variant="outline"
+              variant="primary"
               size="sm"
               onClick={() => void loadGalleryList()}
             >
@@ -2609,31 +2662,26 @@ export function GalleryPage({
             </Button>
           </div>
         ) : galleryData && galleryItems.length === 0 ? (
-          <div className="flex min-h-[240px] flex-col items-center justify-center gap-3 px-4 py-14 text-center">
-            <Inbox
-              className="size-9 text-[var(--muted-foreground)]/60"
-              aria-hidden="true"
-            />
-            <div className="space-y-1">
-              <p className="text-[14px] font-semibold text-[var(--foreground)]">
-                暂无匹配的图片记录
-              </p>
-              <p className="text-[12.5px] text-[var(--muted-foreground)]">
-                {hasActiveFilters
-                  ? '当前筛选条件下没有命中图片，可调整渠道、日期、标签或关键词后再试。'
-                  : '图库中尚未保存可见图片记录。'}
-              </p>
-            </div>
-            {hasActiveFilters && (
-              <Button variant="outline" size="sm" onClick={handleClearFilters}>
-                清除筛选条件
-              </Button>
-            )}
-          </div>
+          <EmptyState
+            variant="table"
+            framed={false}
+            tone={hasActiveFilters ? 'neutral' : 'primary'}
+            icon={
+              hasActiveFilters ? undefined : (
+                <ImageIcon strokeWidth={1.75} />
+              )
+            }
+            title={hasActiveFilters ? '没有符合条件的图片' : '暂无图片记录'}
+            description={
+              hasActiveFilters
+                ? '当前筛选条件下没有命中图片，请调整或清除上方筛选条件后重试'
+                : '通过接口或单图检测生成图片后，将在此处展示并支持管理'
+            }
+            className="min-h-[320px] flex-1"
+          />
         ) : galleryItems.length > 0 ? (
-          <>
-            <div className="grid grid-cols-1 gap-3.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
-              {galleryItems.map((item, idx) => {
+          <div className="console-scroll grid min-h-0 flex-1 content-start grid-cols-1 gap-3.5 overflow-y-auto p-3.5 sm:grid-cols-2 sm:p-4 lg:grid-cols-3 xl:grid-cols-4">
+            {galleryItems.map((item, idx) => {
                 const replica = resolveReplicaState(item)
                 const cleanRel = item.rel.trim()
                 const cardKey = cleanRel || item.path || `gallery-item-${idx}`
@@ -2658,53 +2706,56 @@ export function GalleryPage({
                 const isRetrying = Boolean(cleanRel && retryingRelMap[cleanRel])
                 const isCopied = copiedKey === cardKey
                 const isDownloading = downloadingKey === cardKey
-                const visibleTags = item.tags.slice(0, 4)
+                const visibleTags = item.tags.slice(0, 3)
                 const extraTagCount = Math.max(
                   0,
                   item.tags.length - visibleTags.length,
                 )
+                const displayName = item.name || item.filename || item.rel
 
                 return (
                   <article
                     key={cardKey}
                     className="group/card flex min-w-0 flex-col overflow-hidden rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)] transition-colors hover:border-[var(--border-strong)]"
                   >
-                    {/* 图片主体视窗 */}
-                    <button
-                      type="button"
-                      disabled={!canPreview}
-                      aria-label={`预览图片 ${item.name || item.rel}`}
-                      onClick={() => {
-                        if (!canPreview) return
-                        setLightboxSelection({
-                          source: 'gallery',
-                          rel: item.rel,
-                        })
-                      }}
-                      className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--canvas)] text-left disabled:cursor-not-allowed cursor-pointer"
-                    >
-                      <PrivateMediaImage
-                        src={thumbInfo.src}
-                        fallbackLogicalPath={
-                          thumbInfo.fallbackLogicalPath || null
-                        }
-                        kind="thumbnail"
-                        lazy={true}
-                        disabled={thumbDisabled}
-                        disabledLabel={
-                          replica.isNodeDisabled
-                            ? '节点已停用'
-                            : replica.isUnavailable
-                              ? '副本不可用'
-                              : '无合法缩略图地址'
-                        }
-                        alt={item.name || item.rel}
-                        className="h-full w-full"
-                        imgClassName="object-cover transition-transform duration-200 group-hover/card:scale-[1.02]"
-                      />
+                    {/* 大比例干净画廊视口：点击进灯箱，悬停/键盘聚焦显现轻浮层动作条 */}
+                    <div className="relative aspect-[4/3] w-full overflow-hidden bg-[var(--canvas)]">
+                      <button
+                        type="button"
+                        disabled={!canPreview}
+                        aria-label={`打开灯箱预览 ${displayName}`}
+                        onClick={() => {
+                          if (!canPreview) return
+                          setLightboxSelection({
+                            source: 'gallery',
+                            rel: item.rel,
+                          })
+                        }}
+                        className="block h-full w-full cursor-pointer text-left outline-none focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:ring-inset disabled:cursor-not-allowed"
+                      >
+                        <PrivateMediaImage
+                          src={thumbInfo.src}
+                          fallbackLogicalPath={
+                            thumbInfo.fallbackLogicalPath || null
+                          }
+                          kind="thumbnail"
+                          lazy={true}
+                          disabled={thumbDisabled}
+                          disabledLabel={
+                            replica.isNodeDisabled
+                              ? '节点已停用'
+                              : replica.isUnavailable
+                                ? '副本不可用'
+                                : '无合法缩略图地址'
+                          }
+                          alt={displayName}
+                          className="h-full w-full"
+                          imgClassName="object-cover transition-transform duration-300 ease-out group-hover/card:scale-[1.03]"
+                        />
+                      </button>
 
                       {/* 副本状态角标 */}
-                      <div className="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-16px)] flex-wrap gap-1">
+                      <div className="pointer-events-none absolute top-2 left-2 flex max-w-[calc(100%-120px)] flex-wrap gap-1">
                         <Badge
                           variant={replicaToneToBadgeVariant(replica.tone)}
                           title={replica.tooltip}
@@ -2714,156 +2765,65 @@ export function GalleryPage({
                         </Badge>
                       </div>
 
-                      {channelName && (
-                        <div className="pointer-events-none absolute top-2 right-2">
-                          <Badge
-                            variant="neutral"
-                            className="bg-[var(--card)]/90 text-[var(--foreground)] shadow-[var(--shadow-sm)] backdrop-blur-xs"
-                          >
-                            {channelName}
-                          </Badge>
-                        </div>
-                      )}
-                    </button>
-
-                    {/* 元信息与标签 */}
-                    <div className="flex flex-1 flex-col justify-between gap-2.5 p-3">
-                      <div className="min-w-0 space-y-1.5">
-                        <p
-                          className="truncate text-[13px] font-semibold text-[var(--foreground)]"
-                          title={item.name || item.rel}
-                        >
-                          {item.name || item.filename || item.rel}
-                        </p>
-
-                        <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                          {item.model && (
-                            <span className="font-mono-tech max-w-[140px] truncate">
-                              {item.model}
-                            </span>
-                          )}
-                          {item.width && item.height && (
-                            <span>
-                              {item.width}×{item.height}
-                            </span>
-                          )}
-                          <span>{formatGalleryBytes(item.size)}</span>
-                          <span>
-                            {item.date ||
-                              formatUtc8DateTime(item.createdAt).slice(0, 10)}
-                          </span>
-                        </div>
-
-                        {item.expiresInSeconds !== null && (
-                          <p className="text-[11px] text-[var(--subtle-foreground)] num-tabular">
-                            本地剩余：{formatReplicaDuration(item.expiresInSeconds)}
-                          </p>
-                        )}
-
-                        {replica.state === 'sync_failed' && (
-                          <p
-                            className="line-clamp-2 break-words rounded-md bg-[var(--status-abnormal-bg)]/55 px-2 py-1 text-[11px] text-[var(--status-abnormal)]"
-                            title={replica.tooltip}
-                          >
-                            补传失败（不影响已生成结果）：
-                            {replica.sanitizedError || '请点击重试补传或前往存储管理核查'}
-                          </p>
-                        )}
-
-                        {visibleTags.length > 0 && (
-                          <div className="flex flex-wrap items-center gap-1 pt-0.5">
-                            {visibleTags.map((tag) => (
-                              <button
-                                key={tag}
-                                type="button"
-                                onClick={() => handleTagFilterChange(tag)}
-                                className={cn(
-                                  'inline-flex h-5 max-w-[120px] items-center truncate rounded px-1.5 text-[11px] transition-colors cursor-pointer',
-                                  tagFilter === tag
-                                    ? 'bg-[var(--primary-soft)] font-medium text-[var(--primary-text)]'
-                                    : 'bg-[var(--elevated)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
-                                )}
-                              >
-                                {tag}
-                              </button>
-                            ))}
-                            {extraTagCount > 0 && (
-                              <span className="text-[11px] text-[var(--subtle-foreground)] num-tabular">
-                                +{extraTagCount}
-                              </span>
-                            )}
-                          </div>
-                        )}
-                      </div>
-
-                      {/* 卡片操作条 */}
-                      <div className="flex flex-wrap items-center gap-1 border-t border-[var(--border)] pt-2">
-                        <Button
-                          variant="ghost"
-                          size="sm"
-                          disabled={!canPreview}
-                          aria-label={`打开灯箱预览 ${item.name || item.rel}`}
-                          onClick={() =>
-                            setLightboxSelection({
-                              source: 'gallery',
-                              rel: item.rel,
-                            })
-                          }
-                          className="h-7 px-2 text-[11.5px]"
-                        >
-                          <Eye className="size-3.5" aria-hidden="true" />
-                          <span>预览</span>
-                        </Button>
-
-                        <Button
-                          variant="ghost"
-                          size="sm"
+                      {/* 悬停 / focus-within / 触屏 轻浮层快捷动作条（告别卡片底部 5 层按钮墙，键盘与触屏完全可达） */}
+                      <div
+                        data-slot="gallery-card-hover-actions"
+                        className="absolute top-2 right-2 flex items-center gap-0.5 rounded-lg border border-white/15 bg-[#14171d]/75 p-0.5 text-white opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100 [@media(pointer:coarse)]:opacity-100"
+                      >
+                        <button
+                          type="button"
                           disabled={!cleanRel || isRefreshError}
-                          aria-label={`编辑标签 ${item.name || item.rel}`}
+                          aria-label={`编辑标签 ${displayName}`}
                           title={
                             !cleanRel
-                              ? '缺少相对路径 rel，禁止编辑标签'
+                              ? '缺少图库索引路径，禁止编辑标签'
                               : isRefreshError
-                                ? '当前页刷新失败，快照已陈旧，已锁定标签编辑，请刷新图库恢复'
-                                : undefined
+                                ? '当前页刷新失败，快照已陈旧，已锁定标签编辑'
+                                : '编辑标签'
                           }
                           onClick={() => {
                             if (cleanRel && !isRefreshError) {
                               setTagEditorTarget({ item, scopeKey })
                             }
                           }}
-                          className="h-7 px-2 text-[11.5px]"
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-40"
                         >
-                          <Tag className="size-3.5" aria-hidden="true" />
-                          <span>标签</span>
-                        </Button>
+                          <Tag
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        </button>
 
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <button
+                          type="button"
                           disabled={!safeOriginalUrl}
-                          aria-label={`复制私有链接 ${item.name || item.rel}`}
+                          aria-label={`复制私有链接 ${displayName}`}
                           title="复制同源私有链接"
                           onClick={() =>
                             void handleCopyItemLink(cardKey, item.url, cleanRel)
                           }
-                          className="size-7"
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           {isCopied ? (
                             <Check
-                              className="size-3.5 text-[var(--status-normal)]"
+                              className="size-3.5 text-[#52b788]"
+                              strokeWidth={1.75}
                               aria-hidden="true"
                             />
                           ) : (
-                            <Copy className="size-3.5" aria-hidden="true" />
+                            <Copy
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
                           )}
-                        </Button>
+                        </button>
 
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
+                        <button
+                          type="button"
                           disabled={!canPreview || isDownloading}
-                          aria-label={`下载原图 ${item.name || item.rel}`}
+                          aria-label={`下载原图 ${displayName}`}
                           title="下载同源原图"
                           onClick={() =>
                             void handleDownloadItem({
@@ -2873,22 +2833,100 @@ export function GalleryPage({
                               filename: item.filename || item.name || 'image.png',
                             })
                           }
-                          className="size-7"
+                          className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80 disabled:cursor-not-allowed disabled:opacity-40"
                         >
                           {isDownloading ? (
                             <Loader2
                               className="size-3.5 animate-spin"
+                              strokeWidth={1.75}
                               aria-hidden="true"
                             />
                           ) : (
-                            <Download className="size-3.5" aria-hidden="true" />
+                            <Download
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
                           )}
-                        </Button>
+                        </button>
+                      </div>
+                    </div>
 
-                        {replica.canRetry && (
+                    {/* 极简 1–2 行卡片底栏：主标题 + 精简元信息 + 轻标签（仅同步失败时按需显示重试入口） */}
+                    <div className="flex flex-1 flex-col gap-1.5 px-3 py-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <p
+                          className="min-w-0 truncate text-[13px] font-medium text-[var(--foreground)]"
+                          title={displayName}
+                        >
+                          {displayName}
+                        </p>
+                        {channelName && (
+                          <span className="shrink-0 text-[11px] font-medium text-[var(--muted-foreground)]">
+                            {channelName}
+                          </span>
+                        )}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                        {item.model && (
+                          <span className="font-mono-tech max-w-[130px] truncate text-[11px]">
+                            {item.model}
+                          </span>
+                        )}
+                        {item.width && item.height && (
+                          <>
+                            {item.model && <span aria-hidden="true">·</span>}
+                            <span>
+                              {item.width}×{item.height}
+                            </span>
+                          </>
+                        )}
+                        <span aria-hidden="true">·</span>
+                        <span>{formatGalleryBytes(item.size)}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>
+                          {item.date ||
+                            formatUtc8DateTime(item.createdAt).slice(0, 10)}
+                        </span>
+                      </div>
+
+                      {visibleTags.length > 0 && (
+                        <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                          {visibleTags.map((tag) => (
+                            <button
+                              key={tag}
+                              type="button"
+                              onClick={() => handleTagFilterChange(tag)}
+                              className={cn(
+                                'inline-flex h-5 max-w-[120px] items-center truncate rounded px-1.5 text-[11px] transition-colors cursor-pointer',
+                                tagFilter === tag
+                                  ? 'bg-[var(--primary-soft)] font-medium text-[var(--primary-text)]'
+                                  : 'bg-[var(--elevated)] text-[var(--muted-foreground)] hover:text-[var(--foreground)]',
+                              )}
+                            >
+                              {tag}
+                            </button>
+                          ))}
+                          {extraTagCount > 0 && (
+                            <span className="text-[11px] text-[var(--subtle-foreground)] num-tabular">
+                              +{extraTagCount}
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      {replica.canRetry && (
+                        <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2">
+                          <p
+                            className="min-w-0 flex-1 truncate text-[11px] text-[var(--status-abnormal)]"
+                            title={replica.sanitizedError || replica.tooltip}
+                          >
+                            {replica.sanitizedError || '远端补传失败'}
+                          </p>
                           <Button
                             variant="outline"
-                            size="sm"
+                            size="xs"
                             disabled={
                               !cleanRel ||
                               !canRetrySync ||
@@ -2898,11 +2936,11 @@ export function GalleryPage({
                             }
                             title={
                               !cleanRel
-                                ? '缺少相对路径 rel，禁止单图补传重试'
+                                ? '缺少图库索引路径，禁止单图补传重试'
                                 : !canRetrySync
                                   ? '当前数据源不支持重试补传'
                                   : isRefreshError
-                                    ? '当前页刷新失败，快照已陈旧，已锁定单图补传重试，请刷新图库恢复'
+                                    ? '当前页刷新失败，快照已陈旧，已锁定单图补传重试'
                                     : undefined
                             }
                             onClick={() => {
@@ -2910,42 +2948,48 @@ export function GalleryPage({
                                 void handleRetrySingleRel(cleanRel)
                               }
                             }}
-                            className="ml-auto h-7 px-2 text-[11.5px]"
+                            className="shrink-0"
                           >
                             {isRetrying ? (
                               <Loader2
                                 className="size-3 animate-spin"
+                                strokeWidth={1.75}
                                 aria-hidden="true"
                               />
                             ) : (
-                              <RotateCcw className="size-3" aria-hidden="true" />
+                              <RotateCcw
+                                className="size-3"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
                             )}
                             <span>{isRetrying ? '提交中…' : '重试补传'}</span>
                           </Button>
-                        )}
-                      </div>
+                        </div>
+                      )}
                     </div>
                   </article>
                 )
-              })}
-            </div>
-
-            <DataTablePagination
-              page={serverPage}
-              pageSize={pageSize}
-              total={filteredTotal}
-              itemCount={galleryItems.length}
-              pageSizes={ALLOWED_GALLERY_PAGE_SIZES}
-              disabled={galleryLoading}
-              summaryText={paginationSummaryText}
-              ariaLabel="图库分页"
-              navAriaLabel="图库分页导航"
-              onPageChange={handlePageChange}
-              onPageSizeChange={handlePageSizeChange}
-            />
-          </>
-        ) : null}
+            })}
+          </div>
+        ) : (
+          <div className="min-h-[320px] flex-1" aria-hidden="true" />
+        )}
       </section>
+
+      {/* 5. 底部固定分页器（即使 total === 0 仍稳定保留，与全站其它管理页完全齐平） */}
+      <DataTablePagination
+        page={serverPage}
+        pageSize={pageSize}
+        total={filteredTotal}
+        itemCount={galleryItems.length}
+        pageSizes={ALLOWED_GALLERY_PAGE_SIZES}
+        disabled={galleryLoading || !galleryData}
+        ariaLabel="图库分页"
+        navAriaLabel="图库分页导航"
+        onPageChange={handlePageChange}
+        onPageSizeChange={handlePageSizeChange}
+      />
 
       {/* 受控原图灯箱 */}
       <GalleryLightboxModal

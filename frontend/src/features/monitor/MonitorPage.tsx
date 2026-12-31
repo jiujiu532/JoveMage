@@ -6,30 +6,21 @@ import {
   useRef,
   useState,
   useSyncExternalStore,
-  type FormEvent,
-  type KeyboardEvent,
 } from 'react'
-import {
-  Activity,
-  AlertTriangle,
-  Clock,
-  Eye,
-  Info,
-  Pause,
-  Play,
-  Radio,
-  RotateCcw,
-  Search,
-  Timer,
-  Workflow,
-} from 'lucide-react'
+import { AlertTriangle, Eye } from 'lucide-react'
 import { isAbortError } from '@/api/http'
 import { sanitizeSafeErrorText } from '@/api/schemas'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
+import {
+  SegmentedControl,
+  type SegmentedOption,
+} from '@/components/ui/segmented-control'
 import {
   Select,
   SelectContent,
@@ -37,18 +28,18 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
+import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   ConsoleServiceError,
   type MonitorCallRecord,
   type MonitorRealtimeSnapshot,
+  type MonitorStageEvent,
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import {
-  MAX_MONITOR_REFRESH_INTERVAL_SECS,
-  MIN_MONITOR_REFRESH_INTERVAL_SECS,
   readMonitorRefreshIntervalPreference,
   writeMonitorRefreshIntervalPreference,
 } from '@/lib/preferences'
@@ -68,6 +59,7 @@ import {
   getStageStatusBadgeMeta,
   hasActiveMonitorFilters,
   INITIAL_MONITOR_FILTERS,
+  matchesMonitorSearch,
   resolveRecordStageLabel,
   serializeMonitorFilters,
   shortCallId,
@@ -84,6 +76,8 @@ type FetchTrigger =
   | 'filter'
   | 'resume'
   | 'visibility'
+
+type MonitorPanelTab = 'active' | 'recent' | 'slow' | 'events'
 
 interface InFlightRequest {
   controller: AbortController
@@ -121,6 +115,8 @@ function createFetchingStore(): FetchingStore {
   }
 }
 
+const BASE_INTERVAL_PRESETS = [5, 10, 30] as const
+
 const CHANNEL_FILTER_OPTIONS: ReadonlyArray<{
   value: MonitorChannelFilterValue
   label: string
@@ -149,14 +145,16 @@ function CapabilityUnavailableNotice({ detail }: { detail: string }) {
   return (
     <div
       role="status"
-      className="flex items-start gap-2 rounded-lg border border-dashed border-[var(--border-strong)] bg-[var(--canvas)] px-3.5 py-3 text-[12px] text-[var(--muted-foreground)]"
+      className="flex flex-1 flex-col items-center justify-center"
     >
-      <Info
-        size={14}
-        className="mt-0.5 shrink-0 text-[var(--status-info)]"
-        aria-hidden="true"
+      <EmptyState
+        variant="table"
+        tone="neutral"
+        framed={false}
+        className="flex flex-1 flex-col items-center justify-center border-0 bg-transparent px-4 py-8"
+        title="未开启该项采集"
+        description={detail}
       />
-      <span>当前接口未提供该采集能力（{detail}）</span>
     </div>
   )
 }
@@ -166,11 +164,10 @@ function MonitorInitialSkeleton() {
     <div
       data-testid="monitor-skeleton"
       aria-busy="true"
-      className="space-y-[12px]"
+      className="space-y-3"
     >
       <Card className="console-skeleton h-[90px]" />
-      <Card className="console-skeleton h-[132px]" />
-      <Card className="console-skeleton h-[260px]" />
+      <Card className="console-skeleton h-[420px]" />
     </div>
   )
 }
@@ -185,9 +182,6 @@ export function MonitorPage() {
   const [intervalSecs, setIntervalSecs] = useState<number>(() =>
     readMonitorRefreshIntervalPreference(),
   )
-  const [intervalInput, setIntervalInput] = useState<string>(() =>
-    String(intervalSecs),
-  )
   const [autoRefresh, setAutoRefresh] = useState<boolean>(true)
   const [isPageVisible, setIsPageVisible] = useState<boolean>(() =>
     typeof document === 'undefined'
@@ -195,16 +189,18 @@ export function MonitorPage() {
       : document.visibilityState !== 'hidden',
   )
 
+  // 服务端精确筛选（渠道 / 状态）
   const [filters, setFilters] = useState<MonitorFilterState>(
     INITIAL_MONITOR_FILTERS,
   )
-  const [modelDraft, setModelDraft] = useState<string>('')
-  const [traceIdDraft, setTraceIdDraft] = useState<string>('')
+  // 合并后的综合关键词筛选（同时匹配模型名称与 Trace ID / Call ID）
+  const [searchKeyword, setSearchKeyword] = useState<string>('')
+  // 单焦点 4-Tab 主监控面板当前激活项（默认展示「最近完成」）
+  const [activeTab, setActiveTab] = useState<MonitorPanelTab>('recent')
 
   const currentFilterKey = serializeMonitorFilters(filters)
 
-  // 按 sessionEpoch 与 filterKey 绑定页面数据与错误态：登出、会话切换或切换筛选条件后立即隔离，
-  // 跨筛选失败时不借用旧筛选快照误标为新筛选的「筛选命中」过期数据
+  // 按 sessionEpoch 与 filterKey 双键隔离页面数据与错误态，杜绝跨筛选误标旧快照
   const [snapshotState, setSnapshotState] = useState<{
     epoch: number
     filterKey: string
@@ -222,7 +218,8 @@ export function MonitorPage() {
   const [selectionState, setSelectionState] = useState<{
     epoch: number
     callId: string | null
-  }>({ epoch: session.sessionEpoch, callId: null })
+    source: MonitorPanelTab | null
+  }>({ epoch: session.sessionEpoch, callId: null, source: null })
 
   const snapshot =
     session.authenticated &&
@@ -239,6 +236,10 @@ export function MonitorPage() {
   const selectedCallId =
     session.authenticated && selectionState.epoch === session.sessionEpoch
       ? selectionState.callId
+      : null
+  const selectedSource =
+    session.authenticated && selectionState.epoch === session.sessionEpoch
+      ? selectionState.source
       : null
 
   const [fetchingStore] = useState<FetchingStore>(createFetchingStore)
@@ -263,8 +264,8 @@ export function MonitorPage() {
 
   const triggerElementRef = useRef<HTMLElement | null>(null)
   const fallbackAnchorRef = useRef<HTMLDivElement | null>(null)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
 
-  // 在 layout 阶段同步最新渲染上下文到 refs，满足 React 19 严格 refs 规范
   useLayoutEffect(() => {
     dataSourceRef.current = dataSource
     sessionEpochRef.current = session.sessionEpoch
@@ -328,7 +329,6 @@ export function MonitorPage() {
           return inFlightRef.current.promise
         }
       } else {
-        // initial / filter：立即中止旧在途请求并递增请求序号，彻底隔离迟到响应
         abortInFlight()
         if (isHidden) {
           return Promise.resolve()
@@ -530,41 +530,24 @@ export function MonitorPage() {
     runFetch,
   ])
 
-  const applyIntervalInput = useCallback(() => {
-    const trimmed = intervalInput.trim()
-    if (trimmed.length === 0) {
-      setIntervalInput(String(intervalSecs))
-      return
-    }
-    const parsed = Number(trimmed)
-    if (!Number.isFinite(parsed)) {
-      // 非法输入回退当前合法值，不破坏已有定时器
-      setIntervalInput(String(intervalSecs))
-      return
-    }
-    const clamped = Math.min(
-      MAX_MONITOR_REFRESH_INTERVAL_SECS,
-      Math.max(MIN_MONITOR_REFRESH_INTERVAL_SECS, Math.round(parsed)),
-    )
-    setIntervalInput(String(clamped))
-    if (clamped !== intervalSecs) {
-      setIntervalSecs(clamped)
-    }
-    writeMonitorRefreshIntervalPreference(clamped)
-  }, [intervalInput, intervalSecs])
+  const intervalOptions = useMemo(() => {
+    const values = new Set<number>(BASE_INTERVAL_PRESETS)
+    values.add(intervalSecs)
+    return Array.from(values)
+      .sort((a, b) => a - b)
+      .map((secs) => ({ value: String(secs), label: `${secs}s` }))
+  }, [intervalSecs])
 
-  const handleIntervalKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
-    if (event.key === 'Enter') {
-      event.preventDefault()
-      applyIntervalInput()
-    } else if (event.key === 'Escape') {
-      event.preventDefault()
-      setIntervalInput(String(intervalSecs))
-    }
+  const handleIntervalChange = (nextValue: string) => {
+    const parsed = Number(nextValue)
+    if (!Number.isFinite(parsed) || parsed <= 0) return
+    const rounded = Math.round(parsed)
+    setIntervalSecs(rounded)
+    writeMonitorRefreshIntervalPreference(rounded)
   }
 
-  const handleToggleAutoRefresh = () => {
-    if (autoRefresh) {
+  const handleSetAutoRefresh = (nextChecked: boolean) => {
+    if (!nextChecked) {
       autoRefreshRef.current = false
       setAutoRefresh(false)
       clearPollTimer()
@@ -575,7 +558,6 @@ export function MonitorPage() {
     }
     autoRefreshRef.current = true
     setAutoRefresh(true)
-    // 恢复自动刷新时立即触发一次读取
     if (
       typeof document === 'undefined' ||
       document.visibilityState !== 'hidden'
@@ -588,41 +570,40 @@ export function MonitorPage() {
     return runFetch('manual')
   }, [runFetch])
 
-  const handleApplyTextFilters = (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault()
-    setFilters((prev) => ({
-      ...prev,
-      model: modelDraft.trim(),
-      traceId: traceIdDraft.trim(),
-    }))
-  }
-
   const handleResetFilters = () => {
-    setModelDraft('')
-    setTraceIdDraft('')
+    setSearchKeyword('')
     setFilters(INITIAL_MONITOR_FILTERS)
   }
 
   const handleOpenDetail = useCallback(
-    (callId: string, triggerEl: HTMLElement | null) => {
+    (callId: string, triggerEl: HTMLElement | null, source: MonitorPanelTab) => {
       if (!callId) return
       triggerElementRef.current = triggerEl
-      setSelectionState({ epoch: sessionEpochRef.current, callId })
+      setSelectionState({ epoch: sessionEpochRef.current, callId, source })
     },
     [],
   )
 
-  const handleCloseDetail = useCallback(() => {
-    setSelectionState({ epoch: sessionEpochRef.current, callId: null })
+  const handleSelectDetailCall = useCallback((nextCallId: string) => {
+    triggerElementRef.current = null
+    setSelectionState((prev) => ({
+      ...prev,
+      epoch: sessionEpochRef.current,
+      callId: nextCallId,
+    }))
   }, [])
 
-  const activeFiltersExist = useMemo(
-    () =>
-      hasActiveMonitorFilters(filters) ||
-      modelDraft.trim().length > 0 ||
-      traceIdDraft.trim().length > 0,
-    [filters, modelDraft, traceIdDraft],
-  )
+  const handleCloseDetail = useCallback(() => {
+    setSelectionState({
+      epoch: sessionEpochRef.current,
+      callId: null,
+      source: null,
+    })
+  }, [])
+
+  const trimmedSearch = searchKeyword.trim()
+  const hasServerFilters = hasActiveMonitorFilters(filters)
+  const activeFiltersExist = hasServerFilters || trimmedSearch.length > 0
 
   const showInitialSkeleton = useDelayedLoading(
     session.authenticated && hasMonitorApi && !snapshot && !loadError && isFetching,
@@ -641,234 +622,294 @@ export function MonitorPage() {
     [snapshot, slowThresholdMs],
   )
 
-  const statusIndicator = (() => {
-    if (loadError) {
-      return {
-        label: '刷新异常',
-        dotClass: 'bg-[var(--status-abnormal-bar)]',
-        variant: 'abnormal' as const,
-      }
+  // 合并综合搜索框实时匹配模型名称与 Trace ID（同时覆盖 4 个 Tab）
+  const filteredActive = useMemo<MonitorCallRecord[]>(() => {
+    if (!snapshot) return []
+    if (!trimmedSearch) return snapshot.active
+    return snapshot.active.filter((item) =>
+      matchesMonitorSearch(item, trimmedSearch),
+    )
+  }, [snapshot, trimmedSearch])
+
+  const filteredRecent = useMemo<MonitorCallRecord[]>(() => {
+    if (!snapshot) return []
+    if (!trimmedSearch) return snapshot.recent
+    return snapshot.recent.filter((item) =>
+      matchesMonitorSearch(item, trimmedSearch),
+    )
+  }, [snapshot, trimmedSearch])
+
+  const filteredSlow = useMemo<MonitorCallRecord[]>(() => {
+    if (!trimmedSearch) return trueSlowCalls
+    return trueSlowCalls.filter((item) =>
+      matchesMonitorSearch(item, trimmedSearch),
+    )
+  }, [trueSlowCalls, trimmedSearch])
+
+  const filteredEvents = useMemo<MonitorStageEvent[]>(() => {
+    if (!snapshot) return []
+    if (!trimmedSearch) return snapshot.events
+    return snapshot.events.filter((ev) =>
+      matchesMonitorSearch(ev, trimmedSearch),
+    )
+  }, [snapshot, trimmedSearch])
+
+  const tabOptions = useMemo<readonly SegmentedOption<MonitorPanelTab>[]>(() => {
+    if (!snapshot) return []
+    return [
+      {
+        value: 'active',
+        label: '在途请求',
+        count: snapshot.capabilities.activeTracking
+          ? filteredActive.length
+          : undefined,
+      },
+      {
+        value: 'recent',
+        label: '最近完成',
+        count: filteredRecent.length,
+      },
+      {
+        value: 'slow',
+        label: `慢请求 (≥${slowThresholdSec}s)`,
+        count: snapshot.capabilities.durationTracking
+          ? filteredSlow.length
+          : undefined,
+      },
+      {
+        value: 'events',
+        label: '阶段事件流',
+        count: snapshot.capabilities.stageEvents
+          ? filteredEvents.length
+          : undefined,
+      },
+    ]
+  }, [
+    snapshot,
+    filteredActive.length,
+    filteredRecent.length,
+    filteredSlow.length,
+    filteredEvents.length,
+    slowThresholdSec,
+  ])
+
+  const drawerOrderedIds = useMemo<readonly string[]>(() => {
+    if (!snapshot || !selectedSource) return []
+    switch (selectedSource) {
+      case 'active':
+        return filteredActive.map((item) => item.callId)
+      case 'recent':
+        return filteredRecent.map((item) => item.callId)
+      case 'slow':
+        return filteredSlow.map((item) => item.callId)
+      case 'events':
+        return filteredEvents.map((ev) => ev.callId)
     }
-    if (!autoRefresh) {
-      return {
-        label: '已暂停',
-        dotClass: 'bg-[var(--status-disabled-bar)]',
-        variant: 'neutral' as const,
-      }
+  }, [
+    snapshot,
+    selectedSource,
+    filteredActive,
+    filteredRecent,
+    filteredSlow,
+    filteredEvents,
+  ])
+
+  const statusDotClass = loadError
+    ? 'bg-[var(--status-abnormal-bar)]'
+    : !autoRefresh || !isPageVisible
+      ? 'bg-[var(--status-disabled-bar)]'
+      : 'bg-[var(--status-normal-bar)]'
+
+  const windowHoverTitle = snapshot
+    ? `更新于 ${snapshot.updatedAt} · 窗口 ${snapshot.window.completed.toLocaleString('zh-CN')}/${snapshot.window.completedCapacity.toLocaleString('zh-CN')} · 在途 ${snapshot.window.active.toLocaleString('zh-CN')}`
+    : '实时监控'
+
+  const activeTabMetaText = useMemo(() => {
+    if (!snapshot) return null
+    switch (activeTab) {
+      case 'active':
+        if (!snapshot.capabilities.activeTracking) return '未采集'
+        if (snapshot.window.activeTruncated) {
+          return `共 ${snapshot.window.active} 条，仅展示最新 ${snapshot.window.activeCapacity} 条`
+        }
+        return `在途上限 ${snapshot.window.activeCapacity} 条`
+      case 'recent':
+        return trimmedSearch
+          ? `命中 ${filteredRecent.length} / 窗口 ${snapshot.total}`
+          : `展示 ${snapshot.recent.length} / 匹配 ${snapshot.total}`
+      case 'slow':
+        return snapshot.capabilities.durationTracking
+          ? `仅统计耗时 ≥${slowThresholdSec}s`
+          : '未采集'
+      case 'events':
+        return snapshot.capabilities.stageEvents
+          ? `${filteredEvents.length} / ${snapshot.window.eventsCapacity}`
+          : '未采集'
     }
-    if (!isPageVisible) {
-      return {
-        label: '后台暂停',
-        dotClass: 'bg-[var(--status-disabled-bar)]',
-        variant: 'neutral' as const,
-      }
-    }
-    return {
-      label: `每 ${intervalSecs}s 自动刷新`,
-      dotClass: 'bg-[var(--status-normal-bar)]',
-      variant: 'normal' as const,
-    }
-  })()
+  }, [
+    snapshot,
+    activeTab,
+    trimmedSearch,
+    filteredRecent.length,
+    filteredEvents.length,
+    slowThresholdSec,
+  ])
 
   return (
     <div
       ref={fallbackAnchorRef}
       tabIndex={-1}
-      className="min-w-0 space-y-[12px] outline-none"
+      className="flex min-w-0 flex-col gap-3 outline-none"
     >
-      {/* 顶部控制条：内存窗口说明 + 轮询控制 + 多维筛选 */}
-      <Card className="space-y-2.5 px-3.5 py-2.5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div className="flex min-w-0 flex-wrap items-center gap-2 text-[12px] num-tabular">
-            <Badge
-              variant={statusIndicator.variant}
-              className="h-6 rounded-full px-2.5 text-[11.5px]"
-            >
-              <span
-                className={cn(
-                  'size-1.5 shrink-0 rounded-full',
-                  statusIndicator.dotClass,
-                )}
-                aria-hidden="true"
-              />
-              <span>{statusIndicator.label}</span>
-            </Badge>
-
-            {snapshot ? (
-              <>
-                <span className="font-medium text-[var(--foreground)]">
-                  窗口 {snapshot.window.completed.toLocaleString('zh-CN')} /{' '}
-                  {snapshot.window.completedCapacity.toLocaleString('zh-CN')} ·
-                  在途 {snapshot.window.active.toLocaleString('zh-CN')}
-                </span>
-                <span
-                  className="inline-flex items-center gap-1 text-[11.5px] text-[var(--muted-foreground)]"
-                  title={`服务端快照时间：${snapshot.updatedAt}`}
-                >
-                  <Clock size={12} aria-hidden="true" />
-                  <span>最近更新 {formatMonitorTime(snapshot.updatedAt)}</span>
-                </span>
-              </>
-            ) : (
-              <span className="text-[var(--muted-foreground)]">
-                进程内实时监控窗口
-              </span>
-            )}
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            <Button
+      {/* 单行工具栏（.dk-toolbar-box）：左侧渠道/状态/综合搜索/清除 | 右侧更新时间/自动开关/频率/刷新 */}
+      <div
+        data-slot="monitor-control-bar"
+        className="dk-toolbar-box flex flex-wrap items-center justify-between gap-2 px-3 py-2"
+      >
+        <div className="dk-tb-filters">
+          <Select
+            value={filters.channel}
+            disabled={!session.authenticated || !hasMonitorApi}
+            onValueChange={(nextValue) =>
+              setFilters((prev) => ({
+                ...prev,
+                channel: nextValue as MonitorChannelFilterValue,
+              }))
+            }
+          >
+            <SelectTrigger
               size="sm"
-              variant={autoRefresh ? 'secondary' : 'primary'}
-              aria-pressed={autoRefresh}
-              aria-label={autoRefresh ? '暂停自动刷新' : '恢复自动刷新'}
-              disabled={!session.authenticated || !hasMonitorApi}
-              onClick={handleToggleAutoRefresh}
-              className="h-8 gap-1.5 px-2.5 text-[12px]"
+              filtered={filters.channel !== 'all'}
+              aria-label="渠道筛选"
+              className="w-[116px] text-[12.5px]"
             >
-              {autoRefresh ? (
-                <>
-                  <Pause size={13} aria-hidden="true" />
-                  <span>暂停</span>
-                </>
-              ) : (
-                <>
-                  <Play size={13} aria-hidden="true" />
-                  <span>恢复</span>
-                </>
-              )}
-            </Button>
+              <SelectValue placeholder="全部渠道" />
+            </SelectTrigger>
+            <SelectContent>
+              {CHANNEL_FILTER_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-            <label className="inline-flex items-center gap-1.5 text-[12px] text-[var(--muted-foreground)]">
-              <span className="whitespace-nowrap">间隔</span>
-              <Input
-                aria-label="刷新间隔（秒）"
-                inputMode="numeric"
-                value={intervalInput}
-                disabled={!session.authenticated || !hasMonitorApi}
-                onChange={(event) => setIntervalInput(event.target.value)}
-                onBlur={applyIntervalInput}
-                onKeyDown={handleIntervalKeyDown}
-                className="h-8 w-[64px] px-2 text-center font-mono-tech text-[12.5px] num-tabular"
-              />
-              <span>秒</span>
-            </label>
+          <Select
+            value={filters.status}
+            disabled={!session.authenticated || !hasMonitorApi}
+            onValueChange={(nextValue) =>
+              setFilters((prev) => ({
+                ...prev,
+                status: nextValue as MonitorStatusFilterValue,
+              }))
+            }
+          >
+            <SelectTrigger
+              size="sm"
+              filtered={filters.status !== 'all'}
+              aria-label="状态筛选"
+              className="w-[132px] text-[12.5px]"
+            >
+              <SelectValue placeholder="全部状态" />
+            </SelectTrigger>
+            <SelectContent>
+              {STATUS_FILTER_OPTIONS.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
 
-            <RefreshButton
-              label="刷新实时监控"
-              disabled={isFetching || !session.authenticated || !hasMonitorApi}
-              onRefresh={handleManualRefresh}
-            />
-          </div>
+          <ExpandableSearchInput
+            asForm
+            inputRef={searchInputRef}
+            value={searchKeyword}
+            disabled={!session.authenticated || !hasMonitorApi}
+            placeholder="搜索模型或 Trace ID…"
+            ariaLabel="搜索模型或 Trace ID"
+            clearLabel="清空搜索"
+            dataSlot="monitor-search"
+            onChange={setSearchKeyword}
+            onClear={() => setSearchKeyword('')}
+            onSubmit={() => {
+              // 实时过滤已生效，提交仅阻止表单默认刷新
+            }}
+          />
+
+          <ClearFiltersButton
+            visible={activeFiltersExist}
+            dataSlot="monitor-filter-reset"
+            label="清除全部筛选"
+            focusAfterClearRef={searchInputRef}
+            disabled={!session.authenticated || !hasMonitorApi}
+            onClear={handleResetFilters}
+          />
         </div>
 
-        <p className="text-[11.5px] text-[var(--muted-foreground)]">
-          仅展示当前 Go 进程内存窗口（重启不保留，不可替代持久历史日志）；1000 条完成窗口不代表固定时间跨度。
-        </p>
+        <div className="dk-tb-actions ml-auto flex-wrap text-[12px] num-tabular">
+          <span
+            className="inline-flex items-center gap-1.5 text-[12px] text-[var(--muted-foreground)]"
+            title={windowHoverTitle}
+          >
+            <span
+              className={cn('size-1.5 shrink-0 rounded-full', statusDotClass)}
+              aria-hidden="true"
+            />
+            <span className="whitespace-nowrap">
+              {snapshot
+                ? `更新 ${formatMonitorTime(snapshot.updatedAt)}`
+                : '实时监控'}
+            </span>
+          </span>
 
-        {/* 筛选条：Radix Select（零原生 select）+ 模型/Trace ID 精确筛选 */}
-        <form
-          onSubmit={handleApplyTextFilters}
-          className="flex flex-wrap items-center gap-2 border-t border-[var(--border)] pt-2.5"
-        >
-          <div className="w-[136px] shrink-0">
-            <Select
-              value={filters.channel}
-              disabled={!session.authenticated || !hasMonitorApi}
-              onValueChange={(nextValue) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  channel: nextValue as MonitorChannelFilterValue,
-                }))
-              }
-            >
-              <SelectTrigger aria-label="渠道筛选" className="h-8 w-full text-[12.5px]">
-                <SelectValue placeholder="全部渠道" />
-              </SelectTrigger>
-              <SelectContent>
-                {CHANNEL_FILTER_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
+          <span className="h-4 w-px bg-[var(--border)]" aria-hidden="true" />
 
-          <div className="w-[144px] shrink-0">
-            <Select
-              value={filters.status}
-              disabled={!session.authenticated || !hasMonitorApi}
-              onValueChange={(nextValue) =>
-                setFilters((prev) => ({
-                  ...prev,
-                  status: nextValue as MonitorStatusFilterValue,
-                }))
-              }
-            >
-              <SelectTrigger aria-label="状态筛选" className="h-8 w-full text-[12.5px]">
-                <SelectValue placeholder="全部状态" />
-              </SelectTrigger>
-              <SelectContent>
-                {STATUS_FILTER_OPTIONS.map((option) => (
-                  <SelectItem key={option.value} value={option.value}>
-                    {option.label}
-                  </SelectItem>
-                ))}
-              </SelectContent>
-            </Select>
-          </div>
-
-          <Input
-            aria-label="模型筛选"
-            placeholder="模型（精确匹配）"
-            value={modelDraft}
-            disabled={!session.authenticated || !hasMonitorApi}
-            onChange={(event) => setModelDraft(event.target.value)}
-            className="h-8 min-w-[140px] flex-1 basis-[160px] text-[12.5px]"
-          />
-
-          <Input
-            aria-label="Trace ID 筛选"
-            placeholder="Trace ID（区分大小写）"
-            value={traceIdDraft}
-            disabled={!session.authenticated || !hasMonitorApi}
-            onChange={(event) => setTraceIdDraft(event.target.value)}
-            className="h-8 min-w-[160px] flex-1 basis-[190px] font-mono-tech text-[12.5px]"
-          />
-
-          <div className="flex items-center gap-1.5">
-            <Button
-              type="submit"
+          <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] text-[var(--muted-foreground)] select-none">
+            <StretchSwitch
               size="sm"
-              variant="secondary"
+              checked={autoRefresh}
               disabled={!session.authenticated || !hasMonitorApi}
-              className="h-8 gap-1.5 px-2.5 text-[12px]"
-            >
-              <Search size={13} aria-hidden="true" />
-              <span>筛选</span>
-            </Button>
+              aria-label={autoRefresh ? '暂停自动刷新' : '恢复自动刷新'}
+              onCheckedChange={handleSetAutoRefresh}
+            />
+            <span className="whitespace-nowrap">自动</span>
+          </label>
 
-            {activeFiltersExist && (
-              <Button
-                type="button"
-                size="sm"
-                variant="ghost"
-                disabled={!session.authenticated || !hasMonitorApi}
-                onClick={handleResetFilters}
-                className="h-8 gap-1 px-2 text-[12px]"
-              >
-                <RotateCcw size={13} aria-hidden="true" />
-                <span>重置</span>
-              </Button>
-            )}
-          </div>
-        </form>
-      </Card>
+          <Select
+            value={String(intervalSecs)}
+            disabled={!session.authenticated || !hasMonitorApi}
+            onValueChange={handleIntervalChange}
+          >
+            <SelectTrigger
+              size="sm"
+              aria-label="刷新间隔"
+              className="w-[70px] text-[12px] num-tabular"
+            >
+              <SelectValue />
+            </SelectTrigger>
+            <SelectContent>
+              {intervalOptions.map((option) => (
+                <SelectItem key={option.value} value={option.value}>
+                  {option.label}
+                </SelectItem>
+              ))}
+            </SelectContent>
+          </Select>
+
+          <RefreshIconButton
+            fetching={isFetching}
+            stale={Boolean(snapshot && loadError)}
+            label="刷新实时监控"
+            disabled={!session.authenticated || !hasMonitorApi}
+            onRefresh={handleManualRefresh}
+          />
+        </div>
+      </div>
 
       {!hasMonitorApi && (
-        <Card role="status" className="p-4">
-          <CapabilityUnavailableNotice detail="当前运行数据源未接入实时监控接口" />
+        <Card role="status" className="flex min-h-[260px] flex-col overflow-hidden">
+          <CapabilityUnavailableNotice detail="当前运行环境未接入实时监控接口" />
         </Card>
       )}
 
@@ -880,8 +921,8 @@ export function MonitorPage() {
           className="flex flex-wrap items-center gap-3 border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-3.5 py-2.5"
         >
           <AlertTriangle
-            size={16}
-            className="shrink-0 text-[var(--status-limited)]"
+            className="size-4 shrink-0 text-[var(--status-limited)]"
+            strokeWidth={1.75}
             aria-hidden="true"
           />
           <div className="min-w-0 flex-1 text-[12.5px]">
@@ -915,7 +956,11 @@ export function MonitorPage() {
           className="flex flex-col items-start gap-3 border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)]/45 p-5"
         >
           <div className="flex items-center gap-2 text-[14px] font-semibold text-[var(--status-abnormal)]">
-            <AlertTriangle size={16} aria-hidden="true" />
+            <AlertTriangle
+              className="size-4"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
             <span>实时监控加载失败</span>
           </div>
           <p className="text-[12.5px] text-[var(--muted-foreground)]">
@@ -947,449 +992,453 @@ export function MonitorPage() {
           />
         ))}
 
-      {/* 主监控数据区 */}
+      {/* 主监控数据区：5 格紧凑 KPI + 单焦点 4-Tab 占满剩余视口高度主面板 */}
       {snapshot && (
         <>
           <MonitorMetrics
             snapshot={snapshot}
-            hasActiveFilters={hasActiveMonitorFilters(filters)}
+            hasActiveFilters={hasServerFilters}
           />
 
-          {/* 面板 1：在途请求（active） */}
-          <section aria-labelledby="monitor-active-heading">
-            <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Radio
-                    size={14}
-                    className="shrink-0 text-[var(--primary)]"
-                    aria-hidden="true"
+          <section
+            aria-label="实时监控明细"
+            className="flex min-w-0 flex-1 flex-col"
+          >
+            <Card
+              data-slot="monitor-main-panel"
+              className="flex min-h-[max(360px,calc(100dvh-310px))] flex-1 flex-col overflow-hidden"
+            >
+              {/* 卡头：左侧 .dk-seg 4-Tab 实时计数分段切换，右侧当前视角上下文摘要 */}
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/70 px-3.5 py-2">
+                <div className="dk-no-scrollbar max-w-full overflow-x-auto">
+                  <SegmentedControl
+                    value={activeTab}
+                    onValueChange={setActiveTab}
+                    options={tabOptions}
+                    ariaLabel="实时监控视图"
+                    size="sm"
                   />
-                  <h2
-                    id="monitor-active-heading"
-                    className="text-[13.5px] font-semibold text-[var(--foreground)]"
-                  >
-                    在途请求
-                  </h2>
-                  <Badge variant="info">
-                    {snapshot.capabilities.activeTracking
-                      ? `${snapshot.active.length} 条`
-                      : '未采集'}
-                  </Badge>
-                  {snapshot.capabilities.activeTracking &&
-                    snapshot.window.activeTruncated && (
-                      <Badge variant="limited">
-                        在途总数 {snapshot.window.active}，明细仅展示最新{' '}
-                        {snapshot.window.activeCapacity} 条
-                      </Badge>
-                    )}
                 </div>
-                <span className="text-[11.5px] text-[var(--muted-foreground)]">
-                  点击 Call ID 查看当前阶段与元数据
-                </span>
-              </div>
-
-              <div className="p-3">
-                {!snapshot.capabilities.activeTracking ? (
-                  <CapabilityUnavailableNotice detail="未启用在途请求跟踪" />
-                ) : snapshot.active.length === 0 ? (
-                  <div className="flex items-center justify-between rounded-lg border border-dashed border-[var(--border)] bg-[var(--canvas)]/60 px-3.5 py-2.5 text-[12px] text-[var(--muted-foreground)]">
-                    <span>当前没有正在执行的在途请求。</span>
-                    <span className="num-tabular">在途 0</span>
-                  </div>
-                ) : isMobile ? (
-                  <div className="space-y-2">
-                    {snapshot.active.map((item) => {
-                      const stageLabel = resolveRecordStageLabel(item)
-                      return (
-                        <div
-                          key={item.callId}
-                          className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-3 text-[12.5px]"
-                        >
-                          <div className="flex items-center justify-between gap-2">
-                            <span className="font-mono-tech font-medium text-[var(--foreground)]">
-                              {shortCallId(item.callId)}
-                            </span>
-                            <Badge variant={item.currentStage ? 'info' : 'neutral'}>
-                              {stageLabel}
-                            </Badge>
-                          </div>
-                          <div className="grid grid-cols-2 gap-x-3 gap-y-1 text-[12px] text-[var(--muted-foreground)]">
-                            <span className="truncate">
-                              渠道：{formatChannelName(item.channelId)}
-                            </span>
-                            <span className="truncate">
-                              操作：{formatOperationLabel(item.operation)}
-                            </span>
-                            <span className="col-span-2 truncate font-mono-tech text-[var(--foreground)]">
-                              模型：{item.model || '未知'}
-                            </span>
-                          </div>
-                          <div className="flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                            <span>
-                              开始：{formatMonitorTime(item.startedAt || item.time)}
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              data-monitor-detail-trigger={item.callId}
-                              aria-label={`查看在途请求 ${shortCallId(item.callId)} 详情`}
-                              onClick={(event) =>
-                                handleOpenDetail(item.callId, event.currentTarget)
-                              }
-                              className="h-7 gap-1 px-2 text-[12px]"
-                            >
-                              <Eye size={13} aria-hidden="true" />
-                              <span>详情</span>
-                            </Button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  <div className="console-scroll max-h-[260px] overflow-auto rounded-lg border border-[var(--border)]">
-                    <table className="w-full border-collapse text-left text-[12.5px] num-tabular">
-                      <thead className="sticky top-0 z-10 bg-[var(--elevated)] text-[11.5px] font-medium text-[var(--muted-foreground)]">
-                        <tr className="border-b border-[var(--border)]">
-                          <th className="px-3 py-2 font-medium">Call ID</th>
-                          <th className="px-3 py-2 font-medium">当前阶段</th>
-                          <th className="px-3 py-2 font-medium">渠道</th>
-                          <th className="px-3 py-2 font-medium">模型</th>
-                          <th className="px-3 py-2 font-medium">操作</th>
-                          <th className="px-3 py-2 font-medium">开始时间</th>
-                          <th className="px-3 py-2 text-right font-medium">
-                            详情
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border)]">
-                        {snapshot.active.map((item) => {
-                          const stageLabel = resolveRecordStageLabel(item)
-                          return (
-                            <tr
-                              key={item.callId}
-                              onClick={(event) => {
-                                const btn =
-                                  event.currentTarget.querySelector<HTMLElement>(
-                                    '[data-monitor-detail-trigger]',
-                                  )
-                                handleOpenDetail(item.callId, btn)
-                              }}
-                              className="cursor-pointer transition-colors hover:bg-[var(--hover)]"
-                            >
-                              <td className="whitespace-nowrap px-3 py-2 font-mono-tech text-[12px] text-[var(--foreground)]">
-                                <span title={item.callId}>
-                                  {shortCallId(item.callId)}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                <Badge
-                                  variant={item.currentStage ? 'info' : 'neutral'}
-                                >
-                                  {stageLabel}
-                                </Badge>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                {formatChannelName(item.channelId)}
-                              </td>
-                              <td className="max-w-[220px] truncate px-3 py-2 font-mono-tech text-[12px]">
-                                <span title={item.model || '未知'}>
-                                  {item.model || '未知'}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-[var(--muted-foreground)]">
-                                {formatOperationLabel(item.operation)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-[var(--muted-foreground)]">
-                                <span title={item.startedAt || item.time}>
-                                  {formatMonitorTime(item.startedAt || item.time)}
-                                </span>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  data-monitor-detail-trigger={item.callId}
-                                  aria-label={`查看在途请求 ${shortCallId(item.callId)} 详情`}
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    handleOpenDetail(
-                                      item.callId,
-                                      event.currentTarget,
-                                    )
-                                  }}
-                                  className="h-7 gap-1 px-2 text-[12px]"
-                                >
-                                  <Eye size={13} aria-hidden="true" />
-                                  <span>详情</span>
-                                </Button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
+                {activeTabMetaText && (
+                  <span
+                    className={cn(
+                      'text-[12px] tabular-nums',
+                      activeTab === 'active' &&
+                        snapshot.capabilities.activeTracking &&
+                        snapshot.window.activeTruncated
+                        ? 'text-[var(--status-limited)]'
+                        : 'text-[var(--muted-foreground)]',
+                    )}
+                  >
+                    {activeTabMetaText}
+                  </span>
                 )}
               </div>
-            </Card>
-          </section>
 
-          {/* 面板 2：最近完成（recent） */}
-          <section aria-labelledby="monitor-recent-heading">
-            <Card className="overflow-hidden">
-              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-                <div className="flex flex-wrap items-center gap-2">
-                  <Activity
-                    size={14}
-                    className="shrink-0 text-[var(--status-info)]"
-                    aria-hidden="true"
-                  />
-                  <h2
-                    id="monitor-recent-heading"
-                    className="text-[13.5px] font-semibold text-[var(--foreground)]"
-                  >
-                    最近完成
-                  </h2>
-                  <Badge variant="neutral">
-                    展示 {snapshot.recent.length} / 匹配 {snapshot.total}
-                  </Badge>
-                </div>
-                <span className="text-[11.5px] text-[var(--muted-foreground)]">
-                  按完成时间倒序 · 点击任一行查看阶段时间线
-                </span>
-              </div>
-
-              <div className="p-3">
-                {snapshot.recent.length === 0 ? (
-                  <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--canvas)]/60 px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
-                    {hasActiveMonitorFilters(filters)
-                      ? '当前筛选条件下暂无已完成调用记录。'
-                      : '当前进程内存窗口暂无已完成调用记录。'}
-                  </div>
-                ) : isMobile ? (
-                  <div className="space-y-2">
-                    {snapshot.recent.map((item) => {
-                      const statusMeta = getHttpStatusBadgeMeta(item.status)
-                      const stageLabel = resolveRecordStageLabel(item)
-                      return (
-                        <div
-                          key={item.callId}
-                          className="space-y-2 rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-3 text-[12.5px]"
-                        >
-                          <div className="flex flex-wrap items-center justify-between gap-2">
-                            <div className="flex items-center gap-1.5">
-                              <Badge variant={statusMeta.variant}>
-                                {statusMeta.label}
-                              </Badge>
-                              <span className="text-[12px] text-[var(--muted-foreground)] num-tabular">
-                                {formatMonitorTime(
-                                  item.completedAt || item.startedAt || item.time,
-                                )}
-                              </span>
-                            </div>
-                            <span className="font-mono-tech text-[12px] font-medium text-[var(--foreground)] num-tabular">
-                              {formatDurationMs(item.durationMs)}
-                            </span>
-                          </div>
-                          <div className="space-y-1 text-[12px]">
+              {/* 内容区：每次仅渲染当前激活 Tab，空数据双轴居中 */}
+              <div className="flex min-h-0 flex-1 flex-col">
+                {activeTab === 'active' && (
+                  !snapshot.capabilities.activeTracking ? (
+                    <CapabilityUnavailableNotice detail="未开启在途请求跟踪" />
+                  ) : filteredActive.length === 0 ? (
+                    <EmptyState
+                      variant="table"
+                      tone="neutral"
+                      title={
+                        activeFiltersExist
+                          ? '当前筛选条件下无在途请求'
+                          : '当前无在途请求'
+                      }
+                      description={
+                        activeFiltersExist
+                          ? '可清除筛选条件后重新查看。'
+                          : '有新的生图或编辑请求进入时将在此实时显示。'
+                      }
+                      className="flex flex-1 flex-col items-center justify-center py-8"
+                    />
+                  ) : isMobile ? (
+                    <div className="console-scroll flex-1 divide-y divide-[var(--border)]/70 overflow-y-auto">
+                      {filteredActive.map((item) => {
+                        const stageLabel = resolveRecordStageLabel(item)
+                        return (
+                          <div
+                            key={item.callId}
+                            className="space-y-1.5 px-4 py-3 text-[12.5px]"
+                          >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="text-[var(--muted-foreground)]">
-                                {formatChannelName(item.channelId)} ·{' '}
-                                {formatOperationLabel(item.operation)}
+                              <span className="font-mono-tech font-medium text-[var(--foreground)]">
+                                {shortCallId(item.callId)}
                               </span>
-                              <Badge variant="neutral">{stageLabel}</Badge>
+                              <Badge
+                                variant={item.currentStage ? 'info' : 'neutral'}
+                              >
+                                {stageLabel}
+                              </Badge>
                             </div>
-                            <div className="truncate font-mono-tech text-[var(--foreground)]">
-                              {item.model || '未知'}
+                            <div className="flex flex-wrap items-center gap-x-3 gap-y-0.5 text-[12px] text-[var(--muted-foreground)]">
+                              <span>{formatChannelName(item.channelId)}</span>
+                              <span>{formatOperationLabel(item.operation)}</span>
+                              <span className="truncate font-mono-tech text-[var(--foreground)]">
+                                {item.model || '未知'}
+                              </span>
                             </div>
-                          </div>
-                          <div className="flex items-center justify-between border-t border-[var(--border)] pt-2 text-[11.5px] text-[var(--muted-foreground)]">
-                            <span className="font-mono-tech">
-                              {shortCallId(item.callId)}
-                            </span>
-                            <Button
-                              size="sm"
-                              variant="ghost"
-                              data-monitor-detail-trigger={item.callId}
-                              aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
-                              onClick={(event) =>
-                                handleOpenDetail(item.callId, event.currentTarget)
-                              }
-                              className="h-7 gap-1 px-2 text-[12px]"
-                            >
-                              <Eye size={13} aria-hidden="true" />
-                              <span>详情</span>
-                            </Button>
-                          </div>
-                        </div>
-                      )
-                    })}
-                  </div>
-                ) : (
-                  <div className="console-scroll max-h-[380px] overflow-auto rounded-lg border border-[var(--border)]">
-                    <table className="w-full border-collapse text-left text-[12.5px] num-tabular">
-                      <thead className="sticky top-0 z-10 bg-[var(--elevated)] text-[11.5px] font-medium text-[var(--muted-foreground)]">
-                        <tr className="border-b border-[var(--border)]">
-                          <th className="px-3 py-2 font-medium">时间</th>
-                          <th className="px-3 py-2 font-medium">状态</th>
-                          <th className="px-3 py-2 font-medium">渠道</th>
-                          <th className="px-3 py-2 font-medium">模型</th>
-                          <th className="px-3 py-2 text-right font-medium">
-                            端到端耗时
-                          </th>
-                          <th className="px-3 py-2 font-medium">阶段摘要</th>
-                          <th className="px-3 py-2 text-right font-medium">
-                            Call ID
-                          </th>
-                        </tr>
-                      </thead>
-                      <tbody className="divide-y divide-[var(--border)]">
-                        {snapshot.recent.map((item) => {
-                          const statusMeta = getHttpStatusBadgeMeta(item.status)
-                          const stageLabel = resolveRecordStageLabel(item)
-                          const isSlowRow =
-                            typeof item.durationMs === 'number' &&
-                            item.durationMs >= slowThresholdMs
-                          return (
-                            <tr
-                              key={item.callId}
-                              onClick={(event) => {
-                                const btn =
-                                  event.currentTarget.querySelector<HTMLElement>(
-                                    '[data-monitor-detail-trigger]',
+                            <div className="flex items-center justify-between text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                              <span>
+                                开始于{' '}
+                                {formatMonitorTime(item.startedAt || item.time)}
+                              </span>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                data-monitor-detail-trigger={item.callId}
+                                aria-label={`查看在途请求 ${shortCallId(item.callId)} 详情`}
+                                onClick={(event) =>
+                                  handleOpenDetail(
+                                    item.callId,
+                                    event.currentTarget,
+                                    'active',
                                   )
-                                handleOpenDetail(item.callId, btn)
-                              }}
-                              className="cursor-pointer transition-colors hover:bg-[var(--hover)]"
-                            >
-                              <td className="whitespace-nowrap px-3 py-2 text-[var(--muted-foreground)]">
-                                <span
-                                  title={
-                                    item.completedAt ||
-                                    item.startedAt ||
-                                    item.time
-                                  }
-                                >
+                                }
+                                className="h-7 gap-1 px-2 text-[12px]"
+                              >
+                                <Eye
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>详情</span>
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  ) : (
+                    <div className="console-scroll max-h-[max(300px,calc(100dvh-368px))] flex-1 overflow-auto">
+                      <table className="w-full border-collapse text-left text-[12.5px] num-tabular">
+                        <thead className="sticky top-0 z-10 bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]">
+                          <tr className="border-b border-[var(--border)]">
+                            <th className="h-8 px-4 font-medium">Call ID</th>
+                            <th className="h-8 px-3 font-medium">当前阶段</th>
+                            <th className="h-8 px-3 font-medium">渠道</th>
+                            <th className="h-8 px-3 font-medium">模型</th>
+                            <th className="h-8 px-3 font-medium">操作</th>
+                            <th className="h-8 px-3 font-medium">开始时间</th>
+                            <th className="h-8 px-4 text-right font-medium">
+                              详情
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]/60">
+                          {filteredActive.map((item) => {
+                            const stageLabel = resolveRecordStageLabel(item)
+                            return (
+                              <tr
+                                key={item.callId}
+                                onClick={(event) => {
+                                  const btn =
+                                    event.currentTarget.querySelector<HTMLElement>(
+                                      '[data-monitor-detail-trigger]',
+                                    )
+                                  handleOpenDetail(item.callId, btn, 'active')
+                                }}
+                                className="h-9 cursor-pointer transition-colors hover:bg-[var(--hover)]"
+                              >
+                                <td className="whitespace-nowrap px-4 font-mono-tech text-[12px] text-[var(--foreground)]">
+                                  <span title={item.callId}>
+                                    {shortCallId(item.callId)}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  <Badge
+                                    variant={
+                                      item.currentStage ? 'info' : 'neutral'
+                                    }
+                                  >
+                                    {stageLabel}
+                                  </Badge>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  {formatChannelName(item.channelId)}
+                                </td>
+                                <td className="max-w-[240px] truncate px-3 font-mono-tech text-[12px]">
+                                  <span title={item.model || '未知'}>
+                                    {item.model || '未知'}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-3 text-[var(--muted-foreground)]">
+                                  {formatOperationLabel(item.operation)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 text-[var(--muted-foreground)]">
+                                  <span title={item.startedAt || item.time}>
+                                    {formatMonitorTime(
+                                      item.startedAt || item.time,
+                                    )}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-4 text-right">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-monitor-detail-trigger={item.callId}
+                                    aria-label={`查看在途请求 ${shortCallId(item.callId)} 详情`}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      handleOpenDetail(
+                                        item.callId,
+                                        event.currentTarget,
+                                        'active',
+                                      )
+                                    }}
+                                    className="h-7 gap-1 px-2 text-[12px]"
+                                  >
+                                    <Eye
+                                      className="size-3.5"
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                    <span>详情</span>
+                                  </Button>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+
+                {activeTab === 'recent' && (
+                  filteredRecent.length === 0 ? (
+                    <EmptyState
+                      variant="table"
+                      tone="neutral"
+                      title={
+                        activeFiltersExist
+                          ? '当前筛选条件下暂无记录'
+                          : '暂无已完成调用记录'
+                      }
+                      description={
+                        activeFiltersExist
+                          ? '可清除筛选条件后重新查看。'
+                          : '新请求完成后将按时间倒序展示于此。'
+                      }
+                      className="flex flex-1 flex-col items-center justify-center py-8"
+                    />
+                  ) : isMobile ? (
+                    <div className="console-scroll flex-1 divide-y divide-[var(--border)]/70 overflow-y-auto">
+                      {filteredRecent.map((item) => {
+                        const statusMeta = getHttpStatusBadgeMeta(item.status)
+                        const stageLabel = resolveRecordStageLabel(item)
+                        return (
+                          <div
+                            key={item.callId}
+                            className="space-y-1.5 px-4 py-3 text-[12.5px]"
+                          >
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex items-center gap-1.5">
+                                <Badge variant={statusMeta.variant}>
+                                  {statusMeta.label}
+                                </Badge>
+                                <span className="text-[12px] text-[var(--muted-foreground)] num-tabular">
                                   {formatMonitorTime(
                                     item.completedAt ||
                                       item.startedAt ||
                                       item.time,
                                   )}
                                 </span>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                <Badge variant={statusMeta.variant}>
-                                  {statusMeta.label}
-                                </Badge>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                {formatChannelName(item.channelId)}
-                              </td>
-                              <td className="max-w-[220px] truncate px-3 py-2 font-mono-tech text-[12px]">
-                                <span title={item.model || '未知'}>
-                                  {item.model || '未知'}
-                                </span>
-                              </td>
-                              <td
-                                className={cn(
-                                  'whitespace-nowrap px-3 py-2 text-right font-mono-tech text-[12px]',
-                                  isSlowRow
-                                    ? 'font-semibold text-[var(--status-limited)]'
-                                    : 'text-[var(--foreground)]',
-                                )}
-                              >
+                              </div>
+                              <span className="font-mono-tech text-[12px] font-medium text-[var(--foreground)] num-tabular">
                                 {formatDurationMs(item.durationMs)}
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2">
-                                <Badge variant="neutral">{stageLabel}</Badge>
-                              </td>
-                              <td className="whitespace-nowrap px-3 py-2 text-right">
-                                <Button
-                                  size="sm"
-                                  variant="ghost"
-                                  data-monitor-detail-trigger={item.callId}
-                                  aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
-                                  onClick={(event) => {
-                                    event.stopPropagation()
-                                    handleOpenDetail(
-                                      item.callId,
-                                      event.currentTarget,
-                                    )
-                                  }}
-                                  className="h-7 gap-1 px-2 font-mono-tech text-[12px]"
-                                >
-                                  <span>{shortCallId(item.callId)}</span>
-                                  <Eye size={12} aria-hidden="true" />
-                                </Button>
-                              </td>
-                            </tr>
-                          )
-                        })}
-                      </tbody>
-                    </table>
-                  </div>
-                )}
-              </div>
-            </Card>
-          </section>
-
-          {/* 面板 3 & 4：慢请求（仅 ≥15s）与阶段事件流（最新在前） */}
-          <div className="grid grid-cols-1 gap-[12px] xl:grid-cols-12">
-            {/* 面板 3：慢请求 */}
-            <section
-              aria-labelledby="monitor-slow-heading"
-              className="min-w-0 xl:col-span-5"
-            >
-              <Card className="flex h-full flex-col overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Timer
-                      size={14}
-                      className="shrink-0 text-[var(--status-limited)]"
-                      aria-hidden="true"
-                    />
-                    <h2
-                      id="monitor-slow-heading"
-                      className="text-[13.5px] font-semibold text-[var(--foreground)]"
-                    >
-                      慢请求 (≥{slowThresholdSec}s)
-                    </h2>
-                    <Badge
-                      variant={trueSlowCalls.length > 0 ? 'limited' : 'neutral'}
-                    >
-                      {snapshot.capabilities.durationTracking
-                        ? `${trueSlowCalls.length} 条`
-                        : '未采集'}
-                    </Badge>
-                  </div>
-                  <span className="text-[11.5px] text-[var(--muted-foreground)]">
-                    仅含耗时超阈值，不混入快失败
-                  </span>
-                </div>
-
-                <div className="console-scroll max-h-[340px] flex-1 overflow-y-auto p-3">
-                  {!snapshot.capabilities.durationTracking ? (
-                    <CapabilityUnavailableNotice detail="未启用请求耗时采集" />
-                  ) : trueSlowCalls.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--canvas)]/60 px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
-                      当前窗口内暂无耗时 ≥{slowThresholdSec}s 的慢请求。
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[12px]">
+                              <span className="text-[var(--muted-foreground)]">
+                                {formatChannelName(item.channelId)} ·{' '}
+                                {formatOperationLabel(item.operation)}
+                              </span>
+                              <span className="text-[11.5px] text-[var(--muted-foreground)]">
+                                {stageLabel}
+                              </span>
+                            </div>
+                            <div className="truncate font-mono-tech text-[12px] text-[var(--foreground)]">
+                              {item.model || '未知'}
+                            </div>
+                            <div className="flex items-center justify-between pt-0.5 text-[11.5px] text-[var(--muted-foreground)]">
+                              <span className="font-mono-tech">
+                                {shortCallId(item.callId)}
+                              </span>
+                              <Button
+                                size="sm"
+                                variant="ghost"
+                                data-monitor-detail-trigger={item.callId}
+                                aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
+                                onClick={(event) =>
+                                  handleOpenDetail(
+                                    item.callId,
+                                    event.currentTarget,
+                                    'recent',
+                                  )
+                                }
+                                className="h-7 gap-1 px-2 text-[12px]"
+                              >
+                                <Eye
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>详情</span>
+                              </Button>
+                            </div>
+                          </div>
+                        )
+                      })}
                     </div>
                   ) : (
-                    <ul className="space-y-2">
-                      {trueSlowCalls.map((item) => {
+                    <div className="console-scroll max-h-[max(300px,calc(100dvh-368px))] flex-1 overflow-auto">
+                      <table className="w-full border-collapse text-left text-[12.5px] num-tabular">
+                        <thead className="sticky top-0 z-10 bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]">
+                          <tr className="border-b border-[var(--border)]">
+                            <th className="h-8 px-4 font-medium">时间</th>
+                            <th className="h-8 px-3 font-medium">状态</th>
+                            <th className="h-8 px-3 font-medium">渠道</th>
+                            <th className="h-8 px-3 font-medium">模型</th>
+                            <th className="h-8 px-3 text-right font-medium">
+                              端到端耗时
+                            </th>
+                            <th className="h-8 px-3 font-medium">阶段</th>
+                            <th className="h-8 px-4 text-right font-medium">
+                              Call ID
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]/60">
+                          {filteredRecent.map((item) => {
+                            const statusMeta = getHttpStatusBadgeMeta(item.status)
+                            const stageLabel = resolveRecordStageLabel(item)
+                            const isSlowRow =
+                              typeof item.durationMs === 'number' &&
+                              item.durationMs >= slowThresholdMs
+                            return (
+                              <tr
+                                key={item.callId}
+                                onClick={(event) => {
+                                  const btn =
+                                    event.currentTarget.querySelector<HTMLElement>(
+                                      '[data-monitor-detail-trigger]',
+                                    )
+                                  handleOpenDetail(item.callId, btn, 'recent')
+                                }}
+                                className="h-9 cursor-pointer transition-colors hover:bg-[var(--hover)]"
+                              >
+                                <td className="whitespace-nowrap px-4 text-[var(--muted-foreground)]">
+                                  <span
+                                    title={
+                                      item.completedAt ||
+                                      item.startedAt ||
+                                      item.time
+                                    }
+                                  >
+                                    {formatMonitorTime(
+                                      item.completedAt ||
+                                        item.startedAt ||
+                                        item.time,
+                                    )}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  <Badge variant={statusMeta.variant}>
+                                    {statusMeta.label}
+                                  </Badge>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  {formatChannelName(item.channelId)}
+                                </td>
+                                <td className="max-w-[240px] truncate px-3 font-mono-tech text-[12px]">
+                                  <span title={item.model || '未知'}>
+                                    {item.model || '未知'}
+                                  </span>
+                                </td>
+                                <td
+                                  className={cn(
+                                    'whitespace-nowrap px-3 text-right font-mono-tech text-[12px]',
+                                    isSlowRow
+                                      ? 'font-semibold text-[var(--status-limited)]'
+                                      : 'text-[var(--foreground)]',
+                                  )}
+                                >
+                                  {formatDurationMs(item.durationMs)}
+                                </td>
+                                <td className="whitespace-nowrap px-3 text-[12px] text-[var(--muted-foreground)]">
+                                  {stageLabel}
+                                </td>
+                                <td className="whitespace-nowrap px-4 text-right">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-monitor-detail-trigger={item.callId}
+                                    aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      handleOpenDetail(
+                                        item.callId,
+                                        event.currentTarget,
+                                        'recent',
+                                      )
+                                    }}
+                                    className="h-7 gap-1 px-2 font-mono-tech text-[12px]"
+                                  >
+                                    <span>{shortCallId(item.callId)}</span>
+                                    <Eye
+                                      className="size-3"
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                  </Button>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+
+                {activeTab === 'slow' && (
+                  !snapshot.capabilities.durationTracking ? (
+                    <CapabilityUnavailableNotice detail="未开启请求耗时采集" />
+                  ) : filteredSlow.length === 0 ? (
+                    <EmptyState
+                      variant="table"
+                      tone="neutral"
+                      title={
+                        activeFiltersExist
+                          ? `当前筛选条件下暂无耗时 ≥${slowThresholdSec}s 的慢请求`
+                          : `暂无耗时 ≥${slowThresholdSec}s 的慢请求`
+                      }
+                      description={
+                        activeFiltersExist
+                          ? '可清除筛选条件后重新查看。'
+                          : '慢请求按端到端耗时阈值独立判定，不包含快速失败请求。'
+                      }
+                      className="flex flex-1 flex-col items-center justify-center py-8"
+                    />
+                  ) : isMobile ? (
+                    <div className="console-scroll flex-1 divide-y divide-[var(--border)]/70 overflow-y-auto">
+                      {filteredSlow.map((item) => {
                         const statusMeta = getHttpStatusBadgeMeta(item.status)
                         const isVerySlow =
                           typeof item.durationMs === 'number' &&
                           item.durationMs >= VERY_SLOW_THRESHOLD_MS
                         return (
-                          <li
+                          <div
                             key={item.callId}
-                            className="rounded-lg border border-[var(--border)] bg-[var(--canvas)] p-3 text-[12px] transition-colors hover:border-[var(--border-strong)]"
+                            className="space-y-1.5 px-4 py-3 text-[12.5px]"
                           >
                             <div className="flex flex-wrap items-center justify-between gap-2">
-                              <div className="flex flex-wrap items-center gap-1.5">
+                              <div className="flex items-center gap-1.5">
                                 <Badge
                                   variant={isVerySlow ? 'abnormal' : 'limited'}
                                   className="font-mono-tech"
@@ -1399,10 +1448,30 @@ export function MonitorPage() {
                                 <Badge variant={statusMeta.variant}>
                                   {statusMeta.label}
                                 </Badge>
-                                <span className="text-[11.5px] text-[var(--muted-foreground)]">
-                                  {formatChannelName(item.channelId)}
-                                </span>
                               </div>
+                              <span className="text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                                {formatMonitorTime(
+                                  item.completedAt || item.startedAt || item.time,
+                                )}
+                              </span>
+                            </div>
+                            <div className="flex items-center justify-between gap-2 text-[12px]">
+                              <span className="text-[var(--muted-foreground)]">
+                                {formatChannelName(item.channelId)}
+                              </span>
+                              <span className="truncate font-mono-tech text-[var(--foreground)]">
+                                {item.model || '未知'}
+                              </span>
+                            </div>
+                            {item.error && item.error.trim().length > 0 && (
+                              <p className="truncate font-mono-tech text-[11.5px] text-[var(--status-abnormal)]">
+                                {item.error}
+                              </p>
+                            )}
+                            <div className="flex items-center justify-between pt-0.5 text-[11.5px] text-[var(--muted-foreground)]">
+                              <span className="font-mono-tech">
+                                {shortCallId(item.callId)}
+                              </span>
                               <Button
                                 size="sm"
                                 variant="ghost"
@@ -1412,100 +1481,189 @@ export function MonitorPage() {
                                   handleOpenDetail(
                                     item.callId,
                                     event.currentTarget,
+                                    'slow',
                                   )
                                 }
-                                className="h-6 gap-1 px-1.5 font-mono-tech text-[11.5px]"
+                                className="h-7 gap-1 px-2 text-[12px]"
                               >
-                                <span>{shortCallId(item.callId)}</span>
-                                <Eye size={12} aria-hidden="true" />
+                                <Eye
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>详情</span>
                               </Button>
                             </div>
-
-                            <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 text-[12px]">
-                              <span className="truncate font-mono-tech text-[var(--foreground)]">
-                                {item.model || '未知'}
-                              </span>
-                              <span className="text-[11px] text-[var(--muted-foreground)] num-tabular">
-                                {formatMonitorTime(
-                                  item.completedAt || item.startedAt || item.time,
-                                )}
-                              </span>
-                            </div>
-
-                            {item.error && item.error.trim().length > 0 && (
-                              <p className="mt-1.5 break-words rounded-md bg-[var(--status-abnormal-bg)] px-2 py-1 font-mono-tech text-[11.5px] text-[var(--status-abnormal)]">
-                                {item.error}
-                              </p>
-                            )}
-                          </li>
+                          </div>
                         )
                       })}
-                    </ul>
-                  )}
-                </div>
-              </Card>
-            </section>
-
-            {/* 面板 4：阶段事件流 */}
-            <section
-              aria-labelledby="monitor-events-heading"
-              className="min-w-0 xl:col-span-7"
-            >
-              <Card className="flex h-full flex-col overflow-hidden">
-                <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--border)] px-4 py-2.5">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <Workflow
-                      size={14}
-                      className="shrink-0 text-[var(--chart-6)]"
-                      aria-hidden="true"
-                    />
-                    <h2
-                      id="monitor-events-heading"
-                      className="text-[13.5px] font-semibold text-[var(--foreground)]"
-                    >
-                      阶段事件流
-                    </h2>
-                    <Badge variant="neutral">
-                      {snapshot.capabilities.stageEvents
-                        ? `${snapshot.events.length} / ${snapshot.window.eventsCapacity}`
-                        : '未采集'}
-                    </Badge>
-                  </div>
-                  <span className="text-[11.5px] text-[var(--muted-foreground)]">
-                    最新在前 · 点击关联 Call ID 查看详情
-                  </span>
-                </div>
-
-                <div className="console-scroll max-h-[340px] flex-1 overflow-y-auto p-3">
-                  {!snapshot.capabilities.stageEvents ? (
-                    <CapabilityUnavailableNotice detail="未启用阶段事件采集" />
-                  ) : snapshot.events.length === 0 ? (
-                    <div className="rounded-lg border border-dashed border-[var(--border)] bg-[var(--canvas)]/60 px-4 py-6 text-center text-[12.5px] text-[var(--muted-foreground)]">
-                      当前窗口内暂无阶段事件记录。
                     </div>
                   ) : (
-                    <ol className="space-y-1.5">
-                      {snapshot.events.map((ev, index) => {
+                    <div className="console-scroll max-h-[max(300px,calc(100dvh-368px))] flex-1 overflow-auto">
+                      <table className="w-full border-collapse text-left text-[12.5px] num-tabular">
+                        <thead className="sticky top-0 z-10 bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]">
+                          <tr className="border-b border-[var(--border)]">
+                            <th className="h-8 px-4 font-medium">时间</th>
+                            <th className="h-8 px-3 font-medium">端到端耗时</th>
+                            <th className="h-8 px-3 font-medium">状态</th>
+                            <th className="h-8 px-3 font-medium">渠道</th>
+                            <th className="h-8 px-3 font-medium">模型</th>
+                            <th className="h-8 px-3 font-medium">错误摘要</th>
+                            <th className="h-8 px-4 text-right font-medium">
+                              Call ID
+                            </th>
+                          </tr>
+                        </thead>
+                        <tbody className="divide-y divide-[var(--border)]/60">
+                          {filteredSlow.map((item) => {
+                            const statusMeta = getHttpStatusBadgeMeta(item.status)
+                            const isVerySlow =
+                              typeof item.durationMs === 'number' &&
+                              item.durationMs >= VERY_SLOW_THRESHOLD_MS
+                            return (
+                              <tr
+                                key={item.callId}
+                                onClick={(event) => {
+                                  const btn =
+                                    event.currentTarget.querySelector<HTMLElement>(
+                                      '[data-monitor-detail-trigger]',
+                                    )
+                                  handleOpenDetail(item.callId, btn, 'slow')
+                                }}
+                                className="h-9 cursor-pointer transition-colors hover:bg-[var(--hover)]"
+                              >
+                                <td className="whitespace-nowrap px-4 text-[var(--muted-foreground)]">
+                                  <span
+                                    title={
+                                      item.completedAt ||
+                                      item.startedAt ||
+                                      item.time
+                                    }
+                                  >
+                                    {formatMonitorTime(
+                                      item.completedAt ||
+                                        item.startedAt ||
+                                        item.time,
+                                    )}
+                                  </span>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  <Badge
+                                    variant={isVerySlow ? 'abnormal' : 'limited'}
+                                    className="font-mono-tech"
+                                  >
+                                    {formatDurationMs(item.durationMs)}
+                                  </Badge>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  <Badge variant={statusMeta.variant}>
+                                    {statusMeta.label}
+                                  </Badge>
+                                </td>
+                                <td className="whitespace-nowrap px-3">
+                                  {formatChannelName(item.channelId)}
+                                </td>
+                                <td className="max-w-[200px] truncate px-3 font-mono-tech text-[12px]">
+                                  <span title={item.model || '未知'}>
+                                    {item.model || '未知'}
+                                  </span>
+                                </td>
+                                <td className="max-w-[220px] truncate px-3 font-mono-tech text-[11.5px]">
+                                  {item.error && item.error.trim().length > 0 ? (
+                                    <span
+                                      title={item.error}
+                                      className="text-[var(--status-abnormal)]"
+                                    >
+                                      {item.error}
+                                    </span>
+                                  ) : (
+                                    <span className="text-[var(--subtle-foreground)]">
+                                      —
+                                    </span>
+                                  )}
+                                </td>
+                                <td className="whitespace-nowrap px-4 text-right">
+                                  <Button
+                                    size="sm"
+                                    variant="ghost"
+                                    data-monitor-detail-trigger={item.callId}
+                                    aria-label={`查看慢请求 ${shortCallId(item.callId)} 详情`}
+                                    onClick={(event) => {
+                                      event.stopPropagation()
+                                      handleOpenDetail(
+                                        item.callId,
+                                        event.currentTarget,
+                                        'slow',
+                                      )
+                                    }}
+                                    className="h-7 gap-1 px-2 font-mono-tech text-[12px]"
+                                  >
+                                    <span>{shortCallId(item.callId)}</span>
+                                    <Eye
+                                      className="size-3"
+                                      strokeWidth={1.75}
+                                      aria-hidden="true"
+                                    />
+                                  </Button>
+                                </td>
+                              </tr>
+                            )
+                          })}
+                        </tbody>
+                      </table>
+                    </div>
+                  )
+                )}
+
+                {activeTab === 'events' && (
+                  !snapshot.capabilities.stageEvents ? (
+                    <CapabilityUnavailableNotice detail="未开启阶段事件采集" />
+                  ) : filteredEvents.length === 0 ? (
+                    <EmptyState
+                      variant="table"
+                      tone="neutral"
+                      title={
+                        activeFiltersExist
+                          ? '当前筛选条件下暂无阶段事件'
+                          : '暂无阶段事件记录'
+                      }
+                      description={
+                        activeFiltersExist
+                          ? '可清除筛选条件后重新查看。'
+                          : '请求流转各执行阶段时将在此按时间倒序记录。'
+                      }
+                      className="flex flex-1 flex-col items-center justify-center py-8"
+                    />
+                  ) : (
+                    <ol className="console-scroll max-h-[max(300px,calc(100dvh-368px))] flex-1 divide-y divide-[var(--border)]/60 overflow-y-auto">
+                      {filteredEvents.map((ev, index) => {
                         const stageMeta = getStageStatusBadgeMeta(ev.status)
                         return (
                           <li
                             key={`${ev.callId}-${ev.stage}-${ev.at}-${index}`}
-                            className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg border border-[var(--border)] bg-[var(--canvas)] px-3 py-2 text-[12px] num-tabular"
+                            onClick={(event) => {
+                              const btn =
+                                event.currentTarget.querySelector<HTMLElement>(
+                                  '[data-monitor-detail-trigger]',
+                                )
+                              handleOpenDetail(ev.callId, btn, 'events')
+                            }}
+                            className="flex cursor-pointer flex-wrap items-center justify-between gap-x-3 gap-y-1 px-4 py-2 text-[12px] transition-colors hover:bg-[var(--hover)] num-tabular"
                           >
-                            <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <div className="flex min-w-0 flex-wrap items-center gap-2">
                               <span
                                 className="font-mono-tech text-[11.5px] text-[var(--muted-foreground)]"
                                 title={ev.at}
                               >
                                 {formatMonitorTime(ev.at)}
                               </span>
-                              <Badge variant="neutral">
+                              <span className="font-medium text-[var(--foreground)]">
                                 {formatStageLabel(ev.stage)}
-                              </Badge>
+                              </span>
                               <Badge variant={stageMeta.variant}>
                                 {stageMeta.label}
                               </Badge>
-                              <span className="font-mono-tech text-[11.5px] text-[var(--foreground)]">
+                              <span className="font-mono-tech text-[11.5px] text-[var(--muted-foreground)]">
                                 {formatDurationMs(ev.elapsedMs)}
                               </span>
                             </div>
@@ -1520,35 +1678,43 @@ export function MonitorPage() {
                                 variant="ghost"
                                 data-monitor-detail-trigger={ev.callId}
                                 aria-label={`查看事件关联调用 ${shortCallId(ev.callId)} 详情`}
-                                onClick={(event) =>
+                                onClick={(event) => {
+                                  event.stopPropagation()
                                   handleOpenDetail(
                                     ev.callId,
                                     event.currentTarget,
+                                    'events',
                                   )
-                                }
+                                }}
                                 className="h-6 gap-1 px-1.5 font-mono-tech text-[11.5px] text-[var(--primary-text)]"
                               >
                                 <span>{shortCallId(ev.callId)}</span>
-                                <Eye size={11} aria-hidden="true" />
+                                <Eye
+                                  className="size-3"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
                               </Button>
                             </div>
                           </li>
                         )
                       })}
                     </ol>
-                  )}
-                </div>
-              </Card>
-            </section>
-          </div>
+                  )
+                )}
+              </div>
+            </Card>
+          </section>
         </>
       )}
 
-      {/* 单次调用详情抽屉（仅在点击时按需请求） */}
+      {/* 单次调用详情抽屉（仅在点击时按需请求，支持 Alt+↑/↓ 连续翻阅） */}
       <MonitorDetailDrawer
         callId={selectedCallId}
         isMobile={isMobile}
         slowThresholdMs={slowThresholdMs}
+        orderedIds={drawerOrderedIds}
+        onSelectCall={handleSelectDetailCall}
         triggerElementRef={triggerElementRef}
         fallbackAnchorRef={fallbackAnchorRef}
         onClose={handleCloseDetail}

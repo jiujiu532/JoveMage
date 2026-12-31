@@ -23,7 +23,7 @@ export function App({ services, queryClient, basepath }: AppProps) {
   return (
     <QueryClientProvider client={queryClient}>
       <ConsoleServicesProvider value={services}>
-        <TooltipProvider delayDuration={180}>
+        <TooltipProvider delayDuration={0}>
           <RouterProvider router={router} />
         </TooltipProvider>
       </ConsoleServicesProvider>

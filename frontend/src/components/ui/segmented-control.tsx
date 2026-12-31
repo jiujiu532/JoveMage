@@ -5,6 +5,8 @@ export interface SegmentedOption<T extends string> {
   value: T
   label: string
   icon?: React.ComponentType<{ className?: string }>
+  /** 可选数量徽标（严格使用无衬线 tabular-nums，杜绝等宽斜杠零混排） */
+  count?: number
   disabled?: boolean
 }
 
@@ -14,15 +16,20 @@ export interface SegmentedControlProps<T extends string> {
   options: readonly SegmentedOption<T>[]
   ariaLabel: string
   size?: 'sm' | 'xs'
-  /** 视觉模态：surface 浅面浮起滑块（默认） / solid 高对比实体滑块（对象属性开关） */
-  variant?: 'surface' | 'solid'
+  /**
+   * 视觉模态：
+   * - surface（默认）：浅面浮起滑块（工具栏/图表/模式切换）；
+   * - solid：高对比深暖炭/柔白实体滑块（对象属性开关）；
+   * - page：38px 吸顶页头专用页面级 Tabs 变体（.dk-seg-page）。
+   */
+  variant?: 'surface' | 'solid' | 'page'
   /** 等宽网格分布，令多组 2/3/4 项分段选择器左右齐平 */
   equal?: boolean
   className?: string
 }
 
 /**
- * DawmUI v4.4 双模态物理弹簧分段选择器（.dk-seg / .dk-seg-solid）：
+ * DawmUI v4.4 三模态物理弹簧分段选择器（.dk-seg / .dk-seg-solid / .dk-seg-page）：
  * - 独立 .dk-seg-slider 测量激活按钮 offsetLeft/offsetWidth 实现真实滑动与换档果冻微拉伸；
  * - 首帧测量写入 data-animate="false" 杜绝首屏飞入；
  * - 无布局尺寸（SSR / jsdom）自动回落静态激活态；
@@ -49,7 +56,10 @@ export function SegmentedControl<T extends string>({
   )
 
   const optionsSignature = options
-    .map((opt) => `${opt.value}:${opt.label}:${opt.disabled ? '1' : '0'}`)
+    .map(
+      (opt) =>
+        `${opt.value}:${opt.label}:${opt.count ?? ''}:${opt.disabled ? '1' : '0'}`,
+    )
     .join('\0')
 
   const syncSlider = React.useCallback(
@@ -163,12 +173,15 @@ export function SegmentedControl<T extends string>({
     <div
       ref={containerRef}
       role="group"
+      data-slot="segmented-control"
+      data-variant={variant}
       aria-label={ariaLabel}
       className={cn(
         'dk-seg w-fit',
         variant === 'solid' && 'dk-seg-solid',
+        variant === 'page' && 'dk-seg-page',
         equal && 'dk-seg-equal',
-        size === 'xs' && 'dk-seg-xs',
+        size === 'xs' && variant !== 'page' && 'dk-seg-xs',
         className,
       )}
     >
@@ -195,6 +208,11 @@ export function SegmentedControl<T extends string>({
             type="button"
             disabled={option.disabled}
             aria-pressed={active}
+            aria-label={
+              option.count === undefined
+                ? undefined
+                : `${option.label} ${option.count}`
+            }
             onClick={() => onValueChange(option.value)}
             className="dk-seg-btn"
           >
@@ -204,6 +222,11 @@ export function SegmentedControl<T extends string>({
             <span className="dk-seg-label" data-text={option.label}>
               {option.label}
             </span>
+            {option.count !== undefined && (
+              <span className="dk-seg-count font-sans tabular-nums">
+                {option.count}
+              </span>
+            )}
           </button>
         )
       })}

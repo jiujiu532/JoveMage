@@ -1,11 +1,28 @@
 import * as React from 'react'
+import type { ColumnDef } from '@tanstack/react-table'
 import { act, fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { SegmentedControl } from '@/components/ui/segmented-control'
 import { StretchSwitch } from '@/components/ui/stretch-switch'
+import { TooltipProvider } from '@/components/ui/tooltip'
+import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useDrawerPager, type UseDrawerPagerOptions } from '@/hooks/useDrawerPager'
+import { BulkActionDock } from './BulkActionDock'
+import { ClearFiltersButton } from './ClearFiltersButton'
+import {
+  CollapsibleErrorBar,
+  MicroCopyButton,
+} from './CollapsibleErrorBar'
 import { ConfirmActionDialog } from './ConfirmActionDialog'
+import { DataTable } from './DataTable'
 import { DataTablePagination } from './DataTablePagination'
+import { DirtySaveBar } from './DirtySaveBar'
+import { DrawerPagerNav } from './DrawerPagerNav'
+import { EmptyState } from './EmptyState'
+import { ExpandableSearchInput } from './ExpandableSearchInput'
+import { PrivacyToggleButton } from './PrivacyToggleButton'
+import { RefreshIconButton } from './RefreshIconButton'
 import { StatPills } from './StatPills'
 import {
   TableColumnMenu,
@@ -160,12 +177,17 @@ describe('DataTablePagination', () => {
 })
 
 describe('StatPills', () => {
-  it('渲染独立只读彩色竖条胶囊，无交互按钮或 aria-pressed，且不使用等宽字体类', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('使用 <dl> 语义渲染独立只读彩色竖条胶囊、千分位数字、移动端单行横滑与 150ms 延迟骨架', () => {
+    vi.useFakeTimers()
     const { container, rerender } = render(
       <StatPills
         ariaLabel="列表状态汇总"
         items={[
-          { id: 'total', label: '总计', value: 128, tone: 'primary' },
+          { id: 'total', label: '总计', value: 1280, tone: 'primary' },
           { id: 'ok', label: '正常', value: 112, tone: 'ok' },
           { id: 'warn', label: '限流', value: 10, tone: 'warn' },
           { id: 'err', label: '异常', value: 4, tone: 'err' },
@@ -175,25 +197,41 @@ describe('StatPills', () => {
       />,
     )
 
-    const group = screen.getByRole('group', { name: '列表状态汇总' })
-    expect(within(group).queryAllByRole('button')).toHaveLength(0)
+    const dl = container.querySelector('dl[aria-label="列表状态汇总"]')
+    expect(dl).not.toBeNull()
+    expect(dl).toHaveClass(
+      'dk-no-scrollbar',
+      'max-[640px]:flex-nowrap',
+      'max-[640px]:overflow-x-auto',
+    )
+    expect(within(dl as HTMLElement).queryAllByRole('button')).toHaveLength(0)
     expect(container.querySelectorAll('[aria-pressed]')).toHaveLength(0)
     expect(container.querySelectorAll('.font-mono-tech')).toHaveLength(0)
 
     const pills = container.querySelectorAll('.dk-stat-pill')
     expect(pills).toHaveLength(6)
     expect(pills[0]).toHaveClass('rounded-full')
-    expect(pills[0]).toHaveTextContent('总计128')
+    expect(pills[0]).toHaveTextContent('总计1,280')
     expect(pills[5]).toHaveAttribute('title', '手动停用账号')
 
-    // 矩形变体
+    // 加载态前 150ms 不出骨架且不伪造 0，满 150ms 显示同形胶囊骨架
     rerender(
       <StatPills
+        loading
         rect
-        items={[{ id: 'only', label: '总数', value: 42 }]}
+        items={[{ id: 'only', label: '总数', value: undefined }]}
       />,
     )
     expect(container.querySelector('.dk-stat-pill')).toHaveClass('rounded-lg')
+    expect(container.querySelector('[data-slot="stat-pill-skeleton"]')).toBeNull()
+    expect(container.querySelector('.dk-stat-pill')).not.toHaveTextContent('0')
+
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(
+      container.querySelector('[data-slot="stat-pill-skeleton"]'),
+    ).not.toBeNull()
   })
 })
 
@@ -847,5 +885,616 @@ describe('useTableSelection', () => {
     })
     expect(result.current.selectedCount).toBe(0)
     expect(result.current.selectedList).toEqual([])
+  })
+})
+
+describe('useDelayedLoading', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('超过 150ms 显示骨架，loading 结束于渲染期同步清零且二次快切不瞬闪旧骨架', () => {
+    vi.useFakeTimers()
+    const { result, rerender } = renderHook(
+      ({ loading }: { loading: boolean }) => useDelayedLoading(loading, 150),
+      { initialProps: { loading: true } },
+    )
+
+    expect(result.current).toBe(false)
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(result.current).toBe(true)
+
+    // loading=false 渲染期立即同步归零
+    rerender({ loading: false })
+    expect(result.current).toBe(false)
+
+    // 立即重新进入 loading=true（0ms 内）：绝不残留上一轮 visible=true 造成 0ms 瞬闪
+    rerender({ loading: true })
+    expect(result.current).toBe(false)
+    act(() => {
+      vi.advanceTimersByTime(149)
+    })
+    expect(result.current).toBe(false)
+    act(() => {
+      vi.advanceTimersByTime(1)
+    })
+    expect(result.current).toBe(true)
+  })
+})
+
+describe('BulkActionDock', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('count<=0 隐藏；有选中项时渲染四段分区并支持 Esc 取消，顶层模态框存在时不穿透', async () => {
+    const user = userEvent.setup()
+    const onClear = vi.fn()
+    const onEnable = vi.fn()
+    const onDelete = vi.fn()
+
+    const { rerender, container } = render(
+      <BulkActionDock
+        count={0}
+        onClear={onClear}
+        actions={[{ key: 'enable', label: '启用', onClick: onEnable }]}
+      />,
+    )
+    expect(container.firstChild).toBeNull()
+
+    rerender(
+      <BulkActionDock
+        count={3}
+        onClear={onClear}
+        actions={[
+          { key: 'enable', label: '启用', onClick: onEnable },
+          { key: 'delete', label: '删除', danger: true, onClick: onDelete },
+        ]}
+      />,
+    )
+
+    const dock = screen.getByRole('region', { name: '已选 3 项' })
+    expect(dock).toHaveClass('dk-bulk-dock')
+    expect(dock.querySelector('.dk-bulk-num')).toHaveTextContent('3')
+    expect(dock.querySelectorAll('.dk-bulk-sep')).toHaveLength(3)
+    expect(
+      within(dock).getByRole('button', { name: '启用' }).parentElement,
+    ).toHaveClass('flex-wrap')
+
+    await user.click(within(dock).getByRole('button', { name: '启用' }))
+    expect(onEnable).toHaveBeenCalledTimes(1)
+    await user.click(within(dock).getByRole('button', { name: '删除' }))
+    expect(onDelete).toHaveBeenCalledTimes(1)
+
+    // 存在顶层 dialog 时按 Esc 不穿透清空勾选
+    const modal = document.createElement('div')
+    modal.setAttribute('role', 'dialog')
+    document.body.appendChild(modal)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClear).not.toHaveBeenCalled()
+    modal.remove()
+
+    // 存在已打开 Popover / Select 弹层时按 Esc 不穿透清空勾选
+    const popover = document.createElement('div')
+    popover.setAttribute('data-slot', 'popover-content')
+    popover.setAttribute('data-state', 'open')
+    document.body.appendChild(popover)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClear).not.toHaveBeenCalled()
+    popover.remove()
+
+    const selectLayer = document.createElement('div')
+    selectLayer.setAttribute('data-slot', 'select-content')
+    selectLayer.setAttribute('data-state', 'open')
+    document.body.appendChild(selectLayer)
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClear).not.toHaveBeenCalled()
+    selectLayer.setAttribute('data-state', 'closed')
+
+    // 浮层已关闭或无顶层浮层时按 Esc 清空勾选
+    fireEvent.keyDown(window, { key: 'Escape' })
+    expect(onClear).toHaveBeenCalledTimes(1)
+    selectLayer.remove()
+  })
+})
+
+describe('ExpandableSearchInput', () => {
+  it('空间充足时聚焦伸展至 w-64 并支持清空保焦、IME 防误提；空间不足保持 w-52', async () => {
+    const user = userEvent.setup()
+    const onSubmit = vi.fn()
+    const onCompStart = vi.fn()
+    const onCompEnd = vi.fn()
+
+    function Harness({ canExpand }: { canExpand: boolean }) {
+      const [val, setVal] = React.useState('')
+      return (
+        <div>
+          <ExpandableSearchInput
+            value={val}
+            onChange={setVal}
+            asForm
+            onSubmit={onSubmit}
+            onCompositionStart={onCompStart}
+            onCompositionEnd={onCompEnd}
+            placeholder="搜索账号"
+            ariaLabel="搜索账号"
+            canExpand={canExpand}
+          />
+          <button type="button">外部按钮</button>
+        </div>
+      )
+    }
+
+    const { rerender } = render(<Harness canExpand />)
+    const slot = document.querySelector<HTMLElement>('[data-slot="expandable-search"]')!
+    const input = screen.getByLabelText('搜索账号')
+
+    expect(slot).toHaveClass('dk-search-slot', 'min-[641px]:w-52')
+    expect(slot).toHaveAttribute('data-expanded', 'false')
+
+    await user.click(input)
+    expect(slot).toHaveAttribute('data-expanded', 'true')
+    expect(slot).toHaveAttribute('data-anim', 'expand')
+    expect(slot).toHaveClass('min-[641px]:w-64')
+
+    // IME 组词期间按回车不提前提交
+    fireEvent.compositionStart(input)
+    expect(onCompStart).toHaveBeenCalledTimes(1)
+    fireEvent.keyDown(input, { key: 'Enter', isComposing: true })
+    fireEvent.submit(screen.getByRole('search'))
+    expect(onSubmit).not.toHaveBeenCalled()
+    fireEvent.compositionEnd(input)
+    expect(onCompEnd).toHaveBeenCalledTimes(1)
+
+    await user.type(input, 'gpt{Enter}')
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 点击清空保留聚焦与伸展态
+    await user.click(screen.getByRole('button', { name: '清空搜索' }))
+    expect(input).toHaveValue('')
+    expect(input).toHaveFocus()
+    expect(slot).toHaveAttribute('data-expanded', 'true')
+
+    // 空间不足不伸展
+    rerender(<Harness canExpand={false} />)
+    expect(slot).toHaveAttribute('data-expanded', 'false')
+    expect(slot).toHaveClass('min-[641px]:w-52')
+  })
+})
+
+describe('ClearFiltersButton', () => {
+  it('无筛选时隐藏，点击清除卸载后将焦点交回安全目标', async () => {
+    const user = userEvent.setup()
+
+    function Harness() {
+      const [active, setActive] = React.useState(true)
+      const inputRef = React.useRef<HTMLInputElement>(null)
+      return (
+        <div>
+          <input ref={inputRef} aria-label="关键词" value={active ? 'abc' : ''} readOnly />
+          <ClearFiltersButton
+            visible={active}
+            focusAfterClearRef={inputRef}
+            onClear={() => setActive(false)}
+          />
+        </div>
+      )
+    }
+
+    render(
+      <TooltipProvider delayDuration={0}>
+        <Harness />
+      </TooltipProvider>,
+    )
+    const btn = screen.getByRole('button', { name: '清除全部筛选' })
+    expect(btn.textContent?.trim()).toBe('')
+    // 禁用原生 title，避免与 Radix Tooltip 双层重叠
+    expect(btn).not.toHaveAttribute('title')
+    await user.click(btn)
+
+    expect(screen.queryByRole('button', { name: '清除全部筛选' })).toBeNull()
+    await waitFor(() => expect(screen.getByLabelText('关键词')).toHaveFocus())
+  })
+})
+
+describe('RefreshIconButton & useRefreshSpin', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('后台轮询静默不旋转，手动点击播单次棘轮并在慢请求时无缝衔接 animate-spin，支持 stale 异常圆点与 compact 尺寸', () => {
+    vi.useFakeTimers()
+    const onRefresh = vi.fn()
+
+    const { rerender } = render(
+      <RefreshIconButton fetching onRefresh={onRefresh} stale />,
+    )
+
+    const btn = screen.getByRole('button', { name: '刷新' })
+    const svg = btn.querySelector('svg')!
+    // 后台轮询：按钮保持可用且不转圈，展示 stale 圆点
+    expect(btn).toBeEnabled()
+    expect(btn).toHaveAttribute('data-state', 'stale')
+    expect(svg).not.toHaveClass('animate-spin', 'animate-dawm-ratchet')
+    expect(
+      btn.querySelector('[data-slot="refresh-stale-indicator"]'),
+    ).not.toBeNull()
+
+    // 主动点击：触发单次棘轮，并因 fetching=true 立即进入 busy 禁用态
+    rerender(<RefreshIconButton fetching={false} onRefresh={onRefresh} stale />)
+    fireEvent.click(btn)
+    expect(onRefresh).toHaveBeenCalledTimes(1)
+    rerender(<RefreshIconButton fetching onRefresh={onRefresh} stale />)
+    expect(btn).toBeDisabled()
+    expect(btn).toHaveAttribute('data-state', 'busy')
+    expect(btn.querySelector('svg')).toHaveClass('animate-dawm-ratchet')
+    expect(btn.querySelector('[data-slot="refresh-stale-indicator"]')).toBeNull()
+
+    // 棘轮动画结束后请求仍在途 -> 无缝衔接 animate-spin
+    act(() => {
+      vi.advanceTimersByTime(560)
+    })
+    expect(btn.querySelector('svg')).toHaveClass('animate-spin')
+
+    // 请求完成 + compact 28×28 尺寸
+    rerender(<RefreshIconButton fetching={false} onRefresh={onRefresh} compact />)
+    expect(btn).toBeEnabled()
+    expect(btn).toHaveClass('size-7')
+    expect(btn.querySelector('svg')).not.toHaveClass('animate-spin')
+  })
+})
+
+describe('EmptyState', () => {
+  it('支持 box/table/fill/quiet 四形态与 primary/ok/neutral 三色柔光环，默认零动作按钮', () => {
+    const { container, rerender } = render(
+      <EmptyState title="暂无匹配账号" description="请尝试调整筛选条件" tone="neutral" />,
+    )
+    const root = container.querySelector('[data-slot="empty-state"]')!
+    expect(root).toHaveClass('dk-empty', 'is-table')
+    expect(root).toHaveAttribute('data-tone', 'neutral')
+    expect(root.querySelector('.dk-empty-ico-ring')).toHaveAttribute('data-tone', 'neutral')
+    expect(within(root as HTMLElement).queryAllByRole('button')).toHaveLength(0)
+
+    rerender(<EmptyState title="全部正常" variant="quiet" tone="ok" />)
+    expect(container.querySelector('[data-slot="empty-state"]')).toHaveClass(
+      'dk-empty',
+      'is-quiet',
+    )
+
+    rerender(<EmptyState title="空舞台" variant="fill" tone="primary" />)
+    expect(container.querySelector('[data-slot="empty-state"]')).toHaveClass(
+      'dk-empty',
+      'is-fill',
+    )
+
+    rerender(<EmptyState title="盒装空态" variant="box" />)
+    expect(container.querySelector('[data-slot="empty-state"]')).toHaveClass(
+      'dk-empty',
+    )
+  })
+})
+
+describe('useDrawerPager & DrawerPagerNav', () => {
+  afterEach(() => {
+    document.body.innerHTML = ''
+  })
+
+  it('锁定打开时本页序列、首尾禁用、Alt+↑/↓ 翻阅且高层弹窗防穿透，DrawerPagerNav 正确展示进度与按钮', async () => {
+    const user = userEvent.setup()
+    const onSelect = vi.fn()
+    const { result, rerender } = renderHook<
+      ReturnType<typeof useDrawerPager>,
+      UseDrawerPagerOptions
+    >((props) => useDrawerPager(props), {
+      initialProps: {
+        open: true,
+        activeId: 'a',
+        orderedIds: ['a', 'b', 'c'],
+        onSelect,
+      },
+    })
+
+    expect(result.current).toMatchObject({
+      index: 0,
+      total: 3,
+      canPrev: false,
+      canNext: true,
+    })
+
+    // 列表后台重排不影响已锁定序列
+    rerender({
+      open: true,
+      activeId: 'b',
+      orderedIds: ['c', 'a', 'b'],
+      onSelect,
+    })
+    expect(result.current).toMatchObject({
+      index: 1,
+      total: 3,
+      canPrev: true,
+      canNext: true,
+    })
+
+    // Alt+ArrowDown / Alt+ArrowUp 正常翻阅
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+    expect(onSelect).toHaveBeenLastCalledWith('c')
+    fireEvent.keyDown(window, { key: 'ArrowUp', altKey: true })
+    expect(onSelect).toHaveBeenLastCalledWith('a')
+
+    // 顶层 alertdialog 打开时拦截防穿透
+    onSelect.mockClear()
+    const alert = document.createElement('div')
+    alert.setAttribute('role', 'alertdialog')
+    document.body.appendChild(alert)
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+    expect(onSelect).not.toHaveBeenCalled()
+    alert.remove()
+
+    // 展开中的 listbox / menu / select-content / popover-content 拦截防穿透
+    for (const [attr, val] of [
+      ['role', 'listbox'],
+      ['role', 'menu'],
+      ['data-slot', 'select-content'],
+      ['data-slot', 'popover-content'],
+    ] as const) {
+      const layer = document.createElement('div')
+      layer.setAttribute(attr, val)
+      layer.setAttribute('data-state', 'open')
+      document.body.appendChild(layer)
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+      expect(onSelect).not.toHaveBeenCalled()
+      layer.remove()
+    }
+
+    // 焦点位于展开中的 combobox 或 option 内时豁免，防止截获下拉键盘操作
+    const combobox = document.createElement('button')
+    combobox.setAttribute('role', 'combobox')
+    combobox.setAttribute('aria-expanded', 'true')
+    document.body.appendChild(combobox)
+    fireEvent.keyDown(combobox, { key: 'ArrowDown', altKey: true })
+    expect(onSelect).not.toHaveBeenCalled()
+    combobox.remove()
+
+    const option = document.createElement('div')
+    option.setAttribute('role', 'option')
+    document.body.appendChild(option)
+    fireEvent.keyDown(option, { key: 'ArrowUp', altKey: true })
+    expect(onSelect).not.toHaveBeenCalled()
+    option.remove()
+
+    // 已关闭的 popover-content 不误拦翻阅快捷键
+    const closedLayer = document.createElement('div')
+    closedLayer.setAttribute('data-slot', 'popover-content')
+    closedLayer.setAttribute('data-state', 'closed')
+    document.body.appendChild(closedLayer)
+    fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+    expect(onSelect).toHaveBeenCalledWith('c')
+    closedLayer.remove()
+
+    // 渲染 DrawerPagerNav 验证按钮与位置
+    const goPrev = vi.fn()
+    const goNext = vi.fn()
+    render(
+      <DrawerPagerNav
+        pager={{ index: 1, total: 3, canPrev: true, canNext: true, goPrev, goNext }}
+      />,
+    )
+    expect(screen.getByText('2/3')).toHaveClass('num-tabular')
+    await user.click(screen.getByRole('button', { name: '上一条 (Alt+↑)' }))
+    await user.click(screen.getByRole('button', { name: '下一条 (Alt+↓)' }))
+    expect(goPrev).toHaveBeenCalledTimes(1)
+    expect(goNext).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('CollapsibleErrorBar & MicroCopyButton', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  it('默认折叠，点击展开详情；独立复制不触发展开；resetKey 变更自动复位；MicroCopyButton 阻止冒泡并展示 is-copied', async () => {
+    const user = userEvent.setup()
+    const writeText = vi.fn().mockResolvedValue(undefined)
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText },
+      configurable: true,
+    })
+
+    const { rerender } = render(
+      <CollapsibleErrorBar
+        resetKey="r-1"
+        title="上游超时"
+        summary="upstream timeout"
+        detail="网关在 30 秒内未收到上游首包"
+        category="upstream_timeout"
+        copyValue="upstream_timeout"
+        copyLabel="复制诊断信息"
+      />,
+    )
+
+    const toggle = screen.getByRole('button', { name: /上游超时/ })
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByText('网关在 30 秒内未收到上游首包')).toBeNull()
+
+    await user.click(screen.getByRole('button', { name: '复制诊断信息' }))
+    expect(writeText).toHaveBeenCalledWith('upstream_timeout')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+
+    await user.click(toggle)
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('网关在 30 秒内未收到上游首包')).toBeVisible()
+
+    rerender(
+      <CollapsibleErrorBar
+        resetKey="r-2"
+        title="认证失败"
+        detail="令牌已失效"
+      />,
+    )
+    expect(screen.getByRole('button', { name: /认证失败/ })).toHaveAttribute(
+      'aria-expanded',
+      'false',
+    )
+
+    // MicroCopyButton 阻止行点击冒泡并添加 is-copied
+    const onRowClick = vi.fn()
+    render(
+      <div onClick={onRowClick}>
+        <MicroCopyButton value="task_9527" label="复制任务 ID" silent />
+      </div>,
+    )
+    const microBtn = screen.getByRole('button', { name: '复制任务 ID' })
+    await user.click(microBtn)
+    expect(writeText).toHaveBeenLastCalledWith('task_9527')
+    expect(onRowClick).not.toHaveBeenCalled()
+    expect(microBtn).toHaveClass('dk-micro-copy', 'is-copied')
+  })
+})
+
+describe('DataTable', () => {
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  it('支持 @tanstack/react-table v8、粘滞操作列 .dk-col-pin、选中行联动、150ms 延迟骨架、隐私脱敏与保留表头的 EmptyState', async () => {
+    interface SampleRow {
+      id: string
+      name: string
+    }
+    const columns: ColumnDef<SampleRow, unknown>[] = [
+      { accessorKey: 'name', header: '名称' },
+      {
+        id: 'actions',
+        header: '操作',
+        meta: { pinRight: true },
+        cell: ({ row }) => <span>操作-{row.original.id}</span>,
+      },
+    ]
+
+    const onRowClick = vi.fn()
+    const { container, rerender } = render(
+      <DataTable
+        columns={columns}
+        data={[
+          { id: '1', name: '第一条' },
+          { id: '2', name: '第二条' },
+        ]}
+        getRowId={(r) => r.id}
+        isRowSelected={(r) => r.id === '1'}
+        onRowClick={onRowClick}
+        stickyHeader
+        privacyMasked
+      />,
+    )
+
+    const root = container.querySelector('[data-slot="data-table"]')!
+    expect(root).toHaveAttribute('data-privacy', 'masked')
+    expect(container.querySelector('table')).toHaveClass(
+      'border-separate',
+      'border-spacing-0',
+    )
+    expect(container.querySelectorAll('th.dk-col-pin')).toHaveLength(1)
+    expect(container.querySelectorAll('td.dk-col-pin')).toHaveLength(2)
+
+    const rows = container.querySelectorAll('tbody tr')
+    expect(rows[0]).toHaveClass('dk-sticky-row', 'h-9')
+    expect(rows[0]).toHaveAttribute('data-selected', 'true')
+    expect(rows[1]).not.toHaveAttribute('data-selected')
+
+    fireEvent.click(rows[1]!)
+    expect(onRowClick).toHaveBeenCalledWith({ id: '2', name: '第二条' })
+
+    // 空态保留表头并居中渲染 EmptyState
+    rerender(
+      <DataTable
+        columns={columns}
+        data={[]}
+        bare
+        emptyTitle="暂无记录"
+      />,
+    )
+    expect(screen.getByRole('columnheader', { name: '名称' })).toBeInTheDocument()
+    expect(screen.getByText('暂无记录')).toBeInTheDocument()
+
+    // 150ms 延迟骨架
+    vi.useFakeTimers()
+    rerender(<DataTable columns={columns} data={[]} loading skeletonRows={3} />)
+    expect(container.querySelectorAll('tr[data-skeleton="true"]')).toHaveLength(0)
+    act(() => {
+      vi.advanceTimersByTime(150)
+    })
+    expect(container.querySelectorAll('tr[data-skeleton="true"]')).toHaveLength(3)
+  })
+})
+
+describe('DirtySaveBar & PrivacyToggleButton', () => {
+  it('DirtySaveBar 仅在 dirty 时显示改动计数、放弃更改与唯一实心保存按钮', async () => {
+    const user = userEvent.setup()
+    const onReset = vi.fn()
+    const onSubmit = vi.fn()
+
+    const { container, rerender } = render(
+      <DirtySaveBar dirty={false} count={0} onReset={onReset} onSubmit={onSubmit} />,
+    )
+    expect(container.firstChild).toBeNull()
+
+    rerender(
+      <DirtySaveBar dirty count={2} onReset={onReset} onSubmit={onSubmit} />,
+    )
+    const bar = screen.getByRole('status')
+    expect(bar).toHaveClass('dk-dirty-bar')
+    expect(bar).toHaveTextContent('有 2 项未保存的更改')
+
+    await user.click(screen.getByRole('button', { name: '放弃更改' }))
+    expect(onReset).toHaveBeenCalledTimes(1)
+    await user.click(screen.getByRole('button', { name: '保存更改' }))
+    expect(onSubmit).toHaveBeenCalledTimes(1)
+
+    // 存在校验阻塞时仅禁用保存，仍允许放弃
+    rerender(
+      <DirtySaveBar dirty count={2} disabled onReset={onReset} onSubmit={onSubmit} />,
+    )
+    expect(screen.getByRole('button', { name: '保存更改' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeEnabled()
+
+    // 传入 resetDisabled 时独立禁用放弃更改按钮，不牵连保存按钮
+    rerender(
+      <DirtySaveBar
+        dirty
+        count={2}
+        resetDisabled
+        onReset={onReset}
+        onSubmit={onSubmit}
+      />,
+    )
+    expect(screen.getByRole('button', { name: '放弃更改' })).toBeDisabled()
+    expect(screen.getByRole('button', { name: '保存更改' })).toBeEnabled()
+  })
+
+  it('PrivacyToggleButton 渲染 28×28 眼睛按钮并同步 aria-pressed 与 data-masked', async () => {
+    const user = userEvent.setup()
+
+    function Harness() {
+      const [masked, setMasked] = React.useState(false)
+      return (
+        <PrivacyToggleButton
+          masked={masked}
+          onToggle={() => setMasked((prev) => !prev)}
+        />
+      )
+    }
+
+    render(<Harness />)
+    const btn = screen.getByRole('button', { name: '开启隐私脱敏' })
+    expect(btn).toHaveClass('size-7')
+    expect(btn).toHaveAttribute('aria-pressed', 'false')
+    expect(btn).toHaveAttribute('data-masked', 'false')
+
+    await user.click(btn)
+    const unmaskedBtn = screen.getByRole('button', { name: '关闭隐私脱敏' })
+    expect(unmaskedBtn).toHaveAttribute('aria-pressed', 'true')
+    expect(unmaskedBtn).toHaveAttribute('data-masked', 'true')
   })
 })

@@ -7,7 +7,7 @@ import {
   useState,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2, Inbox } from 'lucide-react'
+import { AlertTriangle, CheckCircle2 } from 'lucide-react'
 import { toast } from 'sonner'
 import {
   ConsoleServiceError,
@@ -26,21 +26,17 @@ import {
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useDrawerPager } from '@/hooks/useDrawerPager'
 import {
   useIsMidNarrowViewport,
   useIsMobileViewport,
-  useMediaQuery,
 } from '@/hooks/useMediaQuery'
-import { formatChannelLabel } from '@/lib/formatters'
+import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import {
   ALLOWED_ACCOUNT_PAGE_SIZES,
   parseAccountsPageSize,
-  readAccountsViewPreference,
   writeAccountsPageSizePreference,
-  writeAccountsViewPreference,
   type AccountsPageSize,
-  type AccountsViewMode,
-  type ResolvedAccountsViewPref,
 } from '@/lib/preferences'
 import {
   buildAccountsSearch,
@@ -52,6 +48,7 @@ import {
 import { cn } from '@/lib/utils'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
 import type { StatPillItem } from '@/components/console/StatPills'
 import {
   usePersistedColumnVisibility,
@@ -71,7 +68,10 @@ import {
   type BatchFailureEntry,
   type BatchProgressState,
 } from './AccountBatchProgressModal'
-import { AccountDetailDrawer } from './AccountDetailDrawer'
+import {
+  AccountDetailDrawer,
+  type AccountDrawerTab,
+} from './AccountDetailDrawer'
 import { AccountGroupsModal } from './AccountGroupsModal'
 import {
   AccountImportModal,
@@ -150,6 +150,11 @@ interface ProbeConfirmState {
 interface ProbeOutcomeDialogState {
   scopeLabel: string
   result: AccountProbeResult
+}
+
+interface RowConfirmState {
+  kind: 'refresh' | 'delete'
+  item: AccountRecord
 }
 
 function resolveSafeQueryErrorMessage(
@@ -234,8 +239,7 @@ export function AccountsPage({
 
   const isMobile = useIsMobileViewport()
   const isMidNarrow = useIsMidNarrowViewport()
-  const isShortViewport = useMediaQuery('(max-height: 440px)')
-  const inlineBulk = !isMobile && isShortViewport
+  const [privacyMasked, setPrivacyMasked] = useState(false)
   const columnVisibility = usePersistedColumnVisibility(
     'accounts',
     ACCOUNTS_DEFAULT_COLUMNS,
@@ -302,18 +306,7 @@ export function AccountsPage({
     }
   }, [])
 
-  // 3. 桌面视图偏好：初始化读取旧键兼容，绝不在挂载或窄屏切换时覆写
-  const [desktopViewPref, setDesktopViewPref] =
-    useState<ResolvedAccountsViewPref>(() => readAccountsViewPreference())
-
-  const effectiveView: AccountsViewMode = isMobile
-    ? 'cards'
-    : desktopViewPref.view
-  const effectiveCardDensity = isMobile
-    ? 'single'
-    : desktopViewPref.cardDensity
-
-  // 4. 移动底部筛选面板：跨断点 >640px 自动关闭并丢弃未应用草稿
+  // 3. 移动底部筛选面板：跨断点 >640px 自动关闭并丢弃未应用草稿
   const [mobileFilterOpen, setMobileFilterOpen] = useState(false)
   useEffect(() => {
     if (typeof window === 'undefined' || !window.matchMedia) return
@@ -355,11 +348,29 @@ export function AccountsPage({
     id: string | null
     revision: number
     scopeKey: string
-  }>({ id: null, revision: 0, scopeKey: selectionScopeKey })
-  const [scopeDialogOpen, setScopeDialogOpen] = useState(false)
+    initialTab: AccountDrawerTab
+  }>({ id: null, revision: 0, scopeKey: selectionScopeKey, initialTab: 'overview' })
   const [addModalEpoch, setAddModalEpoch] = useState<number | null>(null)
   const [importModalEpoch, setImportModalEpoch] = useState<number | null>(null)
   const [groupsModalEpoch, setGroupsModalEpoch] = useState<number | null>(null)
+  const [rowActionBusy, setRowActionBusy] = useState(false)
+  const [rowConfirmState, setRowConfirmState] = useState<
+    (RowConfirmState & { epoch: number }) | null
+  >(null)
+
+  const rowConfirm =
+    session.authenticated && rowConfirmState?.epoch === session.sessionEpoch
+      ? rowConfirmState
+      : null
+
+  const setRowConfirm = useCallback(
+    (next: RowConfirmState | null) => {
+      setRowConfirmState(
+        next ? { ...next, epoch: session.sessionEpoch } : null,
+      )
+    },
+    [session.sessionEpoch],
+  )
 
   const addModalOpen =
     session.authenticated && addModalEpoch === session.sessionEpoch
@@ -457,6 +468,19 @@ export function AccountsPage({
         id,
         revision: prev.revision + 1,
         scopeKey: selectionScopeKey,
+        initialTab: 'overview',
+      }))
+    },
+    [selectionScopeKey],
+  )
+
+  const handleOpenEditTab = useCallback(
+    (id: string) => {
+      setDetailTarget((prev) => ({
+        id,
+        revision: prev.revision + 1,
+        scopeKey: selectionScopeKey,
+        initialTab: 'edit',
       }))
     },
     [selectionScopeKey],
@@ -466,7 +490,12 @@ export function AccountsPage({
     setDetailTarget((prev) =>
       prev.id === null
         ? prev
-        : { id: null, revision: prev.revision, scopeKey: prev.scopeKey },
+        : {
+            id: null,
+            revision: prev.revision,
+            scopeKey: prev.scopeKey,
+            initialTab: 'overview',
+          },
     )
   }, [])
 
@@ -504,10 +533,16 @@ export function AccountsPage({
             id: null,
             revision: prev.revision,
             scopeKey: selectionScopeKeyRef.current,
+            initialTab: 'overview',
           }
         }
         if (latest.items.some((item) => item.id === prev.id)) return prev
-        return { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
+        return {
+          id: null,
+          revision: prev.revision,
+          scopeKey: prev.scopeKey,
+          initialTab: 'overview',
+        }
       })
     })
   }, [queryClient])
@@ -663,74 +698,32 @@ export function AccountsPage({
     [items, effectiveSelectedIds],
   )
 
-  const effectiveScopeDialogOpen = scopeDialogOpen && selectedItems.length > 0
-  const floatingBulk = !isMobile && !inlineBulk && selectedItems.length > 0
-  useLayoutEffect(() => {
-    // 原本已看到末行时，第一次勾选后仍让末行完整露在浮栏上方。
-    const list = listRef.current
-    const content = list?.lastElementChild
-    if (
-      !floatingBulk ||
-      !list ||
-      !content ||
-      list.scrollHeight <= list.clientHeight
-    ) {
-      return
-    }
-    if (
-      content.getBoundingClientRect().bottom <=
-      list.getBoundingClientRect().bottom
-    ) {
-      list.scrollTop = list.scrollHeight - list.clientHeight
-    }
-  }, [floatingBulk])
+  const detailPager = useDrawerPager({
+    open: effectiveDetailId !== null,
+    activeId: effectiveDetailId,
+    orderedIds: visibleIds,
+    onSelect: (nextId) => {
+      setDetailTarget((prev) => ({
+        id: nextId,
+        revision: prev.revision + 1,
+        scopeKey: selectionScopeKey,
+        initialTab: 'overview',
+      }))
+    },
+    shortcutDisabled:
+      addModalOpen ||
+      importModalOpen ||
+      groupsModalOpen ||
+      Boolean(rowConfirm) ||
+      Boolean(probeConfirm) ||
+      Boolean(probeOutcome) ||
+      Boolean(deleteConfirm) ||
+      Boolean(batchProgress && !batchProgress.minimized),
+  })
 
   const handleClearSelection = useCallback(() => {
     selection.clearSelection()
-    setScopeDialogOpen(false)
   }, [selection])
-
-  // 无顶层浮层打开时，按 Esc 清除当前页勾选
-  useEffect(() => {
-    if (effectiveSelectedIds.size === 0) return
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (
-        effectiveDetailId !== null ||
-        effectiveMobileFilterOpen ||
-        effectiveScopeDialogOpen ||
-        addModalOpen ||
-        importModalOpen ||
-        groupsModalOpen ||
-        Boolean(probeConfirm) ||
-        Boolean(probeOutcome) ||
-        Boolean(deleteConfirm) ||
-        Boolean(batchProgress && !batchProgress.minimized)
-      ) {
-        return
-      }
-      const openOverlay = document.querySelector(
-        '[role="dialog"], [role="listbox"], [data-radix-popper-content-wrapper], [data-state="open"][role="menu"]',
-      )
-      if (openOverlay) return
-      handleClearSelection()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => window.removeEventListener('keydown', handleKeyDown)
-  }, [
-    effectiveSelectedIds.size,
-    effectiveDetailId,
-    effectiveMobileFilterOpen,
-    effectiveScopeDialogOpen,
-    addModalOpen,
-    importModalOpen,
-    groupsModalOpen,
-    probeConfirm,
-    probeOutcome,
-    deleteConfirm,
-    batchProgress,
-    handleClearSelection,
-  ])
 
   const handleToggleRow = useCallback(
     (id: string, checked: boolean, shiftKey: boolean) => {
@@ -903,20 +896,121 @@ export function AccountsPage({
     const presentIds = new Set(result.data.items.map((item) => item.id))
     setDetailTarget((prev) =>
       prev.id && !presentIds.has(prev.id)
-        ? { id: null, revision: prev.revision, scopeKey: prev.scopeKey }
+        ? {
+            id: null,
+            revision: prev.revision,
+            scopeKey: prev.scopeKey,
+            initialTab: 'overview',
+          }
         : prev,
     )
   }
 
-  const handleDesktopViewChange = (nextView: AccountsViewMode) => {
-    if (desktopViewPref.view === nextView) return
-    setDesktopViewPref((prev) => ({
-      ...prev,
-      view: nextView,
-      rawValue: nextView,
-    }))
-    writeAccountsViewPreference(nextView)
-  }
+  // 行内快捷运维动作（表尾操作列直达启停 / 解除冷却 / 刷新凭据 / 删除）
+  const handleRowToggleStatus = useCallback(
+    async (item: AccountRecord) => {
+      if (rowActionBusy || typeof dataSource.updateAccount !== 'function') {
+        return
+      }
+      const nextDisabled = item.status !== 'disabled'
+      setRowActionBusy(true)
+      try {
+        await dataSource.updateAccount({
+          accountId: item.id,
+          status: nextDisabled ? '禁用' : '正常',
+        })
+        toast.success(nextDisabled ? '已禁用该账号' : '已启用该账号')
+        await refreshAfterMutation()
+      } catch (err) {
+        toast.error(
+          resolveSafeMutationErrorMessage(
+            err,
+            nextDisabled ? '禁用账号失败，请重试。' : '启用账号失败，请重试。',
+          ),
+        )
+      } finally {
+        if (mountedRef.current) setRowActionBusy(false)
+      }
+    },
+    [dataSource, refreshAfterMutation, rowActionBusy],
+  )
+
+  const handleRowClearCooldown = useCallback(
+    async (item: AccountRecord) => {
+      if (
+        rowActionBusy ||
+        typeof dataSource.clearAccountCooldown !== 'function'
+      ) {
+        return
+      }
+      setRowActionBusy(true)
+      try {
+        const res = await dataSource.clearAccountCooldown(item.id)
+        if (res.cleared) {
+          toast.success('已解除账号冷却与待验证暂停状态')
+        } else {
+          toast.info('该账号当前无生效冷却或暂停状态，无需变更')
+        }
+        await refreshAfterMutation()
+      } catch (err) {
+        toast.error(
+          resolveSafeMutationErrorMessage(err, '解除冷却失败，请稍后重试。'),
+        )
+      } finally {
+        if (mountedRef.current) setRowActionBusy(false)
+      }
+    },
+    [dataSource, refreshAfterMutation, rowActionBusy],
+  )
+
+  const handleConfirmRowAction = useCallback(async () => {
+    if (!rowConfirm || rowActionBusy) return
+    const { kind, item } = rowConfirm
+    setRowActionBusy(true)
+    try {
+      if (kind === 'refresh') {
+        if (typeof dataSource.refreshAccounts !== 'function') return
+        const res = await dataSource.refreshAccounts({ accountId: item.id })
+        setRowConfirm(null)
+        const summary = `更新 ${res.updated} · 跳过 ${res.skipped} · 冲突 ${res.conflict} · 失效 ${res.invalidated} · 临时错误 ${res.temporaryError}`
+        if (res.invalidated > 0 || res.temporaryError > 0 || res.conflict > 0) {
+          toast.warning(`授权凭据刷新存在异常：${summary}`)
+        } else {
+          toast.success(`授权凭据刷新完成：${summary}`)
+        }
+        await refreshAfterMutation()
+        return
+      }
+      if (typeof dataSource.deleteAccounts !== 'function') return
+      const res = await dataSource.deleteAccounts({ accountIds: [item.id] })
+      setRowConfirm(null)
+      toast.success(`已删除账号（移除 ${res.removed} 条）`)
+      if (effectiveDetailId === item.id) {
+        handleCloseDetail()
+      }
+      await refreshAfterMutation()
+    } catch (err) {
+      setRowConfirm(null)
+      toast.error(
+        resolveSafeMutationErrorMessage(
+          err,
+          kind === 'refresh'
+            ? '刷新授权凭据失败，请稍后重试。'
+            : '删除账号失败，请稍后重试。',
+        ),
+      )
+    } finally {
+      if (mountedRef.current) setRowActionBusy(false)
+    }
+  }, [
+    dataSource,
+    effectiveDetailId,
+    handleCloseDetail,
+    refreshAfterMutation,
+    rowActionBusy,
+    rowConfirm,
+    setRowConfirm,
+  ])
 
   const handlePageSizeChange = (nextSizeNum: number) => {
     const nextSize = parseAccountsPageSize(nextSizeNum) ?? 20
@@ -1736,7 +1830,7 @@ export function AccountsPage({
     ? '渠道汇总暂不可用，不影响当前列表'
     : undefined
 
-  // DawmUI 独立 28px 竖条只读统计胶囊：严守口径隔离（筛选 / 渠道 / 已选各自独立）
+  // DawmUI 独立 28px 竖条只读统计胶囊：仅保留结果集统计（筛选 / 渠道），绝不混入勾选计数
   const statPillItems = useMemo<readonly StatPillItem[]>(() => {
     if (!data) {
       if (isInitialError) {
@@ -1751,10 +1845,16 @@ export function AccountsPage({
       }
       return [
         {
-          id: 'loading',
-          label: '范围',
-          value: '加载范围中…',
-          tone: 'neutral',
+          id: 'filtered',
+          label: '筛选',
+          value: undefined,
+          tone: 'primary',
+        },
+        {
+          id: 'channel',
+          label: '渠道',
+          value: undefined,
+          tone: 'info',
         },
       ]
     }
@@ -1772,12 +1872,6 @@ export function AccountsPage({
         tone: isSummaryDegraded ? 'warn' : 'info',
         title: scopePillTitle,
       },
-      {
-        id: 'selected',
-        label: '已选',
-        value: effectiveSelectedIds.size,
-        tone: effectiveSelectedIds.size > 0 ? 'ok' : 'neutral',
-      },
     ]
   }, [
     data,
@@ -1786,7 +1880,6 @@ export function AccountsPage({
     channelTotalDisplay,
     isSummaryDegraded,
     scopePillTitle,
-    effectiveSelectedIds.size,
   ])
 
   const paginationSummaryText = (() => {
@@ -1805,26 +1898,14 @@ export function AccountsPage({
   })()
 
   const currentPage = data?.page ?? page
-  const showTable = effectiveView === 'compact' && !isInitialError
+  // 桌面端始终固定渲染数据表格；手机端（≤640px）自动渲染单列卡片流
+  const showTable = !isMobile && !isInitialError
   const isEmpty = Boolean(data) && items.length === 0
   const globalBusy =
-    probeRunning || fetchingDeleteIds || Boolean(batchProgress?.running)
-
-  const bulkBar = (
-    <BulkActionBar
-      inline={inlineBulk}
-      selectedItems={selectedItems}
-      availableGroups={availableGroups}
-      canManage={canManage}
-      busy={globalBusy}
-      scopeDialogOpen={effectiveScopeDialogOpen}
-      onScopeDialogOpenChange={setScopeDialogOpen}
-      onClearSelection={handleClearSelection}
-      onMutated={async () => {
-        await refreshAfterMutation()
-      }}
-    />
-  )
+    probeRunning ||
+    fetchingDeleteIds ||
+    rowActionBusy ||
+    Boolean(batchProgress?.running)
 
   return (
     <div
@@ -1833,11 +1914,9 @@ export function AccountsPage({
         !isMobile && 'min-h-0 flex-1 [@media(max-height:480px)]:gap-1.5',
       )}
     >
-      {/* 工具栏：桌面双行无横线；移动紧凑栏 + 底部筛选面板 */}
+      {/* 工具栏：桌面双行四象限；移动紧凑栏 + 底部筛选面板 */}
       <AccountsToolbar
         isMobile={isMobile}
-        inlineBulk={inlineBulk}
-        bulkBar={bulkBar}
         searchInput={searchInput}
         status={status}
         channel={channel}
@@ -1849,14 +1928,16 @@ export function AccountsPage({
         scopePillText={scopePillText}
         scopePillTitle={scopePillTitle}
         statPillItems={statPillItems}
+        statsLoading={isInitialLoading}
         hasLoadedData={Boolean(data)}
         mobileAllChecked={mobileAllChecked}
         mobileSelectDisabled={items.length === 0 || isInitialLoading}
-        desktopView={desktopViewPref.view}
+        privacyMasked={privacyMasked}
         columnOptions={ACCOUNTS_COLUMN_OPTIONS}
         columnVisibility={columnVisibility.visible}
         defaultColumnVisibility={ACCOUNTS_DEFAULT_COLUMNS}
         isFetching={isFetching}
+        refreshStale={isRefreshError}
         canManage={canManage}
         selectedCount={selection.selectedCount}
         globalBusy={globalBusy}
@@ -1875,7 +1956,7 @@ export function AccountsPage({
         onOpenMobileFilter={() => setMobileFilterOpen(true)}
         onToggleAllPage={handleToggleAllPage}
         onManualRefresh={handleManualRefresh}
-        onDesktopViewChange={handleDesktopViewChange}
+        onTogglePrivacyMask={() => setPrivacyMasked((prev) => !prev)}
         onToggleColumn={columnVisibility.setColumnVisible}
         onResetColumns={columnVisibility.reset}
         onOpenAddModal={() => setAddModalOpen(true)}
@@ -1901,6 +1982,7 @@ export function AccountsPage({
           <div className="flex min-w-0 flex-1 items-start gap-2.5">
             <AlertTriangle
               className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <div className="min-w-0 space-y-0.5">
@@ -1923,7 +2005,7 @@ export function AccountsPage({
         </div>
       )}
 
-      {/* 主体：首次失败行内错误卡片 | 紧凑表格 | 响应式卡片 */}
+      {/* 主体：首次失败行内错误卡片 | 紧凑表格 | 响应式卡片（容器承载 data-privacy 脱敏作用域） */}
       <div
         className={cn(
           'relative min-w-0',
@@ -1935,6 +2017,7 @@ export function AccountsPage({
           role="region"
           aria-label="账号列表内容"
           aria-busy={isInitialLoading}
+          data-privacy={privacyMasked ? 'masked' : undefined}
           className={cn(
             'flex min-w-0 flex-col',
             !isMobile &&
@@ -1942,7 +2025,6 @@ export function AccountsPage({
             showTable && 'table-scroll-container scroll-pt-9',
             (showTable || isEmpty) &&
               'rounded-xl border border-[var(--border)] bg-[var(--card)] shadow-[var(--shadow-sm)]',
-            floatingBulk && 'scroll-pb-16 pb-16',
           )}
         >
           {isInitialError ? (
@@ -1951,7 +2033,7 @@ export function AccountsPage({
               className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--card)] px-6 py-4 text-center shadow-[var(--shadow-sm)]"
             >
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]">
-                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                <AlertTriangle className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div className="space-y-1">
                 <h2 className="text-[15px] font-semibold text-[var(--foreground)]">
@@ -1995,41 +2077,70 @@ export function AccountsPage({
               isMidNarrow={isMidNarrow}
               isInitialLoading={isInitialLoading}
               showSkeleton={showInitialSkeleton}
+              privacyMasked={privacyMasked}
+              canManage={canManage}
+              rowBusy={globalBusy}
               columnVisibility={columnVisibility.visible}
               onToggleRow={handleToggleRow}
               onToggleAllPage={handleToggleAllPage}
               onOpenDetail={handleOpenDetail}
+              onOpenEdit={canManage ? handleOpenEditTab : undefined}
+              onToggleStatus={
+                canManage && typeof dataSource.updateAccount === 'function'
+                  ? (item) => void handleRowToggleStatus(item)
+                  : undefined
+              }
+              onClearCooldown={
+                canManage && typeof dataSource.clearAccountCooldown === 'function'
+                  ? (item) => void handleRowClearCooldown(item)
+                  : undefined
+              }
+              onRequestRefresh={
+                canManage && typeof dataSource.refreshAccounts === 'function'
+                  ? (item) => setRowConfirm({ kind: 'refresh', item })
+                  : undefined
+              }
+              onRequestDelete={
+                canManage && typeof dataSource.deleteAccounts === 'function'
+                  ? (item) => setRowConfirm({ kind: 'delete', item })
+                  : undefined
+              }
             />
           ) : !isEmpty ? (
             <AccountsCards
               items={items}
               selectedIds={effectiveSelectedIds}
-              cardDensity={effectiveCardDensity}
+              cardDensity="single"
               isInitialLoading={isInitialLoading}
               showSkeleton={showInitialSkeleton}
+              privacyMasked={privacyMasked}
               onToggleRow={handleToggleRow}
               onOpenDetail={handleOpenDetail}
             />
           ) : null}
           {isEmpty && (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-3 text-center [@media(max-width:640px)]:min-h-[35dvh]">
-              <Inbox
-                className="size-8 text-[var(--subtle-foreground)] [@media(max-height:440px)]:hidden"
-                aria-hidden="true"
-              />
-              <p className="text-[14px] font-medium text-[var(--foreground)]">
-                没有符合条件的账号
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                请调整或清除上方筛选条件后重试
-              </p>
-            </div>
+            <EmptyState
+              variant="table"
+              tone="neutral"
+              title="没有符合条件的账号"
+              description="请调整或清除上方筛选条件后重试"
+              className="[@media(max-width:640px)]:min-h-[35dvh]"
+            />
           )}
         </div>
-
-        {/* 矮屏把批量操作放在工具栏中间，避免浮栏挡住唯一可见行。 */}
-        {!inlineBulk && bulkBar}
       </div>
+
+      {/* DawmUI 居中微磨砂浮岛批量操作栏（0px 挤压表体） */}
+      <BulkActionBar
+        selectedItems={selectedItems}
+        availableGroups={availableGroups}
+        canManage={canManage}
+        busy={globalBusy}
+        onClearSelection={handleClearSelection}
+        onMutated={async () => {
+          await refreshAfterMutation()
+        }}
+      />
 
       {/* DawmUI 扁平分页器（复用共享 DataTablePagination 原语） */}
       <DataTablePagination
@@ -2055,16 +2166,56 @@ export function AccountsPage({
         onApply={handleApplyMobileFilters}
       />
 
-      {/* 账号详情与管理抽屉（默认概览页零额外请求；支持编辑/按需凭据/用量懒加载） */}
+      {/* 账号详情与管理抽屉（支持本页连续翻阅；默认概览页零额外请求） */}
       <AccountDetailDrawer
         accountId={effectiveDetailId}
+        openRevision={detailTarget.revision}
+        initialTab={detailTarget.initialTab}
         selectedRecord={selectedDetailRecord}
         availableGroups={availableGroups}
         canManage={canManage}
         isMobile={isMobile}
+        pager={detailPager}
         onClose={handleCloseDetail}
         onAccountMutated={refreshAfterMutation}
       />
+
+      {/* 行级快捷操作二次确认（刷新授权凭据 / 删除账号） */}
+      {canManage && rowConfirm && (
+        <ConfirmActionDialog
+          open={Boolean(rowConfirm)}
+          onOpenChange={(nextOpen) => {
+            if (!nextOpen && !rowActionBusy) setRowConfirm(null)
+          }}
+          title={
+            rowConfirm.kind === 'refresh'
+              ? '确认刷新该账号授权凭据'
+              : '确认删除该账号'
+          }
+          description={
+            rowConfirm.kind === 'refresh'
+              ? '将向对应渠道上游发起单号 OAuth / 会话续期请求，不会扩大至其他账号，亦非额度探活。'
+              : '删除操作不可撤销，该账号及其保存的凭据将立即从号池移除。'
+          }
+          summaryItems={[
+            { label: '目标账号标识', value: rowConfirm.item.identifier },
+            { label: '稳定不透明 ID', value: rowConfirm.item.id },
+            {
+              label: '渠道 / 线路',
+              value:
+                rowConfirm.item.channel === 'chatgpt'
+                  ? `${formatChannelLabel(rowConfirm.item.channel)} · ${formatRouteLineLabel(rowConfirm.item.routeLine)}`
+                  : formatChannelLabel(rowConfirm.item.channel),
+            },
+          ]}
+          confirmVariant={rowConfirm.kind === 'delete' ? 'destructive' : 'primary'}
+          confirmLabel={
+            rowConfirm.kind === 'refresh' ? '确认刷新凭据' : '确认删除'
+          }
+          submitting={rowActionBusy}
+          onConfirm={handleConfirmRowAction}
+        />
+      )}
 
       {/* F2 业务弹窗（仅具备管理写能力时挂载） */}
       {canManage && (

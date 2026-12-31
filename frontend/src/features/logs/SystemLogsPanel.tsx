@@ -4,10 +4,6 @@ import {
   ChevronDown,
   Download,
   Eye,
-  FunnelX,
-  Inbox,
-  Info,
-  Search,
   ShieldAlert,
   SlidersHorizontal,
   Trash2,
@@ -15,9 +11,15 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { isAbortError } from '@/api/http'
+import { BulkActionDock } from '@/components/console/BulkActionDock'
 import { CalendarDateRangePicker } from '@/components/console/CalendarDateRangePicker'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { StatPills, type StatPillItem } from '@/components/console/StatPills'
 import {
   TableColumnMenu,
@@ -34,13 +36,11 @@ import {
   DialogDescription,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
 import {
   Popover,
   PopoverContent,
   PopoverTrigger,
 } from '@/components/ui/popover'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   SearchableSelect,
   type SearchableSelectOption,
@@ -234,6 +234,7 @@ export function SystemLogsPanel({
 
   const listScrollRef = React.useRef<HTMLDivElement | null>(null)
   const detailTriggerRef = React.useRef<HTMLElement | null>(null)
+  const searchInputRef = React.useRef<HTMLInputElement | null>(null)
 
   // 3. 作用域隔离的读取状态（跨范围切换绝不借用旧页数据；同条件刷新失败保留旧页并锁定写操作）
   const scopeKey = [
@@ -514,6 +515,10 @@ export function SystemLogsPanel({
 
   // 5. 仅具备服务端真实 ID 的行允许勾选与删除（严禁使用前端占位 rowKey）
   const items = snapshot?.items ?? EMPTY_ITEMS
+  const orderedRowKeys = React.useMemo(
+    () => items.map((item) => item.rowKey),
+    [items],
+  )
   const deletableIds = React.useMemo(
     () =>
       items
@@ -530,6 +535,15 @@ export function SystemLogsPanel({
     resetKey: scopeKey,
   })
   const { clearSelection } = selection
+
+  const handleSelectDrawerRowKey = React.useCallback(
+    (nextRowKey: string) => {
+      const target = items.find((item) => item.rowKey === nextRowKey)
+      if (!target) return
+      setSelectedDetailScoped({ scopeKey, log: target })
+    },
+    [items, scopeKey],
+  )
 
   // 浏览器 pagehide 立即中止在途读/删请求、关闭抽屉与删除确认弹窗并清空选中与内存快照
   React.useEffect(() => {
@@ -562,45 +576,6 @@ export function SystemLogsPanel({
       window.removeEventListener('pagehide', handlePageHide)
     }
   }, [abortActiveFetch, clearSelection])
-
-  // 无上层抽屉/弹窗/浮层时，按 Esc 清空本页勾选（逐层 Esc 不穿透）
-  React.useEffect(() => {
-    if (
-      selection.selectedCount === 0 ||
-      activeDetailLog !== null ||
-      activeDeleteConfirm !== null ||
-      hasUpperOverlay ||
-      moreFilterOpen ||
-      exportMenuOpen ||
-      mobileFilterOpen
-    ) {
-      return
-    }
-    const handleKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return
-      if (
-        typeof document !== 'undefined' &&
-        document.querySelector('[role="dialog"], [role="listbox"]')
-      ) {
-        return
-      }
-      event.preventDefault()
-      clearSelection()
-    }
-    window.addEventListener('keydown', handleKeyDown)
-    return () => {
-      window.removeEventListener('keydown', handleKeyDown)
-    }
-  }, [
-    activeDeleteConfirm,
-    activeDetailLog,
-    clearSelection,
-    exportMenuOpen,
-    hasUpperOverlay,
-    mobileFilterOpen,
-    moreFilterOpen,
-    selection.selectedCount,
-  ])
 
   const isInitialLoading = !snapshot && isFetching
   const showSkeleton = useDelayedLoading(isInitialLoading, 150)
@@ -668,8 +643,8 @@ export function SystemLogsPanel({
     setEndpoint('')
     setModel('')
     setAccount('')
-    if (urlPage > 1) {
-      updateUrlFilters({ page: 1 })
+    if (logType !== 'call' || urlPage > 1) {
+      updateUrlFilters({ type: 'call', page: 1 })
     }
     listScrollRef.current?.scrollTo?.({ top: 0 })
   }
@@ -779,7 +754,7 @@ export function SystemLogsPanel({
           tone: 'warning',
           title: res.degraded ? '部分删除完成（降级写入告警）' : '部分日志已删除',
           message: res.degraded
-            ? `${msg} 服务端标记本次删除存在降级（degraded=true），请核对最新列表。`
+            ? `${msg} 本次删除处于存储降级状态，请核对最新列表。`
             : msg,
         })
       } else {
@@ -789,7 +764,7 @@ export function SystemLogsPanel({
           setWriteNotice({
             tone: 'warning',
             title: '删除已完成（降级写入告警）',
-            message: `${msg} 服务端返回 degraded=true，建议稍后再次刷新确认持久化状态。`,
+            message: `${msg} 本次删除处于存储降级状态，建议稍后再次刷新确认持久化状态。`,
           })
         } else {
           toast.success(msg)
@@ -932,48 +907,55 @@ export function SystemLogsPanel({
     [accountOptions],
   )
 
-  const advancedFacetCount =
-    (endpoint ? 1 : 0) + (model ? 1 : 0) + (account ? 1 : 0)
-  const mobileSheetFilterCount =
+  const secondaryFilterCount =
     (logType !== 'call' ? 1 : 0) +
+    (endpoint ? 1 : 0) +
+    (model ? 1 : 0) +
+    (account ? 1 : 0)
+  const mobileSheetFilterCount =
     (channel !== 'all' ? 1 : 0) +
     (status !== 'all' ? 1 : 0) +
     (startDate || endDate ? 1 : 0) +
-    advancedFacetCount
+    secondaryFilterCount
 
   const isEmpty = Boolean(snapshot && snapshot.items.length === 0)
 
   const statPillItems = React.useMemo<StatPillItem[]>(
-    () =>
-      snapshot
-        ? [
-            { id: 'total', label: '共', value: snapshot.total, tone: 'primary' },
-            {
-              id: 'success',
-              label: '成功',
-              value: snapshot.stats.success,
-              tone: 'ok',
-            },
-            {
-              id: 'failed',
-              label: '失败',
-              value: snapshot.stats.failed,
-              tone: 'err',
-            },
-            {
-              id: 'limited',
-              label: '限流',
-              value: snapshot.stats.limited,
-              tone: 'warn',
-            },
-            {
-              id: 'image',
-              label: '生图',
-              value: snapshot.stats.image,
-              tone: 'info',
-            },
-          ]
-        : [],
+    () => [
+      {
+        id: 'total',
+        label: '共',
+        value: snapshot?.total,
+        tone: 'primary',
+        title: snapshot
+          ? `总数口径：${formatLogScopeLabel(snapshot.totalScope)}${snapshot.hasMore ? '（还有后续页）' : ''}`
+          : undefined,
+      },
+      {
+        id: 'success',
+        label: '成功',
+        value: snapshot?.stats.success,
+        tone: 'ok',
+      },
+      {
+        id: 'failed',
+        label: '失败',
+        value: snapshot?.stats.failed,
+        tone: 'err',
+      },
+      {
+        id: 'limited',
+        label: '限流',
+        value: snapshot?.stats.limited,
+        tone: 'warn',
+      },
+      {
+        id: 'image',
+        label: '生图',
+        value: snapshot?.stats.image,
+        tone: 'info',
+      },
+    ],
     [snapshot],
   )
 
@@ -987,9 +969,9 @@ export function SystemLogsPanel({
           aria-label="导出系统日志"
           className="h-7 gap-1 px-2.5 text-[12px]"
         >
-          <Download className="size-3.5" aria-hidden="true" />
+          <Download className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
           <span>导出</span>
-          <ChevronDown className="size-3" aria-hidden="true" />
+          <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -1010,6 +992,7 @@ export function SystemLogsPanel({
           <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--foreground)]">
             <Download
               className="size-3.5 text-[var(--primary-text)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>导出当前页 JSON</span>
@@ -1023,28 +1006,45 @@ export function SystemLogsPanel({
   )
 
   const refreshButton = (
-    <RefreshButton
+    <RefreshIconButton
+      compact={!isMobile}
+      fetching={isFetching}
+      stale={isRefreshError}
       label="刷新系统日志"
       onRefresh={() => fetchLogs(scopeKey)}
     />
   )
 
-  const clearAllButton = hasActiveFilters && (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <Button
-          variant="ghost"
-          size="icon-sm"
-          aria-label="清除全部系统日志筛选"
-          onClick={handleResetFilters}
-          className="shrink-0 text-[var(--primary-text)] hover:bg-[var(--primary-soft)]"
-        >
-          <FunnelX className="size-4" aria-hidden="true" />
-        </Button>
-      </TooltipTrigger>
-      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-    </Tooltip>
-  )
+  const handleSearchInputChange = (val: string) => {
+    setSearchInput(val)
+    if (!isComposingRef.current) {
+      scheduleSearchCommit(val)
+    }
+  }
+
+  const handleSearchClear = () => {
+    if (searchDebounceTimerRef.current !== null) {
+      window.clearTimeout(searchDebounceTimerRef.current)
+      searchDebounceTimerRef.current = null
+    }
+    setSearchInput('')
+    commitSearchTerm('')
+  }
+
+  const handleSearchKeyDown = (event: React.KeyboardEvent<HTMLInputElement>) => {
+    if (
+      event.key === 'Enter' &&
+      !isComposingRef.current &&
+      !event.nativeEvent.isComposing
+    ) {
+      event.preventDefault()
+      if (searchDebounceTimerRef.current !== null) {
+        window.clearTimeout(searchDebounceTimerRef.current)
+        searchDebounceTimerRef.current = null
+      }
+      commitSearchTerm(searchInput)
+    }
+  }
 
   return (
     <div
@@ -1061,81 +1061,45 @@ export function SystemLogsPanel({
         {isMobile ? (
           <>
             <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="页内关键词搜索"
-                  placeholder="搜索摘要、模型、接口…"
-                  className="pl-8 pr-8"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                  }}
-                  onCompositionEnd={(e) => {
-                    isComposingRef.current = false
-                    const val = e.currentTarget.value
-                    setSearchInput(val)
-                    scheduleSearchCommit(val)
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchInput(val)
-                    if (!isComposingRef.current) {
-                      scheduleSearchCommit(val)
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault()
-                      if (searchDebounceTimerRef.current !== null) {
-                        window.clearTimeout(searchDebounceTimerRef.current)
-                        searchDebounceTimerRef.current = null
-                      }
-                      commitSearchTerm(searchInput)
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空日志搜索"
-                    onClick={() => {
-                      if (searchDebounceTimerRef.current !== null) {
-                        window.clearTimeout(searchDebounceTimerRef.current)
-                        searchDebounceTimerRef.current = null
-                      }
-                      setSearchInput('')
-                      commitSearchTerm('')
-                    }}
-                    className="absolute right-1.5 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
+              <ExpandableSearchInput
+                value={searchInput}
+                onChange={handleSearchInputChange}
+                onClear={handleSearchClear}
+                onCompositionStart={() => {
+                  isComposingRef.current = true
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false
+                  const val = e.currentTarget.value
+                  setSearchInput(val)
+                  scheduleSearchCommit(val)
+                }}
+                onKeyDown={handleSearchKeyDown}
+                inputRef={searchInputRef}
+                ariaLabel="页内关键词搜索"
+                placeholder="搜索摘要、模型、接口…"
+                clearLabel="清空日志搜索"
+              />
 
               <Button
                 variant={mobileSheetFilterCount > 0 ? 'subtle' : 'secondary'}
-                size="md"
+                size="sm"
                 onClick={() => setMobileFilterOpen(true)}
                 aria-label={
                   mobileSheetFilterCount > 0
                     ? `筛选（已选 ${mobileSheetFilterCount} 项）`
                     : '筛选'
                 }
-                className="shrink-0 px-3"
+                className="h-8 shrink-0 px-2.5"
               >
-                <SlidersHorizontal className="size-3.5" aria-hidden="true" />
+                <SlidersHorizontal
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
                 <span>筛选</span>
                 {mobileSheetFilterCount > 0 && (
-                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[11px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
                     {mobileSheetFilterCount}
                   </span>
                 )}
@@ -1167,35 +1131,18 @@ export function SystemLogsPanel({
                 role="status"
                 aria-live="polite"
                 data-testid="system-logs-stats"
-                className="console-scroll min-w-0 flex-1 overflow-x-auto whitespace-nowrap text-[11.5px] text-[var(--muted-foreground)] num-tabular"
+                className="min-w-0 flex-1 overflow-x-auto"
               >
-                {snapshot ? (
-                  <span>
-                    共{' '}
-                    <strong className="text-[var(--foreground)]">
-                      {snapshot.total}
-                    </strong>{' '}
-                    条 · 成功{' '}
-                    <strong className="text-[var(--status-normal)]">
-                      {snapshot.stats.success}
-                    </strong>{' '}
-                    · 失败{' '}
-                    <strong className="text-[var(--status-abnormal)]">
-                      {snapshot.stats.failed}
-                    </strong>{' '}
-                    · 限流{' '}
-                    <strong className="text-[var(--status-limited)]">
-                      {snapshot.stats.limited}
-                    </strong>{' '}
-                    · 生图{' '}
-                    <strong className="text-[var(--foreground)]">
-                      {snapshot.stats.image}
-                    </strong>{' '}
-                    ({formatLogScopeLabel(snapshot.totalScope)})
-                    {snapshot.hasMore ? ' · 还有后续页' : ''}
+                {isInitialError ? (
+                  <span className="text-[11.5px] text-[var(--muted-foreground)]">
+                    统计暂不可用
                   </span>
                 ) : (
-                  <span>{isInitialError ? '统计暂不可用' : '加载统计中…'}</span>
+                  <StatPills
+                    items={statPillItems}
+                    loading={isInitialLoading}
+                    ariaLabel="系统日志统计"
+                  />
                 )}
               </div>
 
@@ -1204,7 +1151,7 @@ export function SystemLogsPanel({
           </>
         ) : (
           <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            {/* Row 1：日期范围 → 弹性搜索 → 类型 / 渠道 / 状态 → L2 更多筛选 Popover → 按需 FunnelX */}
+            {/* Row 1：日期范围 → 果冻弹性搜索 → 渠道 / 状态 → 更多筛选 Popover（类型/接口/模型/账号 ID）→ 按需 FunnelX */}
             <div className="flex flex-wrap items-center gap-2">
               <CalendarDateRangePicker
                 startDate={startDate}
@@ -1216,84 +1163,25 @@ export function SystemLogsPanel({
                 className="max-w-[200px] shrink-0"
               />
 
-              <div className="relative w-[196px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[248px]">
-                <Search
-                  className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
-                  value={searchInput}
-                  aria-label="页内关键词搜索"
-                  placeholder="搜索摘要、模型、接口…"
-                  className="h-8 pl-8 pr-7 text-[12.5px]"
-                  onCompositionStart={() => {
-                    isComposingRef.current = true
-                  }}
-                  onCompositionEnd={(e) => {
-                    isComposingRef.current = false
-                    const val = e.currentTarget.value
-                    setSearchInput(val)
-                    scheduleSearchCommit(val)
-                  }}
-                  onChange={(e) => {
-                    const val = e.target.value
-                    setSearchInput(val)
-                    if (!isComposingRef.current) {
-                      scheduleSearchCommit(val)
-                    }
-                  }}
-                  onKeyDown={(e) => {
-                    if (
-                      e.key === 'Enter' &&
-                      !isComposingRef.current &&
-                      !e.nativeEvent.isComposing
-                    ) {
-                      e.preventDefault()
-                      if (searchDebounceTimerRef.current !== null) {
-                        window.clearTimeout(searchDebounceTimerRef.current)
-                        searchDebounceTimerRef.current = null
-                      }
-                      commitSearchTerm(searchInput)
-                    }
-                  }}
-                />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空日志搜索"
-                    onClick={() => {
-                      if (searchDebounceTimerRef.current !== null) {
-                        window.clearTimeout(searchDebounceTimerRef.current)
-                        searchDebounceTimerRef.current = null
-                      }
-                      setSearchInput('')
-                      commitSearchTerm('')
-                    }}
-                    className="absolute right-1 top-1/2 inline-flex size-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                  >
-                    <X className="size-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <Select
-                value={logType}
-                onValueChange={(v) =>
-                  updateUrlFilters({ type: v as LogsTypeFilter, page: 1 })
-                }
-              >
-                <SelectTrigger
-                  aria-label="筛选日志类型"
-                  className="h-8 w-[100px] shrink-0 px-2 text-[12.5px]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="call">调用日志</SelectItem>
-                  <SelectItem value="account">账号日志</SelectItem>
-                  <SelectItem value="all">全部类型</SelectItem>
-                </SelectContent>
-              </Select>
+              <ExpandableSearchInput
+                value={searchInput}
+                onChange={handleSearchInputChange}
+                onClear={handleSearchClear}
+                onCompositionStart={() => {
+                  isComposingRef.current = true
+                }}
+                onCompositionEnd={(e) => {
+                  isComposingRef.current = false
+                  const val = e.currentTarget.value
+                  setSearchInput(val)
+                  scheduleSearchCommit(val)
+                }}
+                onKeyDown={handleSearchKeyDown}
+                inputRef={searchInputRef}
+                ariaLabel="页内关键词搜索"
+                placeholder="搜索摘要、模型、接口…"
+                clearLabel="清空日志搜索"
+              />
 
               <Select
                 value={channel}
@@ -1302,8 +1190,10 @@ export function SystemLogsPanel({
                 }
               >
                 <SelectTrigger
+                  size="sm"
+                  filtered={channel !== 'all'}
                   aria-label="筛选渠道"
-                  className="h-8 w-[104px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[108px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -1322,8 +1212,10 @@ export function SystemLogsPanel({
                 }
               >
                 <SelectTrigger
+                  size="sm"
+                  filtered={status !== 'all'}
                   aria-label="筛选状态"
-                  className="h-8 w-[98px] shrink-0 px-2 text-[12.5px]"
+                  className="w-[102px] shrink-0 px-2 text-[12.5px]"
                 >
                   <SelectValue />
                 </SelectTrigger>
@@ -1335,46 +1227,81 @@ export function SystemLogsPanel({
                 </SelectContent>
               </Select>
 
-              {/* L2 渐进披露 Popover：动态分面筛选（接口路径 / 模型 / 账号 ID） */}
+              {/* L2 渐进披露 Popover：收纳次级筛选（日志类型 / 接口路径 / 模型 / 账号 ID） */}
               <Popover open={moreFilterOpen} onOpenChange={setMoreFilterOpen}>
                 <PopoverTrigger asChild>
                   <Button
-                    variant={advancedFacetCount > 0 ? 'subtle' : 'outline'}
+                    variant={secondaryFilterCount > 0 ? 'subtle' : 'outline'}
                     size="sm"
                     aria-label="更多筛选条件"
-                    className="h-8 shrink-0 gap-1.5 px-2.5 text-[12px]"
+                    className="h-8 shrink-0 gap-1.5 px-2.5 text-[12.5px]"
                   >
                     <SlidersHorizontal
                       className="size-3.5"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
-                    <span>更多</span>
-                    {advancedFacetCount > 0 && (
-                      <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary-solid)] px-1 text-[10.5px] font-semibold text-[var(--primary-solid-foreground)] num-tabular">
-                        {advancedFacetCount}
+                    <span>更多筛选</span>
+                    {secondaryFilterCount > 0 && (
+                      <span
+                        data-testid="system-logs-more-filter-badge"
+                        className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[10.5px] font-semibold text-[var(--primary-foreground)] num-tabular"
+                      >
+                        {secondaryFilterCount}
                       </span>
                     )}
+                    <ChevronDown
+                      className="size-3 opacity-70"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
                   </Button>
                 </PopoverTrigger>
                 <PopoverContent
-                  align="end"
+                  align="start"
                   sideOffset={6}
                   aria-label="更多筛选条件面板"
                   className="w-[300px] space-y-3 p-3"
                 >
                   <div className="flex items-center justify-between gap-2">
                     <span className="text-[12px] font-semibold text-[var(--foreground)]">
-                      更多筛选（页内）
+                      更多筛选
                     </span>
-                    {advancedFacetCount > 0 && (
+                    {secondaryFilterCount > 0 && (
                       <button
                         type="button"
                         onClick={handleResetAdvancedFacets}
                         className="cursor-pointer text-[11.5px] font-medium text-[var(--primary-text)] hover:underline"
                       >
-                        清空高级筛选
+                        清空更多筛选
                       </button>
                     )}
+                  </div>
+
+                  <div className="space-y-1">
+                    <span className="block text-[11.5px] font-medium text-[var(--muted-foreground)]">
+                      日志类型
+                    </span>
+                    <Select
+                      value={logType}
+                      onValueChange={(v) =>
+                        updateUrlFilters({ type: v as LogsTypeFilter, page: 1 })
+                      }
+                    >
+                      <SelectTrigger
+                        size="sm"
+                        filtered={logType !== 'call'}
+                        aria-label="筛选日志类型"
+                        className="w-full px-2.5 text-[12.5px]"
+                      >
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="call">调用日志</SelectItem>
+                        <SelectItem value="account">账号日志</SelectItem>
+                        <SelectItem value="all">全部类型</SelectItem>
+                      </SelectContent>
+                    </Select>
                   </div>
 
                   <div className="space-y-1">
@@ -1389,6 +1316,7 @@ export function SystemLogsPanel({
                       options={endpointSelectOptions}
                       allOption={{ value: ALL_VALUE, label: '全部接口' }}
                       searchThreshold={8}
+                      filtered={Boolean(endpoint)}
                       ariaLabel="筛选接口路径"
                       placeholder="全部接口"
                       searchPlaceholder="搜索接口路径…"
@@ -1408,6 +1336,7 @@ export function SystemLogsPanel({
                       options={modelSelectOptions}
                       allOption={{ value: ALL_VALUE, label: '全部模型' }}
                       searchThreshold={8}
+                      filtered={Boolean(model)}
                       ariaLabel="筛选模型"
                       placeholder="全部模型"
                       searchPlaceholder="搜索模型…"
@@ -1427,22 +1356,28 @@ export function SystemLogsPanel({
                       options={accountSelectOptions}
                       allOption={{ value: ALL_VALUE, label: '全部账号' }}
                       searchThreshold={8}
+                      filtered={Boolean(account)}
                       ariaLabel="按账号 ID 筛选"
                       placeholder="全部账号"
                       searchPlaceholder="搜索账号 ID…"
                       className="w-full"
                     />
                     <p className="text-[11px] text-[var(--muted-foreground)]">
-                      按服务端 account_id 匹配（非邮箱）
+                      按账号编号匹配（非邮箱）
                     </p>
                   </div>
                 </PopoverContent>
               </Popover>
 
-              <div className="size-8 shrink-0">{clearAllButton}</div>
+              <ClearFiltersButton
+                visible={hasActiveFilters}
+                onClear={handleResetFilters}
+                label="清除全部系统日志筛选"
+                focusAfterClearRef={searchInputRef}
+              />
             </div>
 
-            {/* Row 2：无横线，左独立 28px 彩色竖条统计胶囊 + 口径提示，右齐高维护簇（刷新 → 视图列显隐 → 导出下拉） */}
+            {/* Row 2：无横线，左只读 28px 彩色竖条统计胶囊，右齐高维护簇（刷新 → 视图 → 导出） */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div
                 role="status"
@@ -1450,47 +1385,16 @@ export function SystemLogsPanel({
                 data-testid="system-logs-stats"
                 className="flex min-w-0 flex-wrap items-center gap-2"
               >
-                {snapshot ? (
-                  <>
-                    <StatPills
-                      items={statPillItems}
-                      ariaLabel="系统日志统计"
-                    />
-                    <span className="inline-flex h-7 shrink-0 items-center rounded-full border border-[var(--border)] bg-[var(--elevated)]/70 px-2.5 text-[11.5px] font-medium text-[var(--muted-foreground)]">
-                      {formatLogScopeLabel(snapshot.totalScope)}
-                    </span>
-                    {snapshot.hasMore && (
-                      <Badge
-                        variant="info"
-                        className="h-6 shrink-0 px-2 text-[11px]"
-                      >
-                        还有后续页
-                      </Badge>
-                    )}
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label="查看统计与分面口径说明"
-                          className="inline-flex size-6 shrink-0 cursor-pointer items-center justify-center rounded-full text-[var(--subtle-foreground)] transition-colors hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                        >
-                          <Info className="size-3.5" aria-hidden="true" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent
-                        side="bottom"
-                        className="max-w-xs text-[11.5px] leading-relaxed"
-                      >
-                        总数口径：{formatLogScopeLabel(snapshot.totalScope)}；统计口径：
-                        {formatLogScopeLabel(snapshot.statsScope)}；分面口径：
-                        {formatLogScopeLabel(snapshot.facetsScope)}（均按服务端返回直出）。
-                      </TooltipContent>
-                    </Tooltip>
-                  </>
-                ) : (
-                  <span className="inline-flex h-7 items-center rounded-full border border-[var(--border)] bg-[var(--card)] px-3 text-[12px] text-[var(--muted-foreground)]">
-                    {isInitialError ? '统计暂不可用' : '加载统计中…'}
+                {isInitialError ? (
+                  <span className="text-[12px] text-[var(--muted-foreground)]">
+                    统计暂不可用
                   </span>
+                ) : (
+                  <StatPills
+                    items={statPillItems}
+                    loading={isInitialLoading}
+                    ariaLabel="系统日志统计"
+                  />
                 )}
               </div>
 
@@ -1619,227 +1523,29 @@ export function SystemLogsPanel({
                 重试
               </Button>
             </div>
-          ) : isEmpty ? (
-            <div
-              className={cn(
-                'flex min-h-[200px] flex-1 flex-col items-center justify-center gap-1.5 px-4 py-10 text-center',
-                isMobile &&
-                  'rounded-xl border border-[var(--border)] bg-[var(--card)]',
-              )}
-            >
-              <Inbox
-                className="size-8 text-[var(--subtle-foreground)]"
-                aria-hidden="true"
-              />
-              <p className="text-[14px] font-medium text-[var(--foreground)]">
-                {hasActiveFilters ? '没有符合条件的系统日志' : '暂无系统日志'}
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                {hasActiveFilters
-                  ? '请调整上方筛选条件或点击清除筛选重试'
-                  : '新产生的接口调用或账号事件将显示在此处'}
-              </p>
-            </div>
           ) : isMobile ? (
-            <div className="space-y-2.5">
-              {isInitialLoading
-                ? showSkeleton &&
-                  Array.from({ length: 4 }, (_, idx) => (
-                    <div
-                      key={`log-card-skel-${idx}`}
-                      className="console-skeleton h-28 rounded-xl"
-                    />
-                  ))
-                : items.map((item) => {
-                    const statusMeta = formatLogStatusMeta(
-                      item.status,
-                      item.detail.statusCode ?? item.detail.httpStatus,
-                    )
-                    const rowDeletable = item.hasServerId && Boolean(item.id)
-                    const rowId = item.id ?? ''
-                    return (
-                      <article
-                        key={item.rowKey}
-                        data-log-row={item.rowKey}
-                        className="rounded-xl border border-[var(--border)] bg-[var(--card)] p-3 shadow-[var(--shadow-sm)]"
-                      >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="flex min-w-0 items-center gap-2">
-                            {rowDeletable && (
-                              <Checkbox
-                                checked={selection.isSelected(rowId)}
-                                disabled={deleteActionDisabled}
-                                aria-label={`选择日志 ${rowId}`}
-                                onCheckedChange={(checked) =>
-                                  selection.toggleOne(rowId, checked === true)
-                                }
-                              />
-                            )}
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <Badge variant={statusMeta.variant}>
-                                {statusMeta.label}
-                              </Badge>
-                              <Badge variant="neutral">
-                                {formatLogTypeLabel(item.type)}
-                              </Badge>
-                              {item.channel && (
-                                <Badge variant="primary">
-                                  {formatTaskChannelLabel(item.channel)}
-                                </Badge>
-                              )}
-                            </div>
-                          </div>
-                          <span className="shrink-0 text-[11px] text-[var(--muted-foreground)] num-tabular">
-                            {formatLogDurationMs(item.durationMs)}
-                          </span>
-                        </div>
-
-                        <p className="mt-2 line-clamp-2 break-words text-[12.5px] text-[var(--foreground)]">
-                          {item.summary || item.endpoint || '—'}
-                        </p>
-
-                        <div className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
-                          <span>{formatLogTimestampUtc8(item.timestamp)}</span>
-                          {item.model && (
-                            <span className="font-mono-tech">{item.model}</span>
-                          )}
-                          {item.account && (
-                            <span className="truncate">{item.account}</span>
-                          )}
-                        </div>
-
-                        <div className="mt-2.5 flex items-center justify-end gap-1.5 border-t border-[var(--border)]/70 pt-2">
-                          <Button
-                            variant="outline"
-                            size="sm"
-                            data-log-detail-trigger={item.rowKey}
-                            onClick={(e) => {
-                              detailTriggerRef.current = e.currentTarget
-                              setSelectedDetailScoped({ scopeKey, log: item })
-                            }}
-                          >
-                            <Eye className="size-3.5" aria-hidden="true" />
-                            <span>详情</span>
-                          </Button>
-                          {rowDeletable && (
-                            <Button
-                              variant="ghost"
-                              size="sm"
-                              disabled={deleteActionDisabled}
-                              aria-label={`删除日志 ${rowId}`}
-                              onClick={() =>
-                                setDeleteConfirmScoped({
-                                  scopeKey,
-                                  mode: 'single',
-                                  ids: [rowId],
-                                })
-                              }
-                              className="text-[var(--status-abnormal)] hover:bg-[var(--status-abnormal-bg)]"
-                            >
-                              <Trash2 className="size-3.5" aria-hidden="true" />
-                              <span>删除</span>
-                            </Button>
-                          )}
-                        </div>
-                      </article>
-                    )
-                  })}
-            </div>
-          ) : (
-            <table className="w-full shrink-0 border-separate border-spacing-0 text-left">
-              <thead>
-                <tr>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 h-9 w-10 border-b border-[var(--border)] bg-[var(--elevated)] px-3 text-center"
-                  >
-                    <Checkbox
-                      checked={
-                        selection.allVisibleSelected
-                          ? true
-                          : selection.someVisibleSelected
-                            ? 'indeterminate'
-                            : false
-                      }
-                      disabled={
-                        deleteActionDisabled || deletableIds.length === 0
-                      }
-                      aria-label="全选本页可删日志"
-                      onCheckedChange={(checked) =>
-                        selection.toggleAllVisible(checked === true)
-                      }
-                    />
-                  </th>
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                  >
-                    时间（UTC+8）
-                  </th>
-                  {showTypeChannel && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      类型 / 渠道
-                    </th>
-                  )}
-                  <th
-                    scope="col"
-                    className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                  >
-                    状态
-                  </th>
-                  {showEndpointModel && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      接口 / 模型
-                    </th>
-                  )}
-                  {showAccountDuration && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      账号 / 耗时
-                    </th>
-                  )}
-                  {showSummary && (
-                    <th
-                      scope="col"
-                      className="sticky top-0 z-10 h-9 border-b border-[var(--border)] bg-[var(--elevated)] px-2.5 text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)]"
-                    >
-                      摘要
-                    </th>
-                  )}
-                  <th
-                    scope="col"
-                    className="sticky top-0 right-0 z-20 h-9 w-[104px] border-b border-l border-[var(--border)] bg-[var(--elevated)] px-2.5 text-center text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] [border-left-style:dashed]"
-                  >
-                    操作
-                  </th>
-                </tr>
-              </thead>
-
-              <tbody>
+            isEmpty ? (
+              <EmptyState
+                variant="fill"
+                tone="neutral"
+                title={
+                  hasActiveFilters ? '没有符合条件的系统日志' : '暂无系统日志'
+                }
+                description={
+                  hasActiveFilters
+                    ? '请调整上方筛选条件后重试'
+                    : '新产生的接口调用或账号事件将显示在此处'
+                }
+              />
+            ) : (
+              <div className="space-y-2.5">
                 {isInitialLoading
                   ? showSkeleton &&
-                    Array.from({ length: 6 }, (_, idx) => (
-                      <tr key={`sys-log-skel-${idx}`} aria-hidden="true">
-                        {Array.from(
-                          { length: visibleColumnCount },
-                          (__, colIdx) => (
-                            <td
-                              key={`c-${colIdx}`}
-                              className="h-12 border-b border-[var(--border)] px-3"
-                            >
-                              <div className="console-skeleton h-4 w-3/4 rounded" />
-                            </td>
-                          ),
-                        )}
-                      </tr>
+                    Array.from({ length: 4 }, (_, idx) => (
+                      <div
+                        key={`log-card-skel-${idx}`}
+                        className="console-skeleton h-28 rounded-xl"
+                      />
                     ))
                   : items.map((item) => {
                       const statusMeta = formatLogStatusMeta(
@@ -1848,219 +1554,479 @@ export function SystemLogsPanel({
                       )
                       const rowDeletable = item.hasServerId && Boolean(item.id)
                       const rowId = item.id ?? ''
-
+                      const isRowSelected =
+                        rowDeletable && selection.isSelected(rowId)
                       return (
-                        <tr
+                        <article
                           key={item.rowKey}
                           data-log-row={item.rowKey}
-                          className="group/row transition-colors hover:bg-[var(--hover)] [&:not(:last-child)>td]:border-b"
+                          data-selected={isRowSelected ? 'true' : undefined}
+                          className="dk-mob-dl-card shadow-[var(--shadow-sm)]"
                         >
-                          <td className="border-[var(--border)] px-3 py-2 text-center align-middle">
-                            {rowDeletable ? (
-                              <Checkbox
-                                checked={selection.isSelected(rowId)}
-                                disabled={deleteActionDisabled}
-                                aria-label={`选择日志 ${rowId}`}
-                                onCheckedChange={(checked) =>
-                                  selection.toggleOne(rowId, checked === true)
-                                }
-                              />
-                            ) : (
-                              <span
-                                title="此行缺少服务端真实 ID，不可删除"
-                                className="text-[11px] text-[var(--subtle-foreground)]"
-                              >
-                                —
-                              </span>
-                            )}
-                          </td>
-
-                          <td className="border-[var(--border)] px-2.5 py-2 align-middle whitespace-nowrap">
-                            <span className="font-mono-tech text-[12px] text-[var(--foreground)] num-tabular">
-                              {formatLogTimestampUtc8(item.timestamp)}
-                            </span>
-                          </td>
-
-                          {showTypeChannel && (
-                            <td className="border-[var(--border)] px-2.5 py-2 align-middle">
-                              <div className="flex flex-wrap items-center gap-1">
-                                <Badge variant="neutral">
-                                  {formatLogTypeLabel(item.type)}
-                                </Badge>
-                                {item.channel && (
-                                  <Badge variant="primary">
-                                    {formatTaskChannelLabel(item.channel)}
-                                  </Badge>
-                                )}
-                              </div>
-                            </td>
-                          )}
-
-                          <td className="border-[var(--border)] px-2.5 py-2 align-middle">
-                            <Badge variant={statusMeta.variant}>
-                              {statusMeta.label}
-                            </Badge>
-                          </td>
-
-                          {showEndpointModel && (
-                            <td className="max-w-[220px] border-[var(--border)] px-2.5 py-2 align-middle">
-                              <div className="space-y-0.5">
-                                <div
-                                  className="truncate font-mono-tech text-[12px] text-[var(--foreground)]"
-                                  title={item.endpoint || undefined}
-                                >
-                                  {item.endpoint || '—'}
-                                </div>
-                                <div
-                                  className="truncate font-mono-tech text-[11px] text-[var(--muted-foreground)]"
-                                  title={item.model || undefined}
-                                >
-                                  {item.model || '—'}
-                                </div>
-                              </div>
-                            </td>
-                          )}
-
-                          {showAccountDuration && (
-                            <td className="max-w-[170px] border-[var(--border)] px-2.5 py-2 align-middle">
-                              <div className="space-y-0.5">
-                                <div
-                                  className="truncate text-[12px] text-[var(--foreground)]"
-                                  title={item.account || item.accountId || undefined}
-                                >
-                                  {item.account || item.accountId || '—'}
-                                </div>
-                                <div className="text-[11px] text-[var(--muted-foreground)] num-tabular">
-                                  {formatLogDurationMs(item.durationMs)}
-                                </div>
-                              </div>
-                            </td>
-                          )}
-
-                          {showSummary && (
-                            <td className="max-w-[280px] border-[var(--border)] px-2.5 py-2 align-middle">
-                              <div
-                                className="truncate text-[12.5px] text-[var(--foreground)]"
-                                title={item.summary || undefined}
-                              >
-                                {item.summary || '—'}
-                              </div>
-                            </td>
-                          )}
-
-                          <td className="sticky right-0 z-[2] border-l border-[var(--border)] bg-[var(--card)] px-2 py-2 text-center align-middle transition-colors [border-left-style:dashed] group-hover/row:bg-[var(--elevated)]">
-                            <div className="inline-flex items-center justify-center gap-1">
-                              <Tooltip>
-                                <TooltipTrigger asChild>
-                                  <Button
-                                    variant="ghost"
-                                    size="icon-sm"
-                                    data-log-detail-trigger={item.rowKey}
-                                    aria-label={`查看日志详情 ${item.id ?? item.rowKey}`}
-                                    onClick={(e) => {
-                                      detailTriggerRef.current = e.currentTarget
-                                      setSelectedDetailScoped({
-                                        scopeKey,
-                                        log: item,
-                                      })
-                                    }}
-                                    className="size-7 hover:text-[var(--primary-text)]"
-                                  >
-                                    <Eye
-                                      className="size-3.5"
-                                      aria-hidden="true"
-                                    />
-                                  </Button>
-                                </TooltipTrigger>
-                                <TooltipContent side="bottom">
-                                  查看详情
-                                </TooltipContent>
-                              </Tooltip>
-
+                          <div className="flex items-start justify-between gap-2">
+                            <div className="flex min-w-0 items-center gap-2">
                               {rowDeletable && (
+                                <Checkbox
+                                  checked={isRowSelected}
+                                  disabled={deleteActionDisabled}
+                                  aria-label={`选择日志 ${rowId}`}
+                                  onCheckedChange={(checked) =>
+                                    selection.toggleOne(rowId, checked === true)
+                                  }
+                                />
+                              )}
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant={statusMeta.variant}>
+                                  {statusMeta.label}
+                                </Badge>
+                                <span className="text-[12px] font-medium text-[var(--muted-foreground)]">
+                                  {formatLogTypeLabel(item.type)}
+                                  {item.channel
+                                    ? ` · ${formatTaskChannelLabel(item.channel)}`
+                                    : ''}
+                                </span>
+                              </div>
+                            </div>
+                            <span className="shrink-0 text-[11px] text-[var(--muted-foreground)] num-tabular">
+                              {formatLogDurationMs(item.durationMs)}
+                            </span>
+                          </div>
+
+                          <p className="line-clamp-2 break-words text-[12.5px] text-[var(--foreground)]">
+                            {item.summary || item.endpoint || '—'}
+                          </p>
+
+                          <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-[11.5px] text-[var(--muted-foreground)] num-tabular">
+                            <span>{formatLogTimestampUtc8(item.timestamp)}</span>
+                            {item.model && (
+                              <span className="font-mono-tech">{item.model}</span>
+                            )}
+                            {item.account && (
+                              <span className="truncate">{item.account}</span>
+                            )}
+                          </div>
+
+                          <div className="flex items-center justify-end gap-1.5 border-t border-[var(--border)]/70 pt-2">
+                            <Button
+                              variant="outline"
+                              size="sm"
+                              data-log-detail-trigger={item.rowKey}
+                              onClick={(e) => {
+                                detailTriggerRef.current = e.currentTarget
+                                setSelectedDetailScoped({ scopeKey, log: item })
+                              }}
+                            >
+                              <Eye
+                                className="size-3.5"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                              <span>详情</span>
+                            </Button>
+                            {rowDeletable && (
+                              <Button
+                                variant="danger-ghost"
+                                size="sm"
+                                disabled={deleteActionDisabled}
+                                aria-label={`删除日志 ${rowId}`}
+                                onClick={() =>
+                                  setDeleteConfirmScoped({
+                                    scopeKey,
+                                    mode: 'single',
+                                    ids: [rowId],
+                                  })
+                                }
+                              >
+                                <Trash2
+                                  className="size-3.5"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>删除</span>
+                              </Button>
+                            )}
+                          </div>
+                        </article>
+                      )
+                    })}
+              </div>
+            )
+          ) : (
+            <>
+              <table className="w-full shrink-0 border-separate border-spacing-0 text-left text-[13px]">
+                <thead className="sticky top-0 z-10 bg-[var(--card)] shadow-[inset_0_-1px_0_var(--border)]">
+                  <tr>
+                    <th
+                      scope="col"
+                      className="h-9 w-10 bg-[var(--card)] px-3 text-center align-middle shadow-[inset_0_-1px_0_var(--border)]"
+                    >
+                      <Checkbox
+                        checked={
+                          selection.allVisibleSelected
+                            ? true
+                            : selection.someVisibleSelected
+                              ? 'indeterminate'
+                              : false
+                        }
+                        disabled={
+                          deleteActionDisabled || deletableIds.length === 0
+                        }
+                        aria-label="全选本页可删日志"
+                        onCheckedChange={(checked) =>
+                          selection.toggleAllVisible(checked === true)
+                        }
+                      />
+                    </th>
+                    <th
+                      scope="col"
+                      className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                    >
+                      时间（UTC+8）
+                    </th>
+                    {showTypeChannel && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        类型 / 渠道
+                      </th>
+                    )}
+                    <th
+                      scope="col"
+                      className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                    >
+                      状态
+                    </th>
+                    {showEndpointModel && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        接口 / 模型
+                      </th>
+                    )}
+                    {showAccountDuration && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        账号 / 耗时
+                      </th>
+                    )}
+                    {showSummary && (
+                      <th
+                        scope="col"
+                        className="h-9 bg-[var(--card)] px-2.5 align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)]"
+                      >
+                        摘要
+                      </th>
+                    )}
+                    <th
+                      scope="col"
+                      className="dk-col-pin h-9 w-[96px] bg-[var(--card)] px-2.5 text-center align-middle text-[12px] font-medium whitespace-nowrap text-[var(--muted-foreground)] shadow-[inset_0_-1px_0_var(--border)] [thead_&]:bg-[var(--card)]"
+                    >
+                      操作
+                    </th>
+                  </tr>
+                </thead>
+
+                <tbody>
+                  {isInitialLoading
+                    ? showSkeleton &&
+                      Array.from({ length: 6 }, (_, idx) => (
+                        <tr
+                          key={`sys-log-skel-${idx}`}
+                          data-skeleton="true"
+                          aria-hidden="true"
+                          className="dk-sticky-row h-9 [&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-[var(--border)]"
+                        >
+                          {Array.from(
+                            { length: visibleColumnCount },
+                            (__, colIdx) => (
+                              <td
+                                key={`c-${colIdx}`}
+                                className={cn(
+                                  'h-9 px-3 align-middle',
+                                  colIdx === visibleColumnCount - 1 &&
+                                    'dk-col-pin',
+                                )}
+                              >
+                                <div className="console-skeleton h-3.5 w-3/4 rounded" />
+                              </td>
+                            ),
+                          )}
+                        </tr>
+                      ))
+                    : items.map((item) => {
+                        const statusMeta = formatLogStatusMeta(
+                          item.status,
+                          item.detail.statusCode ?? item.detail.httpStatus,
+                        )
+                        const rowDeletable = item.hasServerId && Boolean(item.id)
+                        const rowId = item.id ?? ''
+                        const isRowSelected =
+                          rowDeletable && selection.isSelected(rowId)
+                        const accountText = item.account || item.accountId || ''
+
+                        return (
+                          <tr
+                            key={item.rowKey}
+                            data-log-row={item.rowKey}
+                            data-selected={isRowSelected ? 'true' : undefined}
+                            className="dk-sticky-row h-9 transition-colors [&:not(:last-child)>td]:border-b [&:not(:last-child)>td]:border-[var(--border)]"
+                          >
+                            <td className="px-3 py-1.5 text-center align-middle">
+                              {rowDeletable ? (
+                                <Checkbox
+                                  checked={isRowSelected}
+                                  disabled={deleteActionDisabled}
+                                  aria-label={`选择日志 ${rowId}`}
+                                  onCheckedChange={(checked) =>
+                                    selection.toggleOne(rowId, checked === true)
+                                  }
+                                />
+                              ) : (
+                                <span
+                                  title="临时记录，不可删除"
+                                  className="text-[11px] text-[var(--subtle-foreground)]"
+                                >
+                                  —
+                                </span>
+                              )}
+                            </td>
+
+                            <td className="px-2.5 py-1.5 align-middle whitespace-nowrap">
+                              <span className="font-mono-tech text-[12px] text-[var(--foreground)] num-tabular">
+                                {formatLogTimestampUtc8(item.timestamp)}
+                              </span>
+                            </td>
+
+                            {showTypeChannel && (
+                              <td className="px-2.5 py-1.5 align-middle whitespace-nowrap">
+                                <div className="flex items-center gap-1.5 text-[12px]">
+                                  <span className="text-[var(--muted-foreground)]">
+                                    {formatLogTypeLabel(item.type)}
+                                  </span>
+                                  {item.channel && (
+                                    <>
+                                      <span
+                                        aria-hidden="true"
+                                        className="text-[var(--border-strong)]"
+                                      >
+                                        ·
+                                      </span>
+                                      <span className="font-medium text-[var(--foreground)]">
+                                        {formatTaskChannelLabel(item.channel)}
+                                      </span>
+                                    </>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+
+                            <td className="px-2.5 py-1.5 align-middle whitespace-nowrap">
+                              <Badge variant={statusMeta.variant}>
+                                {statusMeta.label}
+                              </Badge>
+                            </td>
+
+                            {showEndpointModel && (
+                              <td className="max-w-[230px] px-2.5 py-1.5 align-middle">
+                                <div className="space-y-0.5">
+                                  <div
+                                    className="truncate font-mono-tech text-[12px] text-[var(--foreground)]"
+                                    title={item.endpoint || undefined}
+                                  >
+                                    {item.endpoint || '—'}
+                                  </div>
+                                  {item.model ? (
+                                    <div className="dk-copyable text-[11px] text-[var(--muted-foreground)]">
+                                      <span
+                                        className="truncate font-mono-tech"
+                                        title={item.model}
+                                      >
+                                        {item.model}
+                                      </span>
+                                      <MicroCopyButton
+                                        value={item.model}
+                                        label={`复制模型 ${item.model}`}
+                                        copiedText="已复制模型名"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="text-[11px] text-[var(--subtle-foreground)]">
+                                      —
+                                    </div>
+                                  )}
+                                </div>
+                              </td>
+                            )}
+
+                            {showAccountDuration && (
+                              <td className="max-w-[180px] px-2.5 py-1.5 align-middle">
+                                <div className="space-y-0.5">
+                                  {accountText ? (
+                                    <div className="dk-copyable text-[12px] text-[var(--foreground)]">
+                                      <span
+                                        className="truncate"
+                                        title={accountText}
+                                      >
+                                        {accountText}
+                                      </span>
+                                      <MicroCopyButton
+                                        value={accountText}
+                                        label={`复制账号 ${accountText}`}
+                                        copiedText="已复制账号标识"
+                                      />
+                                    </div>
+                                  ) : (
+                                    <div className="text-[12px] text-[var(--subtle-foreground)]">
+                                      —
+                                    </div>
+                                  )}
+                                  <div className="text-[11px] text-[var(--muted-foreground)] num-tabular">
+                                    {formatLogDurationMs(item.durationMs)}
+                                  </div>
+                                </div>
+                              </td>
+                            )}
+
+                            {showSummary && (
+                              <td className="max-w-[280px] px-2.5 py-1.5 align-middle">
+                                <div
+                                  className="truncate text-[12.5px] text-[var(--foreground)]"
+                                  title={item.summary || undefined}
+                                >
+                                  {item.summary || '—'}
+                                </div>
+                              </td>
+                            )}
+
+                            <td className="dk-col-pin px-2 py-1.5 text-center align-middle">
+                              <div className="inline-flex items-center justify-center gap-0.5">
                                 <Tooltip>
                                   <TooltipTrigger asChild>
                                     <Button
                                       variant="ghost"
                                       size="icon-sm"
-                                      disabled={deleteActionDisabled}
-                                      aria-label={`删除日志 ${rowId}`}
-                                      onClick={() =>
-                                        setDeleteConfirmScoped({
+                                      data-log-detail-trigger={item.rowKey}
+                                      aria-label={`查看日志详情 ${item.id ?? item.rowKey}`}
+                                      onClick={(e) => {
+                                        detailTriggerRef.current = e.currentTarget
+                                        setSelectedDetailScoped({
                                           scopeKey,
-                                          mode: 'single',
-                                          ids: [rowId],
+                                          log: item,
                                         })
-                                      }
-                                      className="size-7 hover:text-[var(--status-abnormal)]"
+                                      }}
+                                      className="size-7 hover:text-[var(--primary-text)]"
                                     >
-                                      <Trash2
+                                      <Eye
                                         className="size-3.5"
+                                        strokeWidth={1.75}
                                         aria-hidden="true"
                                       />
                                     </Button>
                                   </TooltipTrigger>
                                   <TooltipContent side="bottom">
-                                    删除此条日志
+                                    查看详情
                                   </TooltipContent>
                                 </Tooltip>
-                              )}
-                            </div>
-                          </td>
-                        </tr>
-                      )
-                    })}
-              </tbody>
-            </table>
+
+                                {rowDeletable && (
+                                  <Tooltip>
+                                    <TooltipTrigger asChild>
+                                      <Button
+                                        variant="danger-ghost"
+                                        size="icon-sm"
+                                        disabled={deleteActionDisabled}
+                                        aria-label={`删除日志 ${rowId}`}
+                                        onClick={() =>
+                                          setDeleteConfirmScoped({
+                                            scopeKey,
+                                            mode: 'single',
+                                            ids: [rowId],
+                                          })
+                                        }
+                                        className="size-7"
+                                      >
+                                        <Trash2
+                                          className="size-3.5"
+                                          strokeWidth={1.75}
+                                          aria-hidden="true"
+                                        />
+                                      </Button>
+                                    </TooltipTrigger>
+                                    <TooltipContent side="bottom">
+                                      删除此条日志
+                                    </TooltipContent>
+                                  </Tooltip>
+                                )}
+                              </div>
+                            </td>
+                          </tr>
+                        )
+                      })}
+                </tbody>
+              </table>
+              {isEmpty && (
+                <div
+                  className="flex min-h-0 flex-1 flex-col items-center justify-center"
+                  aria-live="polite"
+                >
+                  <EmptyState
+                    variant="table"
+                    tone="neutral"
+                    title={
+                      hasActiveFilters
+                        ? '没有符合条件的系统日志'
+                        : '暂无系统日志'
+                    }
+                    description={
+                      hasActiveFilters
+                        ? '请调整上方筛选条件后重试'
+                        : '新产生的接口调用或账号事件将显示在此处'
+                    }
+                  />
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
 
-      {/* 勾选本页真实 ID 后才按需浮现的 DawmUI 轻浮动操作栏 (.dk-bulk-dock) */}
+      {/* 勾选本页真实 ID 后才按需浮现的 fixed 居中微磨砂浮岛操作条（0px 挤压表体） */}
       {selection.selectedCount > 0 && (
-        <div
-          data-testid="system-logs-bulk-dock"
-          role="region"
-          aria-label="本页已选日志操作栏"
-          className="dk-bulk-dock shrink-0 pt-0.5"
-        >
-          <div className="mx-auto flex w-fit max-w-full flex-wrap items-center gap-2 rounded-full border border-[var(--border-strong)] bg-[var(--popover)]/95 px-3.5 py-1.5 shadow-[var(--shadow-md)] backdrop-blur">
-            <span className="text-[12px] font-medium text-[var(--foreground)] num-tabular">
-              已选 {selection.selectedCount} 条（本页）
-            </span>
-            <Button
-              variant="destructive"
-              size="sm"
-              disabled={deleteActionDisabled}
-              title={
-                !canDelete
-                  ? '当前数据源未装配系统日志删除能力'
-                  : writeLockedByStaleData
-                    ? '当前列表刷新失败可能已过期，请刷新后再删除'
-                    : '仅删除本页已勾选且具备服务端真实 ID 的日志'
-              }
-              onClick={() => {
-                if (selection.selectedList.length === 0) return
-                setDeleteConfirmScoped({
-                  scopeKey,
-                  mode: 'batch',
-                  ids: [...selection.selectedList],
-                })
-              }}
-              className="h-7 px-2.5 text-[12px]"
-            >
-              <Trash2 className="size-3.5" aria-hidden="true" />
-              <span>删除已选 ({selection.selectedCount})</span>
-            </Button>
-            <Button
-              variant="ghost"
-              size="sm"
-              onClick={selection.clearSelection}
-              className="h-7 px-2 text-[12px]"
-            >
-              取消选择
-            </Button>
-          </div>
+        <div data-testid="system-logs-bulk-dock" className="contents">
+          <BulkActionDock
+            count={selection.selectedCount}
+            countLabel={`已选 ${selection.selectedCount} 条日志（本页）`}
+            clearLabel="取消选择"
+            ariaLabel="本页已选日志操作栏"
+            onClear={selection.clearSelection}
+            actions={[
+              {
+                key: 'delete',
+                label: '删除',
+                icon: (
+                  <Trash2
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                ),
+                danger: true,
+                disabled: deleteActionDisabled,
+                onClick: () => {
+                  if (selection.selectedList.length === 0) return
+                  setDeleteConfirmScoped({
+                    scopeKey,
+                    mode: 'batch',
+                    ids: [...selection.selectedList],
+                  })
+                },
+              },
+            ]}
+          />
         </div>
       )}
 
@@ -2224,7 +2190,7 @@ export function SystemLogsPanel({
                 className="w-full"
               />
               <p className="text-[11px] text-[var(--muted-foreground)]">
-                按服务端 account_id 匹配（非邮箱）
+                按账号编号匹配（非邮箱）
               </p>
             </div>
           </div>
@@ -2244,10 +2210,12 @@ export function SystemLogsPanel({
         </DialogContent>
       </Dialog>
 
-      {/* 系统日志脱敏详情抽屉 */}
+      {/* 系统日志脱敏详情抽屉（支持本页 Alt+↑/↓ 连续翻阅） */}
       <LogDetailDrawer
         log={activeDetailLog}
         isMobile={isMobile}
+        orderedRowKeys={orderedRowKeys}
+        onSelectRowKey={handleSelectDrawerRowKey}
         hasUpperOverlay={hasUpperOverlay || Boolean(activeDeleteConfirm)}
         triggerElementRef={detailTriggerRef}
         onClose={() => setSelectedDetailScoped(null)}

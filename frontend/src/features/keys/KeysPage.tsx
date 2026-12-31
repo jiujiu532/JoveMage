@@ -9,11 +9,9 @@ import {
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import {
   AlertTriangle,
-  FunnelX,
-  Inbox,
+  KeyRound,
   Plus,
   RefreshCw,
-  Search,
   ShieldAlert,
   X,
 } from 'lucide-react'
@@ -28,6 +26,7 @@ import { isAbortError } from '@/api/http'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useDrawerPager } from '@/hooks/useDrawerPager'
 import {
   useIsMidNarrowViewport,
   useIsMobileViewport,
@@ -48,8 +47,12 @@ import {
   type KeysUrlSearch,
 } from '@/lib/routes'
 import { cn } from '@/lib/utils'
+import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
+import { EmptyState } from '@/components/console/EmptyState'
+import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { StatPills, type StatPillItem } from '@/components/console/StatPills'
 import {
   TableColumnMenu,
@@ -57,8 +60,6 @@ import {
   type TableColumnMenuOption,
 } from '@/components/console/TableColumnMenu'
 import { Button } from '@/components/ui/button'
-import { Input } from '@/components/ui/input'
-import { RefreshButton } from '@/components/ui/refresh-button'
 import {
   Select,
   SelectContent,
@@ -66,11 +67,6 @@ import {
   SelectTrigger,
   SelectValue,
 } from '@/components/ui/select'
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '@/components/ui/tooltip'
 import {
   KeyConflictDiffDialog,
   type KeyConflictState,
@@ -226,6 +222,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
   const [searchInput, setSearchInput] = useState('')
   const [committedSearch, setCommittedSearch] = useState('')
   const isComposingRef = useRef(false)
+  const searchInputRef = useRef<HTMLInputElement | null>(null)
   const listScrollRef = useRef<HTMLDivElement | null>(null)
 
   // 3. 受会话代次隔离的业务与敏感状态
@@ -766,16 +763,44 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
     guard.requestGuardedAction(openCreateDrawerImmediate)
   }
 
-  const handleOpenEdit = (item: ApiKeyRecord) => {
-    if (
-      activeDrawer &&
-      activeDrawer.mode === 'edit' &&
-      activeDrawer.baseItem?.id === item.id
-    ) {
-      return
-    }
-    guard.requestGuardedAction(() => openEditDrawerImmediate(item))
-  }
+  const handleOpenEdit = useCallback(
+    (item: ApiKeyRecord) => {
+      if (
+        activeDrawer &&
+        activeDrawer.mode === 'edit' &&
+        activeDrawer.baseItem?.id === item.id
+      ) {
+        return
+      }
+      guard.requestGuardedAction(() => openEditDrawerImmediate(item))
+    },
+    [activeDrawer, guard, openEditDrawerImmediate],
+  )
+
+  const pagedKeyIds = useMemo(
+    () => paged.pageItems.map((item) => item.id),
+    [paged.pageItems],
+  )
+
+  const drawerPager = useDrawerPager({
+    open: activeDrawer !== null && activeDrawer.mode === 'edit',
+    activeId:
+      activeDrawer?.mode === 'edit' ? (activeDrawer.baseItem?.id ?? null) : null,
+    orderedIds: pagedKeyIds,
+    onSelect: (nextId) => {
+      const target =
+        paged.pageItems.find((item) => item.id === nextId) ??
+        allItems.find((item) => item.id === nextId)
+      if (!target) return
+      handleOpenEdit(target)
+    },
+    shortcutDisabled:
+      isWriting ||
+      Boolean(activeConflict) ||
+      Boolean(activeSecretModal) ||
+      Boolean(activeRowConfirm) ||
+      guard.isBlocked,
+  })
 
   const handleRequestCloseDrawer = () => {
     guard.requestGuardedAction(closeDrawerImmediate)
@@ -915,7 +940,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               baseGeneration,
               originalPatch,
               errorMessage:
-                '服务端返回的最新密钥列表缺少有效版本号（generation），无法安全重提。',
+                '服务端返回的最新密钥列表缺少有效同步版本，无法安全重提。',
             },
           })
           return
@@ -1014,7 +1039,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               phase: 'reload_failed',
               baseGeneration,
               errorMessage:
-                '服务端返回的最新密钥列表缺少有效版本号（generation），已锁定创建提交。',
+                '服务端返回的最新密钥列表缺少有效同步版本，已锁定创建提交。',
             },
           })
           return
@@ -1472,9 +1497,9 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
         kind: classified.kind,
         title:
           classified.kind === 'generation_conflict'
-            ? `${actionLabel}遇到版本冲突（409），已取消自动重放`
+            ? `${actionLabel}遇到配置版本冲突，已取消自动重放`
             : classified.kind === 'idempotency_conflict'
-              ? `${actionLabel}遇到幂等键冲突（409）`
+              ? `${actionLabel}请求已处理或参数冲突，请先刷新核对`
               : classified.kind === 'secret_replay_unavailable'
                 ? '轮换请求已处理，但一次性明文不可重放'
                 : classified.kind === 'outcome_unknown'
@@ -1775,7 +1800,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
         !isMobile && 'min-h-0 flex-1 [@media(max-height:480px)]:gap-1.5',
       )}
     >
-      {/* 工具栏：DawmUI .dk-toolbar-box 风格（私密搜索 + Radix 状态筛选 + 统计胶囊 + 刷新 + 新建） */}
+      {/* 工具栏：DawmUI .dk-toolbar-box 四象限（弹性搜索 + 带激活态筛选 + 150ms 骨架胶囊 + 紧凑刷新与列菜单） */}
       <section
         aria-label="应用密钥筛选与工具栏"
         className="flex shrink-0 flex-col gap-2"
@@ -1783,16 +1808,114 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
         {isMobile ? (
           <div className="space-y-2">
             <div className="flex items-center gap-2">
-              <div className="relative min-w-0 flex-1">
-                <Search
-                  className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                  aria-hidden="true"
-                />
-                <Input
+              <ExpandableSearchInput
+                inputRef={searchInputRef}
+                value={searchInput}
+                ariaLabel="搜索应用密钥"
+                placeholder="搜索名称、前缀、ID 或 IP…"
+                clearLabel="清空搜索关键词"
+                dataSlot="keys-search"
+                onCompositionStart={() => {
+                  isComposingRef.current = true
+                }}
+                onCompositionEnd={(event) => {
+                  isComposingRef.current = false
+                  const val = event.currentTarget.value
+                  setSearchInput(val)
+                  setCommittedSearch(val)
+                }}
+                onChange={(nextVal) => {
+                  setSearchInput(nextVal)
+                  if (!isComposingRef.current) {
+                    setCommittedSearch(nextVal)
+                  }
+                }}
+                onClear={() => {
+                  setSearchInput('')
+                  setCommittedSearch('')
+                }}
+                onKeyDown={(event) => {
+                  if (
+                    event.key === 'Enter' &&
+                    !isComposingRef.current &&
+                    !event.nativeEvent.isComposing
+                  ) {
+                    event.preventDefault()
+                    setCommittedSearch(searchInput)
+                  }
+                }}
+              />
+
+              <RefreshIconButton
+                fetching={keysQuery.isFetching}
+                stale={isRefreshError}
+                onRefresh={handleManualRefresh}
+                label="刷新密钥列表"
+              />
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <Select
+                value={status}
+                onValueChange={(value) =>
+                  handleStatusChange(value as KeysStatusFilter)
+                }
+              >
+                <SelectTrigger
+                  size="sm"
+                  filtered={status !== 'all'}
+                  aria-label="筛选密钥状态"
+                  className="w-[112px] px-2.5 text-[12.5px]"
+                >
+                  <SelectValue placeholder="全部状态" />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="all">全部状态</SelectItem>
+                  <SelectItem value="enabled">已启用</SelectItem>
+                  <SelectItem value="disabled">已禁用</SelectItem>
+                </SelectContent>
+              </Select>
+
+              <ClearFiltersButton
+                visible={hasActiveFilters}
+                label="清除筛选条件"
+                focusAfterClearRef={searchInputRef}
+                onClear={handleClearFilters}
+              />
+
+              <Button
+                id="keys-create-trigger"
+                variant="primary"
+                size="sm"
+                disabled={writeLocked}
+                onClick={handleOpenCreate}
+                className="ml-auto h-8 px-3 text-[12.5px]"
+              >
+                <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <span>新建密钥</span>
+              </Button>
+            </div>
+
+            <div role="status" aria-live="polite">
+              <StatPills
+                ariaLabel="应用密钥统计"
+                items={statPillItems}
+                loading={isInitialLoading}
+              />
+            </div>
+          </div>
+        ) : (
+          <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
+            {/* DawmUI 四象限工具栏 Row 1：左 .dk-tb-filters 筛选簇，右 .dk-tb-actions 唯一实心赤陶主 CTA */}
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="dk-tb-filters flex min-w-0 flex-1 flex-wrap items-center gap-2">
+                <ExpandableSearchInput
+                  inputRef={searchInputRef}
                   value={searchInput}
-                  aria-label="搜索应用密钥"
-                  placeholder="搜索名称、前缀、ID、渠道或 IP…"
-                  className="pl-8 pr-8"
+                  ariaLabel="搜索应用密钥"
+                  placeholder="搜索名称、前缀、ID 或 IP…"
+                  clearLabel="清空搜索关键词"
+                  dataSlot="keys-search"
                   onCompositionStart={() => {
                     isComposingRef.current = true
                   }}
@@ -1802,12 +1925,15 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                     setSearchInput(val)
                     setCommittedSearch(val)
                   }}
-                  onChange={(event) => {
-                    const nextVal = event.target.value
+                  onChange={(nextVal) => {
                     setSearchInput(nextVal)
                     if (!isComposingRef.current) {
                       setCommittedSearch(nextVal)
                     }
+                  }}
+                  onClear={() => {
+                    setSearchInput('')
+                    setCommittedSearch('')
                   }}
                   onKeyDown={(event) => {
                     if (
@@ -1820,133 +1946,6 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                     }
                   }}
                 />
-                {searchInput.length > 0 && (
-                  <button
-                    type="button"
-                    aria-label="清空搜索关键词"
-                    onClick={() => {
-                      setSearchInput('')
-                      setCommittedSearch('')
-                    }}
-                    className="absolute right-1.5 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)]"
-                  >
-                    <X className="h-3.5 w-3.5" aria-hidden="true" />
-                  </button>
-                )}
-              </div>
-
-              <RefreshButton
-                label="刷新密钥列表"
-                disabled={keysQuery.isFetching}
-                onRefresh={handleManualRefresh}
-              />
-            </div>
-
-            <div className="flex flex-wrap items-center gap-2">
-              <Select
-                value={status}
-                onValueChange={(value) =>
-                  handleStatusChange(value as KeysStatusFilter)
-                }
-              >
-                <SelectTrigger
-                  aria-label="筛选密钥状态"
-                  className="h-8 w-[112px] px-2.5 text-[12.5px]"
-                >
-                  <SelectValue placeholder="全部状态" />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部状态</SelectItem>
-                  <SelectItem value="enabled">已启用</SelectItem>
-                  <SelectItem value="disabled">已禁用</SelectItem>
-                </SelectContent>
-              </Select>
-
-              {hasActiveFilters && (
-                <Button
-                  variant="ghost"
-                  size="icon-sm"
-                  aria-label="清除筛选条件"
-                  onClick={handleClearFilters}
-                  className="text-[var(--primary-text)] hover:bg-[var(--primary-soft)]"
-                >
-                  <FunnelX className="size-4" aria-hidden="true" />
-                </Button>
-              )}
-
-              <Button
-                id="keys-create-trigger"
-                variant="primary"
-                size="sm"
-                disabled={writeLocked}
-                onClick={handleOpenCreate}
-                className="ml-auto h-8 px-3 text-[12.5px]"
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                <span>新建密钥</span>
-              </Button>
-            </div>
-
-            <div role="status" aria-live="polite">
-              <StatPills ariaLabel="应用密钥统计" items={statPillItems} />
-            </div>
-          </div>
-        ) : (
-          <div className="dk-toolbar-box space-y-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2.5 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:space-y-1 [@media(max-height:480px)]:py-1">
-            {/* DawmUI 四象限工具栏 Row 1：左 .dk-tb-filters 筛选簇，右 .dk-tb-actions 唯一实心创建按钮 */}
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="dk-tb-filters flex min-w-0 flex-wrap items-center gap-2">
-                <div className="relative w-[268px] min-w-0 transition-[width] duration-200 ease-out focus-within:w-[316px]">
-                  <Search
-                    className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[var(--muted-foreground)]"
-                    aria-hidden="true"
-                  />
-                  <Input
-                    value={searchInput}
-                    aria-label="搜索应用密钥"
-                    placeholder="搜索名称、前缀、ID、渠道或 IP…"
-                    className="h-8 pl-8 pr-7 text-[13px]"
-                    onCompositionStart={() => {
-                      isComposingRef.current = true
-                    }}
-                    onCompositionEnd={(event) => {
-                      isComposingRef.current = false
-                      const val = event.currentTarget.value
-                      setSearchInput(val)
-                      setCommittedSearch(val)
-                    }}
-                    onChange={(event) => {
-                      const nextVal = event.target.value
-                      setSearchInput(nextVal)
-                      if (!isComposingRef.current) {
-                        setCommittedSearch(nextVal)
-                      }
-                    }}
-                    onKeyDown={(event) => {
-                      if (
-                        event.key === 'Enter' &&
-                        !isComposingRef.current &&
-                        !event.nativeEvent.isComposing
-                      ) {
-                        event.preventDefault()
-                        setCommittedSearch(searchInput)
-                      }
-                    }}
-                  />
-                  {searchInput.length > 0 && (
-                    <button
-                      type="button"
-                      aria-label="清空搜索关键词"
-                      onClick={() => {
-                        setSearchInput('')
-                        setCommittedSearch('')
-                      }}
-                      className="absolute right-1 top-1/2 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
-                    >
-                      <X className="h-3.5 w-3.5" aria-hidden="true" />
-                    </button>
-                  )}
-                </div>
 
                 <Select
                   value={status}
@@ -1955,8 +1954,10 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                   }
                 >
                   <SelectTrigger
+                    size="sm"
+                    filtered={status !== 'all'}
                     aria-label="筛选密钥状态"
-                    className="h-8 w-[112px] shrink-0 px-2.5 text-[12.5px]"
+                    className="w-[112px] shrink-0 px-2.5 text-[12.5px]"
                   >
                     <SelectValue placeholder="全部状态" />
                   </SelectTrigger>
@@ -1967,24 +1968,12 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                   </SelectContent>
                 </Select>
 
-                <div className="size-8 shrink-0">
-                  {hasActiveFilters && (
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          variant="ghost"
-                          size="icon-sm"
-                          aria-label="清除筛选条件"
-                          onClick={handleClearFilters}
-                          className="text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
-                        >
-                          <FunnelX className="size-4" aria-hidden="true" />
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent side="bottom">清除全部筛选</TooltipContent>
-                    </Tooltip>
-                  )}
-                </div>
+                <ClearFiltersButton
+                  visible={hasActiveFilters}
+                  label="清除筛选条件"
+                  focusAfterClearRef={searchInputRef}
+                  onClear={handleClearFilters}
+                />
               </div>
 
               <div className="dk-tb-actions ml-auto flex shrink-0 items-center gap-1.5">
@@ -1996,23 +1985,29 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                   onClick={handleOpenCreate}
                   className="h-8 px-3 text-[12.5px]"
                 >
-                  <Plus className="size-3.5" aria-hidden="true" />
+                  <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                   <span>新建密钥</span>
                 </Button>
               </div>
             </div>
 
-            {/* DawmUI 四象限工具栏 Row 2：无横线，左独立 28px 竖条只读统计胶囊，右 28px 维护簇（刷新 + 视图） */}
+            {/* DawmUI 四象限工具栏 Row 2：无横线，左独立 28px 竖条只读统计胶囊（150ms 延迟骨架），右 28px 维护簇（刷新 + 视图） */}
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div role="status" aria-live="polite">
-                <StatPills ariaLabel="应用密钥统计" items={statPillItems} />
+                <StatPills
+                  ariaLabel="应用密钥统计"
+                  items={statPillItems}
+                  loading={isInitialLoading}
+                />
               </div>
 
               <div className="dk-toolbar-maint ml-auto flex shrink-0 items-center gap-1.5">
-                <RefreshButton
-                  label="刷新密钥列表"
-                  disabled={keysQuery.isFetching}
+                <RefreshIconButton
+                  compact
+                  fetching={keysQuery.isFetching}
+                  stale={isRefreshError}
                   onRefresh={handleManualRefresh}
+                  label="刷新密钥列表"
                 />
                 <TableColumnMenu
                   columns={KEYS_COLUMN_OPTIONS}
@@ -2036,10 +2031,11 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
           <div className="flex min-w-0 items-start gap-2">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>
-              当前密钥列表缺少有效版本号（generation），写操作已安全锁定；请点击刷新按钮重新拉取后再执行新建、编辑、启停、轮换或删除。
+              当前密钥列表缺少有效同步版本，写操作已安全锁定；请点击刷新按钮重新拉取后再执行新建、编辑、启停、轮换或删除。
             </span>
           </div>
           <Button
@@ -2062,6 +2058,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
           <div className="flex min-w-0 items-start gap-2">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <div className="min-w-0 space-y-0.5">
@@ -2094,6 +2091,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
           <div className="flex min-w-0 items-start gap-2">
             <AlertTriangle
               className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <span>{POST_WRITE_RELOAD_FAILED_NOTICE}</span>
@@ -2104,7 +2102,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
             disabled={keysQuery.isFetching}
             onClick={() => void handleManualRefresh()}
           >
-            <RefreshCw className="size-3.5" aria-hidden="true" />
+            <RefreshCw className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             <span>手动刷新</span>
           </Button>
         </div>
@@ -2127,6 +2125,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
           <div className="flex min-w-0 items-start gap-2">
             <ShieldAlert
               className="mt-0.5 size-4 shrink-0"
+              strokeWidth={1.75}
               aria-hidden="true"
             />
             <div className="min-w-0 space-y-0.5">
@@ -2152,7 +2151,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               onClick={() => setPageWriteNotice(null)}
               className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
             >
-              <X className="size-3.5" aria-hidden="true" />
+              <X className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
             </button>
           </div>
         </div>
@@ -2185,7 +2184,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               className="flex flex-1 flex-col items-center justify-center gap-3 rounded-xl border border-[var(--status-abnormal-border)] bg-[var(--card)] px-6 py-10 text-center shadow-[var(--shadow-sm)]"
             >
               <div className="inline-flex h-10 w-10 items-center justify-center rounded-full bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]">
-                <AlertTriangle className="h-5 w-5" aria-hidden="true" />
+                <AlertTriangle className="h-5 w-5" strokeWidth={1.75} aria-hidden="true" />
               </div>
               <div className="space-y-1">
                 <h2 className="text-[15px] font-semibold text-[var(--foreground)]">
@@ -2206,20 +2205,22 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
             </div>
           ) : isMobile ? (
             isEmpty ? (
-              <div className="flex min-h-[30dvh] flex-col items-center justify-center gap-1.5 rounded-xl border border-[var(--border)] bg-[var(--card)] px-4 py-10 text-center">
-                <Inbox
-                  className="size-8 text-[var(--subtle-foreground)]"
-                  aria-hidden="true"
-                />
-                <p className="text-[14px] font-medium text-[var(--foreground)]">
-                  {hasActiveFilters ? '没有符合条件的密钥' : '暂无应用 API 密钥'}
-                </p>
-                <p className="text-[12px] text-[var(--muted-foreground)]">
-                  {hasActiveFilters
+              <EmptyState
+                variant="fill"
+                tone={hasActiveFilters ? 'neutral' : 'primary'}
+                icon={
+                  hasActiveFilters ? undefined : (
+                    <KeyRound strokeWidth={1.75} />
+                  )
+                }
+                title={hasActiveFilters ? '没有符合条件的密钥' : '暂无应用 API 密钥'}
+                description={
+                  hasActiveFilters
                     ? '请调整或清除上方筛选条件后重试'
-                    : '点击“新建密钥”签发第一把外部调用凭据'}
-                </p>
-              </div>
+                    : '点击“新建密钥”签发第一把外部调用凭据'
+                }
+                className="min-h-[30dvh]"
+              />
             ) : (
               <KeysCards
                 items={paged.pageItems}
@@ -2234,36 +2235,40 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                 onRequestDelete={handleRequestDelete}
               />
             )
-          ) : isEmpty ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-1.5 px-4 py-12 text-center">
-              <Inbox
-                className="size-8 text-[var(--subtle-foreground)] [@media(max-height:440px)]:hidden"
-                aria-hidden="true"
-              />
-              <p className="text-[14px] font-medium text-[var(--foreground)]">
-                {hasActiveFilters ? '没有符合条件的密钥' : '暂无应用 API 密钥'}
-              </p>
-              <p className="text-[12px] text-[var(--muted-foreground)]">
-                {hasActiveFilters
-                  ? '请调整或清除上方筛选条件后重试'
-                  : '点击右上角“新建密钥”签发第一把应用 API Key'}
-              </p>
-            </div>
           ) : (
-            <KeysTable
-              items={paged.pageItems}
-              channelLabelMap={channelLabelMap}
-              canManage={canManage}
-              writeLocked={writeLocked}
-              isMidNarrow={isMidNarrow}
-              isInitialLoading={isInitialLoading}
-              showSkeleton={showSkeleton}
-              columnVisibility={columnVisibility.visible}
-              onOpenEdit={handleOpenEdit}
-              onRequestToggle={handleRequestToggle}
-              onRequestRotate={handleRequestRotate}
-              onRequestDelete={handleRequestDelete}
-            />
+            <>
+              <KeysTable
+                items={paged.pageItems}
+                channelLabelMap={channelLabelMap}
+                canManage={canManage}
+                writeLocked={writeLocked}
+                isMidNarrow={isMidNarrow}
+                isInitialLoading={isInitialLoading}
+                showSkeleton={showSkeleton}
+                columnVisibility={columnVisibility.visible}
+                onOpenEdit={handleOpenEdit}
+                onRequestToggle={handleRequestToggle}
+                onRequestRotate={handleRequestRotate}
+                onRequestDelete={handleRequestDelete}
+              />
+              {isEmpty && (
+                <EmptyState
+                  variant="table"
+                  tone={hasActiveFilters ? 'neutral' : 'primary'}
+                  icon={
+                    hasActiveFilters ? undefined : (
+                      <KeyRound strokeWidth={1.75} />
+                    )
+                  }
+                  title={hasActiveFilters ? '没有符合条件的密钥' : '暂无应用 API 密钥'}
+                  description={
+                    hasActiveFilters
+                      ? '请调整或清除上方筛选条件后重试'
+                      : '点击右上角“新建密钥”签发第一把应用 API Key'
+                  }
+                />
+              )}
+            </>
           )}
         </div>
       </div>
@@ -2282,7 +2287,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
         onPageSizeChange={handlePageSizeChange}
       />
 
-      {/* 创建 / 查看 / 编辑抽屉 */}
+      {/* 创建 / 查看 / 编辑抽屉（编辑/查看模式支持本页连续翻阅，脏态切条经离页守卫拦截） */}
       <KeyFormDrawer
         session={activeDrawer}
         channels={catalogChannels}
@@ -2293,6 +2298,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
         outcomeUnknownLocked={outcomeUnknownLocked}
         drawerError={drawerError}
         hasUpperOverlay={Boolean(activeConflict) || guard.isBlocked}
+        pager={drawerPager}
         currentDraftRef={currentDraftRef}
         onDirtyChange={setDrawerDirty}
         onRequestClose={handleRequestCloseDrawer}

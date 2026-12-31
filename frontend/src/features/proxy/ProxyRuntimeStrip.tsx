@@ -42,7 +42,7 @@ export function ProxyRuntimeStrip({
     status?.egressLabel ||
     (status?.egressKey ? maskProxyUrlForDisplay(status.egressKey) : '') ||
     (aggregate?.defaultRef ? maskProxyUrlForDisplay(aggregate.defaultRef) : '') ||
-    '未配置显式代理'
+    '未显式配置'
 
   const accountGroupBindings = aggregate
     ? aggregate.accountGroups.filter(
@@ -50,30 +50,42 @@ export function ProxyRuntimeStrip({
       ).length
     : null
 
+  const sourceSummary = status
+    ? runtimeCfg?.enabled
+      ? `${formatProxySourceLabel(status.proxySource)} · ${
+          runtimeCfg.egressMode === 'single_proxy' ? '单代理覆盖' : '直连覆盖'
+        }`
+      : formatProxySourceLabel(status.proxySource)
+    : '—'
+
   return (
     <div
       aria-label="代理运行态只读状态条"
-      className="border-b border-[var(--border)] bg-[var(--canvas)]/45 px-5 py-3 text-[12px]"
+      className="border-b border-[var(--border)] bg-[var(--canvas)]/40 px-5 py-2.5 text-[12px]"
     >
       {(runtimeError || aggregateError) && (
         <div
           role="status"
           className="mb-2 inline-flex items-center gap-1.5 text-[11.5px] text-[var(--status-limited)]"
         >
-          <AlertTriangle className="size-3.5 shrink-0" aria-hidden="true" />
+          <AlertTriangle
+            className="size-3.5 shrink-0"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
           <span>
             {runtimeError && aggregateError
-              ? '运行态与聚合只读快照暂不可用'
+              ? '运行态与关联概览暂不可用'
               : runtimeError
-                ? '运行态快照读取失败'
-                : '聚合状态读取失败'}
+                ? '运行态状态读取失败'
+                : '关联概览读取失败'}
           </span>
         </div>
       )}
 
       {loading && !status && !aggregate ? (
         <div
-          className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4"
+          className="grid grid-cols-2 gap-x-5 gap-y-2 sm:grid-cols-4"
           aria-busy="true"
         >
           <div className="console-skeleton h-8 rounded" />
@@ -82,10 +94,10 @@ export function ProxyRuntimeStrip({
           <div className="console-skeleton h-8 rounded" />
         </div>
       ) : (
-        <dl className="grid grid-cols-1 gap-x-5 gap-y-2 sm:grid-cols-2 lg:grid-cols-4">
+        <dl className="grid grid-cols-2 gap-x-5 gap-y-2 sm:grid-cols-4">
           <div className="min-w-0">
             <dt className="text-[11px] text-[var(--muted-foreground)]">
-              运行态出口
+              当前生效出口
             </dt>
             <dd
               className="mt-0.5 truncate font-medium text-[var(--foreground)]"
@@ -97,26 +109,21 @@ export function ProxyRuntimeStrip({
 
           <div className="min-w-0">
             <dt className="text-[11px] text-[var(--muted-foreground)]">
-              来源与模式
+              出口来源
             </dt>
-            <dd className="mt-0.5 truncate text-[var(--foreground)]">
-              {status
-                ? `${formatProxySourceLabel(status.proxySource)} · ${
-                    runtimeCfg?.enabled
-                      ? runtimeCfg.egressMode === 'single_proxy'
-                        ? '单代理覆盖'
-                        : '直连模式'
-                      : '独立覆盖未启用'
-                  }`
-                : '—'}
+            <dd
+              className="mt-0.5 truncate text-[var(--foreground)]"
+              title={sourceSummary}
+            >
+              {sourceSummary}
             </dd>
           </div>
 
           <div className="min-w-0">
             <dt className="text-[11px] text-[var(--muted-foreground)]">
-              运行态参考并发
+              参考并发
             </dt>
-            <dd className="mt-0.5 truncate text-[var(--foreground)] num-tabular">
+            <dd className="mt-0.5 truncate text-[var(--foreground)] tabular-nums">
               {status
                 ? formatConcurrencyLabel(status.imageConcurrencyLimit)
                 : '—'}
@@ -125,11 +132,11 @@ export function ProxyRuntimeStrip({
 
           <div className="min-w-0">
             <dt className="text-[11px] text-[var(--muted-foreground)]">
-              聚合视图关联
+              关联概览
             </dt>
-            <dd className="mt-0.5 truncate text-[var(--foreground)] num-tabular">
+            <dd className="mt-0.5 truncate text-[var(--foreground)] tabular-nums">
               {aggregate
-                ? `${aggregate.groups.length} 组 · ${aggregate.namedProfiles.length} 命名配置 · ${accountGroupBindings ?? 0} 账号组绑定`
+                ? `${aggregate.groups.length} 组 · ${aggregate.namedProfiles.length} 命名 · ${accountGroupBindings ?? 0} 账号组`
                 : '—'}
             </dd>
           </div>

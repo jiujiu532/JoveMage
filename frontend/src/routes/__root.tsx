@@ -9,7 +9,7 @@ import {
   useRouter,
   useRouterState,
 } from '@tanstack/react-router'
-import { Toaster } from 'sonner'
+import { Toaster } from '@/components/ui/sonner'
 import type { ConsoleAuthService } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import {
@@ -18,7 +18,6 @@ import {
   SessionUncertainView,
 } from '@/features/auth/AuthGateViews'
 import { useAuthSession } from '@/hooks/useAuthSession'
-import { useTheme } from '@/hooks/useTheme'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
   clearConsoleSessionEphemeralState,
@@ -52,7 +51,6 @@ const KNOWN_CONSOLE_PATHS = new Set([
 function RootLayout() {
   const { auth } = useConsoleServices()
   const session = useAuthSession()
-  const { resolved } = useTheme()
   const navigate = useNavigate()
   const router = useRouter()
   const pathname = useRouterState({
@@ -194,17 +192,7 @@ function RootLayout() {
   return (
     <>
       {content}
-      <Toaster
-        position="top-center"
-        theme={resolved}
-        toastOptions={{
-          style: {
-            background: 'var(--popover)',
-            color: 'var(--foreground)',
-            border: '1px solid var(--border-strong)',
-          },
-        }}
-      />
+      <Toaster />
     </>
   )
 }

@@ -1,6 +1,6 @@
 import * as React from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { BookmarkPlus, Plus } from 'lucide-react'
+import { Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import type {
   ProxyGroupDeleteResult,
@@ -23,9 +23,10 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
-import { StatPills } from '@/components/console/StatPills'
+import { RefreshIconButton } from '@/components/console/RefreshIconButton'
 import { Button } from '@/components/ui/button'
-import { RefreshButton } from '@/components/ui/refresh-button'
+import { Card } from '@/components/ui/card'
+import { SegmentedControl } from '@/components/ui/segmented-control'
 import {
   EgressSettingsSection,
   type EgressSettingsSectionHandle,
@@ -48,7 +49,6 @@ import { ProxyProfilesSection } from './ProxyProfilesSection'
 import {
   classifyProxyError,
   createProxyIdempotencyKey,
-  formatEgressDisplayLabel,
   restoreProxyFocus,
 } from './proxyHelpers'
 
@@ -64,9 +64,7 @@ interface DeleteProfileConfirmState {
   triggerEl: HTMLElement | null
 }
 
-function compactPillValue(value: string, maxLen = 28): string {
-  return value.length > maxLen ? `${value.slice(0, maxLen - 1)}…` : value
-}
+type ProxyListTab = 'groups' | 'profiles'
 
 function ProxyWorkspace({
   sessionEpoch,
@@ -178,6 +176,8 @@ function ProxyWorkspace({
 
   const [egressDirty, setEgressDirty] = React.useState(false)
   const [egressSaving, setEgressSaving] = React.useState(false)
+  const [activeListTab, setActiveListTab] =
+    React.useState<ProxyListTab>('groups')
 
   const [groupEditorSession, setGroupEditorSession] =
     React.useState<ProxyGroupEditorSession | null>(null)
@@ -1117,38 +1117,6 @@ function ProxyWorkspace({
     }
   }
 
-  // -------------------------------------------------------------------------
-  // 顶部只读状态摘要统计
-  // -------------------------------------------------------------------------
-  const enabledGroupsCount = groups.filter((g) => g.enabled).length
-  const totalNodesCount = groups.reduce((acc, g) => acc + g.nodes.length, 0)
-  const enabledNodesCount = groups.reduce(
-    (acc, g) => acc + g.nodes.filter((n) => n.enabled).length,
-    0,
-  )
-
-  const defaultSummaryLabel = settingsQuery.data
-    ? formatEgressDisplayLabel(
-        settingsQuery.data.proxy,
-        'default',
-        groups,
-        profiles,
-      )
-    : settingsQuery.isError
-      ? '读取失败'
-      : '读取中…'
-
-  const fallbackSummaryLabel = settingsQuery.data
-    ? formatEgressDisplayLabel(
-        settingsQuery.data.fallbackProxy,
-        'fallback',
-        groups,
-        profiles,
-      )
-    : settingsQuery.isError
-      ? '读取失败'
-      : '读取中…'
-
   const settingsErrorMessage = settingsQuery.isError
     ? classifyProxyError(
         settingsQuery.error,
@@ -1163,104 +1131,43 @@ function ProxyWorkspace({
         .message
     : null
 
+  const isAnyFetching =
+    settingsQuery.isFetching ||
+    groupsQuery.isFetching ||
+    profilesQuery.isFetching ||
+    aggregateQuery.isFetching ||
+    runtimeQuery.isFetching
+
+  const isAnyReadError =
+    settingsQuery.isError ||
+    groupsQuery.isError ||
+    profilesQuery.isError ||
+    aggregateQuery.isError ||
+    runtimeQuery.isError
+
+  const listTabOptions = React.useMemo(
+    () =>
+      [
+        {
+          value: 'groups' as const,
+          label: '代理组与节点',
+          count: groups.length,
+        },
+        {
+          value: 'profiles' as const,
+          label: '命名代理配置',
+          count: profiles.length,
+        },
+      ] as const,
+    [groups.length, profiles.length],
+  )
+
   return (
     <section
       aria-label="代理管理工作区"
-      className="min-w-0 space-y-4"
+      className={`flex w-full min-w-0 flex-1 flex-col gap-4 ${egressDirty ? 'pb-16' : 'pb-4'}`}
     >
-      {/* 顶部扁平只读统计胶囊与操作条（无外框，零虚构测速/自动重试/批量按钮） */}
-      <div
-        aria-label="代理状态摘要与操作栏"
-        className="flex flex-wrap items-center justify-between gap-2.5"
-      >
-        <StatPills
-          ariaLabel="代理状态汇总"
-          items={[
-            {
-              id: 'default-egress',
-              label: '默认出口',
-              value: compactPillValue(defaultSummaryLabel),
-              tone: settingsQuery.isError
-                ? 'err'
-                : settingsQuery.data?.hasProxy
-                  ? 'primary'
-                  : 'neutral',
-              title: `默认出口：${defaultSummaryLabel}`,
-            },
-            {
-              id: 'fallback-egress',
-              label: '备用出口',
-              value: compactPillValue(fallbackSummaryLabel),
-              tone: settingsQuery.isError
-                ? 'err'
-                : settingsQuery.data?.hasFallbackProxy
-                  ? 'info'
-                  : 'neutral',
-              title: `备用出口：${fallbackSummaryLabel}`,
-            },
-            {
-              id: 'proxy-groups',
-              label: '代理组',
-              value: `${enabledGroupsCount}/${groups.length}`,
-              tone: groupsQuery.isError
-                ? 'err'
-                : enabledGroupsCount > 0
-                  ? 'ok'
-                  : 'neutral',
-              title: `已启用代理组 ${enabledGroupsCount} / 共 ${groups.length}`,
-            },
-            {
-              id: 'proxy-nodes',
-              label: '节点',
-              value: `${enabledNodesCount}/${totalNodesCount}`,
-              tone: groupsQuery.isError
-                ? 'err'
-                : enabledNodesCount > 0
-                  ? 'info'
-                  : 'neutral',
-              title: `已启用节点 ${enabledNodesCount} / 共 ${totalNodesCount}`,
-            },
-          ]}
-        />
-
-        <div className="flex shrink-0 flex-wrap items-center gap-2">
-          <RefreshButton
-            label="刷新代理配置"
-            disabled={!authenticated}
-            onRefresh={refreshAllReadViews}
-          />
-          <Button
-            variant="outline"
-            size="sm"
-            disabled={
-              !canWriteProfiles ||
-              !isValidGeneration(profilesGeneration) ||
-              profilesQuery.isError ||
-              profileActionLocked
-            }
-            onClick={(event) => handleOpenCreateProfile(event.currentTarget)}
-          >
-            <BookmarkPlus className="size-3.5" aria-hidden="true" />
-            <span>新建命名配置</span>
-          </Button>
-          <Button
-            variant="primary"
-            size="sm"
-            disabled={
-              !canWriteGroups ||
-              !isValidGeneration(groupsGeneration) ||
-              groupsQuery.isError ||
-              groupActionLocked
-            }
-            onClick={(event) => handleOpenCreateGroup(event.currentTarget)}
-          >
-            <Plus className="size-3.5" aria-hidden="true" />
-            <span>新建代理组</span>
-          </Button>
-        </div>
-      </div>
-
-      {/* Layer 1: 默认与备用出口配置（settings 域） */}
+      {/* 上半部：紧凑默认与备用出口配置卡（settings 域） */}
       <EgressSettingsSection
         ref={egressRef}
         settings={settingsQuery.data}
@@ -1282,42 +1189,110 @@ function ProxyWorkspace({
         onSavingChange={setEgressSaving}
       />
 
-      {/* Layer 2: 代理组与节点（proxy 域） */}
-      <ProxyGroupsSection
-        groups={groups}
-        generation={groupsGeneration}
-        aggregate={aggregateQuery.data}
-        loading={groupsQuery.isPending}
-        error={groupsErrorMessage}
-        canWrite={canWriteGroups}
-        togglingGroupId={togglingGroupId}
-        deletingGroupId={deletingGroupId}
-        actionLocked={groupActionLocked}
-        notice={groupNotice}
-        onDismissNotice={() => setGroupNotice(null)}
-        onRetryRead={() => groupsQuery.refetch()}
-        onEditGroup={handleOpenEditGroup}
-        onToggleGroup={(group) => void handleQuickToggleGroup(group)}
-        onDeleteGroup={handleRequestDeleteGroup}
-      />
+      {/* 下半部：唯一主列表卡（2-Tab 统一承载「代理组与节点」与「命名代理配置」，proxy 域） */}
+      <Card
+        aria-label="代理资源列表"
+        className="flex min-h-[320px] min-w-0 flex-1 flex-col overflow-hidden"
+      >
+        <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-5 py-2.5">
+          <SegmentedControl
+            ariaLabel="代理列表分类"
+            value={activeListTab}
+            onValueChange={setActiveListTab}
+            options={listTabOptions}
+          />
 
-      {/* Layer 3: 命名代理配置（proxy 域） */}
-      <ProxyProfilesSection
-        profiles={profiles}
-        generation={profilesGeneration}
-        loading={profilesQuery.isPending}
-        error={profilesErrorMessage}
-        canWrite={canWriteProfiles}
-        togglingProfileId={togglingProfileId}
-        deletingProfileId={deletingProfileId}
-        actionLocked={profileActionLocked}
-        notice={profileNotice}
-        onDismissNotice={() => setProfileNotice(null)}
-        onRetryRead={() => profilesQuery.refetch()}
-        onEditProfile={handleOpenEditProfile}
-        onToggleProfile={(profile) => void handleQuickToggleProfile(profile)}
-        onDeleteProfile={handleRequestDeleteProfile}
-      />
+          <div className="flex shrink-0 items-center gap-2">
+            {activeListTab === 'groups' ? (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={
+                  !canWriteGroups ||
+                  !isValidGeneration(groupsGeneration) ||
+                  groupsQuery.isError ||
+                  groupActionLocked
+                }
+                onClick={(event) => handleOpenCreateGroup(event.currentTarget)}
+              >
+                <Plus
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>新建代理组</span>
+              </Button>
+            ) : (
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={
+                  !canWriteProfiles ||
+                  !isValidGeneration(profilesGeneration) ||
+                  profilesQuery.isError ||
+                  profileActionLocked
+                }
+                onClick={(event) =>
+                  handleOpenCreateProfile(event.currentTarget)
+                }
+              >
+                <Plus
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>新建命名配置</span>
+              </Button>
+            )}
+
+            <RefreshIconButton
+              compact
+              fetching={isAnyFetching}
+              stale={isAnyReadError}
+              label="刷新代理配置"
+              disabled={!authenticated}
+              onRefresh={refreshAllReadViews}
+            />
+          </div>
+        </div>
+
+        {activeListTab === 'groups' ? (
+          <ProxyGroupsSection
+            groups={groups}
+            generation={groupsGeneration}
+            aggregate={aggregateQuery.data}
+            loading={groupsQuery.isPending}
+            error={groupsErrorMessage}
+            canWrite={canWriteGroups}
+            togglingGroupId={togglingGroupId}
+            deletingGroupId={deletingGroupId}
+            actionLocked={groupActionLocked}
+            notice={groupNotice}
+            onDismissNotice={() => setGroupNotice(null)}
+            onRetryRead={() => groupsQuery.refetch()}
+            onEditGroup={handleOpenEditGroup}
+            onToggleGroup={(group) => void handleQuickToggleGroup(group)}
+            onDeleteGroup={handleRequestDeleteGroup}
+          />
+        ) : (
+          <ProxyProfilesSection
+            profiles={profiles}
+            generation={profilesGeneration}
+            loading={profilesQuery.isPending}
+            error={profilesErrorMessage}
+            canWrite={canWriteProfiles}
+            togglingProfileId={togglingProfileId}
+            deletingProfileId={deletingProfileId}
+            actionLocked={profileActionLocked}
+            notice={profileNotice}
+            onDismissNotice={() => setProfileNotice(null)}
+            onRetryRead={() => profilesQuery.refetch()}
+            onEditProfile={handleOpenEditProfile}
+            onToggleProfile={(profile) => void handleQuickToggleProfile(profile)}
+            onDeleteProfile={handleRequestDeleteProfile}
+          />
+        )}
+      </Card>
 
       {/* 代理组新建 / 编辑弹窗 */}
       <ProxyGroupEditorModal
@@ -1364,7 +1339,7 @@ function ProxyWorkspace({
         title="确认删除代理组"
         description={
           deleteGroupConfirm
-            ? `即将删除代理组「${deleteGroupConfirm.group.name}」（ID: ${deleteGroupConfirm.group.id}）。`
+            ? `即将删除代理组「${deleteGroupConfirm.group.name}」。`
             : undefined
         }
         summaryItems={
@@ -1376,13 +1351,13 @@ function ProxyWorkspace({
                   value: `${deleteGroupConfirm.group.nodes.length} 个`,
                 },
                 {
-                  label: '校验域与版本号',
+                  label: '校验版本',
                   value: `proxy v${deleteGroupConfirm.frozenGeneration}`,
                 },
               ]
             : []
         }
-        warningNote="若该代理组仍被账号、账号分组、默认出口、备用出口或运行态引用，服务端将返回 409 reference_conflict 拒绝删除；系统不会自动解绑或回退直连。"
+        warningNote="若该代理组仍被账号、账号分组、默认出口、备用出口或运行态引用，服务端将拒绝删除；系统不会自动解绑或回退直连。"
         confirmVariant="destructive"
         confirmLabel="确认删除"
         submittingLabel="删除中…"
@@ -1403,7 +1378,7 @@ function ProxyWorkspace({
         title="确认删除命名代理配置"
         description={
           deleteProfileConfirm
-            ? `即将删除命名代理配置「${deleteProfileConfirm.profile.name}」（profile:${deleteProfileConfirm.profile.id}）。`
+            ? `即将删除命名代理配置「${deleteProfileConfirm.profile.name}」。`
             : undefined
         }
         summaryItems={
@@ -1414,17 +1389,13 @@ function ProxyWorkspace({
                   value: deleteProfileConfirm.profile.name,
                 },
                 {
-                  label: '引用标识',
-                  value: `profile:${deleteProfileConfirm.profile.id}`,
-                },
-                {
-                  label: '校验域与版本号',
+                  label: '校验版本',
                   value: `proxy v${deleteProfileConfirm.frozenGeneration}`,
                 },
               ]
             : []
         }
-        warningNote="若该命名配置仍被账号、账号分组、默认出口、备用出口或运行态引用，服务端将返回 409 reference_conflict 拒绝删除；系统不会自动解绑或回退直连。"
+        warningNote="若该命名配置仍被账号、账号分组、默认出口、备用出口或运行态引用，服务端将拒绝删除；系统不会自动解绑或回退直连。"
         confirmVariant="destructive"
         confirmLabel="确认删除"
         submittingLabel="删除中…"

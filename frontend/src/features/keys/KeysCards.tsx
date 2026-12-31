@@ -11,6 +11,7 @@ import {
 } from 'lucide-react'
 import type { ApiKeyRecord } from '@/contracts/console'
 import { formatUtc8DateTime } from '@/lib/formatters'
+import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -59,14 +60,14 @@ export function KeysCards({
             className="space-y-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-4 shadow-[var(--shadow-sm)]"
           >
             <div className="flex items-start justify-between gap-2">
-              <div className="h-4 w-36 rounded console-skeleton" />
-              <div className="h-5 w-16 rounded console-skeleton" />
+              <div className="console-skeleton h-4 w-36 rounded" />
+              <div className="console-skeleton h-5 w-16 rounded" />
             </div>
             <div className="grid grid-cols-2 gap-2">
-              <div className="h-4 w-28 rounded console-skeleton" />
-              <div className="h-4 w-24 rounded console-skeleton" />
+              <div className="console-skeleton h-4 w-28 rounded" />
+              <div className="console-skeleton h-4 w-24 rounded" />
             </div>
-            <div className="h-8 w-full rounded console-skeleton" />
+            <div className="console-skeleton h-8 w-full rounded" />
           </div>
         ))}
       </div>
@@ -81,57 +82,73 @@ export function KeysCards({
         const routeMode = normalizeRouteMode(item.allowedRoutes)
         const hasIpRules = item.ipAllow.length > 0 || item.ipDeny.length > 0
 
+        const channelText =
+          mode === 'all'
+            ? '全部渠道'
+            : (item.allowedChannels ?? [])
+                .map((ch) => resolveChannelDisplayName(ch, channelLabelMap))
+                .join(' · ')
+
         return (
           <article
             key={item.id}
             data-key-card={item.id}
-            className="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] p-3.5 shadow-[var(--shadow-sm)]"
+            className="dk-mob-dl-card gap-3 p-3.5 shadow-[var(--shadow-sm)]"
           >
             <div className="flex items-start justify-between gap-2">
               <div className="min-w-0 flex-1 space-y-1">
-                <h3 className="wrap-anywhere text-[14px] font-semibold leading-snug text-[var(--foreground)]">
+                <h3 className="wrap-anywhere text-[14px] leading-snug font-semibold text-[var(--foreground)]">
                   {item.name}
                 </h3>
-                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-[var(--muted-foreground)]">
+                <div className="dk-copyable flex-wrap text-[11px] text-[var(--muted-foreground)]">
                   <code className="font-mono-tech rounded bg-[var(--elevated)] px-1.5 py-0.5 text-[11px] text-[var(--foreground)]">
                     {item.keyPrefix}
                   </code>
                   <span className="font-mono-tech break-all text-[var(--subtle-foreground)]">
                     {item.id}
                   </span>
+                  <MicroCopyButton
+                    value={item.id}
+                    label={`复制密钥 ID ${item.id}`}
+                    copiedText="已复制密钥 ID"
+                  />
                 </div>
               </div>
               {item.enabled ? (
                 <Badge variant="normal" className="shrink-0">
-                  <CheckCircle2 className="h-3 w-3" aria-hidden="true" />
+                  <CheckCircle2 className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                   <span>已启用</span>
                 </Badge>
               ) : (
                 <Badge variant="disabled" className="shrink-0">
-                  <CircleDashed className="h-3 w-3" aria-hidden="true" />
+                  <CircleDashed className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                   <span>已禁用</span>
                 </Badge>
               )}
             </div>
 
-            <div className="flex flex-wrap items-center gap-1">
-              {mode === 'all' && <Badge variant="primary">全部渠道</Badge>}
-              {mode === 'legacy_none' && (
+            <div className="flex flex-wrap items-center gap-1.5 text-[12px]">
+              {mode === 'legacy_none' ? (
                 <Badge variant="abnormal">
-                  <AlertTriangle className="h-3 w-3" aria-hidden="true" />
+                  <AlertTriangle className="h-3 w-3" strokeWidth={1.75} aria-hidden="true" />
                   <span>历史零授权</span>
                 </Badge>
-              )}
-              {mode === 'selected' &&
-                (item.allowedChannels ?? []).map((ch) => (
-                  <Badge key={ch} variant="info">
-                    {resolveChannelDisplayName(ch, channelLabelMap)}
-                  </Badge>
-                ))}
-              {showRoute && (
-                <Badge variant={routeMode === 'auto' ? 'neutral' : 'limited'}>
-                  {formatRouteModeLabel(routeMode)}
-                </Badge>
+              ) : (
+                <>
+                  <span className="font-medium text-[var(--foreground)]">
+                    {channelText}
+                  </span>
+                  {showRoute &&
+                    (routeMode === 'auto' ? (
+                      <span className="text-[11.5px] text-[var(--muted-foreground)]">
+                        · 自动分流
+                      </span>
+                    ) : (
+                      <span className="inline-flex h-[20px] items-center rounded bg-[var(--elevated)] px-1.5 text-[11px] font-medium text-[var(--muted-foreground)]">
+                        {formatRouteModeLabel(routeMode)}
+                      </span>
+                    ))}
+                </>
               )}
             </div>
 
@@ -159,6 +176,7 @@ export function KeysCards({
                   {hasIpRules && (
                     <Shield
                       className="size-3 shrink-0 text-[var(--primary-text)]"
+                      strokeWidth={1.75}
                       aria-hidden="true"
                     />
                   )}
@@ -201,9 +219,9 @@ export function KeysCards({
                 className="h-7 px-2.5 text-[12px]"
               >
                 {canManage ? (
-                  <Pencil className="size-3.5" aria-hidden="true" />
+                  <Pencil className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 ) : (
-                  <Eye className="size-3.5" aria-hidden="true" />
+                  <Eye className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 )}
                 <span>{canManage ? '编辑' : '查看'}</span>
               </Button>
@@ -220,7 +238,7 @@ export function KeysCards({
                 onClick={() => onRequestToggle(item)}
                 className="h-7 px-2.5 text-[12px]"
               >
-                <Power className="size-3.5" aria-hidden="true" />
+                <Power className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>{item.enabled ? '禁用' : '启用'}</span>
               </Button>
 
@@ -232,19 +250,19 @@ export function KeysCards({
                 onClick={() => onRequestRotate(item)}
                 className="h-7 px-2.5 text-[12px]"
               >
-                <KeyRound className="size-3.5" aria-hidden="true" />
+                <KeyRound className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>轮换</span>
               </Button>
 
               <Button
-                variant="destructive"
+                variant="danger-ghost"
                 size="sm"
                 disabled={!canManage || writeLocked}
                 aria-label={`删除密钥 ${item.name}`}
                 onClick={() => onRequestDelete(item)}
                 className="ml-auto h-7 px-2.5 text-[12px]"
               >
-                <Trash2 className="size-3.5" aria-hidden="true" />
+                <Trash2 className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>删除</span>
               </Button>
             </div>
