@@ -5,6 +5,7 @@ import {
   type ProxyProfileRecord,
   type ProxySettingsSnapshot,
   type ProxySettingsUpdateResult,
+  type ProxyTestResult,
 } from '@/contracts/console'
 import { maskEmbeddedCredentials } from '@/api/schemas'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
@@ -18,6 +19,22 @@ export const MASKED_URL_VALIDATION_ERROR =
 
 export const HONEST_FALLBACK_NOTICE =
   '备用出口仅为已保存的代理配置引用，不代表请求出错时会自动故障切换重试，保存成功也不代表已通过实时连通性探测。'
+
+export const HONEST_FALLBACK_SHORT_NOTICE =
+  '仅保存配置引用，请求出错时不会自动故障切流。'
+
+export const MASKED_PROXY_TEST_ERROR =
+  '代理地址包含脱敏占位（[REDACTED]@），请先输入完整地址或保存后再测试。'
+
+export interface ProxyConnectivityFeedback {
+  readonly ok: boolean
+  readonly status: number
+  readonly latencyMs: number | null
+  readonly maskedProxy: string
+  readonly summary: string
+  readonly reason: string
+  readonly checkedAt: string | null
+}
 
 export const PROXY_STRATEGY_OPTIONS: ReadonlyArray<{
   value: ProxyGroupStrategy
@@ -857,6 +874,60 @@ export function isFocusableElement(el: HTMLElement | null): el is HTMLElement {
     }
   }
   return true
+}
+
+export function formatProxyTestResult(
+  result: ProxyTestResult,
+): ProxyConnectivityFeedback {
+  const safeMaskedProxy = result.maskedProxy
+    ? maskProxyUrlForDisplay(maskEmbeddedCredentials(result.maskedProxy.trim()))
+    : ''
+  const safeReason = maskEmbeddedCredentials(result.reason.trim())
+  const latencyMs =
+    typeof result.latencyMs === 'number' &&
+    Number.isFinite(result.latencyMs) &&
+    result.latencyMs >= 0
+      ? Math.round(result.latencyMs)
+      : null
+
+  if (result.reachable) {
+    return {
+      ok: true,
+      status: result.status,
+      latencyMs,
+      maskedProxy: safeMaskedProxy,
+      summary: latencyMs !== null ? `可达 · ${latencyMs}ms` : '可达',
+      reason: safeReason,
+      checkedAt: result.checkedAt || null,
+    }
+  }
+
+  const fallbackReason = safeReason || '代理目标不可达或连接超时'
+  return {
+    ok: false,
+    status: result.status,
+    latencyMs,
+    maskedProxy: safeMaskedProxy,
+    summary: '不可达',
+    reason: fallbackReason,
+    checkedAt: result.checkedAt || null,
+  }
+}
+
+export function formatProxyTestError(
+  error: unknown,
+  fallbackMessage = '代理连通性测试失败，请稍后重试。',
+): ProxyConnectivityFeedback {
+  const classified = classifyProxyError(error, fallbackMessage)
+  return {
+    ok: false,
+    status: classified.status ?? 0,
+    latencyMs: null,
+    maskedProxy: '',
+    summary: '测试失败',
+    reason: classified.message,
+    checkedAt: null,
+  }
 }
 
 export function restoreProxyFocus(target: HTMLElement | null): void {

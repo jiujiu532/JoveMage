@@ -13,9 +13,9 @@ export type AccountsPageSize = 20 | 50 | 100
 export type KeysPageSize = 10 | 20 | 50
 export type SystemLogsPageSize = 20 | 50 | 100 | 200 | 500
 export type RuntimeLogsLimit = 100 | 300 | 500 | 1000 | 2000
-export type ImageTasksPageSize = 20 | 50 | 100
+export type ImageTasksPageSize = 20 | 50 | 100 | 200 | 500
 export type GalleryPageSize = 24 | 48 | 96
-export type PendingVerificationsPageSize = 20 | 50 | 100
+export type PendingVerificationsPageSize = 20 | 50 | 100 | 200 | 500
 
 export interface ResolvedAccountsViewPref {
   view: AccountsViewMode
@@ -272,7 +272,7 @@ export function writeRuntimeLogsLimitPreference(limit: RuntimeLogsLimit): void {
 }
 
 export const ALLOWED_IMAGE_TASKS_PAGE_SIZES: readonly ImageTasksPageSize[] = [
-  20, 50, 100,
+  20, 50, 100, 200, 500,
 ] as const
 export const DEFAULT_IMAGE_TASKS_PAGE_SIZE: ImageTasksPageSize = 20
 
@@ -318,7 +318,7 @@ export function writeGalleryPageSizePreference(size: GalleryPageSize): void {
 }
 
 export const ALLOWED_PENDING_VERIFICATIONS_PAGE_SIZES: readonly PendingVerificationsPageSize[] =
-  [20, 50, 100] as const
+  [20, 50, 100, 200, 500] as const
 export const DEFAULT_PENDING_VERIFICATIONS_PAGE_SIZE: PendingVerificationsPageSize = 50
 
 export function parsePendingVerificationsPageSize(

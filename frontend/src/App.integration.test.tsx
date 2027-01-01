@@ -2598,17 +2598,17 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       expect(router.state.location.pathname).toBe('/debug')
     })
 
-    // 3. 验证自动展开待核验工作区并精确查询该 taskId
+    // 3. 验证自动切换至「待核验」页签并精确查询该 taskId
     const pendingWorkspace = await screen.findByTestId(
       'pending-verifications-workspace',
     )
     expect(
       await within(pendingWorkspace).findByText('task-f4-pending-002'),
     ).toBeInTheDocument()
-    const toggleBtn = within(pendingWorkspace).getByRole('button', {
-      name: /待核验条件裁决工作区/,
+    const pendingTabBtn = screen.getByRole('button', {
+      name: /^待核验/,
     })
-    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(pendingTabBtn).toHaveAttribute('aria-pressed', 'true')
     expect(peekOpsHandoffTargetPath()).toBeNull()
 
     const initialPendingCalls = backend.requests.filter(
@@ -2754,7 +2754,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     )
 
     expect(
-      await screen.findByTestId('pending-verifications-workspace'),
+      await screen.findByTestId('debug-center-page'),
     ).toBeInTheDocument()
     await waitFor(() => {
       expect(debugHashApp.router.state.location.pathname).toBe('/debug')

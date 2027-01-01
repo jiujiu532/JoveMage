@@ -255,7 +255,7 @@
 
 .dk-seg-btn:focus-visible {
   outline: 2px solid var(--focus-ring);
-  outline-offset: 1px;
+  outline-offset: -1px;
 }
 
 /* 镜像粗体宽度占位，500→600 切换时相邻按钮零抖动 */
@@ -282,7 +282,7 @@
   font-weight: 600;
   line-height: 1;
   font-variant-numeric: tabular-nums;
-  opacity: 0.82;
+  color: inherit;
 }
 
 .dk-seg:not(.dk-seg-solid) .dk-seg-btn[aria-selected='true'] svg,
@@ -1146,51 +1146,53 @@ body[data-privacy='masked'] [data-sensitive],
 }
 
 /* 11. 局部滚动条（.dawm-scroll / .console-scroll / .dk-no-scrollbar）、棘轮旋转与流光骨架 */
-.dk-no-scrollbar {
-  scrollbar-width: none;
-  -ms-overflow-style: none;
-}
-
-.dk-no-scrollbar::-webkit-scrollbar {
-  display: none;
-}
-
-@supports not selector(::-webkit-scrollbar) {
-  .dawm-scroll,
-  .console-scroll {
-    scrollbar-width: thin;
-    scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent)
-      transparent;
+@layer components {
+  .dk-no-scrollbar {
+    scrollbar-width: none;
+    -ms-overflow-style: none;
   }
-}
 
-.dawm-scroll::-webkit-scrollbar,
-.console-scroll::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
+  .dk-no-scrollbar::-webkit-scrollbar {
+    display: none;
+  }
 
-.dawm-scroll::-webkit-scrollbar-button,
-.console-scroll::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
+  @supports not selector(::-webkit-scrollbar) {
+    .dawm-scroll,
+    .console-scroll {
+      scrollbar-width: thin;
+      scrollbar-color: color-mix(in srgb, var(--foreground) 18%, transparent)
+        transparent;
+    }
+  }
 
-.dawm-scroll::-webkit-scrollbar-track,
-.console-scroll::-webkit-scrollbar-track {
-  background: transparent;
-}
+  .dawm-scroll::-webkit-scrollbar,
+  .console-scroll::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
 
-.dawm-scroll::-webkit-scrollbar-thumb,
-.console-scroll::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--foreground) 15%, transparent);
-}
+  .dawm-scroll::-webkit-scrollbar-button,
+  .console-scroll::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
 
-.dawm-scroll:hover::-webkit-scrollbar-thumb,
-.console-scroll:hover::-webkit-scrollbar-thumb {
-  background: color-mix(in srgb, var(--foreground) 26%, transparent);
+  .dawm-scroll::-webkit-scrollbar-track,
+  .console-scroll::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .dawm-scroll::-webkit-scrollbar-thumb,
+  .console-scroll::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: color-mix(in srgb, var(--foreground) 15%, transparent);
+  }
+
+  .dawm-scroll:hover::-webkit-scrollbar-thumb,
+  .console-scroll:hover::-webkit-scrollbar-thumb {
+    background: color-mix(in srgb, var(--foreground) 26%, transparent);
+  }
 }
 
 .dawm-no-spinner::-webkit-inner-spin-button,
@@ -1622,98 +1624,500 @@ textarea:-webkit-autofill:focus {
   }
 }
 
-/* 14. DawmUI 深色终端日志视口（.dk-log-console，明暗双主题保持暖深炭可读性与零行号复制） */
-.dk-log-console {
-  --foreground: #e6e3dc;
-  --muted-foreground: #969eae;
-  --subtle-foreground: #6c7484;
-  --card: #16191f;
-  --muted: #1e222b;
-  --accent: #222630;
-  --hover: rgba(255, 255, 255, 0.05);
-  --border: rgba(230, 227, 220, 0.1);
-  --border-strong: rgba(230, 227, 220, 0.16);
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  overflow: hidden;
-  border-radius: 12px;
-  border: 1px solid rgba(230, 227, 220, 0.12);
-  background: #121418;
-  color: #e6e3dc;
-  box-shadow: var(--elevation-sm);
-}
+/* 14. DawmUI 一体化运行日志工作台（.dk-log-console：纸面默认跟随系统主题 + 可选暖炭暗房、零行号复制、≥4.5:1 AA 对比度） */
+@layer components {
+  /* 默认 paper 模式（亮色 · 暖棉纸终端） */
+  .dk-log-console {
+    --log-bg: var(--card);
+    --log-chrome-bg: color-mix(in srgb, var(--muted) 62%, var(--card));
+    --log-border: var(--border);
+    --log-divider: var(--border);
+    --log-gutter-border: color-mix(in srgb, var(--border) 78%, transparent);
+    --log-fg: #2c251e;
+    --log-event: #231d17;
+    --log-ts: #594e42;
+    --log-lineno: #63584b;
+    --log-footer-fg: #5c5145;
+    --log-row-hover: rgba(44, 37, 30, 0.045);
+    --log-err-bg: rgba(198, 59, 51, 0.065);
+    --log-err-hover: rgba(198, 59, 51, 0.105);
+    --log-err-bar: rgba(198, 59, 51, 0.65);
+    --log-warn-bg: rgba(200, 122, 18, 0.075);
+    --log-warn-hover: rgba(200, 122, 18, 0.12);
+    --log-warn-bar: rgba(200, 122, 18, 0.65);
+    --log-mark-bg: rgba(184, 93, 46, 0.18);
+    --log-mark-fg: #7c3612;
+    --log-lvl-info-fg: #225585;
+    --log-lvl-info-bg: rgba(47, 110, 165, 0.11);
+    --log-lvl-info-border: rgba(47, 110, 165, 0.28);
+    --log-lvl-warn-fg: #8c5208;
+    --log-lvl-warn-bg: rgba(200, 122, 18, 0.13);
+    --log-lvl-warn-border: rgba(200, 122, 18, 0.3);
+    --log-lvl-error-fg: #a12922;
+    --log-lvl-error-bg: rgba(198, 59, 51, 0.11);
+    --log-lvl-error-border: rgba(198, 59, 51, 0.28);
+    --log-lvl-debug-fg: #59534b;
+    --log-lvl-debug-bg: rgba(107, 100, 91, 0.11);
+    --log-lvl-debug-border: rgba(107, 100, 91, 0.24);
+    --log-kv-key: #225585;
+    --log-kv-eq: #63584b;
+    --log-kv-val: #3f362d;
+    --log-json-bg: #f2ece0;
+    --log-json-fg: #2c251e;
+    --log-json-border: var(--border);
+    --log-scroll-thumb: rgba(44, 37, 30, 0.18);
+    --log-scroll-thumb-hover: rgba(44, 37, 30, 0.32);
+    --log-inline-fg: #63584b;
+    --log-inline-hover-bg: rgba(44, 37, 30, 0.08);
+    --log-inline-hover-fg: #2c251e;
+    --log-dot-ok: var(--status-normal-bar);
+    --log-dot-paused: var(--status-limited-bar);
 
-.dark .dk-log-console,
-:root[data-theme='dark'] .dk-log-console {
-  border-color: var(--border);
-}
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    overflow: hidden;
+    border-radius: 12px;
+    border: 1px solid var(--log-border);
+    background: var(--log-bg);
+    color: var(--log-fg);
+    box-shadow: var(--elevation-sm);
+  }
 
-.dk-log-console-body {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-  min-height: 0;
-  flex: 1 1 auto;
-  overflow: auto;
-  overscroll-behavior: contain;
-}
+  /* 默认 paper 模式（暗色 · 纯净黑曜石石墨终端） */
+  .dark .dk-log-console,
+  :root[data-theme='dark'] .dk-log-console {
+    --log-bg: #15171c;
+    --log-chrome-bg: #1a1d24;
+    --log-border: rgba(242, 243, 247, 0.1);
+    --log-divider: rgba(242, 243, 247, 0.09);
+    --log-gutter-border: rgba(242, 243, 247, 0.08);
+    --log-fg: #e6e8ef;
+    --log-event: #f2f3f7;
+    --log-ts: #959cad;
+    --log-lineno: #8890a2;
+    --log-footer-fg: #959cad;
+    --log-row-hover: rgba(242, 243, 247, 0.045);
+    --log-err-bg: rgba(235, 107, 98, 0.09);
+    --log-err-hover: rgba(235, 107, 98, 0.14);
+    --log-err-bar: rgba(235, 107, 98, 0.65);
+    --log-warn-bg: rgba(233, 180, 76, 0.08);
+    --log-warn-hover: rgba(233, 180, 76, 0.13);
+    --log-warn-bar: rgba(233, 180, 76, 0.62);
+    --log-mark-bg: rgba(234, 124, 71, 0.28);
+    --log-mark-fg: #ffdcc7;
+    --log-lvl-info-fg: #82b8e8;
+    --log-lvl-info-bg: rgba(107, 163, 214, 0.15);
+    --log-lvl-info-border: rgba(107, 163, 214, 0.3);
+    --log-lvl-warn-fg: #f0c05e;
+    --log-lvl-warn-bg: rgba(233, 180, 76, 0.15);
+    --log-lvl-warn-border: rgba(233, 180, 76, 0.3);
+    --log-lvl-error-fg: #f4867f;
+    --log-lvl-error-bg: rgba(235, 107, 98, 0.16);
+    --log-lvl-error-border: rgba(235, 107, 98, 0.32);
+    --log-lvl-debug-fg: #b2b7c4;
+    --log-lvl-debug-bg: rgba(178, 183, 196, 0.13);
+    --log-lvl-debug-border: rgba(178, 183, 196, 0.24);
+    --log-kv-key: #82b8e8;
+    --log-kv-eq: #8890a2;
+    --log-kv-val: #cfd3de;
+    --log-json-bg: #101217;
+    --log-json-fg: #dce0ea;
+    --log-json-border: rgba(242, 243, 247, 0.1);
+    --log-scroll-thumb: rgba(242, 243, 247, 0.2);
+    --log-scroll-thumb-hover: rgba(242, 243, 247, 0.34);
+    --log-inline-fg: #959cad;
+    --log-inline-hover-bg: rgba(242, 243, 247, 0.1);
+    --log-inline-hover-fg: #f2f3f7;
+  }
 
-@supports not selector(::-webkit-scrollbar) {
+  /* 可选 darkroom 模式（暖调深炭石墨 #18181b / #1c1d21，与暖棉纸和谐呼应，整体控制头+正文+脚条一体化暗房） */
+  .dk-log-console[data-surface='darkroom'],
+  .dark .dk-log-console[data-surface='darkroom'],
+  :root[data-theme='dark'] .dk-log-console[data-surface='darkroom'] {
+    color-scheme: dark;
+    --canvas: #2b2d35;
+    --card: #222328;
+    --popover: #27282e;
+    --muted: #26272d;
+    --elevated: #2c2d34;
+    --accent: #272930;
+    --hover: rgba(240, 236, 228, 0.06);
+    --input-bg: rgba(240, 236, 228, 0.055);
+    --foreground: #ece8e0;
+    --muted-foreground: #a5a8b3;
+    --subtle-foreground: #9296a2;
+    --border: rgba(240, 236, 228, 0.11);
+    --border-strong: rgba(240, 236, 228, 0.2);
+    --primary: #ea7c47;
+    --primary-hover: #f28c5a;
+    --primary-text: #f09364;
+    --primary-foreground: #18181b;
+    --primary-soft: rgba(234, 124, 71, 0.16);
+    --primary-soft-border: rgba(234, 124, 71, 0.34);
+    --primary-ring: rgba(234, 124, 71, 0.34);
+    --focus-ring: #ea7c47;
+    --focus-soft: rgba(234, 124, 71, 0.22);
+    --ring: #ea7c47;
+    --knob: #f5f2eb;
+    --status-normal-bar: #52b788;
+    --status-success-text: #65cb9b;
+    --status-limited: #f0c05e;
+    --status-limited-bar: #e9b44c;
+    --status-limited-bg: rgba(233, 180, 76, 0.14);
+    --status-limited-border: rgba(233, 180, 76, 0.28);
+    --status-danger-text: #f4867f;
+    --status-danger-bg: rgba(235, 107, 98, 0.15);
+
+    --log-bg: #18181b;
+    --log-chrome-bg: #1c1d21;
+    --log-border: rgba(240, 236, 228, 0.14);
+    --log-divider: rgba(240, 236, 228, 0.1);
+    --log-gutter-border: rgba(240, 236, 228, 0.09);
+    --log-fg: #ece8e0;
+    --log-event: #f5f2eb;
+    --log-ts: #9ea2ad;
+    --log-lineno: #90949e;
+    --log-footer-fg: #9ea2ad;
+    --log-row-hover: rgba(240, 236, 228, 0.048);
+    --log-err-bg: rgba(235, 107, 98, 0.1);
+    --log-err-hover: rgba(235, 107, 98, 0.15);
+    --log-err-bar: rgba(235, 107, 98, 0.68);
+    --log-warn-bg: rgba(233, 180, 76, 0.09);
+    --log-warn-hover: rgba(233, 180, 76, 0.14);
+    --log-warn-bar: rgba(233, 180, 76, 0.64);
+    --log-mark-bg: rgba(234, 124, 71, 0.28);
+    --log-mark-fg: #ffdcc7;
+    --log-lvl-info-fg: #8ab9e6;
+    --log-lvl-info-bg: rgba(107, 163, 214, 0.15);
+    --log-lvl-info-border: rgba(107, 163, 214, 0.3);
+    --log-lvl-warn-fg: #f0c05e;
+    --log-lvl-warn-bg: rgba(233, 180, 76, 0.15);
+    --log-lvl-warn-border: rgba(233, 180, 76, 0.3);
+    --log-lvl-error-fg: #f4867f;
+    --log-lvl-error-bg: rgba(235, 107, 98, 0.16);
+    --log-lvl-error-border: rgba(235, 107, 98, 0.32);
+    --log-lvl-debug-fg: #b4b8c4;
+    --log-lvl-debug-bg: rgba(180, 184, 196, 0.13);
+    --log-lvl-debug-border: rgba(180, 184, 196, 0.24);
+    --log-kv-key: #8ab9e6;
+    --log-kv-eq: #90949e;
+    --log-kv-val: #d4cfc5;
+    --log-json-bg: #121316;
+    --log-json-fg: #dedad2;
+    --log-json-border: rgba(240, 236, 228, 0.11);
+    --log-scroll-thumb: rgba(240, 236, 228, 0.2);
+    --log-scroll-thumb-hover: rgba(240, 236, 228, 0.34);
+    --log-inline-fg: #9ea2ad;
+    --log-inline-hover-bg: rgba(240, 236, 228, 0.1);
+    --log-inline-hover-fg: #f5f2eb;
+    --log-dot-ok: #52b788;
+    --log-dot-paused: #e9b44c;
+  }
+
+  /* 一体化控制头：与工作台正文共壳、内部分隔线收边，零割裂缝隙 */
+  .dk-log-console-header {
+    flex: 0 0 auto;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--log-divider);
+    background: var(--log-chrome-bg);
+  }
+
+  @media (max-height: 480px) {
+    .dk-log-console-header {
+      padding: 6px 12px;
+    }
+  }
+
+  /* 同条件刷新失败内嵌警示条 */
+  .dk-log-console-alert {
+    display: flex;
+    flex: 0 0 auto;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--status-limited-border);
+    background: var(--status-limited-bg);
+    font-size: 12px;
+  }
+
   .dk-log-console-body {
-    scrollbar-width: thin;
-    scrollbar-color: rgba(230, 227, 220, 0.22) transparent;
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+    min-height: 0;
+    flex: 1 1 auto;
+    overflow: auto;
+    overscroll-behavior: contain;
+  }
+
+  @supports not selector(::-webkit-scrollbar) {
+    .dk-log-console-body,
+    .dk-log-json-pre {
+      scrollbar-width: thin;
+      scrollbar-color: var(--log-scroll-thumb) transparent;
+    }
+  }
+
+  .dk-log-console-body::-webkit-scrollbar,
+  .dk-log-json-pre::-webkit-scrollbar {
+    width: 5px;
+    height: 5px;
+  }
+
+  .dk-log-console-body::-webkit-scrollbar-button,
+  .dk-log-json-pre::-webkit-scrollbar-button {
+    display: none;
+    width: 0;
+    height: 0;
+  }
+
+  .dk-log-console-body::-webkit-scrollbar-track,
+  .dk-log-json-pre::-webkit-scrollbar-track {
+    background: transparent;
+  }
+
+  .dk-log-console-body::-webkit-scrollbar-thumb,
+  .dk-log-json-pre::-webkit-scrollbar-thumb {
+    border-radius: 999px;
+    background: var(--log-scroll-thumb);
+  }
+
+  .dk-log-console-body:hover::-webkit-scrollbar-thumb,
+  .dk-log-json-pre:hover::-webkit-scrollbar-thumb {
+    background: var(--log-scroll-thumb-hover);
+  }
+
+  .dk-log-console-list {
+    margin: 0;
+    padding: 6px 0;
+    list-style: none;
+    font-family: var(--jm-font-mono);
+    font-size: 12px;
+    line-height: 1.55;
+  }
+
+  .dk-log-ts {
+    flex: 0 0 auto;
+    color: var(--log-ts);
+    font-size: 11.5px;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+
+  .dk-log-lvl {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-width: 46px;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 4px;
+    border: 1px solid transparent;
+    font-size: 10.5px;
+    font-weight: 600;
+    letter-spacing: 0.02em;
+    line-height: 1;
+    user-select: none;
+  }
+
+  .dk-log-lvl[data-level='info'] {
+    color: var(--log-lvl-info-fg);
+    background: var(--log-lvl-info-bg);
+    border-color: var(--log-lvl-info-border);
+  }
+
+  .dk-log-lvl[data-level='warn'] {
+    color: var(--log-lvl-warn-fg);
+    background: var(--log-lvl-warn-bg);
+    border-color: var(--log-lvl-warn-border);
+  }
+
+  .dk-log-lvl[data-level='error'] {
+    color: var(--log-lvl-error-fg);
+    background: var(--log-lvl-error-bg);
+    border-color: var(--log-lvl-error-border);
+  }
+
+  .dk-log-lvl[data-level='debug'] {
+    color: var(--log-lvl-debug-fg);
+    background: var(--log-lvl-debug-bg);
+    border-color: var(--log-lvl-debug-border);
+  }
+
+  .dk-log-msg {
+    color: var(--log-fg);
+  }
+
+  .dk-log-event {
+    color: var(--log-event);
+    font-weight: 500;
+  }
+
+  .dk-log-kv {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 0;
+    font-size: 11.5px;
+  }
+
+  .dk-log-event + .dk-log-kv,
+  .dk-log-kv + .dk-log-kv {
+    margin-left: 8px;
+  }
+
+  .dk-log-kv-key {
+    color: var(--log-kv-key);
+  }
+
+  .dk-log-kv-eq {
+    color: var(--log-kv-eq);
+  }
+
+  .dk-log-kv-val {
+    color: var(--log-kv-val);
+  }
+
+  /* 行内紧凑微交互按钮（展开 JSON / 单行复制）：紧邻正文，粗指针下以透明伪元素扩展热区不撑变形行高 */
+  .dk-log-inline-btn {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 20px;
+    height: 20px;
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: var(--log-inline-fg);
+    cursor: pointer;
+    user-select: none;
+    -webkit-user-select: none;
+    vertical-align: middle;
+    transition:
+      opacity 130ms ease,
+      background-color 120ms ease,
+      color 120ms ease;
+  }
+
+  .dk-log-inline-btn:hover {
+    background: var(--log-inline-hover-bg);
+    color: var(--log-inline-hover-fg);
+  }
+
+  .dk-log-inline-btn:focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 1px;
+  }
+
+  .dk-log-copy-btn {
+    opacity: 0;
+  }
+
+  .dk-logline:hover .dk-log-copy-btn,
+  .dk-logline:focus-within .dk-log-copy-btn,
+  .dk-log-copy-btn:focus-visible,
+  .dk-log-copy-btn[data-copied='true'] {
+    opacity: 1;
+  }
+
+  .dk-log-copy-btn[data-copied='true'] {
+    color: var(--status-success-text);
+  }
+
+  @media (pointer: coarse) {
+    .dk-log-console .dk-logline {
+      padding-block: 5px;
+    }
+
+    .dk-log-copy-btn {
+      opacity: 0.85;
+    }
+
+    .dk-log-inline-btn::after {
+      content: '';
+      position: absolute;
+      inset: -4px -8px;
+    }
+  }
+
+  .dk-log-json-pre {
+    margin: 6px 0 4px;
+    padding: 8px 10px;
+    border-radius: 8px;
+    border: 1px solid var(--log-json-border);
+    background: var(--log-json-bg);
+    color: var(--log-json-fg);
+    font-family: var(--jm-font-mono);
+    font-size: 11.5px;
+    line-height: 1.5;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+    cursor: text;
+  }
+
+  .dk-log-console-footer {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    height: 28px;
+    flex: 0 0 28px;
+    padding: 0 12px;
+    border-top: 1px solid var(--log-divider);
+    background: var(--log-chrome-bg);
+    color: var(--log-footer-fg);
+    font-size: 11.5px;
+    line-height: 1;
+    font-variant-numeric: tabular-nums;
+    user-select: none;
+  }
+
+  .dk-log-console-footer-status {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    flex-shrink: 0;
+  }
+
+  .dk-log-console-dot {
+    width: 6px;
+    height: 6px;
+    border-radius: 999px;
+    flex-shrink: 0;
+    background: var(--log-dot-ok);
+  }
+
+  .dk-log-console-dot[data-paused='true'] {
+    background: var(--log-dot-paused);
   }
 }
 
-.dk-log-console-body::-webkit-scrollbar {
-  width: 5px;
-  height: 5px;
-}
-
-.dk-log-console-body::-webkit-scrollbar-button {
-  display: none;
-  width: 0;
-  height: 0;
-}
-
-.dk-log-console-body::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.dk-log-console-body::-webkit-scrollbar-thumb {
-  border-radius: 999px;
-  background: rgba(230, 227, 220, 0.2);
-}
-
-.dk-log-console-body:hover::-webkit-scrollbar-thumb {
-  background: rgba(230, 227, 220, 0.34);
-}
-
-.dk-log-console-list {
-  margin: 0;
-  padding: 6px 0;
-  list-style: none;
-  font-family: var(--jm-font-mono);
-  font-size: 12px;
-  line-height: 1.55;
-}
-
+/* 保留在非分层级联以稳定覆写第 9 节未分层 .dk-logline / ::before / mark 规则 */
 .dk-log-console .dk-logline {
   position: relative;
   display: flex;
   align-items: flex-start;
-  gap: 10px;
-  padding: 3px 12px;
+  gap: 12px;
+  padding: 3.5px 12px 3.5px 10px;
   border-left: 2px solid transparent;
   transition: background-color 120ms ease;
 }
 
 .dk-log-console .dk-logline::before {
   content: attr(data-line);
-  flex: 0 0 34px;
+  flex: 0 0 44px;
+  padding-right: 10px;
+  border-right: 1px solid var(--log-gutter-border);
   text-align: right;
-  color: #5c6474;
+  color: var(--log-lineno);
   user-select: none;
   -webkit-user-select: none;
   font-variant-numeric: tabular-nums;
@@ -1721,25 +2125,25 @@ textarea:-webkit-autofill:focus {
 }
 
 .dk-log-console .dk-logline:hover {
-  background: rgba(255, 255, 255, 0.04);
+  background: var(--log-row-hover);
 }
 
 .dk-log-console .dk-logline[data-level='error'] {
-  background: rgba(235, 107, 98, 0.08);
-  border-left-color: rgba(235, 107, 98, 0.62);
+  background: var(--log-err-bg);
+  border-left-color: var(--log-err-bar);
 }
 
 .dk-log-console .dk-logline[data-level='error']:hover {
-  background: rgba(235, 107, 98, 0.13);
+  background: var(--log-err-hover);
 }
 
 .dk-log-console .dk-logline[data-level='warn'] {
-  background: rgba(233, 180, 76, 0.07);
-  border-left-color: rgba(233, 180, 76, 0.58);
+  background: var(--log-warn-bg);
+  border-left-color: var(--log-warn-bar);
 }
 
 .dk-log-console .dk-logline[data-level='warn']:hover {
-  background: rgba(233, 180, 76, 0.12);
+  background: var(--log-warn-hover);
 }
 
 .dk-log-console .dk-logline[data-expandable='true'] {
@@ -1747,134 +2151,8 @@ textarea:-webkit-autofill:focus {
 }
 
 .dk-log-console .dk-logline mark {
-  background-color: rgba(234, 124, 71, 0.28);
-  color: #ffd8c2;
+  background-color: var(--log-mark-bg);
+  color: var(--log-mark-fg);
   border-radius: 3px;
   padding: 0 2px;
-}
-
-.dk-log-ts {
-  flex: 0 0 auto;
-  color: #7d8595;
-  font-size: 11.5px;
-  font-variant-numeric: tabular-nums;
-  white-space: nowrap;
-}
-
-.dk-log-lvl {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  flex: 0 0 auto;
-  min-width: 44px;
-  height: 18px;
-  padding: 0 5px;
-  border-radius: 4px;
-  border: 1px solid transparent;
-  font-size: 10.5px;
-  font-weight: 600;
-  letter-spacing: 0.02em;
-  line-height: 1;
-  user-select: none;
-}
-
-.dk-log-lvl[data-level='info'] {
-  color: #7cb6eb;
-  background: rgba(107, 163, 214, 0.14);
-  border-color: rgba(107, 163, 214, 0.26);
-}
-
-.dk-log-lvl[data-level='warn'] {
-  color: #ecc065;
-  background: rgba(233, 180, 76, 0.14);
-  border-color: rgba(233, 180, 76, 0.28);
-}
-
-.dk-log-lvl[data-level='error'] {
-  color: #f0847c;
-  background: rgba(235, 107, 98, 0.15);
-  border-color: rgba(235, 107, 98, 0.3);
-}
-
-.dk-log-lvl[data-level='debug'] {
-  color: #9ba3b2;
-  background: rgba(155, 163, 178, 0.12);
-  border-color: rgba(155, 163, 178, 0.22);
-}
-
-.dk-log-event {
-  color: #f3efe6;
-  font-weight: 500;
-}
-
-.dk-log-kv {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 0;
-  margin-left: 8px;
-  font-size: 11.5px;
-}
-
-.dk-log-kv-key {
-  color: #7f96b0;
-}
-
-.dk-log-kv-eq {
-  color: #5c6474;
-}
-
-.dk-log-kv-val {
-  color: #c8c4bb;
-}
-
-.dk-log-json-pre {
-  margin: 6px 0 4px;
-  padding: 8px 10px;
-  border-radius: 8px;
-  border: 1px solid rgba(230, 227, 220, 0.1);
-  background: #0c0e11;
-  color: #d6d2c9;
-  font-family: var(--jm-font-mono);
-  font-size: 11.5px;
-  line-height: 1.5;
-  overflow-x: auto;
-  white-space: pre-wrap;
-  word-break: break-word;
-  cursor: text;
-}
-
-.dk-log-console-footer {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 12px;
-  height: 28px;
-  flex: 0 0 28px;
-  padding: 0 12px;
-  border-top: 1px solid rgba(230, 227, 220, 0.09);
-  background: #171a20;
-  color: #8f97a6;
-  font-size: 11.5px;
-  line-height: 1;
-  font-variant-numeric: tabular-nums;
-  user-select: none;
-}
-
-.dk-log-console-footer-status {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  flex-shrink: 0;
-}
-
-.dk-log-console-dot {
-  width: 6px;
-  height: 6px;
-  border-radius: 999px;
-  flex-shrink: 0;
-  background: #52b788;
-}
-
-.dk-log-console-dot[data-paused='true'] {
-  background: #e9b44c;
 }

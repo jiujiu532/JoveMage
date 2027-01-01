@@ -1,3 +1,4 @@
+import * as React from 'react'
 import { useQueryClient } from '@tanstack/react-query'
 import {
   createFileRoute,
@@ -27,6 +28,9 @@ function MonitorRouteComponent() {
   const { auth } = useConsoleServices()
   const session = useAuthSession()
   const basePath = (router.basepath || '/').replace(/\/+$/, '') || '/'
+  const [headerSlotEl, setHeaderSlotEl] = React.useState<HTMLDivElement | null>(
+    null,
+  )
 
   // 身份失效或切换期间立即冻结受保护视图，阻断旧数据渲染与残余轮询
   if (!session.authenticated) {
@@ -41,6 +45,13 @@ function MonitorRouteComponent() {
     <ConsoleShell
       currentPath="/monitor"
       pageTitle="实时监控"
+      headerRight={
+        <div
+          ref={setHeaderSlotEl}
+          data-slot="monitor-header-controls-host"
+          className="flex max-w-[calc(100vw-2rem)] sm:max-w-full flex-wrap items-center justify-end"
+        />
+      }
       resolveHref={(to) =>
         basePath === '/' ? to : `${basePath}${to === '/' ? '/' : to}`
       }
@@ -65,7 +76,7 @@ function MonitorRouteComponent() {
         )
       }}
     >
-      <MonitorPage />
+      <MonitorPage headerSlotElement={headerSlotEl} useHeaderPortal />
     </ConsoleShell>
   )
 }

@@ -2684,11 +2684,17 @@
           },
           {
             "$ref": "#/components/parameters/MonitorOffsetParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorViewParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorRangeSecondsParam"
           }
         ],
         "responses": {
           "200": {
-            "description": "进程内实时调用监控快照与有效样本耗时/P95 统计",
+            "description": "进程内实时调用监控快照与有效样本耗时/P95 统计（view=dashboard 时附加全局滚动统计、分线路聚合、时间序列与异常列表）",
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/CacheControlNoStore"
@@ -2698,6 +2704,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MonitorRealtimeResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数校验失败（如非法 view 或 range_seconds）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
                 }
               }
             }
@@ -2767,11 +2788,20 @@
           },
           {
             "$ref": "#/components/parameters/MonitorOffsetParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorViewParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorRangeSecondsParam"
           }
         ],
         "responses": {
           "200": {
             "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadBadRequestNoStore"
           },
           "401": {
             "$ref": "#/components/responses/HeadUnauthorizedNoStore"
@@ -2795,11 +2825,14 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/MonitorCallIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorViewParam"
           }
         ],
         "responses": {
           "200": {
-            "description": "单条实时调用详情（含当前在途状态与实际经过的受控阶段事件）",
+            "description": "单条实时调用详情（含当前在途状态与实际经过的受控阶段事件；view=dashboard 时附加可选 epoch、as_of 与 stage_breakdown）",
             "headers": {
               "Cache-Control": {
                 "$ref": "#/components/headers/CacheControlNoStore"
@@ -2809,6 +2842,21 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/MonitorRealtimeDetailResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "查询参数校验失败（如非法 view）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
                 }
               }
             }
@@ -2872,11 +2920,17 @@
         "parameters": [
           {
             "$ref": "#/components/parameters/MonitorCallIdPathParam"
+          },
+          {
+            "$ref": "#/components/parameters/MonitorViewParam"
           }
         ],
         "responses": {
           "200": {
             "$ref": "#/components/responses/HeadOkNoStore"
+          },
+          "400": {
+            "$ref": "#/components/responses/HeadBadRequestNoStore"
           },
           "401": {
             "$ref": "#/components/responses/HeadUnauthorizedNoStore"
@@ -4670,6 +4724,121 @@
           },
           "503": {
             "$ref": "#/components/responses/HeadServiceUnavailable"
+          }
+        }
+      }
+    },
+    "/api/proxy/test": {
+      "post": {
+        "operationId": "postApiProxyTest",
+        "tags": ["Proxy"],
+        "summary": "执行只读代理出口连通性探测（强制经代理访问，绝不修改配置或回退直连，响应严格脱敏）",
+        "security": [
+          {
+            "AdminSessionCookie": [],
+            "AdminCsrfToken": []
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ProxyTestRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "代理连通性探测脱敏结果（绝不含代理密码明文）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProxyTestResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "请求体非法、缺少定位目标、目标互斥冲突、包含 [REDACTED]@ 脱敏占位、无启用节点或 target_url/timeout_ms 非法（invalid_request）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "未登录或管理员会话失效（unauthorized）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "404": {
+            "description": "指定的命名代理配置、代理组或节点不存在（not_found）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "未安装或维护态（setup_required / maintenance_mode）",
+            "headers": {
+              "Cache-Control": {
+                "$ref": "#/components/headers/CacheControlNoStore"
+              }
+            },
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorDetailEnvelope"
+                }
+              }
+            }
           }
         }
       }
@@ -7113,6 +7282,26 @@
           "default": 0
         }
       },
+      "MonitorViewParam": {
+        "name": "view",
+        "in": "query",
+        "required": false,
+        "description": "可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变",
+        "schema": {
+          "type": "string",
+          "enum": ["dashboard"]
+        }
+      },
+      "MonitorRangeSecondsParam": {
+        "name": "range_seconds",
+        "in": "query",
+        "required": false,
+        "description": "dashboard 时间序列窗口长度（秒），仅支持 300（近 5 分钟）或 900（近 15 分钟）",
+        "schema": {
+          "type": "integer",
+          "enum": [300, 900]
+        }
+      },
       "MonitorCallIdPathParam": {
         "name": "call_id",
         "in": "path",
@@ -7364,10 +7553,10 @@
         "name": "page_size",
         "in": "query",
         "required": false,
-        "description": "每页条数，仅支持 20、50、100（默认 20）",
+        "description": "每页条数，仅支持 20、50、100、200、500（默认 20）",
         "schema": {
           "type": "integer",
-          "enum": [20, 50, 100],
+          "enum": [20, 50, 100, 200, 500],
           "default": 20
         }
       },
@@ -7529,10 +7718,10 @@
         "name": "page_size",
         "in": "query",
         "required": false,
-        "description": "每页条数，仅支持 20、50、100（默认 50）",
+        "description": "每页条数，仅支持 20、50、100、200、500（默认 50）",
         "schema": {
           "type": "integer",
-          "enum": [20, 50, 100],
+          "enum": [20, 50, 100, 200, 500],
           "default": 50
         }
       },
@@ -8162,6 +8351,11 @@
           "as_of": {
             "type": "string",
             "format": "date-time"
+          },
+          "generation": {
+            "type": "integer",
+            "minimum": 0,
+            "description": "当前账号域同快照乐观并发版本号（accounts 域写仓储未装配时可省略）"
           }
         }
       },
@@ -8860,6 +9054,10 @@
           },
           "group_id": {
             "type": ["string", "null"]
+          },
+          "notes": {
+            "type": ["string", "null"],
+            "description": "可选账号备注（传入空串可清空，省略或 null 保持不变）"
           },
           "cookie": {
             "type": ["string", "null"]
@@ -10258,6 +10456,18 @@
         "type": "string",
         "enum": ["started", "ok", "failed", "skipped"]
       },
+      "MonitorLineId": {
+        "type": "string",
+        "enum": ["web", "codex", "vivify", "igly"]
+      },
+      "MonitorReasonCode": {
+        "type": "string",
+        "enum": ["timeout"]
+      },
+      "MonitorStageSpanStatus": {
+        "type": "string",
+        "enum": ["started", "ok", "failed", "skipped", "unknown"]
+      },
       "MonitorStageEvent": {
         "type": "object",
         "additionalProperties": false,
@@ -10271,6 +10481,9 @@
           },
           "channel_id": {
             "type": "string"
+          },
+          "line_id": {
+            "$ref": "#/components/schemas/MonitorLineId"
           },
           "model": {
             "type": "string"
@@ -10317,6 +10530,10 @@
             "type": "integer",
             "minimum": 0
           },
+          "elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
           "active": {
             "type": "boolean"
           },
@@ -10335,6 +10552,9 @@
           "channel_id": {
             "type": "string"
           },
+          "line_id": {
+            "$ref": "#/components/schemas/MonitorLineId"
+          },
           "operation": {
             "type": "string"
           },
@@ -10347,6 +10567,9 @@
           },
           "error": {
             "type": "string"
+          },
+          "reason_code": {
+            "$ref": "#/components/schemas/MonitorReasonCode"
           },
           "stages": {
             "type": "array",
@@ -10528,6 +10751,484 @@
           }
         }
       },
+      "MonitorDashboardTotals": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "starts",
+          "rps",
+          "active",
+          "completed",
+          "success",
+          "failed",
+          "rate_limited",
+          "timeout",
+          "unknown",
+          "exceptions",
+          "success_rate",
+          "avg_duration_ms",
+          "p95_duration_ms",
+          "p95_approx",
+          "p95_lower_ms",
+          "p95_overflow",
+          "p95_degraded",
+          "duration_sample_count",
+          "slow_count",
+          "very_slow_count"
+        ],
+        "properties": {
+          "starts": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rps": {
+            "type": "number",
+            "minimum": 0
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate_limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "p95_duration_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_approx": {
+            "type": "boolean"
+          },
+          "p95_lower_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_overflow": {
+            "type": "boolean"
+          },
+          "p95_degraded": {
+            "type": "boolean"
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "slow_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "very_slow_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorDashboardLine": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "key",
+          "channel_id",
+          "line_id",
+          "label",
+          "active",
+          "assigned",
+          "completed",
+          "success",
+          "failed",
+          "rate_limited",
+          "timeout",
+          "unknown",
+          "exceptions",
+          "success_rate",
+          "avg_duration_ms",
+          "p95_duration_ms",
+          "p95_approx",
+          "p95_lower_ms",
+          "p95_overflow",
+          "p95_degraded",
+          "duration_sample_count"
+        ],
+        "properties": {
+          "key": {
+            "type": "string",
+            "enum": [
+              "chatgpt:web",
+              "chatgpt:codex",
+              "vivify:vivify",
+              "igly:igly"
+            ]
+          },
+          "channel_id": {
+            "type": "string",
+            "enum": ["chatgpt", "vivify", "igly"]
+          },
+          "line_id": {
+            "$ref": "#/components/schemas/MonitorLineId"
+          },
+          "label": {
+            "type": "string",
+            "minLength": 1
+          },
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "assigned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate_limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success_rate": {
+            "type": ["number", "null"],
+            "minimum": 0,
+            "maximum": 100
+          },
+          "avg_duration_ms": {
+            "type": ["number", "null"],
+            "minimum": 0
+          },
+          "p95_duration_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_approx": {
+            "type": "boolean"
+          },
+          "p95_lower_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_overflow": {
+            "type": "boolean"
+          },
+          "p95_degraded": {
+            "type": "boolean"
+          },
+          "duration_sample_count": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorDashboardUnassigned": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "active",
+          "completed",
+          "success",
+          "failed",
+          "rate_limited",
+          "timeout",
+          "unknown",
+          "exceptions"
+        ],
+        "properties": {
+          "active": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "completed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "success": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate_limited": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "timeout": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "unknown": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorDashboardSeriesPoint": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "at",
+          "at_unix",
+          "covered",
+          "rpm",
+          "active",
+          "p95_duration_ms",
+          "p95_overflow",
+          "p95_degraded",
+          "failed_5s",
+          "rate_limited_5s"
+        ],
+        "properties": {
+          "at": {
+            "type": "string"
+          },
+          "at_unix": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "covered": {
+            "type": "boolean"
+          },
+          "rpm": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "active": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_duration_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "p95_overflow": {
+            "type": "boolean"
+          },
+          "p95_degraded": {
+            "type": "boolean"
+          },
+          "failed_5s": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rate_limited_5s": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorDashboardDetailScope": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "active_returned",
+          "active_total",
+          "active_capacity",
+          "active_truncated",
+          "recent_returned",
+          "recent_retained",
+          "recent_capacity",
+          "exceptions_returned",
+          "exceptions_retained",
+          "exceptions_capacity",
+          "exceptions_truncated",
+          "events_returned",
+          "events_retained",
+          "events_capacity"
+        ],
+        "properties": {
+          "active_returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_total": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_capacity": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "active_truncated": {
+            "type": "boolean"
+          },
+          "recent_returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_retained": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "recent_capacity": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions_returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions_retained": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions_capacity": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "exceptions_truncated": {
+            "type": "boolean"
+          },
+          "events_returned": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "events_retained": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "events_capacity": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "MonitorRealtimeDashboard": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "epoch",
+          "as_of",
+          "as_of_unix",
+          "range_seconds",
+          "window_seconds",
+          "coverage_seconds",
+          "complete",
+          "clock_reset",
+          "totals",
+          "lines",
+          "unassigned",
+          "series",
+          "detail_scope",
+          "exceptions"
+        ],
+        "properties": {
+          "epoch": {
+            "type": "string",
+            "minLength": 1
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "as_of_unix": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "range_seconds": {
+            "type": "integer",
+            "enum": [300, 900]
+          },
+          "window_seconds": {
+            "type": "integer",
+            "minimum": 1
+          },
+          "coverage_seconds": {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 60
+          },
+          "complete": {
+            "type": "boolean"
+          },
+          "clock_reset": {
+            "type": "boolean"
+          },
+          "totals": {
+            "$ref": "#/components/schemas/MonitorDashboardTotals"
+          },
+          "lines": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorDashboardLine"
+            }
+          },
+          "unassigned": {
+            "$ref": "#/components/schemas/MonitorDashboardUnassigned"
+          },
+          "series": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorDashboardSeriesPoint"
+            }
+          },
+          "detail_scope": {
+            "$ref": "#/components/schemas/MonitorDashboardDetailScope"
+          },
+          "exceptions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorCallInfo"
+            }
+          }
+        }
+      },
       "MonitorRealtimeResponse": {
         "type": "object",
         "additionalProperties": false,
@@ -10592,6 +11293,46 @@
           "offset": {
             "type": "integer",
             "minimum": 0
+          },
+          "dashboard": {
+            "$ref": "#/components/schemas/MonitorRealtimeDashboard"
+          }
+        }
+      },
+      "MonitorStageSpan": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["stage", "status", "in_progress", "truncated"],
+        "properties": {
+          "stage": {
+            "$ref": "#/components/schemas/MonitorStageName"
+          },
+          "status": {
+            "$ref": "#/components/schemas/MonitorStageSpanStatus"
+          },
+          "started_at": {
+            "type": "string"
+          },
+          "ended_at": {
+            "type": "string"
+          },
+          "start_elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_elapsed_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "duration_ms": {
+            "type": ["integer", "null"],
+            "minimum": 0
+          },
+          "in_progress": {
+            "type": "boolean"
+          },
+          "truncated": {
+            "type": "boolean"
           }
         }
       },
@@ -10602,6 +11343,18 @@
         "properties": {
           "detail": {
             "$ref": "#/components/schemas/MonitorCallInfo"
+          },
+          "epoch": {
+            "type": "string"
+          },
+          "as_of": {
+            "type": "string"
+          },
+          "stage_breakdown": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MonitorStageSpan"
+            }
           }
         }
       },
@@ -11485,6 +12238,80 @@
           },
           "status": {
             "$ref": "#/components/schemas/ProxyPublicRuntimeStatus"
+          }
+        }
+      },
+      "ProxyTestRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "description": "代理连通性只读探测请求：proxy_url、profile_id、group_id（可选搭配 node_id）与 egress（仅支持 default）四选一互斥。",
+        "properties": {
+          "proxy_url": {
+            "type": "string",
+            "description": "待测完整代理地址（禁止含 [REDACTED]@ 脱敏占位）"
+          },
+          "profile_id": {
+            "type": "string",
+            "description": "待测命名代理配置 ID（由服务端读取未脱敏原始地址探测）"
+          },
+          "group_id": {
+            "type": "string",
+            "description": "待测代理组 ID（未传 node_id 时取首个已启用节点）"
+          },
+          "node_id": {
+            "type": "string",
+            "description": "与 group_id 搭配使用的指定节点 ID"
+          },
+          "egress": {
+            "type": "string",
+            "enum": ["default"],
+            "description": "探测当前系统默认出口（仅支持 default）"
+          },
+          "target_url": {
+            "type": "string",
+            "description": "可选探测目标地址（仅允许 http:// 或 https://，默认 https://chatgpt.com）"
+          },
+          "timeout_ms": {
+            "type": "integer",
+            "minimum": 1000,
+            "maximum": 15000,
+            "default": 8000,
+            "description": "可选探测超时毫秒数（1000..15000，默认 8000）"
+          }
+        }
+      },
+      "ProxyTestResponse": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "reachable",
+          "status",
+          "latency_ms",
+          "masked_proxy",
+          "reason",
+          "checked_at"
+        ],
+        "properties": {
+          "reachable": {
+            "type": "boolean"
+          },
+          "status": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "latency_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "masked_proxy": {
+            "type": "string"
+          },
+          "reason": {
+            "type": "string"
+          },
+          "checked_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -12598,7 +13425,7 @@
           },
           "page_size": {
             "type": "integer",
-            "enum": [20, 50, 100]
+            "enum": [20, 50, 100, 200, 500]
           },
           "as_of": {
             "type": "string",
@@ -14358,7 +15185,7 @@
           },
           "page_size": {
             "type": "integer",
-            "enum": [20, 50, 100]
+            "enum": [20, 50, 100, 200, 500]
           },
           "as_of": {
             "type": "string",

@@ -18,6 +18,11 @@ import {
 } from '@/components/layout/ConsoleShell'
 import { useConsoleServices } from '@/contracts/context'
 import type { DebugCenterPageHandle } from '@/features/diagnostics/DebugCenterPage'
+import {
+  DebugViewTabs,
+  type DebugActiveTab,
+} from '@/features/diagnostics/DebugViewTabs'
+import { DEBUG_TAB_PAGE_TITLES } from '@/features/diagnostics/diagnosticsHelpers'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import { setOpsHandoff } from '@/lib/opsHandoff'
@@ -41,6 +46,22 @@ function DebugRouteComponent() {
     taskId: string
     sessionEpoch: number
   } | null>(null)
+  const [tabState, setTabState] = React.useState<{
+    tab: DebugActiveTab
+    sessionEpoch: number
+  } | null>(null)
+  const [pendingCountState, setPendingCountState] = React.useState<{
+    count: number | null
+    sessionEpoch: number
+  } | null>(null)
+
+  const activeTab: DebugActiveTab =
+    tabState?.sessionEpoch === session.sessionEpoch ? tabState.tab : 'diagnose'
+
+  const pendingCount: number | null =
+    pendingCountState?.sessionEpoch === session.sessionEpoch
+      ? pendingCountState.count
+      : null
 
   const inspectingTaskId =
     session.authenticated &&
@@ -49,11 +70,28 @@ function DebugRouteComponent() {
       ? inspecting.taskId
       : null
 
+  const handleTabChange = React.useCallback(
+    (next: DebugActiveTab) => {
+      setTabState({ tab: next, sessionEpoch: session.sessionEpoch })
+    },
+    [session.sessionEpoch],
+  )
+
+  const handlePendingCountChange = React.useCallback(
+    (count: number | null) => {
+      setPendingCountState({ count, sessionEpoch: session.sessionEpoch })
+    },
+    [session.sessionEpoch],
+  )
+
   if (!session.authenticated) {
     return null
   }
 
   const handleNavigate = (to: ConsoleNavPath) => {
+    if (to === '/debug' && activeTab !== 'diagnose') {
+      setTabState({ tab: 'diagnose', sessionEpoch: session.sessionEpoch })
+    }
     navigateFromConsoleNav(navigate, to)
   }
 
@@ -73,7 +111,14 @@ function DebugRouteComponent() {
   return (
     <ConsoleShell
       currentPath="/debug"
-      pageTitle="单图检测"
+      pageTitle={DEBUG_TAB_PAGE_TITLES[activeTab]}
+      headerRight={
+        <DebugViewTabs
+          value={activeTab}
+          pendingCount={pendingCount}
+          onChange={handleTabChange}
+        />
+      }
       resolveHref={(to) =>
         basePath === '/' ? to : `${basePath}${to === '/' ? '/' : to}`
       }
@@ -82,6 +127,8 @@ function DebugRouteComponent() {
         const result = await auth.logout()
         if (result.status === 'logged_out') {
           setInspecting(null)
+          setTabState(null)
+          setPendingCountState(null)
           clearConsoleSessionEphemeralState()
           queryClient.clear()
           await runWithForcedNavigationBypass(() =>
@@ -93,6 +140,8 @@ function DebugRouteComponent() {
       }}
       onPasswordChanged={() => {
         setInspecting(null)
+        setTabState(null)
+        setPendingCountState(null)
         clearConsoleSessionEphemeralState()
         queryClient.clear()
         void runWithForcedNavigationBypass(() =>
@@ -109,6 +158,10 @@ function DebugRouteComponent() {
       >
         <LazyDebugCenterPage
           ref={debugPageRef}
+          activeTab={activeTab}
+          onTabChange={handleTabChange}
+          onPendingCountChange={handlePendingCountChange}
+          hideInlineTabs
           onOpenTaskDetail={(taskId) =>
             setInspecting({ taskId, sessionEpoch: session.sessionEpoch })
           }

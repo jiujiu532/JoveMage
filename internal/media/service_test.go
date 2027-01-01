@@ -2532,3 +2532,575 @@ func TestMixedPoolDisabledFreshKnownZeroAndDailyLimitReturns429(t *testing.T) {
 		t.Fatalf("expected RetryAfterSecs=20 when freshKnownZero is skipped in diagnosis, got %d", rlErr.RetryAfterSecs)
 	}
 }
+
+type routeAssignmentEvent struct {
+	channelID string
+	lineID    string
+}
+
+func testAutoRouteModelResolver() ModelResolver {
+	base := defaultTestModelResolver()
+	return func(modelID string) (ResolvedModel, bool) {
+		if modelID == "gpt-image-auto" {
+			return ResolvedModel{
+				ID:             "gpt-image-auto",
+				ChannelID:      "chatgpt",
+				LineID:         "auto",
+				OwnedBy:        "chatgpt",
+				SupportsImage:  true,
+				SupportsEdit:   true,
+				ChannelEnabled: true,
+				ProviderWired:  true,
+			}, true
+		}
+		return base(modelID)
+	}
+}
+
+func TestOnRouteAssignedSuccessPaths(t *testing.T) {
+	t.Parallel()
+	h := newServiceHarness(t, []map[string]any{
+		{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-route-web"},
+		{"id": "acc-codex-1", "source_type": "codex", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-route-codex"},
+		{"id": "acc-vivify-1", "source_type": "vivify", "channel_id": "vivify", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-route-vivify"},
+		{"id": "acc-igly-1", "source_type": "igly", "channel_id": "igly", "status": accounts.StatusNormal, "quota": 10, "cookie": "igly_sess=tok-route-igly"},
+	})
+
+	svc := h.newService(t, testAutoRouteModelResolver(), ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+		return ProviderOutput{
+			Images: []ProviderImageOutput{{Bytes: makeValidPNG(t, 4, 4, color.RGBA{R: 12, G: 34, B: 56, A: 255})}},
+		}, nil
+	}))
+
+	cases := []struct {
+		name          string
+		model         string
+		allowedRoutes []string
+		wantChannel   string
+		wantLine      string
+	}{
+		{
+			name:        "chatgpt_web_explicit",
+			model:       "gpt-image-2",
+			wantChannel: "chatgpt",
+			wantLine:    "web",
+		},
+		{
+			name:          "chatgpt_web_auto_resolved",
+			model:         "gpt-image-auto",
+			allowedRoutes: []string{"web"},
+			wantChannel:   "chatgpt",
+			wantLine:      "web",
+		},
+		{
+			name:        "chatgpt_codex_explicit",
+			model:       "codex-gpt-image-2",
+			wantChannel: "chatgpt",
+			wantLine:    "codex",
+		},
+		{
+			name:          "chatgpt_codex_auto_resolved",
+			model:         "gpt-image-auto",
+			allowedRoutes: []string{"codex"},
+			wantChannel:   "chatgpt",
+			wantLine:      "codex",
+		},
+		{
+			name:        "vivify",
+			model:       "vivify-gpt-image-2",
+			wantChannel: "vivify",
+			wantLine:    "vivify",
+		},
+		{
+			name:        "igly",
+			model:       "igly-flux-1",
+			wantChannel: "igly",
+			wantLine:    "igly",
+		},
+	}
+
+	for _, tc := range cases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			var got []routeAssignmentEvent
+			res, err := svc.Execute(context.Background(), ExecuteRequest{
+				CallerKind:    CallerAPIKey,
+				CallerID:      "key-route-ok",
+				AllowedRoutes: tc.allowedRoutes,
+				Operation:     OpGenerate,
+				Model:         tc.model,
+				Prompt:        "route assign " + tc.name,
+				OnRouteAssigned: func(channelID, lineID string) {
+					got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+				},
+			})
+			if err != nil {
+				t.Fatalf("Execute(%s) failed: %v", tc.name, err)
+			}
+			if res.ChannelID != tc.wantChannel || res.LineID != tc.wantLine {
+				t.Fatalf("ExecuteResult route mismatch: got (%q,%q), want (%q,%q)", res.ChannelID, res.LineID, tc.wantChannel, tc.wantLine)
+			}
+			if len(got) != 1 {
+				t.Fatalf("OnRouteAssigned count = %d, want 1; events=%+v", len(got), got)
+			}
+			if got[0].channelID != tc.wantChannel || got[0].lineID != tc.wantLine {
+				t.Fatalf("OnRouteAssigned = (%q,%q), want (%q,%q)", got[0].channelID, got[0].lineID, tc.wantChannel, tc.wantLine)
+			}
+		})
+	}
+
+	// nil 回调安全校验
+	if _, err := svc.Execute(context.Background(), ExecuteRequest{
+		CallerKind:      CallerAPIKey,
+		CallerID:        "key-route-nil",
+		Operation:       OpGenerate,
+		Model:           "gpt-image-2",
+		Prompt:          "nil callback check",
+		OnRouteAssigned: nil,
+	}); err != nil {
+		t.Fatalf("Execute with nil OnRouteAssigned failed: %v", err)
+	}
+}
+
+func TestOnRouteAssignedPostSelectionRiskBlocksStillRecordOnce(t *testing.T) {
+	t.Parallel()
+
+	t.Run("line_cooldown_after_auto_resolution", func(t *testing.T) {
+		t.Parallel()
+		h := newServiceHarness(t, []map[string]any{
+			{"id": "acc-codex-1", "source_type": "codex", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-cd-codex"},
+		})
+		h.cooldown.Record(policy.UpstreamFeedback{
+			Channel:    "chatgpt",
+			Scope:      "codex",
+			Kind:       policy.FeedbackRateLimited,
+			RetryAfter: 30 * time.Second,
+			Reason:     "codex line cooldown",
+		})
+		var outbound atomic.Int32
+		svc := h.newService(t, testAutoRouteModelResolver(), ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+			outbound.Add(1)
+			return ProviderOutput{}, errors.New("must not execute")
+		}))
+
+		var got []routeAssignmentEvent
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind:    CallerAPIKey,
+			CallerID:      "key-cd-line",
+			AllowedRoutes: []string{"codex"},
+			Operation:     OpGenerate,
+			Model:         "gpt-image-auto",
+			Prompt:        "blocked by line cooldown",
+			OnRouteAssigned: func(channelID, lineID string) {
+				got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		})
+		assertServiceErr(t, err, http.StatusTooManyRequests, ErrCodeRateLimitExceeded)
+		if outbound.Load() != 0 {
+			t.Fatalf("expected 0 outbound, got %d", outbound.Load())
+		}
+		if len(h.pool.Slots()) != 0 {
+			t.Fatalf("account lease must be released, slots=%+v", h.pool.Slots())
+		}
+		if len(got) != 1 || got[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "codex"}) {
+			t.Fatalf("OnRouteAssigned = %+v, want 1 event (chatgpt, codex)", got)
+		}
+	})
+
+	t.Run("account_cooldown", func(t *testing.T) {
+		t.Parallel()
+		h := newServiceHarness(t, []map[string]any{
+			{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-cd-web"},
+		})
+		h.cooldown.Record(policy.UpstreamFeedback{
+			Channel:    "chatgpt",
+			AccountID:  "acc-web-1",
+			Scope:      "image",
+			Kind:       policy.FeedbackRateLimited,
+			RetryAfter: 30 * time.Second,
+			Reason:     "account cooldown",
+		})
+		var outbound atomic.Int32
+		svc := h.newService(t, nil, ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+			outbound.Add(1)
+			return ProviderOutput{}, errors.New("must not execute")
+		}))
+
+		var got []routeAssignmentEvent
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-cd-acc",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "blocked by account cooldown",
+			OnRouteAssigned: func(channelID, lineID string) {
+				got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		})
+		assertServiceErr(t, err, http.StatusTooManyRequests, ErrCodeRateLimitExceeded)
+		if outbound.Load() != 0 {
+			t.Fatalf("expected 0 outbound, got %d", outbound.Load())
+		}
+		if len(h.pool.Slots()) != 0 {
+			t.Fatalf("account lease must be released, slots=%+v", h.pool.Slots())
+		}
+		if len(got) != 1 || got[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "web"}) {
+			t.Fatalf("OnRouteAssigned = %+v, want 1 event (chatgpt, web)", got)
+		}
+	})
+
+	t.Run("circuit_breaker_open", func(t *testing.T) {
+		t.Parallel()
+		h := newServiceHarness(t, []map[string]any{
+			{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-cb-web"},
+		})
+		for i := 0; i < 3; i++ {
+			h.circuit.RecordFailure("chatgpt", circuitResourceKey("web"))
+		}
+		var outbound atomic.Int32
+		svc := h.newService(t, nil, ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+			outbound.Add(1)
+			return ProviderOutput{}, errors.New("must not execute")
+		}))
+
+		var got []routeAssignmentEvent
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-cb",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "blocked by circuit breaker",
+			OnRouteAssigned: func(channelID, lineID string) {
+				got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		})
+		assertServiceErr(t, err, http.StatusServiceUnavailable, ErrCodeCircuitOpen)
+		if outbound.Load() != 0 {
+			t.Fatalf("expected 0 outbound, got %d", outbound.Load())
+		}
+		if len(h.pool.Slots()) != 0 {
+			t.Fatalf("account lease must be released, slots=%+v", h.pool.Slots())
+		}
+		if len(got) != 1 || got[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "web"}) {
+			t.Fatalf("OnRouteAssigned = %+v, want 1 event (chatgpt, web)", got)
+		}
+	})
+
+	t.Run("rate_budget_exceeded", func(t *testing.T) {
+		t.Parallel()
+		h := newServiceHarness(t, []map[string]any{
+			{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-rb-web"},
+		})
+		budget := policy.NewRateBudget(policy.RateBudgetConfig{
+			PerSec:   1,
+			Capacity: 1,
+			Now:      h.clock.Now,
+		})
+		heldLease, ok := budget.TryAcquire("chatgpt", circuitResourceKey("web"))
+		if !ok {
+			t.Fatal("failed to pre-exhaust rate budget token")
+		}
+		defer heldLease.Release()
+
+		var outbound atomic.Int32
+		svc, err := NewImageService(ImageServiceConfig{
+			ExecutionStorePath: h.tasksPath,
+			ResolveModel:       defaultTestModelResolver(),
+			Executor: ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+				outbound.Add(1)
+				return ProviderOutput{}, errors.New("must not execute")
+			}),
+			Pool:          h.pool,
+			ProxyResolver: h.proxyRes,
+			Cooldown:      h.cooldown,
+			Circuit:       h.circuit,
+			Budget:        budget,
+			Gallery:       h.gallery,
+			UsageRepo:     h.usageRepo,
+			CallLogs:      h.logsRepo,
+			Now:           h.clock.Now,
+		})
+		if err != nil {
+			t.Fatalf("NewImageService: %v", err)
+		}
+
+		var got []routeAssignmentEvent
+		_, err = svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-rb",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "blocked by rate budget",
+			OnRouteAssigned: func(channelID, lineID string) {
+				got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		})
+		assertServiceErr(t, err, http.StatusTooManyRequests, ErrCodeRateLimitExceeded)
+		if outbound.Load() != 0 {
+			t.Fatalf("expected 0 outbound, got %d", outbound.Load())
+		}
+		if len(h.pool.Slots()) != 0 {
+			t.Fatalf("account lease must be released, slots=%+v", h.pool.Slots())
+		}
+		if len(got) != 1 || got[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "web"}) {
+			t.Fatalf("OnRouteAssigned = %+v, want 1 event (chatgpt, web)", got)
+		}
+	})
+
+	t.Run("proxy_resolution_failed", func(t *testing.T) {
+		t.Parallel()
+		h := newServiceHarness(t, []map[string]any{
+			{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-px-web"},
+		})
+		h.proxyReg.SetRuntime(proxy.RuntimeSettings{
+			Enabled:    true,
+			EgressMode: proxy.EgressModeSingleProxy,
+			ProxyURL:   "",
+		})
+		var outbound atomic.Int32
+		svc := h.newService(t, nil, ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+			outbound.Add(1)
+			return ProviderOutput{}, errors.New("must not execute")
+		}))
+
+		var got []routeAssignmentEvent
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-px",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "blocked by proxy resolution",
+			OnRouteAssigned: func(channelID, lineID string) {
+				got = append(got, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		})
+		assertServiceErr(t, err, http.StatusServiceUnavailable, ErrCodeProxyUnavailable)
+		if outbound.Load() != 0 {
+			t.Fatalf("expected 0 outbound, got %d", outbound.Load())
+		}
+		if len(h.pool.Slots()) != 0 {
+			t.Fatalf("account lease must be released, slots=%+v", h.pool.Slots())
+		}
+		if len(got) != 1 || got[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "web"}) {
+			t.Fatalf("OnRouteAssigned = %+v, want 1 event (chatgpt, web)", got)
+		}
+	})
+}
+
+func TestOnRouteAssignedPreSelectionFailuresAndIdempotencyReplayNeverEmit(t *testing.T) {
+	t.Parallel()
+	h := newServiceHarness(t, []map[string]any{
+		{"id": "acc-web-1", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-pre-web"},
+	})
+	var outbound atomic.Int32
+	svc := h.newService(t, nil, ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+		outbound.Add(1)
+		return ProviderOutput{
+			Images: []ProviderImageOutput{{Bytes: makeValidPNG(t, 4, 4, color.RGBA{R: 77, G: 88, B: 99, A: 255})}},
+		}, nil
+	}))
+
+	// 1. 选号前校验失败与选号失败：均严禁触发 OnRouteAssigned（0 次）
+	t.Run("unknown_model", func(t *testing.T) {
+		var calls int
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-pre",
+			Operation:  OpGenerate,
+			Model:      "unknown-model-xyz",
+			Prompt:     "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusBadRequest, ErrCodeUnknownModel)
+		if calls != 0 {
+			t.Fatalf("unknown model must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("permission_denied_channel", func(t *testing.T) {
+		var calls int
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind:      CallerAPIKey,
+			CallerID:        "key-pre",
+			AllowedChannels: []string{"vivify"},
+			Operation:       OpGenerate,
+			Model:           "gpt-image-2",
+			Prompt:          "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusForbidden, ErrCodePermissionDenied)
+		if calls != 0 {
+			t.Fatalf("permission denied must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("channel_disabled", func(t *testing.T) {
+		var calls int
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-pre",
+			Operation:  OpGenerate,
+			Model:      "disabled-model",
+			Prompt:     "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusBadRequest, ErrCodeChannelDisabled)
+		if calls != 0 {
+			t.Fatalf("channel disabled must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("canceled_context", func(t *testing.T) {
+		ctx, cancel := context.WithCancel(context.Background())
+		cancel()
+		var calls int
+		_, err := svc.Execute(ctx, ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-pre",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		if err == nil {
+			t.Fatal("expected canceled context error")
+		}
+		if calls != 0 {
+			t.Fatalf("canceled context must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("no_available_account", func(t *testing.T) {
+		var calls int
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-pre",
+			Operation:  OpGenerate,
+			Model:      "igly-flux-1",
+			Prompt:     "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusServiceUnavailable, ErrCodeNoAvailableAccount)
+		if calls != 0 {
+			t.Fatalf("no available account must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("unauthorized_route_defense_in_select", func(t *testing.T) {
+		var calls int
+		_, err := svc.Execute(context.Background(), ExecuteRequest{
+			CallerKind:    CallerAPIKey,
+			CallerID:      "key-pre",
+			AllowedRoutes: []string{"codex"},
+			Operation:     OpGenerate,
+			Model:         "gpt-image-2",
+			Prompt:        "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusForbidden, ErrCodePermissionDenied)
+		if calls != 0 {
+			t.Fatalf("unauthorized route rejection must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	t.Run("pre_selection_channel_cooldown", func(t *testing.T) {
+		chHarness := newServiceHarness(t, []map[string]any{
+			{"id": "acc-web-cd", "source_type": "web", "channel_id": "chatgpt", "status": accounts.StatusNormal, "quota": 10, "access_token": "tok-pre-cd"},
+		})
+		chHarness.cooldown.Record(policy.UpstreamFeedback{
+			Channel:    "chatgpt",
+			Scope:      "image",
+			Kind:       policy.FeedbackRateLimited,
+			RetryAfter: 30 * time.Second,
+			Reason:     "channel cooldown",
+		})
+		chSvc := chHarness.newService(t, nil, ChannelExecutorFunc(func(ctx context.Context, req ProviderRequest) (ProviderOutput, error) {
+			return ProviderOutput{}, errors.New("must not execute")
+		}))
+		var calls int
+		_, err := chSvc.Execute(context.Background(), ExecuteRequest{
+			CallerKind: CallerAPIKey,
+			CallerID:   "key-pre-cd",
+			Operation:  OpGenerate,
+			Model:      "gpt-image-2",
+			Prompt:     "test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				calls++
+			},
+		})
+		assertServiceErr(t, err, http.StatusTooManyRequests, ErrCodeRateLimitExceeded)
+		if calls != 0 {
+			t.Fatalf("pre-selection channel cooldown must trigger 0 OnRouteAssigned calls, got %d", calls)
+		}
+	})
+
+	// 2. 幂等重放命中（Replayed == true）与幂等冲突（409）均严禁触发 OnRouteAssigned（0 次）
+	t.Run("idempotency_replay_and_conflict", func(t *testing.T) {
+		var firstEvents []routeAssignmentEvent
+		idemReq := ExecuteRequest{
+			CallerKind:     CallerAPIKey,
+			CallerID:       "key-idem-route",
+			IdempotencyKey: "idem-route-001",
+			Operation:      OpGenerate,
+			Model:          "gpt-image-2",
+			Prompt:         "idempotent route callback test",
+			OnRouteAssigned: func(channelID, lineID string) {
+				firstEvents = append(firstEvents, routeAssignmentEvent{channelID: channelID, lineID: lineID})
+			},
+		}
+		firstRes, err := svc.Execute(context.Background(), idemReq)
+		if err != nil {
+			t.Fatalf("first execute failed: %v", err)
+		}
+		if firstRes.Replayed {
+			t.Fatal("first execute must not be marked replayed")
+		}
+		if len(firstEvents) != 1 || firstEvents[0] != (routeAssignmentEvent{channelID: "chatgpt", lineID: "web"}) {
+			t.Fatalf("first execute OnRouteAssigned = %+v, want 1 event (chatgpt, web)", firstEvents)
+		}
+		callsAfterFirst := outbound.Load()
+
+		var replayCalls int
+		replayReq := idemReq
+		replayReq.OnRouteAssigned = func(channelID, lineID string) {
+			replayCalls++
+		}
+		replayRes, err := svc.Execute(context.Background(), replayReq)
+		if err != nil {
+			t.Fatalf("replay execute failed: %v", err)
+		}
+		if !replayRes.Replayed || replayRes.TaskID != firstRes.TaskID {
+			t.Fatalf("expected Replayed=true with same TaskID=%s, got %+v", firstRes.TaskID, replayRes)
+		}
+		if replayCalls != 0 {
+			t.Fatalf("idempotency replay must trigger 0 OnRouteAssigned calls, got %d", replayCalls)
+		}
+		if outbound.Load() != callsAfterFirst {
+			t.Fatalf("idempotency replay must not trigger extra outbound calls: before=%d after=%d", callsAfterFirst, outbound.Load())
+		}
+
+		var conflictCalls int
+		conflictReq := idemReq
+		conflictReq.Prompt = "conflicting prompt"
+		conflictReq.OnRouteAssigned = func(channelID, lineID string) {
+			conflictCalls++
+		}
+		_, err = svc.Execute(context.Background(), conflictReq)
+		assertServiceErr(t, err, http.StatusConflict, ErrCodeIdempotencyConflict)
+		if conflictCalls != 0 {
+			t.Fatalf("idempotency conflict must trigger 0 OnRouteAssigned calls, got %d", conflictCalls)
+		}
+	})
+}

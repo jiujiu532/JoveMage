@@ -1,14 +1,23 @@
 import * as React from 'react'
-import { AlertTriangle, Loader2, RefreshCw, ShieldAlert } from 'lucide-react'
+import {
+  Activity,
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import type {
   ProxyProfileRecord,
   ProxyProfileSaveInput,
   ProxyProfileSaveResult,
   ProxyProfilesListSnapshot,
+  ProxyTestInput,
+  ProxyTestResult,
 } from '@/contracts/console'
 import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { cn } from '@/lib/utils'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -20,15 +29,19 @@ import {
 import { Input } from '@/components/ui/input'
 import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
+  MASKED_PROXY_TEST_ERROR,
   MASKED_URL_VALIDATION_ERROR,
   classifyProxyError,
   containsMaskedProxyToken,
   createProxyIdempotencyKey,
+  formatProxyTestError,
+  formatProxyTestResult,
   hasAsciiSlugChar,
   hasProxyCredentials,
   maskProxyUrlForDisplay,
   restoreProxyFocus,
   validateCustomProxyUrl,
+  type ProxyConnectivityFeedback,
 } from './proxyHelpers'
 
 export interface ProxyProfileEditorModalHandle {
@@ -53,6 +66,10 @@ export interface ProxyProfileEditorModalProps {
   ) => Promise<ProxyProfileSaveResult>
   onReloadProfiles: () => Promise<ProxyProfilesListSnapshot | null>
   onSavedSuccess: (result: ProxyProfileSaveResult) => Promise<void>
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
   onRequestClose: () => void
   onForceClose: () => void
   onDirtyChange: (dirty: boolean) => void
@@ -195,6 +212,10 @@ interface ProxyProfileEditorModalBodyProps {
   ) => Promise<ProxyProfileSaveResult>
   onReloadProfiles: () => Promise<ProxyProfilesListSnapshot | null>
   onSavedSuccess: (result: ProxyProfileSaveResult) => Promise<void>
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
   onRequestClose: () => void
   onForceClose: () => void
   onDirtyChange: (dirty: boolean) => void
@@ -211,6 +232,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
     onSaveProfile,
     onReloadProfiles,
     onSavedSuccess,
+    onTestConnectivity,
     onRequestClose,
     onForceClose,
     onDirtyChange,
@@ -240,8 +262,14 @@ const ProxyProfileEditorModalBody = React.forwardRef<
     string | null
   >(null)
   const [saving, setSaving] = React.useState(false)
+  const [testingUrl, setTestingUrl] = React.useState(false)
+  const [testFeedback, setTestFeedback] =
+    React.useState<ProxyConnectivityFeedback | null>(null)
 
   const savingRef = React.useRef(false)
+  const testingRef = React.useRef(false)
+  const testAbortRef = React.useRef<AbortController | null>(null)
+  const testSeqRef = React.useRef(0)
   const opSeqRef = React.useRef(0)
   const mountedRef = React.useRef(true)
   const epochRef = React.useRef(sessionEpoch)
@@ -260,6 +288,20 @@ const ProxyProfileEditorModalBody = React.forwardRef<
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      testSeqRef.current += 1
+      testAbortRef.current?.abort()
+      testAbortRef.current = null
+    }
+  }, [])
+
+  const abortProfileUrlTest = React.useCallback((clearFeedback = false) => {
+    testSeqRef.current += 1
+    testAbortRef.current?.abort()
+    testAbortRef.current = null
+    testingRef.current = false
+    setTestingUrl(false)
+    if (clearFeedback) {
+      setTestFeedback(null)
     }
   }, [])
 
@@ -307,12 +349,13 @@ const ProxyProfileEditorModalBody = React.forwardRef<
     ref,
     () => ({
       clearSensitiveInputs: () => {
+        abortProfileUrlTest(true)
         setDraft((prev) =>
           hasProxyCredentials(prev.proxy) ? { ...prev, proxy: '' } : prev,
         )
       },
     }),
-    [],
+    [abortProfileUrlTest],
   )
 
   const hasMaskedProfileUrl = containsMaskedProxyToken(draft.proxy)
@@ -474,6 +517,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
 
   const handleDiscardAndLoadLatest = () => {
     if (!conflictState) return
+    abortProfileUrlTest(true)
     if (
       editorSession.mode === 'edit' &&
       conflictState.latestSnapshot &&
@@ -507,9 +551,122 @@ const ProxyProfileEditorModalBody = React.forwardRef<
       setServerTargetDeleted(false)
       updateConflictState(null)
       setFormAlert(null)
+      setFieldErrors({})
       const resetBase = buildInitialProfileDraft(editorSession.baseProfile)
       applyDraft(resetBase, resetBase)
+      toast.info('已放弃本地草稿并重置为最新基线')
+      return
     }
+    // 兜底：409 重载列表失败（latestSnapshot === null）时恢复至打开前初始基线并解除冲突禁用态
+    setActiveGeneration(editorSession.frozenGeneration)
+    setServerTargetDeleted(false)
+    updateConflictState(null)
+    setFormAlert(null)
+    setFieldErrors({})
+    const fallbackBase = buildInitialProfileDraft(editorSession.baseProfile)
+    applyDraft(fallbackBase, fallbackBase)
+    toast.info('已放弃本地草稿，恢复至打开前的初始内容')
+  }
+
+  const handleTestProfileUrl = async () => {
+    if (!onTestConnectivity || testingRef.current) return
+    const trimmedProxy = draft.proxy.trim()
+    if (!trimmedProxy) {
+      setTestFeedback({
+        ok: false,
+        status: 0,
+        latencyMs: null,
+        maskedProxy: '',
+        summary: '无法测试',
+        reason: '请先填写代理地址后再测试连通性。',
+        checkedAt: null,
+      })
+      return
+    }
+    if (containsMaskedProxyToken(trimmedProxy)) {
+      setTestFeedback({
+        ok: false,
+        status: 0,
+        latencyMs: null,
+        maskedProxy: '',
+        summary: '需完整地址',
+        reason: MASKED_PROXY_TEST_ERROR,
+        checkedAt: null,
+      })
+      return
+    }
+    const urlErr = validateCustomProxyUrl(trimmedProxy, '命名配置代理地址')
+    if (urlErr) {
+      setTestFeedback({
+        ok: false,
+        status: 0,
+        latencyMs: null,
+        maskedProxy: '',
+        summary: '地址无效',
+        reason: urlErr,
+        checkedAt: null,
+      })
+      return
+    }
+
+    testAbortRef.current?.abort()
+    const controller = new AbortController()
+    testAbortRef.current = controller
+    const seq = ++testSeqRef.current
+    const startEpoch = epochRef.current
+
+    testingRef.current = true
+    setTestingUrl(true)
+    setTestFeedback(null)
+
+    try {
+      const result = await onTestConnectivity(
+        { proxyUrl: trimmedProxy },
+        controller.signal,
+      )
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        seq !== testSeqRef.current
+      ) {
+        return
+      }
+      setTestFeedback(formatProxyTestResult(result))
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        isAbortError(error) ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        seq !== testSeqRef.current
+      ) {
+        return
+      }
+      setTestFeedback(formatProxyTestError(error))
+    } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null
+      }
+      if (mountedRef.current && seq === testSeqRef.current) {
+        testingRef.current = false
+        setTestingUrl(false)
+      }
+    }
+  }
+
+  const handleConflictContinueEditing = () => {
+    if (
+      !conflictState?.latestSnapshot ||
+      !isValidGeneration(conflictState.latestSnapshot.generation)
+    ) {
+      return
+    }
+    const nextGen = conflictState.latestSnapshot.generation
+    setActiveGeneration(nextGen)
+    updateConflictState(null)
+    setFormAlert(null)
+    toast.info(`已切换至最新基线 v${nextGen}，可继续核对与编辑草稿`)
   }
 
   const handleConflictResubmit = () => {
@@ -655,7 +812,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
               <div
                 role="alert"
                 aria-label="命名代理配置版本冲突对比"
-                className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
+                className="space-y-2.5 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 p-3 text-[12px]"
               >
                 <div className="flex items-start gap-2">
                   <AlertTriangle
@@ -665,7 +822,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
                   />
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-medium text-[var(--foreground)] tabular-nums">
-                      检测到命名配置版本冲突（提交基于 v
+                      命名配置版本已变更（原基线 v
                       {conflictState.previousGeneration}
                       {conflictState.latestSnapshot &&
                       isValidGeneration(conflictState.latestSnapshot.generation)
@@ -676,7 +833,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
                       ）
                     </p>
                     <p className="text-[var(--muted-foreground)]">
-                      草稿已保留，请核对服务端最新内容后选择重新提交或放弃草稿。
+                      草稿已保留；可刷新基线继续编辑核对，或确认后按最新基线提交。
                     </p>
                   </div>
                 </div>
@@ -686,47 +843,47 @@ const ProxyProfileEditorModalBody = React.forwardRef<
                     {conflictState.reloadError}
                   </div>
                 ) : conflictState.serverProfile ? (
-                  <div className="grid grid-cols-1 gap-3 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2.5 sm:grid-cols-2">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-2 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 sm:grid-cols-2">
+                    <div className="space-y-0.5">
                       <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
                         服务端最新
                       </p>
-                      <p>
-                        名称：{conflictState.serverProfile.name}（
+                      <p className="truncate">
+                        {conflictState.serverProfile.name}（
                         {conflictState.serverProfile.enabled
                           ? '已启用'
                           : '已停用'}
                         ）
                       </p>
-                      <p className="font-mono break-all text-[11.5px]">
+                      <p className="font-mono break-all text-[11.5px] text-[var(--muted-foreground)]">
                         {maskProxyUrlForDisplay(
                           conflictState.serverProfile.proxy,
                         ) || '—'}
                       </p>
                     </div>
-                    <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
+                    <div className="space-y-0.5 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
                       <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
                         你的草稿
                       </p>
-                      <p>
-                        名称：{draft.name || '—'}（
+                      <p className="truncate">
+                        {draft.name || '—'}（
                         {draft.enabled ? '已启用' : '已停用'}）
                       </p>
-                      <p className="font-mono break-all text-[11.5px]">
+                      <p className="font-mono break-all text-[11.5px] text-[var(--muted-foreground)]">
                         {maskProxyUrlForDisplay(draft.proxy) || '—'}
                       </p>
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <p className="border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 text-[var(--muted-foreground)]">
                       {editorSession.mode === 'edit'
-                        ? '该命名代理配置已在服务端被删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
-                        : '服务端代理配置版本号已更新，可确认后以最新版本继续提交。'}
+                        ? '该命名代理配置已在服务端被删除；确认提交将按当前草稿新建，或放弃并关闭。'
+                        : '服务端代理配置版本号已更新，可刷新基线继续编辑或按最新基线提交。'}
                     </p>
                     {deletedTargetMaskedUrlBlocked && (
                       <p className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
-                        原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请输入完整新代理地址后再提交，或选择放弃并关闭。
+                        原命名配置已在服务端被删除，当前代理地址仍包含已遮罩口令（[REDACTED]@）；删除后已遮罩凭据无法再保留，请刷新基线后输入完整新代理地址再提交，或放弃并关闭。
                       </p>
                     )}
                   </div>
@@ -734,13 +891,26 @@ const ProxyProfileEditorModalBody = React.forwardRef<
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     disabled={saving}
                     onClick={handleDiscardAndLoadLatest}
                   >
-                    放弃草稿并加载最新
+                    {conflictState.reloadError !== null
+                      ? '放弃草稿'
+                      : '放弃草稿加载最新'}
                   </Button>
+                  {conflictState.latestSnapshot &&
+                    isValidGeneration(conflictState.latestSnapshot.generation) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={saving || outcomeUnknownLocked}
+                        onClick={handleConflictContinueEditing}
+                      >
+                        以最新基线继续编辑
+                      </Button>
+                    )}
                   <Button
                     variant="primary"
                     size="sm"
@@ -753,7 +923,7 @@ const ProxyProfileEditorModalBody = React.forwardRef<
                     }
                     onClick={handleConflictResubmit}
                   >
-                    以最新版本重新提交我的草稿
+                    以最新基线提交草稿
                   </Button>
                 </div>
               </div>
@@ -862,12 +1032,41 @@ const ProxyProfileEditorModalBody = React.forwardRef<
           </div>
 
           <div className="space-y-1.5">
-            <label
-              htmlFor="proxy-profile-url"
-              className="block text-[12.5px] font-medium text-[var(--foreground)]"
-            >
-              代理地址
-            </label>
+            <div className="flex items-center justify-between gap-2">
+              <label
+                htmlFor="proxy-profile-url"
+                className="block text-[12.5px] font-medium text-[var(--foreground)]"
+              >
+                代理地址
+              </label>
+              {onTestConnectivity && (
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="xs"
+                  disabled={saving || testingUrl}
+                  aria-busy={testingUrl || undefined}
+                  aria-label="测试当前代理地址连通性"
+                  onClick={() => void handleTestProfileUrl()}
+                  className="h-7 px-2 text-[11.5px]"
+                >
+                  {testingUrl ? (
+                    <Loader2
+                      className="size-3 animate-spin"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  ) : (
+                    <Activity
+                      className="size-3"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  )}
+                  <span>{testingUrl ? '测试中…' : '测试连通性'}</span>
+                </Button>
+              )}
+            </div>
             <Input
               id="proxy-profile-url"
               aria-label="命名配置代理地址"
@@ -878,11 +1077,43 @@ const ProxyProfileEditorModalBody = React.forwardRef<
               placeholder="http://host:3128 或 socks5h://user:pass@host:1080"
               className="font-mono text-[12.5px]"
               onChange={(event) => {
+                abortProfileUrlTest(true)
                 setFormAlert(null)
                 setFieldErrors((prev) => ({ ...prev, proxy: undefined }))
                 applyDraft({ ...draft, proxy: event.target.value })
               }}
             />
+            {testFeedback && (
+              <div
+                role="status"
+                className={cn(
+                  'flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2.5 py-1.5 text-[11.5px] tabular-nums',
+                  testFeedback.ok
+                    ? 'bg-[var(--status-normal-bg)] text-[var(--status-normal)]'
+                    : 'bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]',
+                )}
+              >
+                <span
+                  aria-hidden="true"
+                  className={cn(
+                    'size-1.5 shrink-0 rounded-full',
+                    testFeedback.ok
+                      ? 'bg-[var(--status-normal-bar)]'
+                      : 'bg-[var(--status-abnormal-bar)]',
+                  )}
+                />
+                <span className="font-medium">
+                  {testFeedback.ok
+                    ? testFeedback.summary
+                    : `${testFeedback.summary}：${testFeedback.reason}`}
+                </span>
+                {testFeedback.maskedProxy && (
+                  <span className="font-mono text-[11px] opacity-85">
+                    {testFeedback.maskedProxy}
+                  </span>
+                )}
+              </div>
+            )}
             {isMaskedExisting &&
               !isTargetDeletedOnServer &&
               draft.proxy.trim() === draft.originalProxy?.trim() && (
@@ -1039,6 +1270,7 @@ export const ProxyProfileEditorModal = React.forwardRef<
     onSaveProfile,
     onReloadProfiles,
     onSavedSuccess,
+    onTestConnectivity,
     onRequestClose,
     onForceClose,
     onDirtyChange,
@@ -1164,6 +1396,7 @@ export const ProxyProfileEditorModal = React.forwardRef<
             onSaveProfile={onSaveProfile}
             onReloadProfiles={onReloadProfiles}
             onSavedSuccess={onSavedSuccess}
+            onTestConnectivity={onTestConnectivity}
             onRequestClose={onRequestClose}
             onForceClose={onForceClose}
             onDirtyChange={onDirtyChange}

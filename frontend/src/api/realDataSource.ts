@@ -60,6 +60,7 @@ import {
   type ImageTasksQuery,
   type ModelCatalogSnapshot,
   type ModelShareItem,
+  type MonitorCallDetailResult,
   type MonitorCallRecord,
   type MonitorRealtimeQuery,
   type MonitorRealtimeSnapshot,
@@ -85,6 +86,8 @@ import {
   type ProxySettingsSnapshot,
   type ProxySettingsUpdateInput,
   type ProxySettingsUpdateResult,
+  type ProxyTestInput,
+  type ProxyTestResult,
   type ProxyWriteControlInput,
   type ResolvePendingVerificationInput,
   type ResolvePendingVerificationResult,
@@ -162,6 +165,7 @@ import {
   parseLogsOverviewResponse,
   parseModelCatalogResponse,
   parseMonitorRealtimeDetailResponse,
+  parseMonitorRealtimeDetailWithMetaResponse,
   parseMonitorRealtimeResponse,
   parseOpaqueAccountIdsResponse,
   parseOverviewStatsResponse,
@@ -176,6 +180,7 @@ import {
   parseProxyRuntimeResponse,
   parseProxySettingsResponse,
   parseProxySettingsUpdateResponse,
+  parseProxyTestResponse,
   parseResolvePendingVerificationResponse,
   parseRuntimeLogsResponse,
   parseStorageReconcileResponse,
@@ -199,6 +204,7 @@ const MAX_OVERVIEW_STATS_DAYS = 365
 const ISO_DAY_RE = /^\d{4}-\d{2}-\d{2}$/
 const MAX_REVEAL_FALLBACK_PAGES = 50
 const REVEAL_FALLBACK_PAGE_SIZE = 500
+const PROXY_TEST_TIMEOUT_MS = 20_000
 
 export const UNGROUPED_ACCOUNT_GROUP_ID = '__ungrouped__'
 
@@ -1126,7 +1132,7 @@ export function createRealDataSource(
       query?: MonitorRealtimeQuery,
       signal?: AbortSignal,
     ): Promise<MonitorRealtimeSnapshot> => {
-      const params: Record<string, string | number> = {}
+      const baseParams: Record<string, string | number> = {}
       const cleanParam = (val?: string) => {
         const trimmed = val?.trim()
         if (!trimmed || trimmed.toLowerCase() === 'all') return undefined
@@ -1140,31 +1146,59 @@ export function createRealDataSource(
       const traceId = query?.traceId?.trim() || undefined
       const endpoint = query?.endpoint?.trim() || undefined
 
-      if (channel) params.channel = channel
-      if (operation) params.operation = operation
-      if (model) params.model = model
-      if (status) params.status = status
-      if (traceId) params.trace_id = traceId
-      if (endpoint) params.endpoint = endpoint
+      if (channel) baseParams.channel = channel
+      if (operation) baseParams.operation = operation
+      if (model) baseParams.model = model
+      if (status) baseParams.status = status
+      if (traceId) baseParams.trace_id = traceId
+      if (endpoint) baseParams.endpoint = endpoint
       if (
         typeof query?.limit === 'number' &&
         Number.isSafeInteger(query.limit) &&
         query.limit >= 1
       ) {
-        params.limit = Math.min(1000, query.limit)
+        baseParams.limit = Math.min(1000, query.limit)
       }
       if (
         typeof query?.offset === 'number' &&
         Number.isSafeInteger(query.offset) &&
         query.offset >= 0
       ) {
-        params.offset = query.offset
+        baseParams.offset = query.offset
       }
 
-      const res = await authRuntime.protectedGet('/api/monitor/realtime', {
-        query: params,
-        signal,
-      })
+      const wantsDashboard = query?.view === 'dashboard'
+      const requestParams: Record<string, string | number> = { ...baseParams }
+      if (wantsDashboard) {
+        requestParams.view = 'dashboard'
+        if (query?.rangeSeconds === 300 || query?.rangeSeconds === 900) {
+          requestParams.range_seconds = query.rangeSeconds
+        }
+      }
+
+      let res
+      try {
+        res = await authRuntime.protectedGet('/api/monitor/realtime', {
+          query: requestParams,
+          signal,
+        })
+      } catch (err) {
+        // 仅当显式请求 view=dashboard 且旧服务端返回明确 HTTP 400 时，执行一次只读兼容降级重试；
+        // 严禁对 401/403/503/网络错误或非 dashboard 请求回退重试。
+        if (
+          wantsDashboard &&
+          !signal?.aborted &&
+          err instanceof ConsoleServiceError &&
+          err.status === 400
+        ) {
+          res = await authRuntime.protectedGet('/api/monitor/realtime', {
+            query: baseParams,
+            signal,
+          })
+        } else {
+          throw err
+        }
+      }
 
       try {
         return parseMonitorRealtimeResponse(
@@ -1197,6 +1231,65 @@ export function createRealDataSource(
         )
         try {
           return parseMonitorRealtimeDetailResponse(res.data)
+        } catch {
+          throw wrapSchemaError('实时调用详情响应格式异常，请稍后重试。')
+        }
+      } catch (err) {
+        if (err instanceof ConsoleServiceError && err.status === 404) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            status: 404,
+            code: 'not_found',
+            message:
+              '该请求已离开当前内存监控窗口或不存在（不代表持久日志已被删除）',
+            outcomeUnknown: false,
+          })
+        }
+        throw err
+      }
+    },
+
+    getMonitorCallDetailWithMeta: async (
+      callId: string,
+      options?: { view?: 'dashboard' },
+      signal?: AbortSignal,
+    ): Promise<MonitorCallDetailResult> => {
+      const trimmedId = callId.trim()
+      if (!trimmedId) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_call_id',
+          message: '缺少有效的调用 ID。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const wantsDashboard = options?.view === 'dashboard'
+      const detailPath = `/api/monitor/realtime/${encodeURIComponent(trimmedId)}`
+
+      try {
+        let res
+        try {
+          res = await authRuntime.protectedGet(detailPath, {
+            ...(wantsDashboard ? { query: { view: 'dashboard' } } : {}),
+            signal,
+          })
+        } catch (err) {
+          // 仅当显式请求 view=dashboard 且旧服务端返回明确 HTTP 400 时，执行一次只读兼容降级重试；
+          // 严禁对 401/403/404/503/网络错误回退重试。
+          if (
+            wantsDashboard &&
+            !signal?.aborted &&
+            err instanceof ConsoleServiceError &&
+            err.status === 400
+          ) {
+            res = await authRuntime.protectedGet(detailPath, { signal })
+          } else {
+            throw err
+          }
+        }
+        try {
+          return parseMonitorRealtimeDetailWithMetaResponse(res.data)
         } catch {
           throw wrapSchemaError('实时调用详情响应格式异常，请稍后重试。')
         }
@@ -1345,6 +1438,9 @@ export function createRealDataSource(
         snapshotAt: projected.asOf,
         summarySnapshotAt,
         summaryDegraded,
+        ...(projected.generation !== undefined
+          ? { generation: projected.generation }
+          : {}),
       }
     },
 
@@ -1543,6 +1639,7 @@ export function createRealDataSource(
           input.groupId === UNGROUPED_ACCOUNT_GROUP_ID ? '' : input.groupId
       }
       if (input.proxy !== undefined) body.proxy = input.proxy
+      if (input.notes !== undefined) body.notes = input.notes
 
       // 四类凭据替换：严禁把遮罩占位提交为替换值；Access 替换走 new_access_token
       const credentialPairs: ReadonlyArray<
@@ -2409,6 +2506,110 @@ export function createRealDataSource(
       }
     },
 
+    testProxyConnectivity: async (
+      input: ProxyTestInput,
+      signal?: AbortSignal,
+    ): Promise<ProxyTestResult> => {
+      const proxyUrl = input.proxyUrl?.trim() ?? ''
+      const profileId = input.profileId?.trim() ?? ''
+      const groupId = input.groupId?.trim() ?? ''
+      const nodeId = input.nodeId?.trim() ?? ''
+      const egress = input.egress?.trim() ?? ''
+
+      const locatorCount =
+        (proxyUrl ? 1 : 0) +
+        (profileId ? 1 : 0) +
+        (groupId ? 1 : 0) +
+        (egress ? 1 : 0)
+      if (locatorCount === 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '请指定待测代理地址、命名代理、代理组或默认出口。',
+          outcomeUnknown: false,
+        })
+      }
+      if (locatorCount > 1) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '代理探测目标互斥，请仅指定一种定位方式。',
+          outcomeUnknown: false,
+        })
+      }
+      if (nodeId && !groupId) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '指定节点探测时必须同时提供代理组 ID。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {}
+      if (proxyUrl) {
+        if (proxyUrl.toLowerCase().includes('[redacted]')) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'masked_value_requires_full_replacement',
+            message: '代理地址包含脱敏占位，请输入完整的代理地址后再测试。',
+            outcomeUnknown: false,
+          })
+        }
+        body.proxy_url = proxyUrl
+      } else if (profileId) {
+        body.profile_id = profileId
+      } else if (groupId) {
+        body.group_id = groupId
+        if (nodeId) {
+          body.node_id = nodeId
+        }
+      } else if (egress) {
+        if (egress !== 'default') {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_request',
+            message: '默认出口探测仅支持 default 模式。',
+            outcomeUnknown: false,
+          })
+        }
+        body.egress = 'default'
+      }
+
+      const targetUrl = input.targetUrl?.trim() ?? ''
+      if (targetUrl) {
+        body.target_url = targetUrl
+      }
+      if (input.timeoutMs !== undefined) {
+        if (
+          typeof input.timeoutMs !== 'number' ||
+          !Number.isFinite(input.timeoutMs) ||
+          !Number.isSafeInteger(input.timeoutMs) ||
+          input.timeoutMs < 1000 ||
+          input.timeoutMs > 15000
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_request',
+            message: '探测超时时间必须为 1000 至 15000 毫秒之间的整数。',
+            outcomeUnknown: false,
+          })
+        }
+        body.timeout_ms = input.timeoutMs
+      }
+
+      const res = await authRuntime.protectedPost('/api/proxy/test', {
+        body,
+        timeoutMs: PROXY_TEST_TIMEOUT_MS,
+        signal,
+      })
+      try {
+        return parseProxyTestResponse(res.data)
+      } catch {
+        throw wrapSchemaError('代理连通性探测响应格式异常，请稍后重试。')
+      }
+    },
+
     // -----------------------------------------------------------------------
     // F4 系统日志与运行日志（/api/logs、/api/logs/delete、/api/runtime-logs）
     // -----------------------------------------------------------------------
@@ -2619,7 +2820,9 @@ export function createRealDataSource(
       if (
         query?.pageSize === 20 ||
         query?.pageSize === 50 ||
-        query?.pageSize === 100
+        query?.pageSize === 100 ||
+        query?.pageSize === 200 ||
+        query?.pageSize === 500
       ) {
         params.page_size = query.pageSize
       }
@@ -3395,7 +3598,9 @@ export function createRealDataSource(
       if (
         query?.pageSize === 20 ||
         query?.pageSize === 50 ||
-        query?.pageSize === 100
+        query?.pageSize === 100 ||
+        query?.pageSize === 200 ||
+        query?.pageSize === 500
       ) {
         params.page_size = query.pageSize
       }

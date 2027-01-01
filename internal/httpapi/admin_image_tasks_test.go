@@ -275,7 +275,8 @@ func TestOpsP6_HTTPImageTasks_AuthHEADValidationAndReadonly(t *testing.T) {
 		"/api/image-tasks?task_id=a&task_id=b",
 		"/api/image-tasks?page_size=0",
 		"/api/image-tasks?page_size=10",
-		"/api/image-tasks?page_size=200",
+		"/api/image-tasks?page_size=250",
+		"/api/image-tasks?page_size=1000",
 		"/api/image-tasks?page_size=20&page_size=50",
 		"/api/image-tasks?page=0",
 		"/api/image-tasks?page=-1",
@@ -291,6 +292,44 @@ func TestOpsP6_HTTPImageTasks_AuthHEADValidationAndReadonly(t *testing.T) {
 		fx.handler.ServeHTTP(rec, newAdminAuthedRequest(t, fx.handler, fx.adminSecret, http.MethodGet, path, nil))
 		if rec.Code != http.StatusBadRequest {
 			t.Fatalf("GET %s = %d body=%s, want 400", path, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3.5 放宽分页支持 200 与 500（向下兼容 20/50/100），非法 page_size 返回更新后的白名单提示。
+	for _, path := range []string{
+		"/api/image-tasks?page_size=200",
+		"/api/image-tasks?page_size=500",
+		"/api/diagnostics/pending-verifications?page_size=200",
+		"/api/diagnostics/pending-verifications?page_size=500",
+	} {
+		rec := httptest.NewRecorder()
+		fx.handler.ServeHTTP(rec, newAdminAuthedRequest(t, fx.handler, fx.adminSecret, http.MethodGet, path, nil))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("GET %s = %d body=%s, want 200", path, rec.Code, rec.Body.String())
+		}
+		var pageResp map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &pageResp); err != nil {
+			t.Fatalf("unmarshal %s: %v", path, err)
+		}
+		wantSize := float64(200)
+		if strings.Contains(path, "page_size=500") {
+			wantSize = 500
+		}
+		if pageResp["page_size"] != wantSize {
+			t.Fatalf("GET %s page_size = %#v, want %v", path, pageResp["page_size"], wantSize)
+		}
+	}
+	for _, invalidPath := range []string{
+		"/api/image-tasks?page_size=250",
+		"/api/diagnostics/pending-verifications?page_size=250",
+	} {
+		rec := httptest.NewRecorder()
+		fx.handler.ServeHTTP(rec, newAdminAuthedRequest(t, fx.handler, fx.adminSecret, http.MethodGet, invalidPath, nil))
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("GET %s = %d body=%s, want 400", invalidPath, rec.Code, rec.Body.String())
+		}
+		if !strings.Contains(rec.Body.String(), "20、50、100、200、500") {
+			t.Fatalf("GET %s error body = %s, want updated allowed list", invalidPath, rec.Body.String())
 		}
 	}
 

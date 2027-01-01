@@ -22,7 +22,11 @@ import {
   parseLoginResponse,
   parseLogsOverviewResponse,
   parseModelCatalogResponse,
+  parseMonitorRealtimeDetailResponse,
+  parseMonitorRealtimeDetailWithMetaResponse,
+  parseMonitorRealtimeResponse,
   parseOkResponse,
+  parseProxyTestResponse,
   parseSetupStatusResponse,
   parseSetupSubmitResponse,
   projectAccountsListResponse,
@@ -91,8 +95,8 @@ afterEach(() => {
   }
 })
 
-describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', () => {
-  it('declares all 55 canonical paths, 97 covered operations (F1=18, F2=30, F3=22, F4=27), 30 body-less HEAD operations, and 14 pending operations (F5 only)', () => {
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', () => {
+  it('declares all 56 canonical paths, 98 covered operations (F1=18, F2=30, F3=23, F4=27), 30 body-less HEAD operations, and 14 pending operations (F5 only)', () => {
     const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
       openapi: string
       paths: Record<
@@ -137,15 +141,15 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', 
     }
 
     expect(spec.openapi).toBe('3.1.0')
-    expect(Object.keys(spec.paths)).toHaveLength(55)
+    expect(Object.keys(spec.paths)).toHaveLength(56)
     expect(pending.schema_version).toBe(1)
-    expect(pending.baseline_admin_paths).toBe(63)
-    expect(pending.baseline_admin_operations).toBe(111)
-    expect(pending.covered_operations_count).toBe(97)
+    expect(pending.baseline_admin_paths).toBe(64)
+    expect(pending.baseline_admin_operations).toBe(112)
+    expect(pending.covered_operations_count).toBe(98)
     expect(pending.pending_operations_count).toBe(14)
     expect(pending.covered_phases.F1).toHaveLength(18)
     expect(pending.covered_phases.F2).toHaveLength(30)
-    expect(pending.covered_phases.F3).toHaveLength(22)
+    expect(pending.covered_phases.F3).toHaveLength(23)
     expect(pending.covered_phases.F4).toHaveLength(27)
     expect(pending.pending).toHaveLength(14)
     expect(pending.pending.every((item) => item.phase === 'F5')).toBe(true)
@@ -164,6 +168,12 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', 
     expect(spec.components.schemas).toHaveProperty('OverviewStatsResponse')
     expect(spec.components.schemas).toHaveProperty('MonitorRealtimeResponse')
     expect(spec.components.schemas).toHaveProperty('AccountIdsOpaqueResponse')
+
+    // 核对 GET /api/accounts 可选 generation 与 POST /api/accounts/update 可选 notes
+    const accountsListProps = spec.components.schemas.AccountsListResponse?.properties as Record<string, unknown>
+    expect(accountsListProps).toHaveProperty('generation')
+    const accountUpdateReqProps = spec.components.schemas.AccountUpdateRequest?.properties as Record<string, unknown>
+    expect(accountUpdateReqProps).toHaveProperty('notes')
 
     // 核对 F3 关键 Schema 属性与约束：应用密钥、代理列表同快照 generation、代理运行态与共享设置代理切片
     const apiKeyItemProps = spec.components.schemas.APIKeyPublicItem?.properties as Record<string, unknown>
@@ -250,6 +260,49 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', 
     expect(proxyRuntimeProps).toHaveProperty('runtime')
     expect(proxyRuntimeProps).toHaveProperty('status')
     expect(spec.components.schemas).toHaveProperty('ProxyRegistrySnapshotResponse')
+
+    // 代理连通性只读探测 POST /api/proxy/test 声明请求/响应 Schema 及 Cache-Control: no-store
+    const proxyTestPost = spec.paths['/api/proxy/test']?.post
+    expect(proxyTestPost?.requestBody?.required).toBe(true)
+    expect(
+      proxyTestPost?.requestBody?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/ProxyTestRequest')
+    expect(
+      proxyTestPost?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/ProxyTestResponse')
+    for (const resp of Object.values(proxyTestPost?.responses ?? {})) {
+      expect(resp.headers?.['Cache-Control']?.$ref).toBe(
+        '#/components/headers/CacheControlNoStore',
+      )
+    }
+    const proxyTestRespProps = spec.components.schemas.ProxyTestResponse?.properties as Record<string, unknown>
+    for (const prop of [
+      'reachable',
+      'status',
+      'latency_ms',
+      'masked_proxy',
+      'reason',
+      'checked_at',
+    ]) {
+      expect(proxyTestRespProps).toHaveProperty(prop)
+    }
+    expect(
+      parseProxyTestResponse({
+        reachable: false,
+        status: 502,
+        latency_ms: 42,
+        masked_proxy: 'http://alice:s3cret@10.0.0.8:8080',
+        reason: 'proxy error http://alice:s3cret@10.0.0.8:8080',
+        checked_at: '2026-12-31T10:00:00Z',
+      }),
+    ).toEqual({
+      reachable: false,
+      status: 502,
+      latencyMs: 42,
+      maskedProxy: 'http://[REDACTED]@10.0.0.8:8080',
+      reason: 'proxy error http://[REDACTED]@10.0.0.8:8080',
+      checkedAt: '2026-12-31T10:00:00Z',
+    })
 
     // 共享 /api/settings 契约声明代理字段且允许 F5 扩展
     const settingsCfgSchema = spec.components.schemas.AdminSettingsConfig
@@ -406,7 +459,19 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (55 paths / 97 ops)', 
       expect(delTagRespProps).toHaveProperty(prop)
     }
 
-    // 6) 模型目录、运行日志、图库存储运维关键 Schema 存在
+    // 6) 模型目录、运行日志、图库存储运维关键 Schema 存在，且图片任务与待核验 page_size 支持 20/50/100/200/500
+    const imageTaskListPageSizeSchema = (
+      spec.components.schemas.ImageTaskListResponse?.properties as Record<
+        string,
+        { enum?: unknown }
+      >
+    )?.page_size
+    const pendingListPageSizeSchema = (
+      spec.components.schemas.PendingVerificationListResponse
+        ?.properties as Record<string, { enum?: unknown }>
+    )?.page_size
+    expect(imageTaskListPageSizeSchema?.enum).toEqual([20, 50, 100, 200, 500])
+    expect(pendingListPageSizeSchema?.enum).toEqual([20, 50, 100, 200, 500])
     for (const schemaName of [
       'RuntimeLogsListResponse',
       'ImageTaskListResponse',
@@ -1526,5 +1591,658 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     })
     expect(projected.items[0]?.dailyImageCount).toBeNull()
     expect(projected.items[1]?.dailyImageCount).toBeNull()
+  })
+})
+
+describe('Monitor realtime dashboard & detail breakdown OpenAPI + Zod contract', () => {
+  function buildBaseMonitorRealtimeWire() {
+    return {
+      updated_at: '2026-12-31T10:00:00Z',
+      capabilities: {
+        active_tracking: true,
+        duration_tracking: true,
+        stage_events: true,
+        p95_latency: true,
+        slow_threshold_ms: 15000,
+      },
+      window: {
+        completed: 1,
+        completed_capacity: 1000,
+        active: 1,
+        active_capacity: 200,
+        active_truncated: false,
+        events: 1,
+        events_capacity: 200,
+      },
+      summary: {
+        active: 1,
+        completed: 1,
+        total: 1,
+        success: 1,
+        failed: 0,
+        rate_limited: 0,
+        unknown: 0,
+        success_rate: 100,
+        avg_duration_ms: 1850,
+        p95_duration_ms: 1850,
+        duration_sample_count: 1,
+        slow_count: 0,
+        very_slow_count: 0,
+        by_channel: { chatgpt: 1 },
+        by_operation: { generate: 1 },
+        by_status: { '200': 1 },
+        by_endpoint: { '/v1/images/generations': 1 },
+        by_model: { 'gpt-image-2.6': 1 },
+      },
+      active: [
+        {
+          call_id: 'call-active-1',
+          trace_id: 'trace-active-1',
+          request_id: 'req-active-1',
+          endpoint: '/v1/images/generations',
+          model: 'gpt-image-2.6',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          active: true,
+          elapsed_ms: 4200,
+          current_stage: 'upstream_execute',
+          stages: [
+            {
+              at: '2026-12-31T09:59:56Z',
+              call_id: 'call-active-1',
+              channel_id: 'chatgpt',
+              line_id: 'codex',
+              stage: 'ingress',
+              status: 'ok',
+              elapsed_ms: 12,
+            },
+          ],
+        },
+      ],
+      recent: [
+        {
+          call_id: 'call-done-1',
+          trace_id: 'trace-done-1',
+          request_id: 'req-done-1',
+          endpoint: '/v1/images/generations',
+          model: 'gpt-image-2.6',
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          status: 200,
+          duration_ms: 1850,
+          access_token: 'eyJhbGciOiJIUzI1NiJ9.should-be-stripped.sig',
+        },
+      ],
+      slow: [],
+      events: [
+        {
+          at: '2026-12-31T09:59:56Z',
+          call_id: 'call-active-1',
+          trace_id: 'trace-active-1',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          model: 'gpt-image-2.6',
+          stage: 'upstream_execute',
+          status: 'started',
+          elapsed_ms: 210,
+        },
+      ],
+      total: 1,
+      limit: 100,
+      offset: 0,
+    }
+  }
+
+  function buildDashboardWire() {
+    return {
+      epoch: 'ep-20261231-01',
+      as_of: '2026-12-31T10:00:00Z',
+      as_of_unix: 1798711200,
+      range_seconds: 300,
+      window_seconds: 60,
+      coverage_seconds: 60,
+      complete: true,
+      clock_reset: false,
+      totals: {
+        starts: 120,
+        rps: 2,
+        active: 3,
+        completed: 118,
+        success: 110,
+        failed: 5,
+        rate_limited: 3,
+        timeout: 2,
+        unknown: 0,
+        exceptions: 8,
+        success_rate: 93.2,
+        avg_duration_ms: 2450.5,
+        p95_duration_ms: 6400,
+        p95_approx: true,
+        p95_lower_ms: 6048,
+        p95_overflow: false,
+        p95_degraded: false,
+        duration_sample_count: 118,
+        slow_count: 2,
+        very_slow_count: 0,
+      },
+      lines: [
+        {
+          key: 'chatgpt:web',
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          label: 'ChatGPT Web',
+          active: 1,
+          assigned: 50,
+          completed: 49,
+          success: 47,
+          failed: 1,
+          rate_limited: 1,
+          timeout: 1,
+          unknown: 0,
+          exceptions: 2,
+          success_rate: 95.9,
+          avg_duration_ms: 2100,
+          p95_duration_ms: 5120,
+          p95_approx: true,
+          p95_lower_ms: 4864,
+          p95_overflow: false,
+          p95_degraded: false,
+          duration_sample_count: 49,
+        },
+        {
+          key: 'chatgpt:codex',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          label: 'ChatGPT Codex',
+          active: 2,
+          assigned: 40,
+          completed: 39,
+          success: 35,
+          failed: 3,
+          rate_limited: 1,
+          timeout: 1,
+          unknown: 0,
+          exceptions: 4,
+          success_rate: 89.7,
+          avg_duration_ms: 3100,
+          p95_duration_ms: null,
+          p95_approx: true,
+          p95_lower_ms: 600000,
+          p95_overflow: true,
+          p95_degraded: false,
+          duration_sample_count: 39,
+        },
+        {
+          key: 'vivify:vivify',
+          channel_id: 'vivify',
+          line_id: 'vivify',
+          label: 'Vivify',
+          active: 0,
+          assigned: 20,
+          completed: 20,
+          success: 19,
+          failed: 0,
+          rate_limited: 1,
+          timeout: 0,
+          unknown: 0,
+          exceptions: 1,
+          success_rate: 95,
+          avg_duration_ms: 1900,
+          p95_duration_ms: 3600,
+          p95_approx: true,
+          p95_lower_ms: 3400,
+          p95_overflow: false,
+          p95_degraded: false,
+          duration_sample_count: 20,
+        },
+        {
+          key: 'igly:igly',
+          channel_id: 'igly',
+          line_id: 'igly',
+          label: 'igly',
+          active: 0,
+          assigned: 0,
+          completed: 0,
+          success: 0,
+          failed: 0,
+          rate_limited: 0,
+          timeout: 0,
+          unknown: 0,
+          exceptions: 0,
+          success_rate: null,
+          avg_duration_ms: null,
+          p95_duration_ms: null,
+          p95_approx: true,
+          p95_lower_ms: null,
+          p95_overflow: false,
+          p95_degraded: false,
+          duration_sample_count: 0,
+        },
+      ],
+      unassigned: {
+        active: 0,
+        completed: 10,
+        success: 9,
+        failed: 1,
+        rate_limited: 0,
+        timeout: 0,
+        unknown: 0,
+        exceptions: 1,
+      },
+      series: [
+        {
+          at: '2026-12-31T09:55:00Z',
+          at_unix: 1798710900,
+          covered: false,
+          rpm: null,
+          active: null,
+          p95_duration_ms: null,
+          p95_overflow: false,
+          p95_degraded: false,
+          failed_5s: 0,
+          rate_limited_5s: 0,
+        },
+        {
+          at: '2026-12-31T10:00:00Z',
+          at_unix: 1798711200,
+          covered: true,
+          rpm: 120,
+          active: 3,
+          p95_duration_ms: 6400,
+          p95_overflow: false,
+          p95_degraded: false,
+          failed_5s: 1,
+          rate_limited_5s: 2,
+        },
+      ],
+      detail_scope: {
+        active_returned: 1,
+        active_total: 3,
+        active_capacity: 200,
+        active_truncated: false,
+        recent_returned: 1,
+        recent_retained: 118,
+        recent_capacity: 1000,
+        exceptions_returned: 1,
+        exceptions_retained: 8,
+        exceptions_capacity: 50,
+        exceptions_truncated: false,
+        events_returned: 1,
+        events_retained: 40,
+        events_capacity: 200,
+      },
+      exceptions: [
+        {
+          call_id: 'call-timeout-1',
+          trace_id: 'trace-timeout-1',
+          request_id: 'req-timeout-1',
+          endpoint: '/v1/images/generations',
+          model: 'gpt-image-2.6',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          status: 504,
+          duration_ms: 120500,
+          reason_code: 'timeout',
+          error: 'upstream timeout Authorization: Bearer sk-secret1234567890',
+        },
+      ],
+    }
+  }
+
+  it('declares optional monitor dashboard params & closed schemas in admin.json without altering legacy stage enums or route counts', () => {
+    const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
+      paths: Record<
+        string,
+        Record<
+          string,
+          {
+            parameters?: Array<{ $ref?: string }>
+            responses?: Record<string, Record<string, unknown>>
+          }
+        >
+      >
+      components: {
+        parameters: Record<
+          string,
+          {
+            name: string
+            in: string
+            required?: boolean
+            schema?: { type?: string; enum?: unknown[] }
+          }
+        >
+        schemas: Record<
+          string,
+          {
+            enum?: unknown[]
+            additionalProperties?: boolean
+            required?: string[]
+            properties?: Record<string, Record<string, unknown>>
+          }
+        >
+      }
+    }
+
+    // 参数定义与挂载校验
+    expect(spec.components.parameters.MonitorViewParam).toMatchObject({
+      name: 'view',
+      in: 'query',
+      required: false,
+      schema: { type: 'string', enum: ['dashboard'] },
+    })
+    expect(spec.components.parameters.MonitorRangeSecondsParam).toMatchObject({
+      name: 'range_seconds',
+      in: 'query',
+      required: false,
+      schema: { type: 'integer', enum: [300, 900] },
+    })
+
+    for (const method of ['get', 'head'] as const) {
+      const realtimeRefs = (
+        spec.paths['/api/monitor/realtime']?.[method]?.parameters ?? []
+      ).map((p) => p.$ref)
+      expect(realtimeRefs).toContain('#/components/parameters/MonitorViewParam')
+      expect(realtimeRefs).toContain(
+        '#/components/parameters/MonitorRangeSecondsParam',
+      )
+
+      const detailRefs = (
+        spec.paths['/api/monitor/realtime/{call_id}']?.[method]?.parameters ?? []
+      ).map((p) => p.$ref)
+      expect(detailRefs).toContain('#/components/parameters/MonitorViewParam')
+    }
+
+    // 严禁放宽旧 5 阶段 / 4 状态枚举
+    expect(spec.components.schemas.MonitorStageName?.enum).toEqual([
+      'ingress',
+      'account_select',
+      'proxy_resolve',
+      'upstream_execute',
+      'result_save',
+    ])
+    expect(spec.components.schemas.MonitorStageStatus?.enum).toEqual([
+      'started',
+      'ok',
+      'failed',
+      'skipped',
+    ])
+    expect(spec.components.schemas.MonitorLineId?.enum).toEqual([
+      'web',
+      'codex',
+      'vivify',
+      'igly',
+    ])
+    expect(spec.components.schemas.MonitorReasonCode?.enum).toEqual(['timeout'])
+    expect(spec.components.schemas.MonitorStageSpanStatus?.enum).toEqual([
+      'started',
+      'ok',
+      'failed',
+      'skipped',
+      'unknown',
+    ])
+
+    // 全部新增字段均保持可选、封闭 additionalProperties: false
+    expect(spec.components.schemas.MonitorStageEvent?.properties).toHaveProperty(
+      'line_id',
+    )
+    expect(spec.components.schemas.MonitorStageEvent?.required).toEqual([
+      'call_id',
+      'stage',
+      'at',
+    ])
+    for (const field of ['line_id', 'elapsed_ms', 'reason_code']) {
+      expect(spec.components.schemas.MonitorCallInfo?.properties).toHaveProperty(
+        field,
+      )
+      expect(spec.components.schemas.MonitorCallInfo?.required).not.toContain(
+        field,
+      )
+    }
+    expect(
+      spec.components.schemas.MonitorRealtimeResponse?.properties,
+    ).toHaveProperty('dashboard')
+    expect(
+      spec.components.schemas.MonitorRealtimeResponse?.required,
+    ).not.toContain('dashboard')
+    expect(
+      spec.components.schemas.MonitorRealtimeDetailResponse?.required,
+    ).toEqual(['detail'])
+    for (const field of ['epoch', 'as_of', 'stage_breakdown']) {
+      expect(
+        spec.components.schemas.MonitorRealtimeDetailResponse?.properties,
+      ).toHaveProperty(field)
+    }
+
+    for (const closedName of [
+      'MonitorDashboardTotals',
+      'MonitorDashboardLine',
+      'MonitorDashboardUnassigned',
+      'MonitorDashboardSeriesPoint',
+      'MonitorDashboardDetailScope',
+      'MonitorRealtimeDashboard',
+      'MonitorStageSpan',
+    ]) {
+      expect(spec.components.schemas[closedName]?.additionalProperties).toBe(
+        false,
+      )
+    }
+    expect(spec.components.schemas.MonitorStageSpan?.required).toEqual([
+      'stage',
+      'status',
+      'in_progress',
+      'truncated',
+    ])
+  })
+
+  it('parses legacy monitor snapshot without dashboard and strips unknown fields', () => {
+    const snap = parseMonitorRealtimeResponse(
+      buildBaseMonitorRealtimeWire(),
+      '2026-12-31T10:00:01Z',
+    )
+    expect(snap.dashboard).toBeUndefined()
+    expect(snap.active[0]?.lineId).toBe('codex')
+    expect(snap.active[0]?.elapsedMs).toBe(4200)
+    expect(snap.events[0]?.lineId).toBe('codex')
+    expect(snap.recent[0]?.lineId).toBe('web')
+    expect('access_token' in (snap.recent[0] as unknown as Record<string, unknown>)).toBe(false)
+  })
+
+  it('parses dashboard monitor snapshot, sanitizes exception errors, and rejects malformed payloads', () => {
+    const snap = parseMonitorRealtimeResponse({
+      ...buildBaseMonitorRealtimeWire(),
+      dashboard: buildDashboardWire(),
+    })
+
+    expect(snap.dashboard).toBeDefined()
+    expect(snap.dashboard?.epoch).toBe('ep-20261231-01')
+    expect(snap.dashboard?.rangeSeconds).toBe(300)
+    expect(snap.dashboard?.coverageSeconds).toBe(60)
+    expect(snap.dashboard?.totals.p95LowerMs).toBe(6048)
+    expect(snap.dashboard?.totals.rateLimited).toBe(3)
+    expect(snap.dashboard?.lines).toHaveLength(4)
+    expect(snap.dashboard?.lines[1]?.p95Overflow).toBe(true)
+    expect(snap.dashboard?.lines[1]?.p95DurationMs).toBeNull()
+    expect(snap.dashboard?.series[0]?.covered).toBe(false)
+    expect(snap.dashboard?.series[0]?.rpm).toBeNull()
+    expect(snap.dashboard?.series[1]?.rateLimited5s).toBe(2)
+    expect(snap.dashboard?.detailScope.exceptionsCapacity).toBe(50)
+    expect(snap.dashboard?.exceptions[0]?.reasonCode).toBe('timeout')
+    expect(snap.dashboard?.exceptions[0]?.error).not.toContain('sk-secret1234567890')
+
+    // 严禁放宽旧 stage status 枚举（MonitorStageEvent 不允许 unknown）
+    const badStageEvent = buildBaseMonitorRealtimeWire()
+    badStageEvent.events[0] = {
+      ...badStageEvent.events[0]!,
+      status: 'unknown' as never,
+    }
+    expect(() => parseMonitorRealtimeResponse(badStageEvent)).toThrow()
+
+    // 畸形 dashboard 必须抛错，绝不静默伪造空闲
+    const invalidDashboards: unknown[] = [
+      null,
+      'corrupted',
+      { ...buildDashboardWire(), range_seconds: 600 },
+      { ...buildDashboardWire(), coverage_seconds: 61 },
+      { ...buildDashboardWire(), window_seconds: 30, coverage_seconds: 40 },
+      {
+        ...buildDashboardWire(),
+        lines: [
+          {
+            ...buildDashboardWire().lines[0]!,
+            key: 'chatgpt:codex',
+            line_id: 'web',
+          },
+        ],
+      },
+      {
+        ...buildDashboardWire(),
+        lines: [buildDashboardWire().lines[0]!, buildDashboardWire().lines[0]!],
+      },
+      {
+        ...buildDashboardWire(),
+        totals: { ...buildDashboardWire().totals, starts: -1 },
+      },
+      {
+        ...buildDashboardWire(),
+        exceptions: [
+          {
+            ...buildDashboardWire().exceptions[0]!,
+            reason_code: 'not_allowed',
+          },
+        ],
+      },
+    ]
+
+    for (const badDashboard of invalidDashboards) {
+      expect(() =>
+        parseMonitorRealtimeResponse({
+          ...buildBaseMonitorRealtimeWire(),
+          dashboard: badDashboard,
+        }),
+      ).toThrow()
+    }
+  })
+
+  it('parses legacy & dashboard detail responses including stage_breakdown and rejects malformed spans', () => {
+    const legacyRaw = {
+      detail: {
+        call_id: 'call-1',
+        trace_id: 'trace-1',
+        request_id: 'req-1',
+        endpoint: '/v1/images/generations',
+        model: 'gpt-image-2.6',
+      },
+    }
+    expect(parseMonitorRealtimeDetailResponse(legacyRaw).callId).toBe('call-1')
+    expect(parseMonitorRealtimeDetailWithMetaResponse(legacyRaw)).toEqual({
+      detail: {
+        callId: 'call-1',
+        traceId: 'trace-1',
+        requestId: 'req-1',
+        endpoint: '/v1/images/generations',
+        model: 'gpt-image-2.6',
+      },
+    })
+
+    const withMetaRaw = {
+      detail: {
+        ...legacyRaw.detail,
+        channel_id: 'chatgpt',
+        line_id: 'codex',
+        elapsed_ms: 9100,
+        reason_code: 'timeout',
+      },
+      epoch: 'ep-20261231-01',
+      as_of: '2026-12-31T10:00:00Z',
+      stage_breakdown: [
+        {
+          stage: 'ingress',
+          status: 'ok',
+          started_at: '2026-12-31T09:59:50Z',
+          ended_at: '2026-12-31T09:59:50.020Z',
+          start_elapsed_ms: 0,
+          end_elapsed_ms: 20,
+          duration_ms: 20,
+          in_progress: false,
+          truncated: false,
+        },
+        {
+          stage: 'upstream_execute',
+          status: 'unknown',
+          duration_ms: null,
+          in_progress: true,
+          truncated: true,
+        },
+        {
+          stage: 'result_save',
+          status: 'skipped',
+          in_progress: false,
+          truncated: false,
+        },
+      ],
+    }
+
+    const parsedMeta = parseMonitorRealtimeDetailWithMetaResponse(withMetaRaw)
+    expect(parsedMeta.epoch).toBe('ep-20261231-01')
+    expect(parsedMeta.asOf).toBe('2026-12-31T10:00:00Z')
+    expect(parsedMeta.detail.lineId).toBe('codex')
+    expect(parsedMeta.detail.elapsedMs).toBe(9100)
+    expect(parsedMeta.detail.reasonCode).toBe('timeout')
+    expect(parsedMeta.stageBreakdown).toEqual([
+      {
+        stage: 'ingress',
+        status: 'ok',
+        startedAt: '2026-12-31T09:59:50Z',
+        endedAt: '2026-12-31T09:59:50.020Z',
+        startElapsedMs: 0,
+        endElapsedMs: 20,
+        durationMs: 20,
+        inProgress: false,
+        truncated: false,
+      },
+      {
+        stage: 'upstream_execute',
+        status: 'unknown',
+        durationMs: null,
+        inProgress: true,
+        truncated: true,
+      },
+      {
+        stage: 'result_save',
+        status: 'skipped',
+        durationMs: null,
+        inProgress: false,
+        truncated: false,
+      },
+    ])
+
+    // 畸形 stage_breakdown 必须报错
+    expect(() =>
+      parseMonitorRealtimeDetailWithMetaResponse({
+        ...withMetaRaw,
+        stage_breakdown: [
+          {
+            stage: 'invalid_stage',
+            status: 'ok',
+            in_progress: false,
+            truncated: false,
+          },
+        ],
+      }),
+    ).toThrow()
+    expect(() =>
+      parseMonitorRealtimeDetailWithMetaResponse({
+        ...withMetaRaw,
+        stage_breakdown: [
+          {
+            stage: 'ingress',
+            status: 'ok',
+            duration_ms: -5,
+            in_progress: false,
+            truncated: false,
+          },
+        ],
+      }),
+    ).toThrow()
   })
 })

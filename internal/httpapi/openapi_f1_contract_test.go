@@ -32,13 +32,13 @@ import (
 )
 
 const (
-	f1ExpectedAdminPaths      = 63
-	f1ExpectedAdminOperations = 111
-	f1ExpectedCoveredPaths    = 55
-	f1ExpectedCoveredOps      = 97
+	f1ExpectedAdminPaths      = 64
+	f1ExpectedAdminOperations = 112
+	f1ExpectedCoveredPaths    = 56
+	f1ExpectedCoveredOps      = 98
 	f1ExpectedCoveredF1Ops    = 18
 	f1ExpectedCoveredF2Ops    = 30
-	f1ExpectedCoveredF3Ops    = 22
+	f1ExpectedCoveredF3Ops    = 23
 	f1ExpectedCoveredF4Ops    = 27
 	f1ExpectedCoveredHeadOps  = 30
 	f1ExpectedPendingOps      = 14
@@ -107,7 +107,7 @@ var f1OpenAPIPathItemMeta = map[string]bool{
 }
 
 // TestF1OpenAPIAdminRouteParityAndPartition 校验真实 Gin 管理端路由表与 frontend/openapi/{admin,pending}.json
-// 的完整划分一致性（63 路径 / 111 操作，F1 18 + F2 30 + F3 22 + F4 27 = 97 已迁 / 14 待迁，30 个无体 HEAD，
+// 的完整划分一致性（64 路径 / 112 操作，F1 18 + F2 30 + F3 23 + F4 27 = 98 已迁 / 14 待迁，30 个无体 HEAD，
 // 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止 F1/F2/F3/F4 覆盖退回 pending 且 pending 仅允许 F5），
 // 并对校验函数本身执行负向内存变异单测确保每条不变量均可捕获漂移。
 func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
@@ -117,7 +117,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		t.Fatalf("extractCanonicalAdminRoutes failed: %v", err)
 	}
 
-	// 1. 核对真实 Gin 管理端路由基线：63 路径、111 操作（GET 34 / HEAD 34 / POST 36 / PATCH 1 / DELETE 6）。
+	// 1. 核对真实 Gin 管理端路由基线：64 路径、112 操作（GET 34 / HEAD 34 / POST 37 / PATCH 1 / DELETE 6）。
 	if len(actualPaths) != f1ExpectedAdminPaths {
 		t.Fatalf("actual admin path count = %d, want %d", len(actualPaths), f1ExpectedAdminPaths)
 	}
@@ -131,7 +131,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	wantMethodCounts := map[string]int{
 		http.MethodGet:    34,
 		http.MethodHead:   34,
-		http.MethodPost:   36,
+		http.MethodPost:   37,
 		http.MethodPatch:  1,
 		http.MethodDelete: 6,
 	}
@@ -2372,7 +2372,7 @@ func TestF2OpenAPIWireFormatExtensions(t *testing.T) {
 		now := time.Date(2026, 12, 28, 12, 0, 0, 0, time.UTC)
 		recorder.SetClock(func() time.Time { return now })
 
-		// 1 条在途调用（含 2 条受控阶段事件）。
+		// 1 条在途调用（含权威线路与 2 条受控阶段事件）。
 		activeHandle, _ := recorder.Start(context.Background(), observability.CallInfo{
 			CallID:    "call-active-1",
 			TraceID:   "trace-active-1",
@@ -2382,6 +2382,7 @@ func TestF2OpenAPIWireFormatExtensions(t *testing.T) {
 			ChannelID: "chatgpt",
 			Operation: "image_generate",
 		})
+		activeHandle.AssignRoute("chatgpt", "web")
 		activeHandle.RecordStage(observability.StageIngress, observability.StageStatusOK)
 		activeHandle.RecordStage(observability.StageUpstreamExecute, observability.StageStatusStarted)
 
@@ -2546,6 +2547,110 @@ func TestF2OpenAPIWireFormatExtensions(t *testing.T) {
 		h.ServeHTTP(missingHeadRec, missingHead)
 		assertHeadEmpty(t, missingHeadRec, http.StatusNotFound)
 		assertHeaderEquals(t, missingHeadRec, "Cache-Control", "no-store")
+
+		// 校验旧模式绝不附加 dashboard / epoch / as_of / stage_breakdown，且完全符合 admin.json 封闭契约。
+		if _, hasDash := monPayload["dashboard"]; hasDash {
+			t.Fatalf("legacy GET /api/monitor/realtime must not attach dashboard")
+		}
+		for _, extra := range []string{"epoch", "as_of", "stage_breakdown"} {
+			if _, exists := detailPayload[extra]; exists {
+				t.Fatalf("legacy GET /api/monitor/realtime/{call_id} must not attach %q", extra)
+			}
+		}
+
+		adminRaw, err := os.ReadFile(filepath.Join("..", "..", "frontend", "openapi", "admin.json"))
+		if err != nil {
+			t.Fatalf("read admin.json: %v", err)
+		}
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		validateAgainstOpenAPISchema(t, adminDoc, "MonitorRealtimeResponse", monPayload, "legacy:/api/monitor/realtime")
+		validateAgainstOpenAPISchema(t, adminDoc, "MonitorRealtimeDetailResponse", detailPayload, "legacy:/api/monitor/realtime/{call_id}")
+
+		// GET|HEAD /api/monitor/realtime?view=dashboard&range_seconds=300|900 严格逐字段匹配 admin.json 封闭契约。
+		for _, tc := range []struct {
+			path       string
+			wantRange  float64
+			wantSeries int
+		}{
+			{"/api/monitor/realtime?view=dashboard&range_seconds=300", 300, 61},
+			{"/api/monitor/realtime?view=dashboard&range_seconds=900", 900, 181},
+		} {
+			dashReq := httptest.NewRequest(http.MethodGet, tc.path, nil)
+			dashReq.AddCookie(cookie)
+			dashRec := httptest.NewRecorder()
+			h.ServeHTTP(dashRec, dashReq)
+			assertStatusAndJSONContentType(t, dashRec, http.StatusOK)
+			assertHeaderEquals(t, dashRec, "Cache-Control", "no-store")
+			dashResp := decodeJSONObject(t, dashRec)
+			validateAgainstOpenAPISchema(t, adminDoc, "MonitorRealtimeResponse", dashResp, "dashboard:"+tc.path)
+
+			dashObj := assertObjectField(t, dashResp, "dashboard")
+			assertNonEmptyStringField(t, dashObj, "epoch")
+			assertNonEmptyStringField(t, dashObj, "as_of")
+			assertNumberField(t, dashObj, "range_seconds", tc.wantRange)
+			if lines := assertArrayField(t, dashObj, "lines"); len(lines) != 4 {
+				t.Fatalf("GET %s dashboard.lines len=%d, want 4", tc.path, len(lines))
+			}
+			if series := assertArrayField(t, dashObj, "series"); len(series) != tc.wantSeries {
+				t.Fatalf("GET %s dashboard.series len=%d, want %d", tc.path, len(series), tc.wantSeries)
+			}
+			if ex := assertArrayField(t, dashObj, "exceptions"); len(ex) != 2 {
+				t.Fatalf("GET %s dashboard.exceptions len=%d, want 2 (1 failed + 1 429)", tc.path, len(ex))
+			}
+
+			dashHead := httptest.NewRequest(http.MethodHead, tc.path, nil)
+			dashHead.AddCookie(cookie)
+			dashHeadRec := httptest.NewRecorder()
+			h.ServeHTTP(dashHeadRec, dashHead)
+			assertHeadEmpty(t, dashHeadRec, http.StatusOK)
+			assertHeaderEquals(t, dashHeadRec, "Cache-Control", "no-store")
+		}
+
+		// GET|HEAD /api/monitor/realtime/{call_id}?view=dashboard 返回 epoch + as_of + stage_breakdown。
+		dashDetailReq := httptest.NewRequest(http.MethodGet, "/api/monitor/realtime/call-active-1?view=dashboard", nil)
+		dashDetailReq.AddCookie(cookie)
+		dashDetailRec := httptest.NewRecorder()
+		h.ServeHTTP(dashDetailRec, dashDetailReq)
+		assertStatusAndJSONContentType(t, dashDetailRec, http.StatusOK)
+		assertHeaderEquals(t, dashDetailRec, "Cache-Control", "no-store")
+		dashDetailPayload := decodeJSONObject(t, dashDetailRec)
+		validateAgainstOpenAPISchema(t, adminDoc, "MonitorRealtimeDetailResponse", dashDetailPayload, "dashboard:/api/monitor/realtime/{call_id}")
+		assertNonEmptyStringField(t, dashDetailPayload, "epoch")
+		assertNonEmptyStringField(t, dashDetailPayload, "as_of")
+		if spans := assertArrayField(t, dashDetailPayload, "stage_breakdown"); len(spans) != 2 {
+			t.Fatalf("dashboard detail stage_breakdown len=%d, want 2", len(spans))
+		}
+
+		dashDetailHead := httptest.NewRequest(http.MethodHead, "/api/monitor/realtime/call-active-1?view=dashboard", nil)
+		dashDetailHead.AddCookie(cookie)
+		dashDetailHeadRec := httptest.NewRecorder()
+		h.ServeHTTP(dashDetailHeadRec, dashDetailHead)
+		assertHeadEmpty(t, dashDetailHeadRec, http.StatusOK)
+		assertHeaderEquals(t, dashDetailHeadRec, "Cache-Control", "no-store")
+
+		// 非法 view / range_seconds 返回 400 ErrorDetailEnvelope + no-store，HEAD 无体。
+		for _, bad := range []struct {
+			path string
+			code string
+		}{
+			{"/api/monitor/realtime?view=invalid", "invalid_monitor_view"},
+			{"/api/monitor/realtime?view=dashboard&range_seconds=600", "invalid_monitor_range"},
+			{"/api/monitor/realtime/call-active-1?view=invalid", "invalid_monitor_view"},
+		} {
+			badReq := httptest.NewRequest(http.MethodGet, bad.path, nil)
+			badReq.AddCookie(cookie)
+			badRec := httptest.NewRecorder()
+			h.ServeHTTP(badRec, badReq)
+			assertDetailError(t, badRec, http.StatusBadRequest, bad.code)
+			assertHeaderEquals(t, badRec, "Cache-Control", "no-store")
+
+			badHead := httptest.NewRequest(http.MethodHead, bad.path, nil)
+			badHead.AddCookie(cookie)
+			badHeadRec := httptest.NewRecorder()
+			h.ServeHTTP(badHeadRec, badHead)
+			assertHeadEmpty(t, badHeadRec, http.StatusBadRequest)
+			assertHeaderEquals(t, badHeadRec, "Cache-Control", "no-store")
+		}
 	})
 
 	t.Run("accounts_ids_opaque_and_zero_quota_summary_wire_format", func(t *testing.T) {
@@ -3254,4 +3359,134 @@ func TestF3OpenAPIRealHandlerWireContract(t *testing.T) {
 	assertBoolField(t, delGrpBody, "degraded", false)
 	assertArrayField(t, delGrpBody, "profiles")
 	assertArrayField(t, delGrpBody, "groups")
+}
+
+// validateAgainstOpenAPISchema 直接按 frontend/openapi/admin.json 的 schema 定义递归校验实际 JSON 响应，
+// 覆盖 $ref、required、additionalProperties: false、type（含可空数组类型）、enum、minimum/maximum 与数组项。
+func validateAgainstOpenAPISchema(t *testing.T, adminDoc map[string]any, schemaName string, value any, path string) {
+	t.Helper()
+	components, _ := adminDoc["components"].(map[string]any)
+	schemas, _ := components["schemas"].(map[string]any)
+	schema, ok := schemas[schemaName].(map[string]any)
+	if !ok {
+		t.Fatalf("OpenAPI schema %q not found in admin.json", schemaName)
+	}
+	validateOpenAPISchemaNode(t, schemas, schema, value, path)
+}
+
+func validateOpenAPISchemaNode(t *testing.T, schemas map[string]any, schema map[string]any, value any, path string) {
+	t.Helper()
+	if ref, ok := schema["$ref"].(string); ok && ref != "" {
+		const prefix = "#/components/schemas/"
+		if !strings.HasPrefix(ref, prefix) {
+			t.Fatalf("%s: unsupported $ref %q", path, ref)
+		}
+		targetName := strings.TrimPrefix(ref, prefix)
+		target, ok := schemas[targetName].(map[string]any)
+		if !ok {
+			t.Fatalf("%s: $ref target %q not found", path, targetName)
+		}
+		validateOpenAPISchemaNode(t, schemas, target, value, path)
+		return
+	}
+
+	allowedTypes := map[string]bool{}
+	switch rawType := schema["type"].(type) {
+	case string:
+		allowedTypes[rawType] = true
+	case []any:
+		for _, item := range rawType {
+			if s, ok := item.(string); ok {
+				allowedTypes[s] = true
+			}
+		}
+	}
+
+	if value == nil {
+		if !allowedTypes["null"] {
+			t.Fatalf("%s: got null, allowed types=%v", path, allowedTypes)
+		}
+		return
+	}
+
+	if rawEnum, hasEnum := schema["enum"].([]any); hasEnum {
+		matched := false
+		for _, candidate := range rawEnum {
+			if candidate == value {
+				matched = true
+				break
+			}
+		}
+		if !matched {
+			t.Fatalf("%s: value %#v not in enum %v", path, value, rawEnum)
+		}
+	}
+
+	switch v := value.(type) {
+	case map[string]any:
+		if len(allowedTypes) > 0 && !allowedTypes["object"] {
+			t.Fatalf("%s: got object, allowed types=%v", path, allowedTypes)
+		}
+		props, _ := schema["properties"].(map[string]any)
+		if reqList, ok := schema["required"].([]any); ok {
+			for _, rawReq := range reqList {
+				reqKey, _ := rawReq.(string)
+				if _, exists := v[reqKey]; !exists {
+					t.Fatalf("%s: missing required property %q", path, reqKey)
+				}
+			}
+		}
+		addlProp, hasAddl := schema["additionalProperties"]
+		for k, childVal := range v {
+			if childSchema, known := props[k].(map[string]any); known {
+				validateOpenAPISchemaNode(t, schemas, childSchema, childVal, path+"."+k)
+				continue
+			}
+			if hasAddl {
+				switch ap := addlProp.(type) {
+				case bool:
+					if !ap {
+						t.Fatalf("%s: unexpected extra property %q (additionalProperties: false)", path, k)
+					}
+				case map[string]any:
+					validateOpenAPISchemaNode(t, schemas, ap, childVal, path+"."+k)
+				}
+			}
+		}
+	case []any:
+		if len(allowedTypes) > 0 && !allowedTypes["array"] {
+			t.Fatalf("%s: got array, allowed types=%v", path, allowedTypes)
+		}
+		if itemSchema, ok := schema["items"].(map[string]any); ok {
+			for i, elem := range v {
+				validateOpenAPISchemaNode(t, schemas, itemSchema, elem, fmt.Sprintf("%s[%d]", path, i))
+			}
+		}
+	case string:
+		if len(allowedTypes) > 0 && !allowedTypes["string"] {
+			t.Fatalf("%s: got string %q, allowed types=%v", path, v, allowedTypes)
+		}
+		if minLen, ok := schema["minLength"].(float64); ok && float64(len(v)) < minLen {
+			t.Fatalf("%s: string %q shorter than minLength %v", path, v, minLen)
+		}
+	case float64:
+		if len(allowedTypes) > 0 && !allowedTypes["number"] && !allowedTypes["integer"] {
+			t.Fatalf("%s: got number %v, allowed types=%v", path, v, allowedTypes)
+		}
+		if allowedTypes["integer"] && !allowedTypes["number"] && v != float64(int64(v)) {
+			t.Fatalf("%s: expected integer, got non-integer %v", path, v)
+		}
+		if minVal, ok := schema["minimum"].(float64); ok && v < minVal {
+			t.Fatalf("%s: number %v < minimum %v", path, v, minVal)
+		}
+		if maxVal, ok := schema["maximum"].(float64); ok && v > maxVal {
+			t.Fatalf("%s: number %v > maximum %v", path, v, maxVal)
+		}
+	case bool:
+		if len(allowedTypes) > 0 && !allowedTypes["boolean"] {
+			t.Fatalf("%s: got boolean %v, allowed types=%v", path, v, allowedTypes)
+		}
+	default:
+		t.Fatalf("%s: unexpected JSON type %T", path, value)
+	}
 }

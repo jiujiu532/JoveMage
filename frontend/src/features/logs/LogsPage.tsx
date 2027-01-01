@@ -192,6 +192,7 @@ export function LogsPage({
       className={cn(
         'flex min-w-0 flex-col',
         !isMobile && 'h-full min-h-0 flex-1',
+        !isMobile && effectiveTab === 'runtime' && 'overflow-hidden',
       )}
     >
       {!hideInlineTabs && (

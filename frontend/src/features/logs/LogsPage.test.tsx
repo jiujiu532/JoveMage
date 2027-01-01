@@ -1236,9 +1236,18 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
       screen.queryByRole('button', { name: '查看运行日志窗口说明' }),
     ).not.toBeInTheDocument()
 
-    // 深色终端容器 .dk-log-console 与底部 28px 终端状态脚条
+    // 一体化终端工作台 .dk-log-console 整合控制头、正文输出窗口与底部 28px 终端状态脚条
     const consoleBox = screen.getByTestId('runtime-log-console')
     expect(consoleBox).toHaveClass('dk-log-console')
+    expect(consoleBox).toHaveAttribute('data-surface', 'paper')
+    expect(
+      within(consoleBox).getByLabelText('运行日志筛选与控制工具栏'),
+    ).toBeInTheDocument()
+    expect(
+      within(consoleBox).getByRole('region', { name: '运行日志输出窗口' }),
+    ).toBeInTheDocument()
+    expect(consoleBox.querySelector('footer.dk-log-console-footer')).not.toBeNull()
+
     const meta = screen.getByTestId('runtime-logs-meta')
     expect(meta).toHaveTextContent(
       '内存环形缓冲 · 命中 2 / 展示 2（上限 1,000）',
@@ -1247,20 +1256,15 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
       '跟随最新',
     )
 
-    // 右侧具备自动刷新 StretchSwitch 与复制按钮
+    // 工具栏已按 DawmUI 规范移除通用「复制」大按钮，保留自动刷新 StretchSwitch 与单行微复制
     expect(
       screen.getByRole('switch', { name: '自动刷新' }),
     ).toBeInTheDocument()
-    const copyBtn = screen.getByRole('button', { name: '复制运行日志' })
-    await user.click(copyBtn)
-    await waitFor(() => {
-      expect(writeTextMock).toHaveBeenCalledTimes(1)
-    })
-    const copiedPayload = writeTextMock.mock.calls[0]?.[0] as string
-    expect(copiedPayload).toContain('upstream timeout on chatgpt web')
-    expect(copiedPayload).not.toMatch(/^1\s/m)
+    expect(
+      screen.queryByRole('button', { name: '复制运行日志' }),
+    ).not.toBeInTheDocument()
 
-    // 校验 .dk-logline 零行号复制结构与级别属性
+    // 校验 .dk-logline 零行号复制结构、级别属性与行内单行微复制
     const firstLine = document.querySelector(
       '[data-runtime-log-id="rt-2"]',
     ) as HTMLElement | null
@@ -1269,7 +1273,19 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
     expect(firstLine).toHaveAttribute('data-line', '1')
     expect(firstLine).toHaveAttribute('data-level', 'error')
 
-    // 结构化 JSON 日志自动提取 event 与紧凑 key=value，点击可原地展开/收起格式化 JSON
+    const lineCopyBtn = within(firstLine!).getByRole('button', {
+      name: '复制第 1 行运行日志',
+    })
+    await user.click(lineCopyBtn)
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledTimes(1)
+    })
+    const copiedPayload = writeTextMock.mock.calls[0]?.[0] as string
+    expect(copiedPayload).toContain('upstream timeout on chatgpt web')
+    expect(copiedPayload).not.toContain('image.generate.done')
+    expect(copiedPayload).not.toMatch(/^1\s/m)
+
+    // 结构化 JSON 日志自动提取 event 与紧凑 key=value，点击可原地展开/收起格式化 JSON，且挂细滚动条
     const jsonLine = document.querySelector(
       '[data-runtime-log-id="rt-json"]',
     ) as HTMLElement | null
@@ -1286,6 +1302,8 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
       within(jsonLine!).getByRole('button', { name: '展开格式化 JSON' }),
     )
     const expandedPre = await screen.findByTestId('runtime-log-json-rt-json')
+    expect(expandedPre).toHaveClass('dk-log-json-pre')
+    expect(expandedPre).not.toHaveClass('console-scroll')
     expect(expandedPre).toHaveTextContent('"event": "image.generate.done"')
     expect(expandedPre).toHaveTextContent('"elapsed_ms": 1840')
 
@@ -1339,13 +1357,191 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
       expect(mark?.textContent).toBe('timeout')
     })
 
-    // 单按钮导出下拉：导出当前返回窗口 JSON
+    // 导出改为直达单按钮：点击一次即导出当前返回窗口 JSON（无假下拉菜单）
     await user.click(screen.getByRole('button', { name: '导出运行日志' }))
-    await user.click(
-      await screen.findByRole('button', { name: /导出当前窗口 JSON/ }),
-    )
+    expect(
+      screen.queryByLabelText('运行日志导出菜单'),
+    ).not.toBeInTheDocument()
     expect(createObjUrlSpy).toHaveBeenCalledTimes(1)
     expect(revokeSpy).toHaveBeenCalledWith('blob:rt-export')
+  })
+
+  it('支持纸面/暗房终端表面轻切换与本地记忆，且行内单行复制支持 execCommand 降级且不误展开 JSON 行', async () => {
+    const user = userEvent.setup()
+
+    // 模拟局域网 HTTP 场景：navigator.clipboard 不可用，降级走 document.execCommand('copy')
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: undefined,
+    })
+    const execCommandMock = vi.fn().mockReturnValue(true)
+    Object.defineProperty(document, 'execCommand', {
+      configurable: true,
+      value: execCommandMock,
+    })
+
+    const ctx = renderLogsPage(
+      { activeTab: 'runtime' },
+      {
+        listRuntimeLogs: vi.fn(async () =>
+          makeRuntimeLogsResponse({
+            items: [
+              {
+                id: 'rt-struct-1',
+                time: '2026-12-30 16:00:08',
+                level: 'info',
+                message: JSON.stringify({
+                  event: 'proxy.check.ok',
+                  latency_ms: 42,
+                }),
+                source: 'memory',
+              },
+            ],
+            total: 1,
+          }),
+        ),
+      },
+    )
+
+    expect(await screen.findByText('proxy.check.ok')).toBeInTheDocument()
+
+    // 1. 纸面 -> 暗房切换并写入独立 localStorage 键，且具备粗指针等宽保护
+    const consoleBox = screen.getByTestId('runtime-log-console')
+    expect(consoleBox).toHaveAttribute('data-surface', 'paper')
+    const toDarkroomBtn = screen.getByRole('button', { name: '切换为深色终端' })
+    expect(toDarkroomBtn).toHaveAttribute('aria-pressed', 'false')
+    expect(toDarkroomBtn).toHaveClass('pointer-coarse:min-w-10')
+
+    await user.click(toDarkroomBtn)
+    expect(consoleBox).toHaveAttribute('data-surface', 'darkroom')
+    expect(
+      window.localStorage.getItem('jm-console:runtime-log-surface'),
+    ).toBe('darkroom')
+    const toPaperBtn = screen.getByRole('button', { name: '切换为纸面终端' })
+    expect(toPaperBtn).toHaveAttribute('aria-pressed', 'true')
+
+    // 2. 点击结构化 JSON 行内微复制按钮：经 execCommand 降级成功且不误触发展开 JSON
+    const structLine = document.querySelector(
+      '[data-runtime-log-id="rt-struct-1"]',
+    ) as HTMLElement
+    const copyBtn = within(structLine).getByRole('button', {
+      name: '复制第 1 行运行日志',
+    })
+    await user.click(copyBtn)
+    await waitFor(() => {
+      expect(execCommandMock).toHaveBeenCalledWith('copy')
+    })
+    expect(copyBtn).toHaveAttribute('data-copied', 'true')
+    expect(
+      screen.queryByTestId('runtime-log-json-rt-struct-1'),
+    ).not.toBeInTheDocument()
+
+    // 3. 重新挂载仍记忆 darkroom，并可切回 paper
+    ctx.unmount()
+    renderLogsPage({ activeTab: 'runtime' })
+    expect(
+      await screen.findByText('upstream timeout on chatgpt web'),
+    ).toBeInTheDocument()
+    expect(screen.getByTestId('runtime-log-console')).toHaveAttribute(
+      'data-surface',
+      'darkroom',
+    )
+    await user.click(screen.getByRole('button', { name: '切换为纸面终端' }))
+    expect(screen.getByTestId('runtime-log-console')).toHaveAttribute(
+      'data-surface',
+      'paper',
+    )
+    expect(
+      window.localStorage.getItem('jm-console:runtime-log-surface'),
+    ).toBe('paper')
+  })
+
+  it('首载前 150ms 静默留位、150ms 后渲染 dawm-shimmer 骨架；暂停跟随时顶部插入新行自动补偿 scrollTop 防跳行', async () => {
+    vi.useFakeTimers()
+    const firstDeferred = createDeferred<RuntimeLogsResponse>()
+    const secondDeferred = createDeferred<RuntimeLogsResponse>()
+    let callIdx = 0
+    const listRuntimeMock = vi.fn(() => {
+      callIdx += 1
+      if (callIdx === 1) return firstDeferred.promise
+      return secondDeferred.promise
+    })
+
+    const ctx = renderLogsPage(
+      { activeTab: 'runtime' },
+      { listRuntimeLogs: listRuntimeMock },
+    )
+
+    // 0..149ms：静默留位，绝不闪现「正在读取运行日志…」字样与骨架
+    expect(screen.queryByText(/正在读取运行日志/)).not.toBeInTheDocument()
+    expect(
+      screen.queryByTestId('runtime-logs-skeleton'),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      vi.advanceTimersByTime(149)
+    })
+    expect(
+      screen.queryByTestId('runtime-logs-skeleton'),
+    ).not.toBeInTheDocument()
+
+    // 150ms 后展示 .dawm-shimmer 同形骨架（零 animate-pulse）
+    await act(async () => {
+      vi.advanceTimersByTime(2)
+    })
+    const skeleton = screen.getByTestId('runtime-logs-skeleton')
+    expect(skeleton.querySelectorAll('.dawm-shimmer').length).toBeGreaterThan(0)
+    expect(skeleton.querySelector('.animate-pulse')).toBeNull()
+
+    // 首次响应落地
+    await act(async () => {
+      firstDeferred.resolve(makeRuntimeLogsResponse())
+      await Promise.resolve()
+    })
+    expect(
+      screen.getByText('upstream timeout on chatgpt web'),
+    ).toBeInTheDocument()
+
+    // 模拟用户向下滚动暂停跟随：scrollHeight 随实际已渲染行数动态计算（2 条 = 400px，新增 1 条 = 460px）
+    const viewport = screen.getByRole('region', { name: '运行日志输出窗口' })
+    Object.defineProperty(viewport, 'scrollHeight', {
+      configurable: true,
+      get: () =>
+        280 + viewport.querySelectorAll('[data-runtime-log-id]').length * 60,
+    })
+    Object.defineProperty(viewport, 'scrollTop', {
+      configurable: true,
+      writable: true,
+      value: 120,
+    })
+    fireEvent.scroll(viewport)
+    expect(screen.getByTestId('runtime-logs-follow-status')).toHaveTextContent(
+      '已暂停置顶跟随',
+    )
+
+    // 暂停跟随时触发手动刷新，顶部新增 1 条日志使 DOM 提交后 scrollHeight 从 400 增至 460 -> 自动回补 scrollTop 至 180
+    fireEvent.click(screen.getByRole('button', { name: '刷新运行日志' }))
+    await act(async () => {
+      secondDeferred.resolve(
+        makeRuntimeLogsResponse({
+          items: [
+            {
+              id: 'rt-3',
+              time: '2026-12-30 16:00:10',
+              level: 'info',
+              message: 'new incoming log line',
+              source: 'memory',
+            },
+            ...makeRuntimeLogsResponse().items,
+          ],
+          total: 3,
+        }),
+      )
+      await Promise.resolve()
+    })
+    expect(screen.getByText('new incoming log line')).toBeInTheDocument()
+    expect(viewport.scrollTop).toBe(180)
+    ctx.unmount()
   })
 
   it('8 秒自动刷新在上一次请求彻底结束后才单飞调度，且切页签立即清定时器并 abort', async () => {
@@ -1454,6 +1650,103 @@ describe('RuntimeLogsPanel 核心业务约束', () => {
     })
     expect(listRuntime503).toHaveBeenCalledTimes(2)
     rtCtx.unmount()
+  })
+
+  it('运行日志搜索框交由容器宽度自适应防折行（1200×800 有筛选不强行展开），且单行复制卸载后不写状态或遗留定时器', async () => {
+    const user = userEvent.setup()
+    const writeDeferred = createDeferred<void>()
+    const writeTextMock = vi.fn(() => writeDeferred.promise)
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: writeTextMock },
+    })
+
+    const ctx = renderLogsPage({ activeTab: 'runtime' })
+    expect(
+      await screen.findByText('upstream timeout on chatgpt web'),
+    ).toBeInTheDocument()
+
+    // 1. 校验搜索框尺寸收敛为标准宽度，交由 ExpandableSearchInput 实测容器空间决定是否展开
+    const searchInput = screen.getByLabelText('运行日志关键词搜索')
+    const searchSlot = searchInput.closest(
+      '[data-slot="expandable-search"]',
+    ) as HTMLElement | null
+    expect(searchSlot).not.toBeNull()
+    expect(searchSlot).toHaveClass(
+      'min-[641px]:w-[196px]',
+      'xl:w-[216px]',
+      'data-[expanded=true]:min-[641px]:w-[256px]',
+    )
+    expect(searchSlot).not.toHaveClass(
+      'data-[expanded=true]:min-[641px]:w-[280px]',
+    )
+
+    const filterRow = searchSlot!.parentElement as HTMLElement
+    let mockParentWidth = 504
+    Object.defineProperty(filterRow, 'clientWidth', {
+      configurable: true,
+      get: () => mockParentWidth,
+    })
+
+    // 模拟 1200×800 左侧过滤区仅 504px：触发 resize 重测，绝不强行展开把右侧按钮挤折行
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(searchSlot).toHaveAttribute('data-can-expand', 'false')
+    await user.click(searchInput)
+    expect(searchSlot).toHaveAttribute('data-expanded', 'false')
+
+    // 模拟宽屏 1440×900 左侧过滤区 740px 且兄弟控件占用可控：允许平滑展开至 256px
+    mockParentWidth = 740
+    for (const child of Array.from(filterRow.children)) {
+      if (child === searchSlot) continue
+      vi.spyOn(child, 'getBoundingClientRect').mockReturnValue({
+        width: 110,
+        height: 32,
+        top: 0,
+        left: 0,
+        right: 110,
+        bottom: 32,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      })
+    }
+    act(() => {
+      window.dispatchEvent(new Event('resize'))
+    })
+    expect(searchSlot).toHaveAttribute('data-can-expand', 'true')
+    expect(searchSlot).toHaveAttribute('data-expanded', 'true')
+
+    // 2. 单行复制异步挂起期间卸载组件：resolve 后应被 mountedRef 守卫拦截，不设 timer、不弹成功提示、无 React 告警
+    const firstLine = document.querySelector(
+      '[data-runtime-log-id="rt-2"]',
+    ) as HTMLElement
+    const copyBtn = within(firstLine).getByRole('button', {
+      name: '复制第 1 行运行日志',
+    })
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {})
+    const setTimeoutSpy = vi.spyOn(window, 'setTimeout')
+
+    await user.click(copyBtn)
+    expect(writeTextMock).toHaveBeenCalledTimes(1)
+
+    setTimeoutSpy.mockClear()
+    ctx.unmount()
+
+    await act(async () => {
+      writeDeferred.resolve()
+      await Promise.resolve()
+    })
+
+    const copyResetTimers = setTimeoutSpy.mock.calls.filter(
+      (call) => call[1] === 1500,
+    )
+    expect(copyResetTimers).toHaveLength(0)
+    expect(screen.queryByText('已复制该条运行日志')).not.toBeInTheDocument()
+    expect(consoleErrorSpy).not.toHaveBeenCalled()
   })
 })
 
@@ -1933,6 +2226,65 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
       vi.advanceTimersByTime(32_000)
       await Promise.resolve()
     })
+    expect(listRuntimeMock).toHaveBeenCalledTimes(2)
+    ctx.unmount()
+  })
+
+  it('RuntimeLogsPanel 在 pageshow(persisted=true) 时自动重新拉取恢复日志，避免 BFCache 假空态', async () => {
+    const listRuntimeMock = vi
+      .fn()
+      .mockResolvedValueOnce(makeRuntimeLogsResponse())
+      .mockResolvedValueOnce(
+        makeRuntimeLogsResponse({
+          items: [
+            {
+              id: 'rt-restored',
+              time: '2026-12-30 16:05:00',
+              level: 'info',
+              message: 'bfcache restored log line',
+              source: 'memory',
+            },
+          ],
+          total: 1,
+        }),
+      )
+
+    const ctx = renderLogsPage(
+      { activeTab: 'runtime' },
+      { listRuntimeLogs: listRuntimeMock },
+    )
+
+    expect(
+      await screen.findByText('upstream timeout on chatgpt web'),
+    ).toBeInTheDocument()
+    expect(listRuntimeMock).toHaveBeenCalledTimes(1)
+
+    // 离开页面触发 pagehide 清空内存运行日志
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(
+      screen.queryByText('upstream timeout on chatgpt web'),
+    ).not.toBeInTheDocument()
+
+    // 非 BFCache 恢复（persisted=false）不误发请求
+    act(() => {
+      const nonPersisted = new Event('pageshow')
+      Object.defineProperty(nonPersisted, 'persisted', { value: false })
+      window.dispatchEvent(nonPersisted)
+    })
+    expect(listRuntimeMock).toHaveBeenCalledTimes(1)
+
+    // BFCache 恢复（persisted=true）立即重新拉取并恢复日志内容
+    act(() => {
+      const persisted = new Event('pageshow')
+      Object.defineProperty(persisted, 'persisted', { value: true })
+      window.dispatchEvent(persisted)
+    })
+
+    expect(
+      await screen.findByText('bfcache restored log line'),
+    ).toBeInTheDocument()
     expect(listRuntimeMock).toHaveBeenCalledTimes(2)
     ctx.unmount()
   })

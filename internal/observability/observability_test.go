@@ -2,6 +2,7 @@ package observability
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -579,5 +580,178 @@ func TestCallRecorderSanitizesAndTruncatesInboundMetadata(t *testing.T) {
 	}
 	if len(rec.Error) > maxCallErrorBytes || !utf8.ValidString(rec.Error) || strings.Contains(rec.Error, proxyPass) {
 		t.Fatalf("RecordCompleted error not sanitized/bounded: len=%d val=%q", len(rec.Error), rec.Error)
+	}
+}
+
+func TestCallRecorderAssignRouteStageLineIDNonBackfillAndElapsedMs(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+	base := time.Date(2026, 12, 31, 10, 0, 0, 0, time.UTC)
+	now := base
+	recorder.SetClock(func() time.Time { return now })
+
+	h, _ := recorder.Start(context.Background(), CallInfo{
+		CallID:    "call-route-1",
+		Endpoint:  "/v1/images/generations",
+		Model:     "gpt-image-2.6",
+		ChannelID: "chatgpt",
+		LineID:    "codex", // Start 阶段尚无权威选号，必须清零归入未分线
+	})
+
+	now = base.Add(120 * time.Millisecond)
+	h.RecordStage(StageIngress, StageStatusStarted)
+	now = base.Add(180 * time.Millisecond)
+	h.RecordStage(StageIngress, StageStatusOK)
+
+	// 在途快照应填充 ElapsedMs 且尚未分线。
+	now = base.Add(350 * time.Millisecond)
+	snap1 := recorder.SnapshotRealtime()
+	if len(snap1.Active) != 1 {
+		t.Fatalf("len(Active) = %d, want 1", len(snap1.Active))
+	}
+	if snap1.Active[0].LineID != "" {
+		t.Fatalf("unassigned active LineID = %q, want empty", snap1.Active[0].LineID)
+	}
+	if snap1.Active[0].ElapsedMs == nil || *snap1.Active[0].ElapsedMs != 350 {
+		t.Fatalf("active ElapsedMs = %v, want 350", snap1.Active[0].ElapsedMs)
+	}
+
+	// 首次权威分线到 chatgpt:web；非法组合与重复分线必须忽略。
+	h.AssignRoute("chatgpt", "unknown")
+	h.AssignRoute("chatgpt", "web")
+	h.AssignRoute("chatgpt", "codex")
+	// 分线后 UpdateMeta 不应覆盖权威 ChannelID。
+	h.UpdateMeta("vivify", "image", "gpt-image-2.6")
+
+	now = base.Add(500 * time.Millisecond)
+	h.RecordStage(StageUpstreamExecute, StageStatusStarted)
+
+	snap2 := recorder.SnapshotRealtime()
+	if snap2.Active[0].ChannelID != "chatgpt" || snap2.Active[0].LineID != "web" || snap2.Active[0].Operation != "image" {
+		t.Fatalf("assigned active call mismatch: %+v", snap2.Active[0])
+	}
+	// 早先事件绝不回填 LineID，后续事件携带 "web"。
+	if len(snap2.Events) != 3 {
+		t.Fatalf("events len = %d, want 3", len(snap2.Events))
+	}
+	if snap2.Events[0].LineID != "" || snap2.Events[1].LineID != "" || snap2.Events[2].LineID != "web" {
+		t.Fatalf("stage event LineID backfill violation: %+v", snap2.Events)
+	}
+
+	now = base.Add(900 * time.Millisecond)
+	h.Complete(http.StatusOK, nil)
+	snap3 := recorder.SnapshotRealtime()
+	if len(snap3.Completed) != 1 {
+		t.Fatalf("completed len = %d, want 1", len(snap3.Completed))
+	}
+	done := snap3.Completed[0]
+	if done.ElapsedMs != nil {
+		t.Fatalf("completed call must not retain ElapsedMs: %v", *done.ElapsedMs)
+	}
+	if done.DurationMs == nil || *done.DurationMs != 900 || done.LineID != "web" {
+		t.Fatalf("completed call mismatch: %+v", done)
+	}
+	if len(done.Stages) != 3 || done.Stages[0].LineID != "" || done.Stages[2].LineID != "web" {
+		t.Fatalf("completed stages LineID mismatch: %+v", done.Stages)
+	}
+}
+
+func TestCallRecorderCompleteWithReasonTimeoutAndJSONBackwardCompat(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	// 1. 504 自动归类 timeout
+	h1, _ := recorder.Start(context.Background(), CallInfo{CallID: "t-504", Endpoint: "/v1/images/generations"})
+	h1.Complete(http.StatusGatewayTimeout, errors.New("gateway timeout"))
+
+	// 2. context.DeadlineExceeded 包装错误自动归类 timeout
+	h2, _ := recorder.Start(context.Background(), CallInfo{CallID: "t-ddl", Endpoint: "/v1/images/generations"})
+	h2.Complete(http.StatusBadGateway, fmt.Errorf("upstream call: %w", context.DeadlineExceeded))
+
+	// 3. 普通 502/500 绝不能误标为 timeout
+	h3, _ := recorder.Start(context.Background(), CallInfo{CallID: "t-502", Endpoint: "/v1/images/generations"})
+	h3.Complete(http.StatusBadGateway, errors.New("upstream timeout text but not deadline"))
+
+	// 4. 显式受控 reasonCode="timeout"
+	h4, _ := recorder.Start(context.Background(), CallInfo{CallID: "t-explicit", Endpoint: "/v1/images/generations"})
+	h4.CompleteWithReason(http.StatusBadGateway, errors.New("upstream stalled"), "TIMEOUT")
+
+	// 5. 非受控 reasonCode 丢弃
+	h5, _ := recorder.Start(context.Background(), CallInfo{CallID: "t-uncontrolled", Endpoint: "/v1/images/generations"})
+	h5.CompleteWithReason(http.StatusInternalServerError, errors.New("err"), "Bearer sk-secret-123")
+
+	snap := recorder.Snapshot()
+	if len(snap) != 5 {
+		t.Fatalf("len(snap) = %d, want 5", len(snap))
+	}
+	wantReasons := []string{ReasonCodeTimeout, ReasonCodeTimeout, "", ReasonCodeTimeout, ""}
+	for i, want := range wantReasons {
+		if snap[i].ReasonCode != want {
+			t.Fatalf("snap[%d] (%s) ReasonCode = %q, want %q", i, snap[i].CallID, snap[i].ReasonCode, want)
+		}
+	}
+
+	// 验证向后兼容 JSON：未设置 line_id / elapsed_ms / reason_code 时 omitempty 省略。
+	raw, err := json.Marshal(snap[2])
+	if err != nil {
+		t.Fatalf("marshal: %v", err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(raw, &obj); err != nil {
+		t.Fatalf("unmarshal: %v", err)
+	}
+	for _, omittedKey := range []string{"line_id", "elapsed_ms", "reason_code"} {
+		if _, exists := obj[omittedKey]; exists {
+			t.Fatalf("unexpected key %q in backward-compatible JSON: %s", omittedKey, string(raw))
+		}
+	}
+}
+
+func TestCallRecorderO1RingBuffersMultiWrapOrderAndFind(t *testing.T) {
+	t.Parallel()
+	recorder := NewCallRecorder()
+
+	const totalCalls = DefaultCallCompletedCapacity*3 + 321
+	for i := 1; i <= totalCalls; i++ {
+		h, _ := recorder.Start(context.Background(), CallInfo{
+			CallID:   fmt.Sprintf("wrap-%04d", i),
+			Endpoint: "/v1/images/generations",
+		})
+		if i%3 == 0 {
+			h.RecordStage(StageIngress, StageStatusOK)
+		}
+		h.Complete(http.StatusOK, nil)
+	}
+
+	snap := recorder.Snapshot()
+	if len(snap) != DefaultCallCompletedCapacity {
+		t.Fatalf("len(Snapshot) = %d, want %d", len(snap), DefaultCallCompletedCapacity)
+	}
+	firstWant := totalCalls - DefaultCallCompletedCapacity + 1
+	for i, item := range snap {
+		wantID := fmt.Sprintf("wrap-%04d", firstWant+i)
+		if item.CallID != wantID {
+			t.Fatalf("snap[%d].CallID = %q, want %q", i, item.CallID, wantID)
+		}
+	}
+
+	rt := recorder.SnapshotRealtime()
+	if len(rt.Events) != DefaultStageEventCapacity {
+		t.Fatalf("len(Events) = %d, want %d", len(rt.Events), DefaultStageEventCapacity)
+	}
+	// 验证事件环严格旧→新顺序
+	lastEvCall := fmt.Sprintf("wrap-%04d", totalCalls-(totalCalls%3))
+	if rt.Events[len(rt.Events)-1].CallID != lastEvCall {
+		t.Fatalf("last event CallID = %q, want %q", rt.Events[len(rt.Events)-1].CallID, lastEvCall)
+	}
+
+	if _, ok := recorder.FindCall(fmt.Sprintf("wrap-%04d", firstWant-1)); ok {
+		t.Fatalf("evicted call must not be found")
+	}
+	if found, ok := recorder.FindCall(fmt.Sprintf("wrap-%04d", firstWant)); !ok || found.CallID != fmt.Sprintf("wrap-%04d", firstWant) {
+		t.Fatalf("oldest retained call must be found, ok=%v got=%+v", ok, found)
+	}
+	if found, ok := recorder.FindCall(fmt.Sprintf("wrap-%04d", totalCalls)); !ok || found.CallID != fmt.Sprintf("wrap-%04d", totalCalls) {
+		t.Fatalf("newest retained call must be found, ok=%v got=%+v", ok, found)
 	}
 }

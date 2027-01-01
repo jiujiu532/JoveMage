@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Activity,
   AlertTriangle,
   Bookmark,
   Loader2,
@@ -8,7 +9,12 @@ import {
   RefreshCw,
   Trash2,
 } from 'lucide-react'
-import type { ProxyProfileRecord } from '@/contracts/console'
+import type {
+  ProxyProfileRecord,
+  ProxyTestInput,
+  ProxyTestResult,
+} from '@/contracts/console'
+import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { EmptyState } from '@/components/console/EmptyState'
@@ -21,7 +27,12 @@ import {
 } from '@/components/ui/popover'
 import { StretchSwitch } from '@/components/ui/stretch-switch'
 import { cn } from '@/lib/utils'
-import { maskProxyUrlForDisplay } from './proxyHelpers'
+import {
+  formatProxyTestError,
+  formatProxyTestResult,
+  maskProxyUrlForDisplay,
+  type ProxyConnectivityFeedback,
+} from './proxyHelpers'
 import type { ProxyDomainNotice } from './ProxyGroupsSection'
 
 export interface ProxyProfilesSectionProps {
@@ -30,6 +41,7 @@ export interface ProxyProfilesSectionProps {
   loading: boolean
   error: string | null
   canWrite: boolean
+  sessionEpoch: number
   togglingProfileId: string | null
   deletingProfileId: string | null
   actionLocked: boolean
@@ -45,6 +57,10 @@ export interface ProxyProfilesSectionProps {
     profile: ProxyProfileRecord,
     triggerEl: HTMLElement | null,
   ) => void
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
 }
 
 function ProxyProfileRowMoreMenu({
@@ -166,6 +182,7 @@ export function ProxyProfilesSection({
   loading,
   error,
   canWrite,
+  sessionEpoch,
   togglingProfileId,
   deletingProfileId,
   actionLocked,
@@ -175,7 +192,105 @@ export function ProxyProfilesSection({
   onEditProfile,
   onToggleProfile,
   onDeleteProfile,
+  onTestConnectivity,
 }: ProxyProfilesSectionProps) {
+  const [testingIds, setTestingIds] = React.useState<Record<string, boolean>>(
+    {},
+  )
+  const [testResults, setTestResults] = React.useState<
+    Record<string, ProxyConnectivityFeedback>
+  >({})
+
+  const testingRef = React.useRef<Set<string>>(new Set())
+  const abortMapRef = React.useRef<Map<string, AbortController>>(new Map())
+  const seqMapRef = React.useRef<Map<string, number>>(new Map())
+  const mountedRef = React.useRef(true)
+  const epochRef = React.useRef(sessionEpoch)
+
+  React.useLayoutEffect(() => {
+    epochRef.current = sessionEpoch
+  })
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    const abortMap = abortMapRef.current
+    const activeSet = testingRef.current
+    return () => {
+      mountedRef.current = false
+      for (const controller of abortMap.values()) {
+        controller.abort()
+      }
+      abortMap.clear()
+      activeSet.clear()
+    }
+  }, [])
+
+  const runProfileProbe = React.useCallback(
+    async (profileId: string) => {
+      if (!onTestConnectivity || testingRef.current.has(profileId)) return
+
+      abortMapRef.current.get(profileId)?.abort()
+      const controller = new AbortController()
+      abortMapRef.current.set(profileId, controller)
+      testingRef.current.add(profileId)
+
+      const nextSeq = (seqMapRef.current.get(profileId) ?? 0) + 1
+      seqMapRef.current.set(profileId, nextSeq)
+      const startEpoch = epochRef.current
+
+      setTestingIds((prev) => ({ ...prev, [profileId]: true }))
+
+      try {
+        const result = await onTestConnectivity(
+          { profileId },
+          controller.signal,
+        )
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          epochRef.current !== startEpoch ||
+          seqMapRef.current.get(profileId) !== nextSeq
+        ) {
+          return
+        }
+        setTestResults((prev) => ({
+          ...prev,
+          [profileId]: formatProxyTestResult(result),
+        }))
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          !mountedRef.current ||
+          epochRef.current !== startEpoch ||
+          seqMapRef.current.get(profileId) !== nextSeq
+        ) {
+          return
+        }
+        setTestResults((prev) => ({
+          ...prev,
+          [profileId]: formatProxyTestError(err),
+        }))
+      } finally {
+        if (abortMapRef.current.get(profileId) === controller) {
+          abortMapRef.current.delete(profileId)
+        }
+        if (seqMapRef.current.get(profileId) === nextSeq) {
+          testingRef.current.delete(profileId)
+          if (mountedRef.current) {
+            setTestingIds((prev) => {
+              if (!prev[profileId]) return prev
+              const next = { ...prev }
+              delete next[profileId]
+              return next
+            })
+          }
+        }
+      }
+    },
+    [onTestConnectivity],
+  )
+
   const hasValidGen = isValidGeneration(generation)
   const writeDisabled =
     !canWrite || !hasValidGen || Boolean(error) || actionLocked
@@ -189,7 +304,7 @@ export function ProxyProfilesSection({
         : null
 
   return (
-    <div aria-label="命名代理配置面板" className="flex min-w-0 flex-1 flex-col">
+    <div aria-label="命名代理配置面板" className="flex min-w-0 grow shrink-0 flex-col">
       {(error || disabledReason) && (
         <div
           role="alert"
@@ -274,7 +389,8 @@ export function ProxyProfilesSection({
           tone="neutral"
           icon={<Bookmark strokeWidth={1.75} />}
           title="暂无命名代理配置"
-          description="如需复用单地址出口配置，可点击右上角「新建命名配置」添加。"
+          description="创建单地址命名配置后，可在默认出口或账号分组中直接复用。"
+          className="flex-1 justify-center"
         />
       ) : (
         <ul
@@ -286,6 +402,8 @@ export function ProxyProfilesSection({
             const isToggling = togglingProfileId === profile.id
             const isDeleting = deletingProfileId === profile.id
             const rowBusy = isToggling || isDeleting
+            const isTesting = Boolean(testingIds[profile.id])
+            const probeResult = testResults[profile.id]
 
             return (
               <li
@@ -301,6 +419,39 @@ export function ProxyProfilesSection({
                     <Badge variant={profile.enabled ? 'normal' : 'disabled'}>
                       {profile.enabled ? '已启用' : '已停用'}
                     </Badge>
+                    {probeResult && (
+                      <span
+                        role="status"
+                        title={
+                          probeResult.ok
+                            ? probeResult.maskedProxy
+                              ? `${probeResult.summary}（${probeResult.maskedProxy}）`
+                              : probeResult.summary
+                            : probeResult.reason
+                        }
+                        className={cn(
+                          'inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] leading-tight font-medium tabular-nums',
+                          probeResult.ok
+                            ? 'bg-[var(--status-normal-bg)] text-[var(--status-normal)]'
+                            : 'bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]',
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            probeResult.ok
+                              ? 'bg-[var(--status-normal-bar)]'
+                              : 'bg-[var(--status-abnormal-bar)]',
+                          )}
+                        />
+                        <span className="truncate max-w-[200px]">
+                          {probeResult.ok
+                            ? probeResult.summary
+                            : `${probeResult.summary}：${probeResult.reason}`}
+                        </span>
+                      </span>
+                    )}
                   </div>
 
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--muted-foreground)]">
@@ -340,6 +491,35 @@ export function ProxyProfilesSection({
                 </div>
 
                 <div className="flex shrink-0 items-center gap-1.5">
+                  {onTestConnectivity && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="xs"
+                      disabled={isTesting || rowBusy}
+                      aria-busy={isTesting || undefined}
+                      aria-label={`测试命名配置 ${profile.name} 连通性`}
+                      title="测试该命名配置连通性"
+                      onClick={() => void runProfileProbe(profile.id)}
+                      className="h-7 px-2 text-[11.5px]"
+                    >
+                      {isTesting ? (
+                        <Loader2
+                          className="size-3 animate-spin"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Activity
+                          className="size-3"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{isTesting ? '测试中…' : '测速'}</span>
+                    </Button>
+                  )}
+
                   <StretchSwitch
                     size="sm"
                     checked={profile.enabled}

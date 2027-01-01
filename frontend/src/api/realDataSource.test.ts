@@ -3988,9 +3988,780 @@ describe('F4 数据源契约与安全守卫（日志、图片任务、图库、�
       expect(bundle.dataSource.runImageRetention).toBeUndefined()
       expect(bundle.dataSource.runDiagnosticImage).toBeUndefined()
       expect(bundle.dataSource.resolvePendingVerification).toBeUndefined()
+
+      // 实时监控夹具按 view=dashboard 区分新旧形态
+      const legacyMonitor = await bundle.dataSource.getMonitorRealtime!({
+        limit: 30,
+      })
+      expect(legacyMonitor.dashboard).toBeUndefined()
+      const dashboardMonitor = await bundle.dataSource.getMonitorRealtime!({
+        view: 'dashboard',
+        rangeSeconds: 300,
+      })
+      expect(dashboardMonitor.dashboard?.rangeSeconds).toBe(300)
+      expect(dashboardMonitor.dashboard?.lines).toHaveLength(4)
+      expect(dashboardMonitor.dashboard?.series).toHaveLength(61)
+      expect(typeof bundle.dataSource.getMonitorCallDetailWithMeta).toBe('function')
     } finally {
       URL.createObjectURL = origCreateObjectURL
       URL.revokeObjectURL = origRevokeObjectURL
     }
+  })
+
+  it('getMonitorRealtime 透传 view/range_seconds 并保持旧调用不附带新参数；新旧响应正确解析且畸形 dashboard 报错', async () => {
+    const legacyWire = {
+      updated_at: '2026-12-31T10:00:00Z',
+      capabilities: {
+        active_tracking: true,
+        duration_tracking: true,
+        stage_events: true,
+        p95_latency: true,
+        slow_threshold_ms: 15000,
+      },
+      window: {
+        completed: 1,
+        completed_capacity: 1000,
+        active: 0,
+        active_capacity: 200,
+        active_truncated: false,
+        events: 1,
+        events_capacity: 200,
+      },
+      summary: {
+        active: 0,
+        completed: 1,
+        total: 1,
+        success: 1,
+        failed: 0,
+        rate_limited: 0,
+        unknown: 0,
+        success_rate: 100,
+        avg_duration_ms: 1200,
+        p95_duration_ms: 1200,
+        duration_sample_count: 1,
+        slow_count: 0,
+        very_slow_count: 0,
+        by_channel: { chatgpt: 1 },
+        by_operation: { generate: 1 },
+        by_status: { '200': 1 },
+        by_endpoint: { '/v1/images/generations': 1 },
+        by_model: { 'gpt-image-2.6': 1 },
+      },
+      active: [],
+      recent: [
+        {
+          call_id: 'call-1',
+          trace_id: 'trace-1',
+          request_id: 'req-1',
+          endpoint: '/v1/images/generations',
+          model: 'gpt-image-2.6',
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          status: 200,
+          duration_ms: 1200,
+          elapsed_ms: 1200,
+        },
+      ],
+      slow: [],
+      events: [],
+      total: 1,
+      limit: 30,
+      offset: 0,
+    }
+
+    const dashboardWire = {
+      epoch: 'ep-live-1',
+      as_of: '2026-12-31T10:00:00Z',
+      as_of_unix: 1798711200,
+      range_seconds: 900,
+      window_seconds: 60,
+      coverage_seconds: 45,
+      complete: false,
+      clock_reset: false,
+      totals: {
+        starts: 42,
+        rps: 0.7,
+        active: 2,
+        completed: 40,
+        success: 38,
+        failed: 1,
+        rate_limited: 1,
+        timeout: 1,
+        unknown: 0,
+        exceptions: 2,
+        success_rate: 95,
+        avg_duration_ms: 2100,
+        p95_duration_ms: 5000,
+        p95_approx: true,
+        p95_lower_ms: 4700,
+        p95_overflow: false,
+        p95_degraded: false,
+        duration_sample_count: 40,
+        slow_count: 0,
+        very_slow_count: 0,
+      },
+      lines: [
+        {
+          key: 'chatgpt:web',
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          label: 'ChatGPT Web',
+          active: 2,
+          assigned: 42,
+          completed: 40,
+          success: 38,
+          failed: 1,
+          rate_limited: 1,
+          timeout: 1,
+          unknown: 0,
+          exceptions: 2,
+          success_rate: 95,
+          avg_duration_ms: 2100,
+          p95_duration_ms: 5000,
+          p95_approx: true,
+          p95_lower_ms: 4700,
+          p95_overflow: false,
+          p95_degraded: false,
+          duration_sample_count: 40,
+        },
+      ],
+      unassigned: {
+        active: 0,
+        completed: 0,
+        success: 0,
+        failed: 0,
+        rate_limited: 0,
+        timeout: 0,
+        unknown: 0,
+        exceptions: 0,
+      },
+      series: [
+        {
+          at: '2026-12-31T10:00:00Z',
+          at_unix: 1798711200,
+          covered: true,
+          rpm: 42,
+          active: 2,
+          p95_duration_ms: 5000,
+          p95_overflow: false,
+          p95_degraded: false,
+          failed_5s: 1,
+          rate_limited_5s: 1,
+        },
+      ],
+      detail_scope: {
+        active_returned: 0,
+        active_total: 2,
+        active_capacity: 200,
+        active_truncated: false,
+        recent_returned: 1,
+        recent_retained: 40,
+        recent_capacity: 1000,
+        exceptions_returned: 0,
+        exceptions_retained: 2,
+        exceptions_capacity: 50,
+        exceptions_truncated: false,
+        events_returned: 0,
+        events_retained: 0,
+        events_capacity: 200,
+      },
+      exceptions: [],
+    }
+
+    const urls: string[] = []
+    let mode: 'legacy' | 'dashboard' | 'corrupted' = 'legacy'
+    const runtime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      urls.push(url)
+      if (mode === 'legacy') {
+        return jsonResponse(legacyWire)
+      }
+      if (mode === 'dashboard') {
+        return jsonResponse({ ...legacyWire, dashboard: dashboardWire })
+      }
+      return jsonResponse({
+        ...legacyWire,
+        dashboard: { ...dashboardWire, range_seconds: 600 },
+      })
+    })
+    const ds = createRealDataSource(runtime)
+
+    // 1. 概览 RecentOpsCard 风格轻请求：不传 view，不附带 view/range_seconds
+    const recentOpsSnap = await ds.getMonitorRealtime!({ limit: 30 })
+    expect(urls[0]).toBe('/api/monitor/realtime?limit=30')
+    expect(recentOpsSnap.dashboard).toBeUndefined()
+    expect(recentOpsSnap.recent[0]?.lineId).toBe('web')
+    expect(recentOpsSnap.recent[0]?.elapsedMs).toBe(1200)
+
+    // 2. 新监控中心请求 view=dashboard&range_seconds=900
+    mode = 'dashboard'
+    const dashSnap = await ds.getMonitorRealtime!({
+      channel: 'chatgpt',
+      limit: 50,
+      view: 'dashboard',
+      rangeSeconds: 900,
+    })
+    expect(urls[1]).toBe(
+      '/api/monitor/realtime?channel=chatgpt&limit=50&view=dashboard&range_seconds=900',
+    )
+    expect(dashSnap.dashboard?.epoch).toBe('ep-live-1')
+    expect(dashSnap.dashboard?.rangeSeconds).toBe(900)
+    expect(dashSnap.dashboard?.totals.starts).toBe(42)
+    expect(dashSnap.dashboard?.lines[0]?.key).toBe('chatgpt:web')
+
+    // 3. 扩展格式错误时抛 invalid_response，绝不静默伪造空闲
+    mode = 'corrupted'
+    await expect(
+      ds.getMonitorRealtime!({ view: 'dashboard', rangeSeconds: 900 }),
+    ).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
+  it('getMonitorRealtime 对旧服务 HTTP 400 仅做一次只读兼容降级，严禁对 401/403/503/网络错回退', async () => {
+    const legacyWire = {
+      updated_at: '2026-12-31T10:00:00Z',
+      capabilities: {
+        active_tracking: true,
+        duration_tracking: true,
+        stage_events: true,
+        p95_latency: true,
+        slow_threshold_ms: 15000,
+      },
+      window: {
+        completed: 0,
+        completed_capacity: 1000,
+        active: 0,
+        active_capacity: 200,
+        active_truncated: false,
+        events: 0,
+        events_capacity: 200,
+      },
+      summary: {
+        active: 0,
+        completed: 0,
+        total: 0,
+        success: 0,
+        failed: 0,
+        rate_limited: 0,
+        unknown: 0,
+        success_rate: null,
+        avg_duration_ms: null,
+        p95_duration_ms: null,
+        duration_sample_count: 0,
+        slow_count: 0,
+        very_slow_count: 0,
+        by_channel: {},
+        by_operation: {},
+        by_status: {},
+        by_endpoint: {},
+        by_model: {},
+      },
+      active: [],
+      recent: [],
+      slow: [],
+      events: [],
+      total: 0,
+      limit: 50,
+      offset: 0,
+    }
+
+    // 1. 400 单次降级成功（去 view/range_seconds，保留其他过滤参数）
+    const fallbackUrls: string[] = []
+    const fallbackRuntime = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      fallbackUrls.push(url)
+      if (url.includes('view=dashboard')) {
+        return jsonResponse(
+          { detail: { code: 'invalid_request', error: 'unknown query view' } },
+          400,
+        )
+      }
+      return jsonResponse(legacyWire)
+    })
+    const fallbackDs = createRealDataSource(fallbackRuntime)
+    const degradedSnap = await fallbackDs.getMonitorRealtime!({
+      channel: 'vivify',
+      limit: 50,
+      view: 'dashboard',
+      rangeSeconds: 300,
+    })
+    expect(fallbackUrls).toEqual([
+      '/api/monitor/realtime?channel=vivify&limit=50&view=dashboard&range_seconds=300',
+      '/api/monitor/realtime?channel=vivify&limit=50',
+    ])
+    expect(degradedSnap.dashboard).toBeUndefined()
+
+    // 2. 降级后仍返回 400 时，仅重试一次（总共 2 次）即报错
+    const double400Urls: string[] = []
+    const double400Runtime = await createAuthenticatedRuntime(async (input) => {
+      double400Urls.push(String(input))
+      return jsonResponse(
+        { detail: { code: 'invalid_request', error: 'bad request' } },
+        400,
+      )
+    })
+    await expect(
+      createRealDataSource(double400Runtime).getMonitorRealtime!({
+        view: 'dashboard',
+        rangeSeconds: 300,
+      }),
+    ).rejects.toMatchObject({ status: 400 })
+    expect(double400Urls).toEqual([
+      '/api/monitor/realtime?view=dashboard&range_seconds=300',
+      '/api/monitor/realtime',
+    ])
+
+    // 3. 401 / 403 / 503 / 网络错误严禁回退重试（各只发 1 次请求）
+    for (const statusCode of [401, 403, 503] as const) {
+      const seenUrls: string[] = []
+      const rt = await createAuthenticatedRuntime(async (input) => {
+        seenUrls.push(String(input))
+        return jsonResponse(
+          { detail: { code: 'rejected', error: `status ${statusCode}` } },
+          statusCode,
+        )
+      })
+      if (statusCode === 401) {
+        await expect(
+          createRealDataSource(rt).getMonitorRealtime!({
+            view: 'dashboard',
+            rangeSeconds: 300,
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' })
+        expect(rt.auth.getSession().authenticated).toBe(false)
+      } else {
+        await expect(
+          createRealDataSource(rt).getMonitorRealtime!({
+            view: 'dashboard',
+            rangeSeconds: 300,
+          }),
+        ).rejects.toMatchObject({ status: statusCode })
+      }
+      expect(seenUrls).toEqual([
+        '/api/monitor/realtime?view=dashboard&range_seconds=300',
+      ])
+    }
+
+    const networkUrls: string[] = []
+    const netRt = await createAuthenticatedRuntime(async (input) => {
+      networkUrls.push(String(input))
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(
+      createRealDataSource(netRt).getMonitorRealtime!({
+        view: 'dashboard',
+        rangeSeconds: 300,
+      }),
+    ).rejects.toMatchObject({ kind: 'network_unknown' })
+    expect(networkUrls).toEqual([
+      '/api/monitor/realtime?view=dashboard&range_seconds=300',
+    ])
+  })
+
+  it('getMonitorCallDetailWithMeta 解析 stage_breakdown、对 400 单次降级、不回退 401/403/404/503 且拒绝畸形响应', async () => {
+    const baseDetail = {
+      call_id: 'call-99',
+      trace_id: 'trace-99',
+      request_id: 'req-99',
+      endpoint: '/v1/images/generations',
+      model: 'gpt-image-2.6',
+      channel_id: 'chatgpt',
+      line_id: 'codex',
+      elapsed_ms: 8200,
+    }
+
+    // 1. 新端返回 epoch + as_of + stage_breakdown
+    const metaUrls: string[] = []
+    const metaRt = await createAuthenticatedRuntime(async (input) => {
+      metaUrls.push(String(input))
+      return jsonResponse({
+        detail: baseDetail,
+        epoch: 'ep-99',
+        as_of: '2026-12-31T10:01:00Z',
+        stage_breakdown: [
+          {
+            stage: 'ingress',
+            status: 'ok',
+            started_at: '2026-12-31T10:00:52Z',
+            ended_at: '2026-12-31T10:00:52.015Z',
+            start_elapsed_ms: 0,
+            end_elapsed_ms: 15,
+            duration_ms: 15,
+            in_progress: false,
+            truncated: false,
+          },
+          {
+            stage: 'upstream_execute',
+            status: 'started',
+            start_elapsed_ms: 15,
+            duration_ms: null,
+            in_progress: true,
+            truncated: false,
+          },
+        ],
+      })
+    })
+    const metaDs = createRealDataSource(metaRt)
+    const metaResult = await metaDs.getMonitorCallDetailWithMeta!('call-99', {
+      view: 'dashboard',
+    })
+    expect(metaUrls).toEqual(['/api/monitor/realtime/call-99?view=dashboard'])
+    expect(metaResult.epoch).toBe('ep-99')
+    expect(metaResult.asOf).toBe('2026-12-31T10:01:00Z')
+    expect(metaResult.detail.lineId).toBe('codex')
+    expect(metaResult.stageBreakdown).toHaveLength(2)
+    expect(metaResult.stageBreakdown?.[1]?.inProgress).toBe(true)
+    expect(metaResult.stageBreakdown?.[1]?.durationMs).toBeNull()
+
+    // 2. 旧端 400 单次降级去掉 view=dashboard，保留 { detail }
+    const fallbackUrls: string[] = []
+    const fallbackRt = await createAuthenticatedRuntime(async (input) => {
+      const url = String(input)
+      fallbackUrls.push(url)
+      if (url.includes('view=dashboard')) {
+        return jsonResponse({ detail: { error: 'unsupported view' } }, 400)
+      }
+      return jsonResponse({ detail: baseDetail })
+    })
+    const fallbackRes = await createRealDataSource(
+      fallbackRt,
+    ).getMonitorCallDetailWithMeta!('call-99', { view: 'dashboard' })
+    expect(fallbackUrls).toEqual([
+      '/api/monitor/realtime/call-99?view=dashboard',
+      '/api/monitor/realtime/call-99',
+    ])
+    expect(fallbackRes.detail.callId).toBe('call-99')
+    expect(fallbackRes.stageBreakdown).toBeUndefined()
+
+    // 3. 401 / 403 / 404 / 503 与网络错误严禁回退（404 仍映射窗口淘汰语义错误）
+    for (const statusCode of [401, 403, 404, 503] as const) {
+      const seenUrls: string[] = []
+      const rt = await createAuthenticatedRuntime(async (input) => {
+        seenUrls.push(String(input))
+        return jsonResponse({ detail: { error: `err ${statusCode}` } }, statusCode)
+      })
+      if (statusCode === 401) {
+        await expect(
+          createRealDataSource(rt).getMonitorCallDetailWithMeta!('call-99', {
+            view: 'dashboard',
+          }),
+        ).rejects.toMatchObject({ name: 'AbortError' })
+        expect(rt.auth.getSession().authenticated).toBe(false)
+      } else {
+        const expected =
+          statusCode === 404
+            ? {
+                kind: 'validation',
+                status: 404,
+                code: 'not_found',
+                message:
+                  '该请求已离开当前内存监控窗口或不存在（不代表持久日志已被删除）',
+              }
+            : { status: statusCode }
+        await expect(
+          createRealDataSource(rt).getMonitorCallDetailWithMeta!('call-99', {
+            view: 'dashboard',
+          }),
+        ).rejects.toMatchObject(expected)
+      }
+      expect(seenUrls).toEqual(['/api/monitor/realtime/call-99?view=dashboard'])
+    }
+
+    const detailNetUrls: string[] = []
+    const detailNetRt = await createAuthenticatedRuntime(async (input) => {
+      detailNetUrls.push(String(input))
+      throw new TypeError('Failed to fetch')
+    })
+    await expect(
+      createRealDataSource(detailNetRt).getMonitorCallDetailWithMeta!(
+        'call-99',
+        { view: 'dashboard' },
+      ),
+    ).rejects.toMatchObject({ kind: 'network_unknown' })
+    expect(detailNetUrls).toEqual([
+      '/api/monitor/realtime/call-99?view=dashboard',
+    ])
+
+    // 4. 畸形 stage_breakdown 拒绝并抛 invalid_response
+    const badRt = await createAuthenticatedRuntime(async () =>
+      jsonResponse({
+        detail: baseDetail,
+        stage_breakdown: [
+          {
+            stage: 'ingress',
+            status: 'bogus_status',
+            in_progress: false,
+            truncated: false,
+          },
+        ],
+      }),
+    )
+    await expect(
+      createRealDataSource(badRt).getMonitorCallDetailWithMeta!('call-99', {
+        view: 'dashboard',
+      }),
+    ).rejects.toMatchObject({
+      code: 'invalid_response',
+    })
+  })
+
+  it('listAccounts 透传可选 generation、updateAccount 透传 notes（含空串清空）、任务与待核验支持 200/500 分页', async () => {
+    const requests: Array<{ url: string; method: string; body?: unknown }> = []
+    const rt = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = String(init?.method ?? 'GET')
+      const body =
+        typeof init?.body === 'string' && init.body.length > 0
+          ? JSON.parse(init.body)
+          : undefined
+      requests.push({ url, method, body })
+
+      if (url.startsWith('/api/accounts/summary')) {
+        return jsonResponse({
+          as_of: '2026-12-31T10:00:00Z',
+          total: 1,
+          by_status: { normal: 1, limited: 0, abnormal: 0, disabled: 0 },
+          by_channel: {},
+        })
+      }
+      if (url.startsWith('/api/account-groups')) {
+        return jsonResponse({ groups: [] })
+      }
+      if (url.startsWith('/api/accounts/update')) {
+        const sentNotes =
+          typeof body?.notes === 'string' ? body.notes : undefined
+        return jsonResponse({
+          item: {
+            id: 'acc-notes-1',
+            source_type: 'web',
+            status: '正常',
+            ...(sentNotes !== undefined ? { notes: sentNotes } : {}),
+          },
+          items: [],
+          generation: 12,
+          current_generation: 12,
+          previous_generation: 11,
+          idempotent: false,
+          degraded: false,
+        })
+      }
+      if (url.startsWith('/api/accounts')) {
+        return jsonResponse({
+          items: [
+            {
+              id: 'acc-notes-1',
+              source_type: 'web',
+              status: '正常',
+              notes: '核心账号',
+            },
+          ],
+          total: 1,
+          all_total: 1,
+          page: 1,
+          page_size: 20,
+          as_of: '2026-12-31T10:00:00Z',
+          generation: 11,
+        })
+      }
+      if (url.startsWith('/api/image-tasks')) {
+        const pageSize = url.includes('page_size=500') ? 500 : 200
+        return jsonResponse({
+          items: [],
+          total: 0,
+          page: 1,
+          page_size: pageSize,
+          as_of: '2026-12-31T10:00:00Z',
+        })
+      }
+      if (url.startsWith('/api/diagnostics/pending-verifications')) {
+        const pageSize = url.includes('page_size=500') ? 500 : 200
+        return jsonResponse({
+          items: [],
+          total: 0,
+          page: 1,
+          page_size: pageSize,
+          as_of: '2026-12-31T10:00:00Z',
+        })
+      }
+      return jsonResponse({ detail: { error: 'not found' } }, 404)
+    })
+
+    const ds = createRealDataSource(rt)
+
+    const listed = await ds.listAccounts({
+      channel: 'all',
+      status: 'all',
+      group: 'all',
+      search: '',
+      page: 1,
+      pageSize: 20,
+      filterRevision: 1,
+    })
+    expect(listed.generation).toBe(11)
+    expect(listed.items[0]?.notes).toBe('核心账号')
+
+    const updated = await ds.updateAccount!({
+      accountId: 'acc-notes-1',
+      notes: '更新后备注',
+      expectedGeneration: 11,
+    })
+    expect(updated.item?.notes).toBe('更新后备注')
+    expect(
+      requests.find((r) => r.url === '/api/accounts/update')?.body,
+    ).toMatchObject({
+      account_id: 'acc-notes-1',
+      notes: '更新后备注',
+      expected_generation: 11,
+    })
+
+    // 传入空串清空 notes
+    const cleared = await ds.updateAccount!({
+      accountId: 'acc-notes-1',
+      notes: '',
+      expectedGeneration: 12,
+    })
+    expect(cleared.item?.notes).toBeUndefined()
+    expect(requests.filter((r) => r.url === '/api/accounts/update')[1]?.body).toMatchObject({
+      account_id: 'acc-notes-1',
+      notes: '',
+      expected_generation: 12,
+    })
+
+    const tasks200 = await ds.listImageTasks!({ pageSize: 200 })
+    const tasks500 = await ds.listImageTasks!({ pageSize: 500 })
+    expect(tasks200.pageSize).toBe(200)
+    expect(tasks500.pageSize).toBe(500)
+    expect(
+      requests.some((r) => r.url === '/api/image-tasks?page_size=200'),
+    ).toBe(true)
+    expect(
+      requests.some((r) => r.url === '/api/image-tasks?page_size=500'),
+    ).toBe(true)
+
+    const pending200 = await ds.listPendingVerifications!({ pageSize: 200 })
+    const pending500 = await ds.listPendingVerifications!({ pageSize: 500 })
+    expect(pending200.pageSize).toBe(200)
+    expect(pending500.pageSize).toBe(500)
+    expect(
+      requests.some(
+        (r) => r.url === '/api/diagnostics/pending-verifications?page_size=200',
+      ),
+    ).toBe(true)
+    expect(
+      requests.some(
+        (r) => r.url === '/api/diagnostics/pending-verifications?page_size=500',
+      ),
+    ).toBe(true)
+  })
+
+  it('testProxyConnectivity：校验定位互斥与脱敏占位，请求 POST /api/proxy/test 并脱敏解析响应', async () => {
+    const sent: Array<{ url: string; method: string; body: unknown }> = []
+    const rt = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = String(init?.method ?? 'GET')
+      const body =
+        typeof init?.body === 'string' && init.body.length > 0
+          ? JSON.parse(init.body)
+          : undefined
+      sent.push({ url, method, body })
+
+      if (url === '/api/proxy/test' && method === 'POST') {
+        if (body?.egress === 'default') {
+          return jsonResponse({
+            reachable: false,
+            status: 0,
+            latency_ms: 0,
+            masked_proxy: 'direct',
+            reason: '当前默认出口为直连模式，未配置代理地址',
+            checked_at: '2026-12-31T10:00:00Z',
+          })
+        }
+        return jsonResponse({
+          reachable: true,
+          status: 204,
+          latency_ms: 85,
+          masked_proxy: 'http://probe-user:s3cret-pw@127.0.0.1:8080',
+          reason: '',
+          checked_at: '2026-12-31T10:00:01Z',
+        })
+      }
+      return jsonResponse({ detail: { error: 'not found' } }, 404)
+    })
+
+    const ds = createRealDataSource(rt)
+
+    // 1. 缺定位 / 多定位 / 孤立 nodeId / 含 [REDACTED]@ / 越界 timeoutMs 全部本地拦截零出站
+    await expect(ds.testProxyConnectivity!({})).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_request',
+    })
+    await expect(
+      ds.testProxyConnectivity!({
+        profileId: 'office',
+        groupId: 'edge',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_request',
+    })
+    await expect(
+      ds.testProxyConnectivity!({ nodeId: 'n1' }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_request',
+    })
+    await expect(
+      ds.testProxyConnectivity!({
+        proxyUrl: 'http://[REDACTED]@127.0.0.1:8080',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'masked_value_requires_full_replacement',
+    })
+    await expect(
+      ds.testProxyConnectivity!({ profileId: 'office', timeoutMs: 500 }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'invalid_request',
+    })
+    expect(sent).toHaveLength(0)
+
+    // 2. 正常探测代理组指定节点：携带 JSON 负载，响应自动脱敏任何残留凭据
+    const groupRes = await ds.testProxyConnectivity!({
+      groupId: 'edge',
+      nodeId: 'n-live',
+      targetUrl: 'https://chatgpt.com',
+      timeoutMs: 6000,
+    })
+    expect(groupRes).toEqual({
+      reachable: true,
+      status: 204,
+      latencyMs: 85,
+      maskedProxy: 'http://[REDACTED]@127.0.0.1:8080',
+      reason: '',
+      checkedAt: '2026-12-31T10:00:01Z',
+    })
+    expect(sent[0]).toEqual({
+      url: '/api/proxy/test',
+      method: 'POST',
+      body: {
+        group_id: 'edge',
+        node_id: 'n-live',
+        target_url: 'https://chatgpt.com',
+        timeout_ms: 6000,
+      },
+    })
+
+    // 3. 探测默认直连出口
+    const defaultRes = await ds.testProxyConnectivity!({ egress: 'default' })
+    expect(defaultRes).toEqual({
+      reachable: false,
+      status: 0,
+      latencyMs: 0,
+      maskedProxy: 'direct',
+      reason: '当前默认出口为直连模式，未配置代理地址',
+      checkedAt: '2026-12-31T10:00:00Z',
+    })
   })
 })

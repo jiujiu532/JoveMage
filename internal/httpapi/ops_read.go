@@ -45,14 +45,19 @@ const (
 	opsUsageMaxLimit     = 1000
 
 	// opsMonitorCapacity 对齐 observability.CallRecorder 的环形上限。
-	opsMonitorCapacity    = observability.DefaultCallCompletedCapacity
-	opsMonitorSlowLimit   = 50
-	opsMonitorEventsLimit = 100
+	opsMonitorCapacity        = observability.DefaultCallCompletedCapacity
+	opsMonitorSlowLimit       = 50
+	opsMonitorExceptionsLimit = 50
+	opsMonitorEventsLimit     = 100
+
+	monitorViewDashboard = "dashboard"
 )
 
 var (
 	errInvalidChannelFilter   = errors.New("invalid channel filter")
 	errDuplicateChannelFilter = errors.New("duplicate channel filter")
+	errInvalidMonitorView     = errors.New("invalid monitor view")
+	errInvalidMonitorRange    = errors.New("invalid monitor range_seconds")
 )
 
 // parseOptionalAdminChannelFilter 解析管理端只读列表（/api/logs、/api/images）的可选 channel 参数：
@@ -735,16 +740,40 @@ func isCallLogImage(call observability.CallInfo) bool {
 // handleAPIMonitorRealtime 从 CallRecorder 返回同一快照下的实时监控视图：
 // 保留 updated_at/window/summary/recent/total/limit/offset 既有语义，并增量提供
 // capabilities、在途请求 active、慢请求 slow、阶段事件 events 与有效样本耗时统计。
-// 支持 channel/operation/trace_id/endpoint/model/status 筛选与 limit/offset 分页。
+// 仅当显式传入 view=dashboard 时，在单次持锁内同步抓取全局滚动统计并附加 dashboard 字段；
+// 未传 view 时零额外聚合负担且不输出 dashboard，保持既有客户端与概览 RecentOpsCard 100% 兼容。
+// 支持 channel/operation/trace_id/endpoint/model/status 筛选、limit/offset 分页及 view/range_seconds 校验。
 func (s *Server) handleAPIMonitorRealtime(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.adminReadOnly(w, r) {
 		return
 	}
+	viewMode, viewErr := parseMonitorViewParam(r.URL)
+	if viewErr != nil {
+		s.writeMonitorError(w, r, http.StatusBadRequest, "invalid_monitor_view", "无效的 view 参数，仅支持 dashboard")
+		return
+	}
+	rangeSeconds, rangeErr := parseMonitorRangeSecondsParam(r.URL)
+	if rangeErr != nil {
+		s.writeMonitorError(w, r, http.StatusBadRequest, "invalid_monitor_range", "无效的 range_seconds 参数，仅支持 300 或 900")
+		return
+	}
+
 	query := r.URL.Query()
 	offset, limit := parseListPage(query, opsMonitorDefaultLimit, opsMonitorMaxLimit)
 
-	snap := s.calls().SnapshotRealtime()
+	var (
+		snap    observability.RealtimeSnapshot
+		dash    observability.RealtimeDashboardSnapshot
+		hasDash bool
+	)
+	if viewMode == monitorViewDashboard {
+		snap, dash = s.calls().SnapshotRealtimeWithDashboard(rangeSeconds)
+		hasDash = true
+	} else {
+		snap = s.calls().SnapshotRealtime()
+	}
+
 	activeNewest := newestFirstCallInfos(snap.Active)
 	completedNewest := newestFirstCallInfos(snap.Completed)
 
@@ -772,7 +801,7 @@ func (s *Server) handleAPIMonitorRealtime(w http.ResponseWriter, r *http.Request
 		recent = []observability.CallInfo{}
 	}
 
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"updated_at": beijingNowString(),
 		"capabilities": map[string]any{
 			"active_tracking":   true,
@@ -798,23 +827,450 @@ func (s *Server) handleAPIMonitorRealtime(w http.ResponseWriter, r *http.Request
 		"total":   len(filteredCompleted),
 		"limit":   limit,
 		"offset":  offset,
-	})
+	}
+	if hasDash {
+		exceptions, exceptionsRetained := collectExceptionCalls(filteredCompleted, opsMonitorExceptionsLimit)
+		payload["dashboard"] = buildMonitorDashboardWire(
+			dash,
+			len(filteredActive),
+			len(recent),
+			len(events),
+			exceptions,
+			exceptionsRetained,
+		)
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
 // handleAPIMonitorRealtimeDetail 返回单条 CallRecorder 记录（同时支持在途与已完成）；未找到时 404 detail envelope。
+// 未传 view 时保持 {"detail": item} 旧契约不变；view=dashboard 时附加同代 epoch、as_of 与 stage_breakdown。
 func (s *Server) handleAPIMonitorRealtimeDetail(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if !s.adminReadOnly(w, r) {
 		return
 	}
+	viewMode, viewErr := parseMonitorViewParam(r.URL)
+	if viewErr != nil {
+		s.writeMonitorError(w, r, http.StatusBadRequest, "invalid_monitor_view", "无效的 view 参数，仅支持 dashboard")
+		return
+	}
+
 	callID := strings.TrimSpace(r.PathValue("call_id"))
 	if callID != "" {
-		if item, ok := s.calls().FindCall(callID); ok {
-			protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"detail": item})
-			return
+		if viewMode == monitorViewDashboard {
+			if item, epoch, asOf, spans, ok := s.calls().FindCallWithMeta(callID); ok {
+				protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+					"detail":          item,
+					"epoch":           epoch,
+					"as_of":           asOf,
+					"stage_breakdown": buildMonitorStageSpansWire(spans),
+				})
+				return
+			}
+		} else {
+			if item, ok := s.calls().FindCall(callID); ok {
+				protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{"detail": item})
+				return
+			}
 		}
 	}
 	protocol.WriteError(w, r, http.StatusNotFound, map[string]any{"error": "request not found"})
+}
+
+func (s *Server) writeMonitorError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
+	protocol.WriteJSONFor(w, r.Method, status, map[string]any{
+		"detail": map[string]any{
+			"error": message,
+			"code":  code,
+		},
+	})
+}
+
+func parseMonitorQueryParam(rawURL *url.URL, targetKey string) (string, error) {
+	if rawURL == nil || rawURL.RawQuery == "" {
+		return "", nil
+	}
+	var (
+		seen   int
+		rawVal string
+	)
+	rest := rawURL.RawQuery
+	for rest != "" {
+		part, next, _ := strings.Cut(rest, "&")
+		rest = next
+		if part == "" {
+			continue
+		}
+		rawKey, valPart, hasEq := strings.Cut(part, "=")
+		key, err := url.QueryUnescape(rawKey)
+		if err != nil {
+			continue
+		}
+		if key != targetKey {
+			continue
+		}
+		seen++
+		if seen > 1 {
+			return "", errors.New("duplicate parameter")
+		}
+		if !hasEq {
+			rawVal = ""
+			continue
+		}
+		unescaped, err := url.QueryUnescape(valPart)
+		if err != nil {
+			return "", err
+		}
+		rawVal = unescaped
+	}
+	if seen == 0 {
+		return "", nil
+	}
+	for i := 0; i < len(rawVal); i++ {
+		if rawVal[i] < 0x20 || rawVal[i] >= 0x7f {
+			return "", errors.New("non-printable parameter")
+		}
+	}
+	return strings.Trim(rawVal, " "), nil
+}
+
+func parseMonitorViewParam(rawURL *url.URL) (string, error) {
+	val, err := parseMonitorQueryParam(rawURL, "view")
+	if err != nil {
+		return "", errInvalidMonitorView
+	}
+	switch val {
+	case "":
+		return "", nil
+	case monitorViewDashboard:
+		return monitorViewDashboard, nil
+	default:
+		return "", errInvalidMonitorView
+	}
+}
+
+func parseMonitorRangeSecondsParam(rawURL *url.URL) (int, error) {
+	val, err := parseMonitorQueryParam(rawURL, "range_seconds")
+	if err != nil {
+		return 0, errInvalidMonitorRange
+	}
+	switch val {
+	case "", "300":
+		return observability.DefaultDashboardRangeSeconds, nil
+	case "900":
+		return observability.ExtendedDashboardRangeSeconds, nil
+	default:
+		return 0, errInvalidMonitorRange
+	}
+}
+
+// collectExceptionCalls 锁外从最新在前的已完成调用切片中提取最多 limit 条异常请求（429 与其余 >=400），
+// 同步返回匹配异常总数用于披露截断范围；始终返回非 nil 切片且不额外复制完成环。
+func collectExceptionCalls(completedNewest []observability.CallInfo, limit int) ([]observability.CallInfo, int) {
+	out := make([]observability.CallInfo, 0)
+	retained := 0
+	for _, item := range completedNewest {
+		if item.Status == http.StatusTooManyRequests || item.Status >= 400 {
+			retained++
+			if limit > 0 && len(out) < limit {
+				out = append(out, item)
+			}
+		}
+	}
+	return out, retained
+}
+
+// 以下 monitorDashboard*Wire / monitorStageSpanWire 严格对齐 frontend/openapi/admin.json 中
+// additionalProperties: false 的封闭契约字段名与可空性。
+type monitorDashboardTotalsWire struct {
+	Starts              int64    `json:"starts"`
+	RPS                 float64  `json:"rps"`
+	Active              int64    `json:"active"`
+	Completed           int64    `json:"completed"`
+	Success             int64    `json:"success"`
+	Failed              int64    `json:"failed"`
+	RateLimited         int64    `json:"rate_limited"`
+	Timeout             int64    `json:"timeout"`
+	Unknown             int64    `json:"unknown"`
+	Exceptions          int64    `json:"exceptions"`
+	SuccessRate         *float64 `json:"success_rate"`
+	AvgDurationMs       *float64 `json:"avg_duration_ms"`
+	P95DurationMs       *int64   `json:"p95_duration_ms"`
+	P95Approx           bool     `json:"p95_approx"`
+	P95LowerMs          *int64   `json:"p95_lower_ms"`
+	P95Overflow         bool     `json:"p95_overflow"`
+	P95Degraded         bool     `json:"p95_degraded"`
+	DurationSampleCount int64    `json:"duration_sample_count"`
+	SlowCount           int64    `json:"slow_count"`
+	VerySlowCount       int64    `json:"very_slow_count"`
+}
+
+type monitorDashboardLineWire struct {
+	Key                 string   `json:"key"`
+	ChannelID           string   `json:"channel_id"`
+	LineID              string   `json:"line_id"`
+	Label               string   `json:"label"`
+	Active              int64    `json:"active"`
+	Assigned            int64    `json:"assigned"`
+	Completed           int64    `json:"completed"`
+	Success             int64    `json:"success"`
+	Failed              int64    `json:"failed"`
+	RateLimited         int64    `json:"rate_limited"`
+	Timeout             int64    `json:"timeout"`
+	Unknown             int64    `json:"unknown"`
+	Exceptions          int64    `json:"exceptions"`
+	SuccessRate         *float64 `json:"success_rate"`
+	AvgDurationMs       *float64 `json:"avg_duration_ms"`
+	P95DurationMs       *int64   `json:"p95_duration_ms"`
+	P95Approx           bool     `json:"p95_approx"`
+	P95LowerMs          *int64   `json:"p95_lower_ms"`
+	P95Overflow         bool     `json:"p95_overflow"`
+	P95Degraded         bool     `json:"p95_degraded"`
+	DurationSampleCount int64    `json:"duration_sample_count"`
+}
+
+type monitorDashboardUnassignedWire struct {
+	Active      int64 `json:"active"`
+	Completed   int64 `json:"completed"`
+	Success     int64 `json:"success"`
+	Failed      int64 `json:"failed"`
+	RateLimited int64 `json:"rate_limited"`
+	Timeout     int64 `json:"timeout"`
+	Unknown     int64 `json:"unknown"`
+	Exceptions  int64 `json:"exceptions"`
+}
+
+type monitorDashboardSeriesPointWire struct {
+	At            string `json:"at"`
+	AtUnix        int64  `json:"at_unix"`
+	Covered       bool   `json:"covered"`
+	RPM           *int64 `json:"rpm"`
+	Active        *int64 `json:"active"`
+	P95DurationMs *int64 `json:"p95_duration_ms"`
+	P95Overflow   bool   `json:"p95_overflow"`
+	P95Degraded   bool   `json:"p95_degraded"`
+	Failed5s      int64  `json:"failed_5s"`
+	RateLimited5s int64  `json:"rate_limited_5s"`
+}
+
+type monitorDashboardDetailScopeWire struct {
+	ActiveReturned      int  `json:"active_returned"`
+	ActiveTotal         int  `json:"active_total"`
+	ActiveCapacity      int  `json:"active_capacity"`
+	ActiveTruncated     bool `json:"active_truncated"`
+	RecentReturned      int  `json:"recent_returned"`
+	RecentRetained      int  `json:"recent_retained"`
+	RecentCapacity      int  `json:"recent_capacity"`
+	ExceptionsReturned  int  `json:"exceptions_returned"`
+	ExceptionsRetained  int  `json:"exceptions_retained"`
+	ExceptionsCapacity  int  `json:"exceptions_capacity"`
+	ExceptionsTruncated bool `json:"exceptions_truncated"`
+	EventsReturned      int  `json:"events_returned"`
+	EventsRetained      int  `json:"events_retained"`
+	EventsCapacity      int  `json:"events_capacity"`
+}
+
+type monitorRealtimeDashboardWire struct {
+	Epoch           string                            `json:"epoch"`
+	AsOf            string                            `json:"as_of"`
+	AsOfUnix        int64                             `json:"as_of_unix"`
+	RangeSeconds    int                               `json:"range_seconds"`
+	WindowSeconds   int                               `json:"window_seconds"`
+	CoverageSeconds int                               `json:"coverage_seconds"`
+	Complete        bool                              `json:"complete"`
+	ClockReset      bool                              `json:"clock_reset"`
+	Totals          monitorDashboardTotalsWire        `json:"totals"`
+	Lines           []monitorDashboardLineWire        `json:"lines"`
+	Unassigned      monitorDashboardUnassignedWire    `json:"unassigned"`
+	Series          []monitorDashboardSeriesPointWire `json:"series"`
+	DetailScope     monitorDashboardDetailScopeWire   `json:"detail_scope"`
+	Exceptions      []observability.CallInfo          `json:"exceptions"`
+}
+
+type monitorStageSpanWire struct {
+	Stage          string `json:"stage"`
+	Status         string `json:"status"`
+	StartedAt      string `json:"started_at,omitempty"`
+	EndedAt        string `json:"ended_at,omitempty"`
+	StartElapsedMs *int64 `json:"start_elapsed_ms,omitempty"`
+	EndElapsedMs   *int64 `json:"end_elapsed_ms,omitempty"`
+	DurationMs     *int64 `json:"duration_ms"`
+	InProgress     bool   `json:"in_progress"`
+	Truncated      bool   `json:"truncated"`
+}
+
+func buildMonitorDashboardWire(
+	dash observability.RealtimeDashboardSnapshot,
+	activeReturned int,
+	recentReturned int,
+	eventsReturned int,
+	exceptions []observability.CallInfo,
+	exceptionsRetained int,
+) monitorRealtimeDashboardWire {
+	windowSeconds := dash.WindowSeconds
+	if windowSeconds <= 0 {
+		windowSeconds = 60
+	}
+	rps := 0.0
+	if dash.Complete {
+		if dash.Totals.RPS != nil && !math.IsNaN(*dash.Totals.RPS) && !math.IsInf(*dash.Totals.RPS, 0) && *dash.Totals.RPS >= 0 {
+			rps = *dash.Totals.RPS
+		} else if dash.Totals.Starts > 0 {
+			rps = math.Round((float64(dash.Totals.Starts)/float64(windowSeconds))*100) / 100
+		}
+	}
+	totalsP95 := dash.Totals.P95DurationMs
+	if dash.Totals.P95Overflow {
+		totalsP95 = nil
+	}
+
+	totals := monitorDashboardTotalsWire{
+		Starts:              dash.Totals.Starts,
+		RPS:                 rps,
+		Active:              dash.Totals.Active,
+		Completed:           dash.Totals.Completed,
+		Success:             dash.Totals.Success,
+		Failed:              dash.Totals.Failed,
+		RateLimited:         dash.Totals.RateLimited,
+		Timeout:             dash.Totals.Timeout,
+		Unknown:             dash.Totals.Unknown,
+		Exceptions:          dash.Totals.Exceptions,
+		SuccessRate:         dash.Totals.SuccessRate,
+		AvgDurationMs:       dash.Totals.AvgDurationMs,
+		P95DurationMs:       totalsP95,
+		P95Approx:           dash.Totals.P95Approximate,
+		P95LowerMs:          dash.Totals.P95LowerMs,
+		P95Overflow:         dash.Totals.P95Overflow,
+		P95Degraded:         dash.Totals.HistogramDegraded,
+		DurationSampleCount: dash.Totals.DurationSampleCount,
+		SlowCount:           dash.Totals.SlowCount,
+		VerySlowCount:       dash.Totals.VerySlowCount,
+	}
+
+	lines := make([]monitorDashboardLineWire, len(dash.Lines))
+	for i, line := range dash.Lines {
+		lineP95 := line.P95DurationMs
+		if line.P95Overflow {
+			lineP95 = nil
+		}
+		lines[i] = monitorDashboardLineWire{
+			Key:                 line.Key,
+			ChannelID:           line.ChannelID,
+			LineID:              line.LineID,
+			Label:               line.Label,
+			Active:              line.Active,
+			Assigned:            line.Assigned,
+			Completed:           line.Completed,
+			Success:             line.Success,
+			Failed:              line.Failed,
+			RateLimited:         line.RateLimited,
+			Timeout:             line.Timeout,
+			Unknown:             line.Unknown,
+			Exceptions:          line.Exceptions,
+			SuccessRate:         line.SuccessRate,
+			AvgDurationMs:       line.AvgDurationMs,
+			P95DurationMs:       lineP95,
+			P95Approx:           line.P95Approximate,
+			P95LowerMs:          line.P95LowerMs,
+			P95Overflow:         line.P95Overflow,
+			P95Degraded:         line.HistogramDegraded,
+			DurationSampleCount: line.DurationSampleCount,
+		}
+	}
+
+	unassigned := monitorDashboardUnassignedWire{
+		Active:      dash.Unassigned.Active,
+		Completed:   dash.Unassigned.Completed,
+		Success:     dash.Unassigned.Success,
+		Failed:      dash.Unassigned.Failed,
+		RateLimited: dash.Unassigned.RateLimited,
+		Timeout:     dash.Unassigned.Timeout,
+		Unknown:     dash.Unassigned.Unknown,
+		Exceptions:  dash.Unassigned.Exceptions,
+	}
+
+	series := make([]monitorDashboardSeriesPointWire, len(dash.Series))
+	for i, pt := range dash.Series {
+		ptP95 := pt.P95DurationMs
+		if pt.P95Overflow {
+			ptP95 = nil
+		}
+		series[i] = monitorDashboardSeriesPointWire{
+			At:            pt.At,
+			AtUnix:        pt.TimestampSec,
+			Covered:       pt.Covered,
+			RPM:           pt.RPM,
+			Active:        pt.Active,
+			P95DurationMs: ptP95,
+			P95Overflow:   pt.P95Overflow,
+			P95Degraded:   pt.HistogramDegraded,
+			Failed5s:      pt.Failed5s,
+			RateLimited5s: pt.RateLimited5s,
+		}
+	}
+
+	if exceptions == nil {
+		exceptions = []observability.CallInfo{}
+	}
+
+	return monitorRealtimeDashboardWire{
+		Epoch:           dash.Epoch,
+		AsOf:            dash.AsOf,
+		AsOfUnix:        dash.AsOfUnix,
+		RangeSeconds:    dash.RangeSeconds,
+		WindowSeconds:   windowSeconds,
+		CoverageSeconds: dash.CoverageSeconds,
+		Complete:        dash.Complete,
+		ClockReset:      dash.ClockReset,
+		Totals:          totals,
+		Lines:           lines,
+		Unassigned:      unassigned,
+		Series:          series,
+		DetailScope: monitorDashboardDetailScopeWire{
+			ActiveReturned:      activeReturned,
+			ActiveTotal:         dash.DetailScope.ActiveTotal,
+			ActiveCapacity:      dash.DetailScope.ActiveCapacity,
+			ActiveTruncated:     dash.DetailScope.ActiveTruncated,
+			RecentReturned:      recentReturned,
+			RecentRetained:      dash.DetailScope.CompletedRetained,
+			RecentCapacity:      dash.DetailScope.CompletedCapacity,
+			ExceptionsReturned:  len(exceptions),
+			ExceptionsRetained:  exceptionsRetained,
+			ExceptionsCapacity:  opsMonitorExceptionsLimit,
+			ExceptionsTruncated: exceptionsRetained > len(exceptions),
+			EventsReturned:      eventsReturned,
+			EventsRetained:      dash.DetailScope.EventsRetained,
+			EventsCapacity:      dash.DetailScope.EventsCapacity,
+		},
+		Exceptions: exceptions,
+	}
+}
+
+func buildMonitorStageSpansWire(spans []observability.StageSpan) []monitorStageSpanWire {
+	out := make([]monitorStageSpanWire, 0, len(spans))
+	for _, sp := range spans {
+		status := sp.Status
+		switch status {
+		case observability.StageStatusStarted,
+			observability.StageStatusOK,
+			observability.StageStatusFailed,
+			observability.StageStatusSkipped:
+		default:
+			status = "unknown"
+		}
+		out = append(out, monitorStageSpanWire{
+			Stage:          sp.Stage,
+			Status:         status,
+			StartedAt:      sp.StartedAt,
+			EndedAt:        sp.EndedAt,
+			StartElapsedMs: sp.StartElapsedMs,
+			EndElapsedMs:   sp.EndElapsedMs,
+			DurationMs:     sp.DurationMs,
+			InProgress:     sp.InProgress,
+			Truncated:      sp.Incomplete,
+		})
+	}
+	return out
 }
 
 // handleAPIUsage 返回内存 UsageLedger 流水（usage.Entry 已脱敏），支持

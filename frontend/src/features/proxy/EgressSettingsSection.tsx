@@ -1,8 +1,11 @@
 import * as React from 'react'
 import {
+  Activity,
   AlertTriangle,
   CheckCircle2,
+  ChevronDown,
   Info,
+  Loader2,
   RefreshCw,
   ShieldAlert,
 } from 'lucide-react'
@@ -15,15 +18,17 @@ import type {
   ProxySettingsSnapshot,
   ProxySettingsUpdateInput,
   ProxySettingsUpdateResult,
+  ProxyTestInput,
+  ProxyTestResult,
 } from '@/contracts/console'
 import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { cn } from '@/lib/utils'
 import {
   ConfirmActionDialog,
   type ConfirmActionSummaryItem,
 } from '@/components/console/ConfirmActionDialog'
 import { DirtySaveBar } from '@/components/console/DirtySaveBar'
-import { StatPills, type StatPillItem } from '@/components/console/StatPills'
 import { Button } from '@/components/ui/button'
 import { Card } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -36,6 +41,9 @@ import {
 } from '@/components/ui/select'
 import {
   HONEST_FALLBACK_NOTICE,
+  HONEST_FALLBACK_SHORT_NOTICE,
+  MASKED_PROXY_TEST_ERROR,
+  areEgressFieldsEqual,
   buildEgressDeltaPatch,
   classifyProxyError,
   containsMaskedProxyToken,
@@ -43,15 +51,19 @@ import {
   createProxyIdempotencyKey,
   formatConcurrencyLabel,
   formatEgressDisplayLabel,
+  formatProxyTestError,
+  formatProxyTestResult,
   hasProxyCredentials,
   isEgressFormDirty,
   maskProxyUrlForDisplay,
   parseEgressFormDraft,
+  validateCustomProxyUrl,
   verifyProxySettingsReadBack,
   type DefaultEgressMode,
   type EgressFieldDraft,
   type EgressFormDraft,
   type FallbackEgressMode,
+  type ProxyConnectivityFeedback,
 } from './proxyHelpers'
 
 export interface EgressSettingsSectionHandle {
@@ -65,6 +77,10 @@ export interface EgressSettingsSectionProps {
   settingsError: string | null
   groups: readonly ProxyGroupRecord[]
   profiles: readonly ProxyProfileRecord[]
+  groupsError: boolean
+  profilesError: boolean
+  groupsLoading?: boolean
+  profilesLoading?: boolean
   runtime: ProxyRuntimeSnapshot | undefined
   aggregate: ProxyAggregateSnapshot | undefined
   runtimeError: boolean
@@ -80,6 +96,10 @@ export interface EgressSettingsSectionProps {
     readBack: ProxySettingsSnapshot | null,
     writeResult: ProxySettingsUpdateResult,
   ) => Promise<void>
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
   onDirtyChange: (dirty: boolean) => void
   onSavingChange: (saving: boolean) => void
 }
@@ -116,7 +136,7 @@ type FeedbackNotice =
 
 const EMPTY_SELECT_SENTINEL = '__none__'
 
-function compactPillValue(value: string, maxLen = 24): string {
+function compactSummaryValue(value: string, maxLen = 22): string {
   return value.length > maxLen ? `${value.slice(0, maxLen - 1)}…` : value
 }
 
@@ -130,6 +150,10 @@ export const EgressSettingsSection = React.forwardRef<
     settingsError,
     groups,
     profiles,
+    groupsError,
+    profilesError,
+    groupsLoading = false,
+    profilesLoading = false,
     runtime,
     aggregate,
     runtimeError,
@@ -140,11 +164,14 @@ export const EgressSettingsSection = React.forwardRef<
     onRetryReadSettings,
     onSubmitSettings,
     onAfterSettingsSaved,
+    onTestConnectivity,
     onDirtyChange,
     onSavingChange,
   },
   ref,
 ) {
+  const fallbackPanelId = React.useId()
+
   const [draftSession, setDraftSession] =
     React.useState<EgressDraftSession | null>(null)
   const [validationErrors, setValidationErrors] = React.useState<{
@@ -160,8 +187,21 @@ export const EgressSettingsSection = React.forwardRef<
   const [confirmPayload, setConfirmPayload] =
     React.useState<PendingConfirmPayload | null>(null)
 
+  // 备用出口折叠状态：null 表示跟随自动策略，布尔值表示用户手动显式切换
+  const [userToggledFallback, setUserToggledFallback] = React.useState<
+    boolean | null
+  >(null)
+
+  // 默认出口实时连通性探测状态
+  const [testingDefault, setTestingDefault] = React.useState(false)
+  const [defaultTestFeedback, setDefaultTestFeedback] =
+    React.useState<ProxyConnectivityFeedback | null>(null)
+
   const savingRef = React.useRef(false)
+  const testingDefaultRef = React.useRef(false)
+  const testAbortRef = React.useRef<AbortController | null>(null)
   const opSeqRef = React.useRef(0)
+  const testSeqRef = React.useRef(0)
   const mountedRef = React.useRef(true)
   const epochRef = React.useRef(sessionEpoch)
   const draftSessionRef = React.useRef<EgressDraftSession | null>(draftSession)
@@ -175,7 +215,18 @@ export const EgressSettingsSection = React.forwardRef<
     mountedRef.current = true
     return () => {
       mountedRef.current = false
+      testSeqRef.current += 1
+      testAbortRef.current?.abort()
+      testAbortRef.current = null
     }
+  }, [])
+
+  const abortDefaultTest = React.useCallback(() => {
+    testSeqRef.current += 1
+    testAbortRef.current?.abort()
+    testAbortRef.current = null
+    testingDefaultRef.current = false
+    setTestingDefault(false)
   }, [])
 
   const applyDraftSession = React.useCallback(
@@ -200,6 +251,7 @@ export const EgressSettingsSection = React.forwardRef<
 
   const clearSensitiveInputs = React.useCallback(() => {
     setConfirmPayload(null)
+    abortDefaultTest()
     const cur = draftSessionRef.current
     if (!cur) return
     const nextDefault = hasProxyCredentials(cur.draft.defaultEgress.customUrl)
@@ -220,15 +272,18 @@ export const EgressSettingsSection = React.forwardRef<
         },
       })
     }
-  }, [applyDraftSession])
+  }, [abortDefaultTest, applyDraftSession])
 
   const resetDraft = React.useCallback(() => {
     setConfirmPayload(null)
     setValidationErrors({})
     setConflictState(null)
     setOutcomeUnknownLocked(false)
+    setUserToggledFallback(null)
+    setDefaultTestFeedback(null)
+    abortDefaultTest()
     applyDraftSession(null)
-  }, [applyDraftSession])
+  }, [abortDefaultTest, applyDraftSession])
 
   React.useImperativeHandle(
     ref,
@@ -264,6 +319,42 @@ export const EgressSettingsSection = React.forwardRef<
   }, [draftSession])
 
   const isDirty = dirtyCount > 0
+
+  const isDefaultDirty = React.useMemo(() => {
+    if (!draftSession) return false
+    const baseDraft = parseEgressFormDraft(draftSession.base)
+    return !areEgressFieldsEqual(
+      baseDraft.defaultEgress,
+      draftSession.draft.defaultEgress,
+    )
+  }, [draftSession])
+
+  const isFallbackDirty = React.useMemo(() => {
+    if (!draftSession) return false
+    const baseDraft = parseEgressFormDraft(draftSession.base)
+    return !areEgressFieldsEqual(
+      baseDraft.fallbackEgress,
+      draftSession.draft.fallbackEgress,
+    )
+  }, [draftSession])
+
+  const hasSavedFallback = Boolean(settings?.fallbackProxy?.trim())
+  const hasConfiguredFallback =
+    effectiveDraft.fallbackEgress.mode !== 'disabled'
+  const hasFallbackValidationError = Boolean(validationErrors.fallbackProxy)
+  const hasFallbackConflict = Boolean(
+    conflictState &&
+      (conflictState.requestedPatch.fallbackProxy !== undefined ||
+        Boolean(conflictState.latestSettings?.fallbackProxy?.trim())),
+  )
+
+  // 存在未保存备用出口改动、校验错或 409 涉及备用出口时强制保持展开，绝不隐藏原因
+  const forceExpandFallback =
+    isFallbackDirty || hasFallbackValidationError || hasFallbackConflict
+  const autoExpandFallback = hasSavedFallback || forceExpandFallback
+  const fallbackExpanded = forceExpandFallback
+    ? true
+    : (userToggledFallback ?? autoExpandFallback)
 
   const isWriteAllowed =
     canWrite &&
@@ -311,6 +402,8 @@ export const EgressSettingsSection = React.forwardRef<
   const updateDefaultField = (
     patch: Partial<EgressFieldDraft<DefaultEgressMode>>,
   ) => {
+    setDefaultTestFeedback(null)
+    abortDefaultTest()
     updateDraft((prev) => ({
       ...prev,
       defaultEgress: { ...prev.defaultEgress, ...patch },
@@ -325,6 +418,33 @@ export const EgressSettingsSection = React.forwardRef<
       fallbackEgress: { ...prev.fallbackEgress, ...patch },
     }))
   }
+
+  const focusFirstValidationError = React.useCallback(
+    (errors: { proxy?: string; fallbackProxy?: string }) => {
+      const targetId = errors.proxy
+        ? effectiveDraft.defaultEgress.mode === 'custom'
+          ? 'default-egress-custom'
+          : effectiveDraft.defaultEgress.mode === 'group'
+            ? 'default-egress-group'
+            : effectiveDraft.defaultEgress.mode === 'profile'
+              ? 'default-egress-profile'
+              : 'default-egress-mode'
+        : errors.fallbackProxy
+          ? effectiveDraft.fallbackEgress.mode === 'custom'
+            ? 'fallback-egress-custom'
+            : effectiveDraft.fallbackEgress.mode === 'group'
+              ? 'fallback-egress-group'
+              : effectiveDraft.fallbackEgress.mode === 'profile'
+                ? 'fallback-egress-profile'
+                : 'fallback-egress-mode'
+          : null
+      if (!targetId) return
+      window.setTimeout(() => {
+        document.getElementById(targetId)?.focus()
+      }, 0)
+    },
+    [effectiveDraft.defaultEgress.mode, effectiveDraft.fallbackEgress.mode],
+  )
 
   const triggerRequestSave = React.useCallback(() => {
     if (
@@ -342,6 +462,7 @@ export const EgressSettingsSection = React.forwardRef<
     if (!delta.ok) {
       setValidationErrors(delta.errors)
       setFeedback(null)
+      focusFirstValidationError(delta.errors)
       return
     }
     if (delta.changedCount === 0) {
@@ -356,7 +477,12 @@ export const EgressSettingsSection = React.forwardRef<
       baseForCompare: current.base,
       isConflictReapply: false,
     })
-  }, [conflictState, isWriteAllowed, outcomeUnknownLocked])
+  }, [
+    conflictState,
+    focusFirstValidationError,
+    isWriteAllowed,
+    outcomeUnknownLocked,
+  ])
 
   const handleRequestSave = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault()
@@ -367,46 +493,229 @@ export const EgressSettingsSection = React.forwardRef<
     validationErrors.proxy || validationErrors.fallbackProxy,
   )
 
-  // 支持 Ctrl/⌘+S 快捷触发出口配置保存（仅在无弹窗打开、无校验错误且存在未保存更改时响应）
+  // 无弹窗打开时全程拦住 Ctrl/⌘+S 防止穿透触发浏览器「另存为」：
+  // 存在脏改动且无校验错时触发保存；未改动、只读或有校验错时给出清晰提示不穿透
   React.useEffect(() => {
-    if (
-      !isDirty ||
-      !isWriteAllowed ||
-      saving ||
-      outcomeUnknownLocked ||
-      conflictState !== null ||
-      confirmPayload !== null ||
-      hasValidationErrors
-    ) {
-      return
-    }
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
-        (event.metaKey || event.ctrlKey) &&
-        !event.altKey &&
-        !event.shiftKey &&
-        !event.isComposing &&
-        event.key.toLowerCase() === 's'
+        !(event.metaKey || event.ctrlKey) ||
+        event.altKey ||
+        event.shiftKey ||
+        event.isComposing ||
+        event.key.toLowerCase() !== 's'
       ) {
-        if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
-          return
-        }
-        event.preventDefault()
-        triggerRequestSave()
+        return
       }
+      if (document.querySelector('[role="dialog"], [role="alertdialog"]')) {
+        return
+      }
+
+      event.preventDefault()
+
+      if (savingRef.current || confirmPayload !== null) {
+        return
+      }
+      if (!canWrite) {
+        toast.info('当前为只读模式，不支持保存出口配置')
+        return
+      }
+      if (outcomeUnknownLocked) {
+        toast.warning('上次提交结果未知，请先刷新核对当前状态')
+        return
+      }
+      if (conflictState !== null) {
+        toast.warning('出口配置存在版本冲突，请先在上方冲突条中选择处理方式')
+        return
+      }
+      if (!isWriteAllowed) {
+        toast.warning('出口配置暂不可保存，请先刷新核对')
+        return
+      }
+      if (!isDirty) {
+        toast.info('出口配置暂无未保存改动')
+        return
+      }
+      if (hasValidationErrors) {
+        focusFirstValidationError(validationErrors)
+        toast.error('存在代理校验错误，请修正后再保存')
+        return
+      }
+      triggerRequestSave()
     }
     window.addEventListener('keydown', handleKeyDown)
     return () => window.removeEventListener('keydown', handleKeyDown)
   }, [
+    canWrite,
     confirmPayload,
     conflictState,
+    focusFirstValidationError,
     hasValidationErrors,
     isDirty,
     isWriteAllowed,
     outcomeUnknownLocked,
-    saving,
     triggerRequestSave,
+    validationErrors,
   ])
+
+  // 默认出口连通性探测按钮显隐条件：已装配探测接口，且当前默认出口非 direct / 非纯空未配置
+  const canShowDefaultTestButton = React.useMemo(() => {
+    if (typeof onTestConnectivity !== 'function') return false
+    const mode = effectiveDraft.defaultEgress.mode
+    if (mode === 'direct') return false
+    if (mode === 'group') {
+      return effectiveDraft.defaultEgress.groupId.trim().length > 0
+    }
+    if (mode === 'profile') {
+      return effectiveDraft.defaultEgress.profileId.trim().length > 0
+    }
+    if (mode === 'custom') {
+      return effectiveDraft.defaultEgress.customUrl.trim().length > 0
+    }
+    // unset 仅在服务端存在生效代理或历史基础代理时展示测速
+    return Boolean(
+      settings?.legacyBasicProxy?.trim() || runtime?.status?.hasProxy,
+    )
+  }, [
+    effectiveDraft.defaultEgress,
+    onTestConnectivity,
+    runtime?.status?.hasProxy,
+    settings?.legacyBasicProxy,
+  ])
+
+  const handleTestDefaultEgress = async () => {
+    if (!onTestConnectivity || testingDefaultRef.current || savingRef.current) {
+      return
+    }
+
+    const field = effectiveDraft.defaultEgress
+    let testInput: ProxyTestInput | null = null
+
+    if (
+      !isDefaultDirty &&
+      (settings?.hasProxy ||
+        (field.mode === 'unset' &&
+          Boolean(
+            settings?.legacyBasicProxy?.trim() || runtime?.status?.hasProxy,
+          )))
+    ) {
+      // 未修改当前默认出口时走 egress: 'default'，服务端可直接沿用已加密保存的凭据探测
+      testInput = { egress: 'default' }
+    } else if (field.mode === 'group') {
+      const gid = field.groupId.trim()
+      if (!gid) {
+        setDefaultTestFeedback({
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '无法测试',
+          reason: '请先选择目标代理组后再测试连通性。',
+          checkedAt: null,
+        })
+        return
+      }
+      testInput = { groupId: gid }
+    } else if (field.mode === 'profile') {
+      const pid = field.profileId.trim()
+      if (!pid) {
+        setDefaultTestFeedback({
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '无法测试',
+          reason: '请先选择目标命名代理配置后再测试连通性。',
+          checkedAt: null,
+        })
+        return
+      }
+      testInput = { profileId: pid }
+    } else if (field.mode === 'custom') {
+      const trimmed = field.customUrl.trim()
+      if (!trimmed) {
+        setDefaultTestFeedback({
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '无法测试',
+          reason: '请先填写自定义代理地址后再测试连通性。',
+          checkedAt: null,
+        })
+        return
+      }
+      if (containsMaskedProxyToken(trimmed)) {
+        setDefaultTestFeedback({
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '需完整地址',
+          reason: MASKED_PROXY_TEST_ERROR,
+          checkedAt: null,
+        })
+        return
+      }
+      const urlErr = validateCustomProxyUrl(trimmed, '默认出口自定义代理地址')
+      if (urlErr) {
+        setDefaultTestFeedback({
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '地址无效',
+          reason: urlErr,
+          checkedAt: null,
+        })
+        return
+      }
+      testInput = { proxyUrl: trimmed }
+    }
+
+    if (!testInput) return
+
+    testAbortRef.current?.abort()
+    const controller = new AbortController()
+    testAbortRef.current = controller
+    const seq = ++testSeqRef.current
+    const startEpoch = epochRef.current
+
+    testingDefaultRef.current = true
+    setTestingDefault(true)
+    setDefaultTestFeedback(null)
+
+    try {
+      const result = await onTestConnectivity(testInput, controller.signal)
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        seq !== testSeqRef.current
+      ) {
+        return
+      }
+      setDefaultTestFeedback(formatProxyTestResult(result))
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        isAbortError(error) ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        seq !== testSeqRef.current
+      ) {
+        return
+      }
+      setDefaultTestFeedback(formatProxyTestError(error))
+    } finally {
+      if (testAbortRef.current === controller) {
+        testAbortRef.current = null
+      }
+      if (mountedRef.current && seq === testSeqRef.current) {
+        testingDefaultRef.current = false
+        setTestingDefault(false)
+      }
+    }
+  }
 
   const handleRequestConflictReapply = () => {
     if (
@@ -430,6 +739,44 @@ export const EgressSettingsSection = React.forwardRef<
       baseForCompare: conflictState.latestSettings,
       isConflictReapply: true,
     })
+  }
+
+  const handleConflictContinueEditing = () => {
+    const latest = conflictState?.latestSettings ?? null
+    if (
+      !conflictState ||
+      !latest ||
+      !isValidGeneration(latest.generation) ||
+      savingRef.current ||
+      outcomeUnknownLocked
+    ) {
+      return
+    }
+    const latestGeneration = latest.generation
+    const latestDraft = parseEgressFormDraft(latest)
+    const curDraft = draftSessionRef.current?.draft ?? latestDraft
+    // 以服务端最新基线保留用户已改动字段的草稿，未改动字段同步为最新服务端值，确保后续差量准确
+    const mergedDraft: EgressFormDraft = {
+      defaultEgress:
+        conflictState.requestedPatch.proxy !== undefined
+          ? curDraft.defaultEgress
+          : latestDraft.defaultEgress,
+      fallbackEgress:
+        conflictState.requestedPatch.fallbackProxy !== undefined
+          ? curDraft.fallbackEgress
+          : latestDraft.fallbackEgress,
+    }
+    setConflictState(null)
+    setFeedback(null)
+    setValidationErrors({})
+    setDefaultTestFeedback(null)
+    abortDefaultTest()
+    applyDraftSession({
+      base: latest,
+      frozenGeneration: latestGeneration,
+      draft: mergedDraft,
+    })
+    toast.info(`已切换至最新基线 v${latestGeneration}，可继续编辑草稿`)
   }
 
   const executeSettingsSave = async () => {
@@ -488,6 +835,8 @@ export const EgressSettingsSection = React.forwardRef<
 
       setConflictState(null)
       setOutcomeUnknownLocked(false)
+      setDefaultTestFeedback(null)
+      abortDefaultTest()
       // 保存完成后立即释放草稿与任何已输入的明文口令
       applyDraftSession(null)
 
@@ -522,9 +871,7 @@ export const EgressSettingsSection = React.forwardRef<
         details: verification.detailNotes,
       })
       if (verification.hasCredentials) {
-        toast.success(
-          '设置已提交并核对公开字段与版本变化（凭据不回显）',
-        )
+        toast.success('设置已提交并核对公开字段与版本变化（凭据不回显）')
       } else {
         toast.success('出口配置已保存并回读确认')
       }
@@ -547,10 +894,7 @@ export const EgressSettingsSection = React.forwardRef<
       if (classified.kind === 'outcome_unknown') {
         setConflictState(null)
         setOutcomeUnknownLocked(true)
-        setFeedback({
-          tone: 'error',
-          message: classified.message,
-        })
+        setFeedback(null)
         toast.error('提交结果未知，已锁定重复提交，请先刷新核对')
         return
       }
@@ -565,7 +909,7 @@ export const EgressSettingsSection = React.forwardRef<
       }
 
       if (classified.kind === 'generation_conflict') {
-        // 保留草稿，立即重载权威 settings，展示字段差异供管理员确认仅重提自己修改的字段
+        // 保留草稿，立即重载权威 settings，展示单一冲突对比条（不叠加重复 feedback 横幅）
         let latest: ProxySettingsSnapshot | null = null
         let reloadErrMsg: string | null = null
         try {
@@ -588,16 +932,13 @@ export const EgressSettingsSection = React.forwardRef<
           return
         }
 
+        setFeedback(null)
         setConflictState({
           previousGeneration: payload.expectedGeneration,
           latestSettings: latest,
           reloadError: reloadErrMsg,
           requestedPatch: payload.patch,
           conflictGenerationHint: classified.conflictGeneration,
-        })
-        setFeedback({
-          tone: 'warning',
-          message: classified.message,
         })
         toast.warning('出口设置版本冲突（409），已保留草稿并加载服务端差异')
         return
@@ -748,25 +1089,42 @@ export const EgressSettingsSection = React.forwardRef<
     effectiveBase?.fallbackProxy,
   )
 
-  const defaultGroupOrphan =
+  // 列表加载失败或加载中时严禁将已保存引用误报为「未找到 / 已被删除」
+  const defaultGroupMissing =
     effectiveDraft.defaultEgress.mode === 'group' &&
     effectiveDraft.defaultEgress.groupId.length > 0 &&
     !groups.some((g) => g.id === effectiveDraft.defaultEgress.groupId)
+  const defaultGroupOrphan =
+    defaultGroupMissing && !groupsError && !groupsLoading
+  const defaultGroupDeferred =
+    defaultGroupMissing && (groupsError || groupsLoading)
 
-  const defaultProfileOrphan =
+  const defaultProfileMissing =
     effectiveDraft.defaultEgress.mode === 'profile' &&
     effectiveDraft.defaultEgress.profileId.length > 0 &&
     !profiles.some((p) => p.id === effectiveDraft.defaultEgress.profileId)
+  const defaultProfileOrphan =
+    defaultProfileMissing && !profilesError && !profilesLoading
+  const defaultProfileDeferred =
+    defaultProfileMissing && (profilesError || profilesLoading)
 
-  const fallbackGroupOrphan =
+  const fallbackGroupMissing =
     effectiveDraft.fallbackEgress.mode === 'group' &&
     effectiveDraft.fallbackEgress.groupId.length > 0 &&
     !groups.some((g) => g.id === effectiveDraft.fallbackEgress.groupId)
+  const fallbackGroupOrphan =
+    fallbackGroupMissing && !groupsError && !groupsLoading
+  const fallbackGroupDeferred =
+    fallbackGroupMissing && (groupsError || groupsLoading)
 
-  const fallbackProfileOrphan =
+  const fallbackProfileMissing =
     effectiveDraft.fallbackEgress.mode === 'profile' &&
     effectiveDraft.fallbackEgress.profileId.length > 0 &&
     !profiles.some((p) => p.id === effectiveDraft.fallbackEgress.profileId)
+  const fallbackProfileOrphan =
+    fallbackProfileMissing && !profilesError && !profilesLoading
+  const fallbackProfileDeferred =
+    fallbackProfileMissing && (profilesError || profilesLoading)
 
   const dirtyBarMessage = conflictState
     ? '出口配置存在版本冲突，请在上方确认处理'
@@ -776,7 +1134,8 @@ export const EgressSettingsSection = React.forwardRef<
         ? '存在代理校验错误，请修正后再保存'
         : `有 ${dirtyCount} 项出口配置未保存`
 
-  const headerStatPills = React.useMemo<readonly StatPillItem[]>(() => {
+  // 右侧运行态精炼摘要（统一无衬线 tabular-nums）
+  const runtimeSummary = React.useMemo(() => {
     const status = runtime?.status
     const rawEffectiveEgress =
       status?.egressLabel ||
@@ -792,11 +1151,28 @@ export const EgressSettingsSection = React.forwardRef<
           ? '读取失败'
           : '—')
 
-    const concurrencyText = status
-      ? formatConcurrencyLabel(status.imageConcurrencyLimit)
+    const egressDotClass =
+      settingsError && runtimeError
+        ? 'bg-[var(--status-abnormal-bar)]'
+        : runtimeError
+          ? 'bg-[var(--status-limited-bar)]'
+          : status?.hasProxy || settings?.hasProxy
+            ? 'bg-[var(--primary)]'
+            : 'bg-[var(--status-normal-bar)]'
+
+    const concurrencyCompact = status
+      ? status.imageConcurrencyLimit === 0
+        ? '不限'
+        : String(status.imageConcurrencyLimit)
       : runtimeError
         ? '暂不可用'
         : '—'
+
+    const concurrencyTitle = status
+      ? `参考生图并发上限：${formatConcurrencyLabel(status.imageConcurrencyLimit)}`
+      : runtimeError
+        ? '运行态状态读取失败'
+        : '参考生图并发上限'
 
     const enabledGroupsCount = groups.filter((g) => g.enabled).length
     const accountGroupBindings = aggregate
@@ -805,51 +1181,22 @@ export const EgressSettingsSection = React.forwardRef<
         ).length
       : null
 
-    return [
-      {
-        id: 'effective-egress',
-        label: '当前生效',
-        value: compactPillValue(rawEffectiveEgress),
-        tone:
-          settingsError && runtimeError
-            ? 'err'
-            : runtimeError
-              ? 'warn'
-              : status?.hasProxy || settings?.hasProxy
-                ? 'primary'
-                : 'neutral',
-        title: runtimeError
-          ? `运行态读取失败，展示配置回退值：${rawEffectiveEgress}`
-          : `当前生效出口：${rawEffectiveEgress}`,
-      },
-      {
-        id: 'reference-concurrency',
-        label: '参考并发',
-        value: concurrencyText,
-        tone: runtimeError
-          ? 'warn'
-          : status && status.imageConcurrencyLimit === 0
-            ? 'info'
-            : 'neutral',
-        title: runtimeError
-          ? '运行态状态读取失败'
-          : `参考生图并发上限：${concurrencyText}`,
-      },
-      {
-        id: 'pool-summary',
-        label: '代理池',
-        value: `${groups.length} 组 · ${profiles.length} 命名`,
-        tone: aggregateError
-          ? 'warn'
-          : enabledGroupsCount > 0 || profiles.length > 0
-            ? 'ok'
-            : 'neutral',
-        title:
-          accountGroupBindings !== null
-            ? `已启用代理组 ${enabledGroupsCount}/${groups.length} · 命名配置 ${profiles.length} · 绑定账号组 ${accountGroupBindings}`
-            : `已启用代理组 ${enabledGroupsCount}/${groups.length} · 命名配置 ${profiles.length}`,
-      },
-    ]
+    const poolTitle =
+      accountGroupBindings !== null
+        ? `已启用代理组 ${enabledGroupsCount}/${groups.length} · 命名配置 ${profiles.length} · 绑定账号组 ${accountGroupBindings}`
+        : `已启用代理组 ${enabledGroupsCount}/${groups.length} · 命名配置 ${profiles.length}`
+
+    return {
+      egressText: compactSummaryValue(rawEffectiveEgress),
+      egressTitle: runtimeError
+        ? `运行态读取失败，展示配置回退值：${rawEffectiveEgress}`
+        : `当前生效出口：${rawEffectiveEgress}`,
+      egressDotClass,
+      poolText: `${groups.length} 组 · ${profiles.length} 命名`,
+      poolTitle: aggregateError ? `${poolTitle}（聚合视图加载失败）` : poolTitle,
+      concurrencyCompact,
+      concurrencyTitle,
+    }
   }, [
     aggregate,
     aggregateError,
@@ -861,31 +1208,45 @@ export const EgressSettingsSection = React.forwardRef<
     settingsError,
   ])
 
-  const headerPillsLoading =
+  const summaryLoading =
     runtimeLoading && !runtime && !aggregate && !settings && !settingsError
+
+  const canContinueEditingAfterConflict = Boolean(
+    conflictState?.latestSettings &&
+      isValidGeneration(conflictState.latestSettings.generation),
+  )
+
+  const fallbackToggleTitle = forceExpandFallback
+    ? hasFallbackConflict
+      ? '存在涉及备用出口的版本冲突，暂保持展开'
+      : hasFallbackValidationError
+        ? '备用出口存在校验错误，暂保持展开'
+        : '存在未保存的备用出口改动，暂保持展开'
+    : fallbackExpanded
+      ? '收起备用出口配置'
+      : '展开备用出口配置'
 
   return (
     <>
       <Card
         aria-labelledby="proxy-egress-heading"
         data-dirty={isDirty ? 'true' : undefined}
-        className="min-w-0 overflow-hidden"
+        className="min-w-0 shrink-0 overflow-hidden"
       >
-        <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-5 py-2.5">
-          <h2
-            id="proxy-egress-heading"
-            className="shrink-0 text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]"
+        {/* 读取失败或版本缺失阻断写入提示（仅异常时出现） */}
+        {(writesDisabledAlert || settingsError) && (
+          <div
+            role="alert"
+            className="flex flex-wrap items-center justify-between gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
           >
-            默认与备用出口配置
-          </h2>
-
-          <div className="flex min-w-0 flex-wrap items-center gap-2">
-            <StatPills
-              loading={headerPillsLoading}
-              ariaLabel="代理状态汇总"
-              items={headerStatPills}
-            />
-
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>{writesDisabledAlert ?? settingsError}</span>
+            </div>
             {settingsError && (
               <Button
                 variant="outline"
@@ -901,21 +1262,6 @@ export const EgressSettingsSection = React.forwardRef<
                 <span>{retryingRead ? '读取中…' : '重试读取'}</span>
               </Button>
             )}
-          </div>
-        </div>
-
-        {/* 读取失败或版本缺失阻断写入提示（仅异常时出现） */}
-        {writesDisabledAlert && (
-          <div
-            role="alert"
-            className="flex items-start gap-2 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 px-5 py-2.5 text-[12px] text-[var(--foreground)]"
-          >
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>{writesDisabledAlert}</span>
           </div>
         )}
 
@@ -951,12 +1297,12 @@ export const EgressSettingsSection = React.forwardRef<
           </div>
         )}
 
-        {/* 409 版本冲突差异对比条 */}
+        {/* 409 版本冲突单一对比条（不叠加重复告警框，支持三操作闭环） */}
         {conflictState && (
           <div
             role="alert"
             aria-label="出口配置版本冲突对比"
-            className="space-y-3 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 px-5 py-3.5 text-[12.5px]"
+            className="space-y-3 border-b border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 px-5 py-3 text-[12.5px]"
           >
             <div className="flex items-start gap-2">
               <AlertTriangle
@@ -966,7 +1312,7 @@ export const EgressSettingsSection = React.forwardRef<
               />
               <div className="min-w-0 space-y-0.5">
                 <p className="font-medium text-[var(--foreground)] tabular-nums">
-                  检测到出口配置版本冲突（原基线 v
+                  出口配置版本已变更（原基线 v
                   {conflictState.previousGeneration}
                   {conflictState.latestSettings &&
                   isValidGeneration(conflictState.latestSettings.generation)
@@ -977,7 +1323,7 @@ export const EgressSettingsSection = React.forwardRef<
                   ）
                 </p>
                 <p className="text-[12px] text-[var(--muted-foreground)]">
-                  您的草稿已保留；冲突处理期间下方出口选项已暂时锁定，避免与待重提差量失配。请选择「以最新版本重新应用我的改动」（仅提交您主动改动的字段，不覆盖对方已更新的未触碰字段）或「放弃草稿并加载最新」。
+                  您的草稿已保留。请核对下方差异后直接以最新基线应用改动、返回继续编辑，或放弃草稿加载最新。
                 </p>
               </div>
             </div>
@@ -1014,7 +1360,7 @@ export const EgressSettingsSection = React.forwardRef<
                       </span>
                     ) : (
                       <span className="text-[var(--muted-foreground)]">
-                        未改动（重提时省略，保留服务端最新）
+                        未改动（保留服务端最新）
                       </span>
                     )}
                   </dd>
@@ -1047,7 +1393,7 @@ export const EgressSettingsSection = React.forwardRef<
                       </span>
                     ) : (
                       <span className="text-[var(--muted-foreground)]">
-                        未改动（重提时省略，保留服务端最新）
+                        未改动（保留服务端最新）
                       </span>
                     )}
                   </dd>
@@ -1057,34 +1403,44 @@ export const EgressSettingsSection = React.forwardRef<
 
             <div className="flex flex-wrap items-center justify-end gap-2">
               <Button
-                variant="outline"
+                variant="ghost"
                 size="sm"
                 disabled={saving}
                 onClick={resetDraft}
               >
                 {conflictState.reloadError !== null
                   ? '放弃草稿'
-                  : '放弃草稿并加载最新'}
+                  : '放弃草稿加载最新'}
               </Button>
+              {canContinueEditingAfterConflict && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  disabled={saving || outcomeUnknownLocked}
+                  title="以服务端最新基线保留当前草稿并解锁编辑"
+                  onClick={handleConflictContinueEditing}
+                >
+                  返回继续编辑
+                </Button>
+              )}
               <Button
                 variant="primary"
                 size="sm"
                 disabled={
                   saving ||
                   outcomeUnknownLocked ||
-                  !conflictState.latestSettings ||
-                  !isValidGeneration(conflictState.latestSettings.generation)
+                  !canContinueEditingAfterConflict
                 }
                 onClick={handleRequestConflictReapply}
               >
-                以最新版本重新应用我的改动
+                以最新基线应用我的改动
               </Button>
             </div>
           </div>
         )}
 
-        {/* 操作结果反馈条 */}
-        {feedback && (
+        {/* 单条操作结果反馈（冲突面板激活期间隐藏以避免告警堆叠） */}
+        {feedback && !conflictState && (
           <div
             role={feedback.tone === 'error' ? 'alert' : 'status'}
             className={
@@ -1127,30 +1483,34 @@ export const EgressSettingsSection = React.forwardRef<
 
         {settingsLoading && !settings ? (
           <div
-            className="space-y-3 px-5 py-4"
+            className="px-5 py-3.5"
             aria-busy="true"
             aria-label="正在加载出口配置"
           >
-            <div className="console-skeleton h-12 rounded-lg" />
-            <div className="console-skeleton h-12 rounded-lg" />
+            <div className="console-skeleton h-9 rounded-lg" />
           </div>
         ) : (
           <form
             aria-label="默认与备用出口设置表单"
             onSubmit={handleRequestSave}
           >
-            {/* 宽屏 2 列并排布局：左默认出口，右备用出口 */}
-            <div className="grid grid-cols-1 gap-4 px-5 py-4 lg:grid-cols-2">
-              {/* 默认出口 */}
-              <div className="flex min-w-0 flex-col gap-2">
-                <label
-                  htmlFor="default-egress-mode"
-                  className="text-[13px] font-medium text-[var(--foreground)]"
-                >
-                  默认出口
-                </label>
+            {/* 单行紧凑默认出口策略带 */}
+            <div className="px-5 py-3.5">
+              <div className="flex flex-col gap-3 xl:flex-row xl:items-center xl:justify-between">
+                {/* 左侧：标题 + 紧凑宽度默认出口控件 + 连通性测速 */}
+                <div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-2.5 gap-y-2">
+                  <h2
+                    id="proxy-egress-heading"
+                    className="shrink-0 text-[14px] font-semibold tracking-[-0.01em] text-[var(--foreground)]"
+                  >
+                    <label
+                      htmlFor="default-egress-mode"
+                      className="cursor-pointer"
+                    >
+                      默认出口
+                    </label>
+                  </h2>
 
-                <div className="flex min-w-0 w-full flex-col items-start gap-2">
                   <Select
                     value={effectiveDraft.defaultEgress.mode}
                     disabled={egressControlsDisabled}
@@ -1176,7 +1536,8 @@ export const EgressSettingsSection = React.forwardRef<
                     <SelectTrigger
                       id="default-egress-mode"
                       aria-label="默认出口模式"
-                      className="w-full"
+                      size="sm"
+                      className="w-full sm:w-[260px]"
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -1191,166 +1552,330 @@ export const EgressSettingsSection = React.forwardRef<
                     </SelectContent>
                   </Select>
 
-                  {effectiveDraft.defaultEgress.mode === 'unset' &&
-                    settings?.legacyBasicProxy && (
-                      <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                        当前沿用历史基础代理：
-                        <span className="font-mono break-all">
-                          {maskProxyUrlForDisplay(settings.legacyBasicProxy)}
-                        </span>
-                      </p>
-                    )}
-
                   {effectiveDraft.defaultEgress.mode === 'group' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="default-egress-group"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
+                    <Select
+                      value={
+                        effectiveDraft.defaultEgress.groupId ||
+                        EMPTY_SELECT_SENTINEL
+                      }
+                      disabled={egressControlsDisabled}
+                      onValueChange={(value) =>
+                        updateDefaultField({
+                          groupId:
+                            value === EMPTY_SELECT_SENTINEL ? '' : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger
+                        id="default-egress-group"
+                        aria-label="默认出口代理组"
+                        size="sm"
+                        className="w-full sm:w-[240px]"
                       >
-                        选择默认代理组
-                      </label>
-                      <Select
-                        value={
-                          effectiveDraft.defaultEgress.groupId ||
-                          EMPTY_SELECT_SENTINEL
-                        }
-                        disabled={egressControlsDisabled}
-                        onValueChange={(value) =>
-                          updateDefaultField({
-                            groupId:
-                              value === EMPTY_SELECT_SENTINEL ? '' : value,
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          id="default-egress-group"
-                          aria-label="默认出口代理组"
-                          className="w-full"
-                        >
-                          <SelectValue placeholder="请选择代理组" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={EMPTY_SELECT_SENTINEL}>
-                            请选择代理组
+                        <SelectValue placeholder="请选择代理组" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={EMPTY_SELECT_SENTINEL}>
+                          请选择代理组
+                        </SelectItem>
+                        {groups.map((g) => (
+                          <SelectItem key={g.id} value={g.id}>
+                            {g.enabled ? g.name : `${g.name}（已停用）`}
                           </SelectItem>
-                          {groups.map((g) => (
-                            <SelectItem key={g.id} value={g.id}>
-                              {g.enabled ? g.name : `${g.name}（已停用）`}
-                            </SelectItem>
-                          ))}
-                          {defaultGroupOrphan && (
-                            <SelectItem
-                              value={effectiveDraft.defaultEgress.groupId}
-                            >
-                              已保存引用（当前未找到）：
-                              {effectiveDraft.defaultEgress.groupId}
-                            </SelectItem>
-                          )}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                        ))}
+                        {defaultGroupDeferred && (
+                          <SelectItem
+                            value={effectiveDraft.defaultEgress.groupId}
+                          >
+                            已保存代理组：{effectiveDraft.defaultEgress.groupId}
+                            （列表暂未加载）
+                          </SelectItem>
+                        )}
+                        {defaultGroupOrphan && (
+                          <SelectItem
+                            value={effectiveDraft.defaultEgress.groupId}
+                          >
+                            已保存引用（当前未找到）：
+                            {effectiveDraft.defaultEgress.groupId}
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                   )}
 
                   {effectiveDraft.defaultEgress.mode === 'profile' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="default-egress-profile"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
+                    <Select
+                      value={
+                        effectiveDraft.defaultEgress.profileId ||
+                        EMPTY_SELECT_SENTINEL
+                      }
+                      disabled={egressControlsDisabled}
+                      onValueChange={(value) =>
+                        updateDefaultField({
+                          profileId:
+                            value === EMPTY_SELECT_SENTINEL ? '' : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger
+                        id="default-egress-profile"
+                        aria-label="默认出口命名配置"
+                        size="sm"
+                        className="w-full sm:w-[240px]"
                       >
-                        选择命名代理配置
-                      </label>
-                      <Select
-                        value={
-                          effectiveDraft.defaultEgress.profileId ||
-                          EMPTY_SELECT_SENTINEL
-                        }
-                        disabled={egressControlsDisabled}
-                        onValueChange={(value) =>
-                          updateDefaultField({
-                            profileId:
-                              value === EMPTY_SELECT_SENTINEL ? '' : value,
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          id="default-egress-profile"
-                          aria-label="默认出口命名配置"
-                          className="w-full"
-                        >
-                          <SelectValue placeholder="请选择命名配置" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={EMPTY_SELECT_SENTINEL}>
-                            请选择命名配置
+                        <SelectValue placeholder="请选择命名配置" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={EMPTY_SELECT_SENTINEL}>
+                          请选择命名配置
+                        </SelectItem>
+                        {profiles.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.enabled ? p.name : `${p.name}（已停用）`}
                           </SelectItem>
-                          {profiles.map((p) => (
-                            <SelectItem key={p.id} value={p.id}>
-                              {p.enabled ? p.name : `${p.name}（已停用）`}
-                            </SelectItem>
-                          ))}
-                          {defaultProfileOrphan && (
-                            <SelectItem
-                              value={effectiveDraft.defaultEgress.profileId}
-                            >
-                              历史命名引用：
-                              {effectiveDraft.defaultEgress.profileId}
-                            </SelectItem>
-                          )}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                        ))}
+                        {defaultProfileDeferred && (
+                          <SelectItem
+                            value={effectiveDraft.defaultEgress.profileId}
+                          >
+                            已保存命名配置：
+                            {effectiveDraft.defaultEgress.profileId}
+                            （列表暂未加载）
+                          </SelectItem>
+                        )}
+                        {defaultProfileOrphan && (
+                          <SelectItem
+                            value={effectiveDraft.defaultEgress.profileId}
+                          >
+                            已保存引用（当前未找到）：
+                            {effectiveDraft.defaultEgress.profileId}
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                   )}
 
                   {effectiveDraft.defaultEgress.mode === 'custom' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="default-egress-custom"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
-                      >
-                        默认出口自定义代理地址
-                      </label>
-                      <Input
-                        id="default-egress-custom"
-                        aria-label="默认出口自定义代理地址"
-                        value={effectiveDraft.defaultEgress.customUrl}
-                        disabled={egressControlsDisabled}
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder="http://127.0.0.1:7890 或 socks5h://user:pass@host:1080"
-                        className="font-mono text-[12.5px]"
-                        onChange={(event) =>
-                          updateDefaultField({ customUrl: event.target.value })
-                        }
-                      />
-                      {defaultOriginalMasked && (
-                        <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                          保留原脱敏地址将沿用已存口令；如需修改请完整输入新地址。
-                        </p>
-                      )}
-                    </div>
+                    <Input
+                      id="default-egress-custom"
+                      aria-label="默认出口自定义代理地址"
+                      value={effectiveDraft.defaultEgress.customUrl}
+                      disabled={egressControlsDisabled}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="http://127.0.0.1:7890 或 socks5h://user:pass@host:1080"
+                      className="h-8 w-full font-mono text-[12.5px] sm:w-[300px]"
+                      onChange={(event) =>
+                        updateDefaultField({ customUrl: event.target.value })
+                      }
+                    />
                   )}
 
-                  {validationErrors.proxy && (
-                    <p
-                      role="alert"
-                      className="text-[12px] text-[var(--status-abnormal)]"
+                  {canShowDefaultTestButton && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      disabled={testingDefault || saving}
+                      aria-busy={testingDefault || undefined}
+                      onClick={() => void handleTestDefaultEgress()}
                     >
-                      {validationErrors.proxy}
-                    </p>
+                      {testingDefault ? (
+                        <Loader2
+                          className="size-3.5 animate-spin"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      ) : (
+                        <Activity
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span>{testingDefault ? '测试中…' : '测试连通性'}</span>
+                    </Button>
                   )}
+
+                  {defaultTestFeedback && (
+                    <span
+                      role="status"
+                      title={
+                        defaultTestFeedback.ok
+                          ? defaultTestFeedback.maskedProxy
+                            ? `${defaultTestFeedback.summary}（${defaultTestFeedback.maskedProxy}）`
+                            : defaultTestFeedback.summary
+                          : defaultTestFeedback.reason
+                      }
+                      className={cn(
+                        'inline-flex max-w-full items-center gap-1.5 rounded-md px-2 py-1 text-[12px] leading-none font-medium tabular-nums',
+                        defaultTestFeedback.ok
+                          ? 'bg-[var(--status-normal-bg)] text-[var(--status-normal)]'
+                          : 'bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]',
+                      )}
+                    >
+                      <span
+                        aria-hidden="true"
+                        className={cn(
+                          'size-1.5 shrink-0 rounded-full',
+                          defaultTestFeedback.ok
+                            ? 'bg-[var(--status-normal-bar)]'
+                            : 'bg-[var(--status-abnormal-bar)]',
+                        )}
+                      />
+                      <span className="truncate max-w-[260px]">
+                        {defaultTestFeedback.ok
+                          ? defaultTestFeedback.summary
+                          : `${defaultTestFeedback.summary}：${defaultTestFeedback.reason}`}
+                      </span>
+                    </span>
+                  )}
+                </div>
+
+                {/* 右侧：精炼对齐运行态摘要 + 备用出口折叠开关 */}
+                <div className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-2 xl:shrink-0 xl:justify-end">
+                  <div
+                    role="group"
+                    aria-label="代理状态汇总"
+                    className="flex min-w-0 flex-wrap items-center gap-x-3 gap-y-1.5 text-[12.5px] leading-none text-[var(--muted-foreground)] tabular-nums"
+                  >
+                    {summaryLoading ? (
+                      <span
+                        aria-hidden="true"
+                        className="console-skeleton inline-block h-5 w-44 rounded-md"
+                      />
+                    ) : (
+                      <>
+                        <span
+                          className="inline-flex min-w-0 items-center gap-1.5"
+                          title={runtimeSummary.egressTitle}
+                        >
+                          <span
+                            aria-hidden="true"
+                            className={cn(
+                              'size-2 shrink-0 rounded-full',
+                              runtimeSummary.egressDotClass,
+                            )}
+                          />
+                          <span className="shrink-0">当前生效</span>
+                          <span className="truncate font-semibold text-[var(--foreground)]">
+                            {runtimeSummary.egressText}
+                          </span>
+                        </span>
+
+                        <span
+                          aria-hidden="true"
+                          className="hidden h-3 w-px bg-[var(--border)] sm:inline-block"
+                        />
+
+                        <span
+                          className="inline-flex shrink-0 items-center gap-1.5"
+                          title={runtimeSummary.poolTitle}
+                        >
+                          <span>代理池</span>
+                          <span className="font-semibold text-[var(--foreground)]">
+                            {runtimeSummary.poolText}
+                          </span>
+                        </span>
+
+                        <span
+                          aria-hidden="true"
+                          className="hidden h-3 w-px bg-[var(--border)] sm:inline-block"
+                        />
+
+                        <span
+                          className="inline-flex shrink-0 items-center gap-1.5"
+                          title={runtimeSummary.concurrencyTitle}
+                        >
+                          <span>并发</span>
+                          <span className="font-semibold text-[var(--foreground)]">
+                            {runtimeSummary.concurrencyCompact}
+                          </span>
+                        </span>
+                      </>
+                    )}
+                  </div>
+
+                  {/* 低调备用出口折叠触发按钮 */}
+                  <button
+                    type="button"
+                    disabled={forceExpandFallback}
+                    title={fallbackToggleTitle}
+                    aria-expanded={fallbackExpanded}
+                    aria-controls={fallbackExpanded ? fallbackPanelId : undefined}
+                    onClick={() => {
+                      if (forceExpandFallback) return
+                      setUserToggledFallback((prev) => !(prev ?? autoExpandFallback))
+                    }}
+                    className={cn(
+                      'inline-flex h-8 shrink-0 cursor-pointer items-center gap-1.5 rounded-md border px-2.5 text-[12px] font-medium transition-colors outline-none focus-visible:border-[var(--ring)] focus-visible:ring-[3px] focus-visible:ring-[var(--focus-soft)] disabled:cursor-not-allowed disabled:opacity-70',
+                      fallbackExpanded
+                        ? 'border-[var(--border-strong)] bg-[var(--elevated)] text-[var(--foreground)]'
+                        : 'border-[var(--border)] bg-[var(--card)] text-[var(--muted-foreground)] hover:border-[var(--border-strong)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)]',
+                    )}
+                  >
+                    {hasConfiguredFallback && (
+                      <span
+                        aria-hidden="true"
+                        className="size-1.5 shrink-0 rounded-full bg-[var(--primary)]"
+                      />
+                    )}
+                    <span>备用出口</span>
+                    <ChevronDown
+                      className={cn(
+                        'size-3.5 shrink-0 transition-transform duration-180',
+                        fallbackExpanded && 'rotate-180',
+                      )}
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                  </button>
                 </div>
               </div>
 
-              {/* 备用出口 */}
-              <div className="flex min-w-0 flex-col gap-2">
-                <label
-                  htmlFor="fallback-egress-mode"
-                  className="text-[13px] font-medium text-[var(--foreground)]"
-                >
-                  备用出口
-                </label>
+              {/* 默认出口按需辅助提示与校验错 */}
+              {effectiveDraft.defaultEgress.mode === 'unset' &&
+                settings?.legacyBasicProxy && (
+                  <p className="mt-2 text-[11.5px] text-[var(--muted-foreground)]">
+                    当前沿用历史基础代理：
+                    <span className="font-mono break-all">
+                      {maskProxyUrlForDisplay(settings.legacyBasicProxy)}
+                    </span>
+                  </p>
+                )}
 
-                <div className="flex min-w-0 w-full flex-col items-start gap-2">
+              {effectiveDraft.defaultEgress.mode === 'custom' &&
+                defaultOriginalMasked && (
+                  <p className="mt-2 text-[11.5px] text-[var(--muted-foreground)]">
+                    保留原脱敏地址将沿用已存口令；如需修改请完整输入新地址。
+                  </p>
+                )}
+
+              {validationErrors.proxy && (
+                <p
+                  role="alert"
+                  className="mt-2 text-[12px] text-[var(--status-abnormal)]"
+                >
+                  {validationErrors.proxy}
+                </p>
+              )}
+            </div>
+
+            {/* 折叠披露区：备用出口（默认收起，不占首屏空间） */}
+            {fallbackExpanded && (
+              <div
+                id={fallbackPanelId}
+                aria-label="备用出口配置区"
+                className="space-y-2 border-t border-[var(--border)] bg-[var(--canvas)]/35 px-5 py-3"
+              >
+                <div className="flex flex-wrap items-center gap-x-2.5 gap-y-2">
+                  <label
+                    htmlFor="fallback-egress-mode"
+                    className="shrink-0 text-[13px] font-medium text-[var(--foreground)]"
+                  >
+                    备用出口
+                  </label>
+
                   <Select
                     value={effectiveDraft.fallbackEgress.mode}
                     disabled={egressControlsDisabled}
@@ -1376,7 +1901,8 @@ export const EgressSettingsSection = React.forwardRef<
                     <SelectTrigger
                       id="fallback-egress-mode"
                       aria-label="备用出口模式"
-                      className="w-full"
+                      size="sm"
+                      className="w-full sm:w-[260px]"
                     >
                       <SelectValue />
                     </SelectTrigger>
@@ -1390,157 +1916,152 @@ export const EgressSettingsSection = React.forwardRef<
                   </Select>
 
                   {effectiveDraft.fallbackEgress.mode === 'group' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="fallback-egress-group"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
+                    <Select
+                      value={
+                        effectiveDraft.fallbackEgress.groupId ||
+                        EMPTY_SELECT_SENTINEL
+                      }
+                      disabled={egressControlsDisabled}
+                      onValueChange={(value) =>
+                        updateFallbackField({
+                          groupId:
+                            value === EMPTY_SELECT_SENTINEL ? '' : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger
+                        id="fallback-egress-group"
+                        aria-label="备用出口代理组"
+                        size="sm"
+                        className="w-full sm:w-[240px]"
                       >
-                        选择备用代理组
-                      </label>
-                      <Select
-                        value={
-                          effectiveDraft.fallbackEgress.groupId ||
-                          EMPTY_SELECT_SENTINEL
-                        }
-                        disabled={egressControlsDisabled}
-                        onValueChange={(value) =>
-                          updateFallbackField({
-                            groupId:
-                              value === EMPTY_SELECT_SENTINEL ? '' : value,
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          id="fallback-egress-group"
-                          aria-label="备用出口代理组"
-                          className="w-full"
-                        >
-                          <SelectValue placeholder="请选择代理组" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={EMPTY_SELECT_SENTINEL}>
-                            请选择代理组
+                        <SelectValue placeholder="请选择代理组" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={EMPTY_SELECT_SENTINEL}>
+                          请选择代理组
+                        </SelectItem>
+                        {groups.map((g) => (
+                          <SelectItem key={g.id} value={g.id}>
+                            {g.enabled ? g.name : `${g.name}（已停用）`}
                           </SelectItem>
-                          {groups.map((g) => (
-                            <SelectItem key={g.id} value={g.id}>
-                              {g.enabled ? g.name : `${g.name}（已停用）`}
-                            </SelectItem>
-                          ))}
-                          {fallbackGroupOrphan && (
-                            <SelectItem
-                              value={effectiveDraft.fallbackEgress.groupId}
-                            >
-                              已保存引用（当前未找到）：
-                              {effectiveDraft.fallbackEgress.groupId}
-                            </SelectItem>
-                          )}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                        ))}
+                        {fallbackGroupDeferred && (
+                          <SelectItem
+                            value={effectiveDraft.fallbackEgress.groupId}
+                          >
+                            已保存代理组：
+                            {effectiveDraft.fallbackEgress.groupId}
+                            （列表暂未加载）
+                          </SelectItem>
+                        )}
+                        {fallbackGroupOrphan && (
+                          <SelectItem
+                            value={effectiveDraft.fallbackEgress.groupId}
+                          >
+                            已保存引用（当前未找到）：
+                            {effectiveDraft.fallbackEgress.groupId}
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                   )}
 
                   {effectiveDraft.fallbackEgress.mode === 'profile' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="fallback-egress-profile"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
+                    <Select
+                      value={
+                        effectiveDraft.fallbackEgress.profileId ||
+                        EMPTY_SELECT_SENTINEL
+                      }
+                      disabled={egressControlsDisabled}
+                      onValueChange={(value) =>
+                        updateFallbackField({
+                          profileId:
+                            value === EMPTY_SELECT_SENTINEL ? '' : value,
+                        })
+                      }
+                    >
+                      <SelectTrigger
+                        id="fallback-egress-profile"
+                        aria-label="备用出口命名配置"
+                        size="sm"
+                        className="w-full sm:w-[240px]"
                       >
-                        选择备用命名代理配置
-                      </label>
-                      <Select
-                        value={
-                          effectiveDraft.fallbackEgress.profileId ||
-                          EMPTY_SELECT_SENTINEL
-                        }
-                        disabled={egressControlsDisabled}
-                        onValueChange={(value) =>
-                          updateFallbackField({
-                            profileId:
-                              value === EMPTY_SELECT_SENTINEL ? '' : value,
-                          })
-                        }
-                      >
-                        <SelectTrigger
-                          id="fallback-egress-profile"
-                          aria-label="备用出口命名配置"
-                          className="w-full"
-                        >
-                          <SelectValue placeholder="请选择命名配置" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectItem value={EMPTY_SELECT_SENTINEL}>
-                            请选择命名配置
+                        <SelectValue placeholder="请选择命名配置" />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value={EMPTY_SELECT_SENTINEL}>
+                          请选择命名配置
+                        </SelectItem>
+                        {profiles.map((p) => (
+                          <SelectItem key={p.id} value={p.id}>
+                            {p.enabled ? p.name : `${p.name}（已停用）`}
                           </SelectItem>
-                          {profiles.map((p) => (
-                            <SelectItem key={p.id} value={p.id}>
-                              {p.enabled ? p.name : `${p.name}（已停用）`}
-                            </SelectItem>
-                          ))}
-                          {fallbackProfileOrphan && (
-                            <SelectItem
-                              value={effectiveDraft.fallbackEgress.profileId}
-                            >
-                              历史命名引用：
-                              {effectiveDraft.fallbackEgress.profileId}
-                            </SelectItem>
-                          )}
-                        </SelectContent>
-                      </Select>
-                    </div>
+                        ))}
+                        {fallbackProfileDeferred && (
+                          <SelectItem
+                            value={effectiveDraft.fallbackEgress.profileId}
+                          >
+                            已保存命名配置：
+                            {effectiveDraft.fallbackEgress.profileId}
+                            （列表暂未加载）
+                          </SelectItem>
+                        )}
+                        {fallbackProfileOrphan && (
+                          <SelectItem
+                            value={effectiveDraft.fallbackEgress.profileId}
+                          >
+                            已保存引用（当前未找到）：
+                            {effectiveDraft.fallbackEgress.profileId}
+                          </SelectItem>
+                        )}
+                      </SelectContent>
+                    </Select>
                   )}
 
                   {effectiveDraft.fallbackEgress.mode === 'custom' && (
-                    <div className="w-full space-y-1">
-                      <label
-                        htmlFor="fallback-egress-custom"
-                        className="block text-[12px] text-[var(--muted-foreground)]"
-                      >
-                        备用出口自定义代理地址
-                      </label>
-                      <Input
-                        id="fallback-egress-custom"
-                        aria-label="备用出口自定义代理地址"
-                        value={effectiveDraft.fallbackEgress.customUrl}
-                        disabled={egressControlsDisabled}
-                        autoComplete="off"
-                        spellCheck={false}
-                        placeholder="http://127.0.0.1:7891 或 socks5h://user:pass@host:1080"
-                        className="font-mono text-[12.5px]"
-                        onChange={(event) =>
-                          updateFallbackField({ customUrl: event.target.value })
-                        }
-                      />
-                      {fallbackOriginalMasked && (
-                        <p className="text-[11.5px] text-[var(--muted-foreground)]">
-                          保留原脱敏地址将沿用已存口令；如需修改请完整输入新地址。
-                        </p>
-                      )}
-                    </div>
-                  )}
-
-                  {validationErrors.fallbackProxy && (
-                    <p
-                      role="alert"
-                      className="text-[12px] text-[var(--status-abnormal)]"
-                    >
-                      {validationErrors.fallbackProxy}
-                    </p>
+                    <Input
+                      id="fallback-egress-custom"
+                      aria-label="备用出口自定义代理地址"
+                      value={effectiveDraft.fallbackEgress.customUrl}
+                      disabled={egressControlsDisabled}
+                      autoComplete="off"
+                      spellCheck={false}
+                      placeholder="http://127.0.0.1:7891 或 socks5h://user:pass@host:1080"
+                      className="h-8 w-full font-mono text-[12.5px] sm:w-[300px]"
+                      onChange={(event) =>
+                        updateFallbackField({ customUrl: event.target.value })
+                      }
+                    />
                   )}
                 </div>
-              </div>
-            </div>
 
-            {/* 1 行简洁诚实提示（保存统一交由底部 DirtySaveBar） */}
-            <div className="border-t border-[var(--border)] px-5 py-2.5">
-              <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] leading-relaxed text-[var(--muted-foreground)]">
-                <Info
-                  className="size-3.5 shrink-0 text-[var(--subtle-foreground)]"
-                  strokeWidth={1.75}
-                  aria-hidden="true"
-                />
-                <span>{HONEST_FALLBACK_NOTICE}</span>
-              </p>
-            </div>
+                {effectiveDraft.fallbackEgress.mode === 'custom' &&
+                  fallbackOriginalMasked && (
+                    <p className="text-[11.5px] text-[var(--muted-foreground)]">
+                      保留原脱敏地址将沿用已存口令；如需修改请完整输入新地址。
+                    </p>
+                  )}
+
+                {validationErrors.fallbackProxy && (
+                  <p
+                    role="alert"
+                    className="text-[12px] text-[var(--status-abnormal)]"
+                  >
+                    {validationErrors.fallbackProxy}
+                  </p>
+                )}
+
+                <p className="flex min-w-0 items-center gap-1.5 text-[11.5px] text-[var(--muted-foreground)]">
+                  <Info
+                    className="size-3.5 shrink-0 text-[var(--subtle-foreground)]"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>{HONEST_FALLBACK_SHORT_NOTICE}</span>
+                </p>
+              </div>
+            )}
           </form>
         )}
 
@@ -1554,7 +2075,7 @@ export const EgressSettingsSection = React.forwardRef<
           }}
           title={
             confirmPayload?.isConflictReapply
-              ? '确认以最新版本重新应用出口改动'
+              ? '确认以最新基线应用出口改动'
               : '确认保存代理出口配置'
           }
           description="本次仅提交以下发生变化的出口字段，未修改的字段将保持服务端当前值。"

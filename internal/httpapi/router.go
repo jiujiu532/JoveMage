@@ -156,6 +156,7 @@ func (s *Server) registerAdminRoutes(api *gin.RouterGroup) {
 		{Path: "/proxy/groups", Methods: []string{http.MethodGet, http.MethodHead, http.MethodPost}, Handler: s.handleAPIProxyGroups, AllowTrailingSlash: true},
 		{Path: "/proxy/groups/:group_id", Methods: []string{http.MethodDelete}, Handler: s.handleAPIProxyGroupDelete, AllowTrailingSlash: true},
 		{Path: "/proxy/runtime", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIProxyRuntime, AllowTrailingSlash: true},
+		{Path: "/proxy/test", Methods: []string{http.MethodPost}, Handler: s.handleAPIProxyTest, AllowTrailingSlash: true},
 		// 内部管理任务（非对外业务接口）
 		{Path: "/tasks", Methods: []string{http.MethodGet, http.MethodHead, http.MethodPost}, Handler: s.handleAPITasks, AllowTrailingSlash: true},
 		{Path: "/tasks/:id", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPITaskByID, AllowTrailingSlash: true},

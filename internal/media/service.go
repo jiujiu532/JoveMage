@@ -130,6 +130,9 @@ type ExecuteRequest struct {
 	OnStage func(stage, status string)
 	// OnMetaResolved 可选只观测元数据回调（nil-safe），用于同步已解析渠道、操作与规范模型名。
 	OnMetaResolved func(channelID, operation, model string)
+	// OnRouteAssigned 可选只观测线路归属回调（nil-safe），仅在本次请求选号首次确定真实执行线路后触发一次，
+	// 绝不改变选号/风控/出站/重放控制流，且幂等重放不触发本次线路分配。
+	OnRouteAssigned func(channelID, lineID string)
 }
 
 // OpenAIImageItem 对齐 OpenAI Images API 响应中的单张结果项。
@@ -1045,6 +1048,13 @@ func emitObserveMeta(fn func(channelID, operation, model string), channelID, ope
 	fn(channelID, operation, model)
 }
 
+func emitObserveRoute(fn func(channelID, lineID string), channelID, lineID string) {
+	if fn == nil {
+		return
+	}
+	fn(channelID, lineID)
+}
+
 // Execute 执行一次完整的图片生成或参考图编辑流程。
 func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (ExecuteResult, error) {
 	if s == nil {
@@ -1145,6 +1155,11 @@ func (s *ImageService) Execute(ctx context.Context, req ExecuteRequest) (Execute
 	if effectiveLine != "" {
 		resolved.LineID = effectiveLine
 		norm.Model.LineID = effectiveLine
+	}
+	if resolved.ChannelID != "" && resolved.LineID != "" && !strings.EqualFold(resolved.LineID, "auto") {
+		emitObserveRoute(req.OnRouteAssigned, resolved.ChannelID, resolved.LineID)
+	}
+	if effectiveLine != "" {
 		if gate := s.cooldown.Check(resolved.ChannelID, "", effectiveLine); !gate.Allowed {
 			emitObserveStage(req.OnStage, observability.StageAccountSelect, observability.StageStatusFailed)
 			return ExecuteResult{}, serviceErrorFromGate(gate)

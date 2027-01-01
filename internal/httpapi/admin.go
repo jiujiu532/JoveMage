@@ -94,6 +94,10 @@ type sqlRawAccountsReader interface {
 	LoadRawAccounts(ctx context.Context) ([]map[string]any, error)
 }
 
+type sqlRawAccountsWithGenerationReader interface {
+	LoadRawAccountsWithGeneration(ctx context.Context) ([]map[string]any, uint64, error)
+}
+
 type sqlAccountGroupsReader interface {
 	LoadAccountGroups(ctx context.Context) ([]map[string]any, error)
 }
@@ -112,6 +116,72 @@ func (s *Server) loadAccountsForAPI(ctx context.Context) ([]map[string]any, erro
 		}
 	}
 	return s.storage().LoadAccounts(), nil
+}
+
+func safeRepoGeneration(fn func() uint64) (gen uint64, ok bool) {
+	defer func() {
+		if recover() != nil {
+			gen = 0
+			ok = false
+		}
+	}()
+	return fn(), true
+}
+
+func (s *Server) loadAccountsWithGenerationForAPI(ctx context.Context) ([]map[string]any, *uint64, error) {
+	if s != nil {
+		s.runtimeMu.RLock()
+		accRepo := s.AccountsRepo
+		grpRepo := s.AccountGroups
+		s.runtimeMu.RUnlock()
+		if reader, ok := accRepo.(sqlRawAccountsWithGenerationReader); ok && reader != nil {
+			items, gen, err := reader.LoadRawAccountsWithGeneration(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			return items, &gen, nil
+		}
+		if reader, ok := grpRepo.(sqlRawAccountsWithGenerationReader); ok && reader != nil {
+			items, gen, err := reader.LoadRawAccountsWithGeneration(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			return items, &gen, nil
+		}
+		if reader, ok := accRepo.(sqlRawAccountsReader); ok && reader != nil {
+			items, err := reader.LoadRawAccounts(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if gen, ok := safeRepoGeneration(accRepo.Generation); ok {
+				return items, &gen, nil
+			}
+			return items, nil, nil
+		}
+		if reader, ok := grpRepo.(sqlRawAccountsReader); ok && reader != nil {
+			items, err := reader.LoadRawAccounts(ctx)
+			if err != nil {
+				return nil, nil, err
+			}
+			if gen, ok := safeRepoGeneration(grpRepo.Generation); ok {
+				return items, &gen, nil
+			}
+			return items, nil, nil
+		}
+		items := s.storage().LoadAccounts()
+		if accRepo != nil {
+			if gen, ok := safeRepoGeneration(accRepo.Generation); ok {
+				return items, &gen, nil
+			}
+		}
+		if grpRepo != nil {
+			if gen, ok := safeRepoGeneration(grpRepo.Generation); ok {
+				return items, &gen, nil
+			}
+		}
+		return items, nil, nil
+	}
+	return s.storage().LoadAccounts(), nil, nil
 }
 
 func (s *Server) loadAccountGroupsPayloadForAPI(ctx context.Context) (map[string]any, error) {
@@ -162,7 +232,7 @@ func (s *Server) handleAPIAccountsList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	asOf := adminAccountsClock().UTC()
-	all, err := s.loadAccountsForAPI(r.Context())
+	all, generation, err := s.loadAccountsWithGenerationForAPI(r.Context())
 	if err != nil {
 		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "accounts_read_failed", "账号数据读取失败，请检查数据库连接后重试", nil)
 		return
@@ -187,14 +257,18 @@ func (s *Server) handleAPIAccountsList(w http.ResponseWriter, r *http.Request) {
 	}
 	projected := storage.AdminProjectAccounts(pageSlice)
 	s.enrichAdminAccountRuntimeAt(projected, pageSlice, runtimeMap, pageClassifications, asOf)
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+	payload := map[string]any{
 		"items":     projected,
 		"total":     len(filtered),
 		"all_total": len(all),
 		"page":      page,
 		"page_size": pageSize,
 		"as_of":     asOf.Format(time.RFC3339),
-	})
+	}
+	if generation != nil {
+		payload["generation"] = *generation
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
 }
 
 // enrichAdminAccountRuntime 将号池实时运行态（id、status、quota、image_quota_unknown、is_codex、

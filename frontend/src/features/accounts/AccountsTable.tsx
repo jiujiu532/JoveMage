@@ -164,7 +164,7 @@ function AccountRowMoreMenu({
           data-account-more-trigger={item.id}
           title="更多操作"
           aria-label={`更多操作 ${targetLabel}`}
-          className="size-7 hover:text-[var(--foreground)]"
+          className="size-8 hover:text-[var(--foreground)]"
         >
           <MoreHorizontal className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
         </Button>
@@ -385,7 +385,7 @@ const ACCOUNT_COLUMNS = [
             data-account-detail-trigger={item.id}
             aria-label={`查看 ${labelTarget} 详情`}
             onClick={() => meta.onOpenDetail(item.id)}
-            className="size-7 hover:text-[var(--primary-text)]"
+            className="size-8 hover:text-[var(--primary-text)]"
           >
             <Eye className="size-4" strokeWidth={1.75} aria-hidden="true" />
           </Button>
@@ -393,7 +393,7 @@ const ACCOUNT_COLUMNS = [
       }
 
       return (
-        <div className="inline-flex items-center justify-center gap-0.5">
+        <div className="inline-flex items-center justify-center gap-1">
           <Tooltip>
             <TooltipTrigger asChild>
               <Button
@@ -402,9 +402,9 @@ const ACCOUNT_COLUMNS = [
                 data-account-detail-trigger={item.id}
                 aria-label={`查看 ${labelTarget} 详情`}
                 onClick={() => meta.onOpenDetail(item.id)}
-                className="size-7 hover:text-[var(--primary-text)]"
+                className="size-8 hover:text-[var(--primary-text)]"
               >
-                <Eye className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                <Eye className="size-4" strokeWidth={1.75} aria-hidden="true" />
               </Button>
             </TooltipTrigger>
             <TooltipContent side="bottom">查看详情</TooltipContent>
@@ -424,13 +424,13 @@ const ACCOUNT_COLUMNS = [
                   }
                   onClick={() => meta.onToggleStatus?.(item)}
                   className={cn(
-                    'size-7',
+                    'size-8',
                     isDisabledStatus
                       ? 'hover:text-[var(--status-normal)]'
                       : 'hover:text-[var(--status-limited)]',
                   )}
                 >
-                  <Power className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <Power className="size-4" strokeWidth={1.75} aria-hidden="true" />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
@@ -536,12 +536,12 @@ export function AccountsTable({
                 key={header.id}
                 scope="col"
                 className={cn(
-                  'h-9 bg-[var(--card)] px-2.5 text-[12px] font-medium tracking-wide text-[var(--muted-foreground)] whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]',
-                  header.id === 'select' && 'w-10 px-2 text-center',
+                  'h-10 bg-[var(--card)] px-3.5 text-[12px] font-medium tracking-wide text-[var(--muted-foreground)] whitespace-nowrap shadow-[inset_0_-1px_0_var(--border)]',
+                  header.id === 'select' && 'w-11 px-2 text-center',
                   header.id === 'actions' &&
                     cn(
-                      'dk-col-pin px-2 text-center [thead_&]:bg-[var(--card)]',
-                      canManage ? 'w-[104px]' : 'w-14',
+                      'dk-col-pin px-2.5 text-center [thead_&]:bg-[var(--card)]',
+                      canManage ? 'w-[120px]' : 'w-14',
                     ),
                 )}
               >
@@ -565,20 +565,20 @@ export function AccountsTable({
                 key={idx}
                 data-skeleton="true"
                 aria-hidden="true"
-                className="dk-sticky-row h-9 [&:not(:last-child)>td]:border-b"
+                className="dk-sticky-row h-[52px] [&:not(:last-child)>td]:border-b"
               >
                 {table.getVisibleLeafColumns().map(({ id }) => (
                   <td
                     key={id}
                     className={cn(
-                      'h-9 border-[var(--border)] px-2.5 align-middle',
-                      id === 'select' && 'w-10 px-2 text-center',
-                      id === 'actions' && 'dk-col-pin px-2 text-center',
+                      'h-[52px] border-[var(--border)] px-3.5 py-2.5 align-middle',
+                      id === 'select' && 'w-11 px-2 text-center',
+                      id === 'actions' && 'dk-col-pin px-2.5 text-center',
                     )}
                   >
                     <div
                       className={cn(
-                        'console-skeleton h-3.5 rounded',
+                        'console-skeleton h-4 rounded',
                         id === 'select' || id === 'actions'
                           ? 'mx-auto w-4'
                           : 'w-3/4',
@@ -595,16 +595,16 @@ export function AccountsTable({
                   key={row.id}
                   data-account-row={row.original.id}
                   data-selected={isSelected ? 'true' : undefined}
-                  className="dk-sticky-row h-9 transition-colors [&:not(:last-child)>td]:border-b"
+                  className="dk-sticky-row h-[52px] transition-colors [&:not(:last-child)>td]:border-b"
                 >
                   {row.getVisibleCells().map((cell) => (
                     <td
                       key={cell.id}
                       className={cn(
-                        'h-9 border-[var(--border)] px-2.5 py-1 align-middle',
-                        cell.column.id === 'select' && 'w-10 px-2 text-center',
+                        'h-[52px] border-[var(--border)] px-3.5 py-2.5 align-middle',
+                        cell.column.id === 'select' && 'w-11 px-2 text-center',
                         cell.column.id === 'actions' &&
-                          'dk-col-pin px-2 text-center',
+                          'dk-col-pin px-2.5 text-center',
                       )}
                     >
                       {flexRender(

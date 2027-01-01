@@ -1,8 +1,8 @@
 {
   "schema_version": 1,
-  "baseline_admin_paths": 63,
-  "baseline_admin_operations": 111,
-  "covered_operations_count": 97,
+  "baseline_admin_paths": 64,
+  "baseline_admin_operations": 112,
+  "covered_operations_count": 98,
   "pending_operations_count": 14,
   "covered_phases": {
     "F1": [
@@ -77,6 +77,7 @@
       { "method": "DELETE", "path": "/api/proxy/groups/{group_id}" },
       { "method": "GET", "path": "/api/proxy/runtime" },
       { "method": "HEAD", "path": "/api/proxy/runtime" },
+      { "method": "POST", "path": "/api/proxy/test" },
       { "method": "GET", "path": "/api/settings" },
       { "method": "HEAD", "path": "/api/settings" },
       { "method": "POST", "path": "/api/settings" }

@@ -51,9 +51,17 @@ import type {
   ModelCatalogLineItem,
   ModelCatalogLineStatus,
   ModelCatalogSnapshot,
+  MonitorCallDetailResult,
   MonitorCallRecord,
+  MonitorDashboardDetailScope,
+  MonitorDashboardLine,
+  MonitorDashboardSeriesPoint,
+  MonitorDashboardTotals,
+  MonitorDashboardUnassigned,
+  MonitorRealtimeDashboard,
   MonitorRealtimeSnapshot,
   MonitorStageEvent,
+  MonitorStageSpan,
   OpaqueAccountIdsResult,
   OverviewStatsBucket,
   OverviewStatsBucketChannel,
@@ -93,6 +101,7 @@ import type {
   ProxySettingsRuntimeSlice,
   ProxySettingsSnapshot,
   ProxySettingsUpdateResult,
+  ProxyTestResult,
   RemoteRetentionReport,
   ResolvedPendingVerificationSummary,
   ResolvePendingVerificationResult,
@@ -179,6 +188,8 @@ export type WireProxyRegistrySnapshotResponse =
   components['schemas']['ProxyRegistrySnapshotResponse']
 export type WireProxyRuntimeResponse =
   components['schemas']['ProxyRuntimeResponse']
+export type WireProxyTestResponse =
+  components['schemas']['ProxyTestResponse']
 export type WireProxyGroupsListResponse =
   components['schemas']['ProxyGroupsListResponse']
 export type WireProxyGroupUpsertResponse =
@@ -923,6 +934,7 @@ export interface ProjectedAccountsListDto {
   page: number
   pageSize: number
   asOf: string
+  generation?: number
 }
 
 /**
@@ -1672,6 +1684,7 @@ export const accountsListEnvelopeWireSchema = z.object({
   page: posIntSchema,
   page_size: posIntSchema,
   as_of: isoTimestampSchema,
+  generation: nonNegIntSchema.optional(),
 })
 
 export function projectAccountsListResponse(
@@ -1688,6 +1701,9 @@ export function projectAccountsListResponse(
     page: parsed.page,
     pageSize: parsed.page_size,
     asOf: parsed.as_of,
+    ...(parsed.generation !== undefined
+      ? { generation: parsed.generation }
+      : {}),
   }
 }
 
@@ -2759,6 +2775,28 @@ const monitorStageNameSchema = z.enum([
   'result_save',
 ])
 const monitorStageStatusSchema = z.enum(['started', 'ok', 'failed', 'skipped'])
+const monitorLineIdSchema = z.enum(['web', 'codex', 'vivify', 'igly'])
+const monitorChannelIdSchema = z.enum(['chatgpt', 'vivify', 'igly'])
+const monitorDashboardLineKeySchema = z.enum([
+  'chatgpt:web',
+  'chatgpt:codex',
+  'vivify:vivify',
+  'igly:igly',
+])
+const monitorReasonCodeSchema = z.enum(['timeout'])
+const monitorStageSpanStatusSchema = z.enum([
+  'started',
+  'ok',
+  'failed',
+  'skipped',
+  'unknown',
+])
+const monitorDashboardRangeSecondsSchema = z.union([
+  z.literal(300),
+  z.literal(900),
+])
+const nullableNonNegIntSchema = nonNegIntSchema.nullable()
+const nullableSuccessRateSchema = z.number().finite().min(0).max(100).nullable()
 const monitorCountMapSchema = z.record(z.string(), nonNegIntSchema)
 
 const monitorStageEventWireSchema = z.object({
@@ -2766,6 +2804,7 @@ const monitorStageEventWireSchema = z.object({
   call_id: nonEmptyTrimmedStringSchema,
   trace_id: z.string().optional(),
   channel_id: z.string().optional(),
+  line_id: monitorLineIdSchema.optional(),
   model: z.string().optional(),
   stage: monitorStageNameSchema,
   status: monitorStageStatusSchema.optional(),
@@ -2779,14 +2818,17 @@ const monitorCallInfoWireSchema = z.object({
   endpoint: z.string(),
   model: z.string(),
   channel_id: z.string().optional(),
+  line_id: monitorLineIdSchema.optional(),
   operation: z.string().optional(),
   identity_id: z.string().optional(),
   status: z.number().int().min(0).optional(),
   error: z.string().optional(),
+  reason_code: monitorReasonCodeSchema.optional(),
   time: z.string().optional(),
   started_at: z.string().optional(),
   completed_at: z.string().optional(),
   duration_ms: nonNegIntSchema.optional(),
+  elapsed_ms: nonNegIntSchema.optional(),
   active: z.boolean().optional(),
   slow: z.boolean().optional(),
   current_stage: monitorStageNameSchema.optional(),
@@ -2832,6 +2874,155 @@ const monitorSummaryWireSchema = z.object({
   by_model: monitorCountMapSchema,
 })
 
+const monitorDashboardTotalsWireSchema = z.object({
+  starts: nonNegIntSchema,
+  rps: finiteNonNegNumberSchema,
+  active: nonNegIntSchema,
+  completed: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  rate_limited: nonNegIntSchema,
+  timeout: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  exceptions: nonNegIntSchema,
+  success_rate: nullableSuccessRateSchema,
+  avg_duration_ms: nullableFiniteNonNegNumberSchema,
+  p95_duration_ms: nullableNonNegIntSchema,
+  p95_approx: z.boolean(),
+  p95_lower_ms: nullableNonNegIntSchema,
+  p95_overflow: z.boolean(),
+  p95_degraded: z.boolean(),
+  duration_sample_count: nonNegIntSchema,
+  slow_count: nonNegIntSchema,
+  very_slow_count: nonNegIntSchema,
+})
+
+const monitorDashboardLineWireSchema = z
+  .object({
+    key: monitorDashboardLineKeySchema,
+    channel_id: monitorChannelIdSchema,
+    line_id: monitorLineIdSchema,
+    label: nonEmptyTrimmedStringSchema,
+    active: nonNegIntSchema,
+    assigned: nonNegIntSchema,
+    completed: nonNegIntSchema,
+    success: nonNegIntSchema,
+    failed: nonNegIntSchema,
+    rate_limited: nonNegIntSchema,
+    timeout: nonNegIntSchema,
+    unknown: nonNegIntSchema,
+    exceptions: nonNegIntSchema,
+    success_rate: nullableSuccessRateSchema,
+    avg_duration_ms: nullableFiniteNonNegNumberSchema,
+    p95_duration_ms: nullableNonNegIntSchema,
+    p95_approx: z.boolean(),
+    p95_lower_ms: nullableNonNegIntSchema,
+    p95_overflow: z.boolean(),
+    p95_degraded: z.boolean(),
+    duration_sample_count: nonNegIntSchema,
+  })
+  .superRefine((line, ctx) => {
+    if (`${line.channel_id}:${line.line_id}` !== line.key) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['key'],
+        message: 'dashboard line key 必须与 channel_id:line_id 一致',
+      })
+    }
+  })
+
+const monitorDashboardUnassignedWireSchema = z.object({
+  active: nonNegIntSchema,
+  completed: nonNegIntSchema,
+  success: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  rate_limited: nonNegIntSchema,
+  timeout: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+  exceptions: nonNegIntSchema,
+})
+
+const monitorDashboardSeriesPointWireSchema = z.object({
+  at: nonEmptyTrimmedStringSchema,
+  at_unix: nonNegIntSchema,
+  covered: z.boolean(),
+  rpm: nullableNonNegIntSchema,
+  active: nullableNonNegIntSchema,
+  p95_duration_ms: nullableNonNegIntSchema,
+  p95_overflow: z.boolean(),
+  p95_degraded: z.boolean(),
+  failed_5s: nonNegIntSchema,
+  rate_limited_5s: nonNegIntSchema,
+})
+
+const monitorDashboardDetailScopeWireSchema = z.object({
+  active_returned: nonNegIntSchema,
+  active_total: nonNegIntSchema,
+  active_capacity: nonNegIntSchema,
+  active_truncated: z.boolean(),
+  recent_returned: nonNegIntSchema,
+  recent_retained: nonNegIntSchema,
+  recent_capacity: nonNegIntSchema,
+  exceptions_returned: nonNegIntSchema,
+  exceptions_retained: nonNegIntSchema,
+  exceptions_capacity: nonNegIntSchema,
+  exceptions_truncated: z.boolean(),
+  events_returned: nonNegIntSchema,
+  events_retained: nonNegIntSchema,
+  events_capacity: nonNegIntSchema,
+})
+
+export const monitorRealtimeDashboardWireSchema = z
+  .object({
+    epoch: nonEmptyTrimmedStringSchema,
+    as_of: nonEmptyTrimmedStringSchema,
+    as_of_unix: nonNegIntSchema,
+    range_seconds: monitorDashboardRangeSecondsSchema,
+    window_seconds: posIntSchema,
+    coverage_seconds: z.number().int().min(0).max(60),
+    complete: z.boolean(),
+    clock_reset: z.boolean(),
+    totals: monitorDashboardTotalsWireSchema,
+    lines: z.array(monitorDashboardLineWireSchema),
+    unassigned: monitorDashboardUnassignedWireSchema,
+    series: z.array(monitorDashboardSeriesPointWireSchema),
+    detail_scope: monitorDashboardDetailScopeWireSchema,
+    exceptions: z.array(monitorCallInfoWireSchema),
+  })
+  .superRefine((dashboard, ctx) => {
+    if (dashboard.coverage_seconds > dashboard.window_seconds) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['coverage_seconds'],
+        message: 'coverage_seconds 不得大于 window_seconds',
+      })
+    }
+    const seenKeys = new Set<string>()
+    for (let i = 0; i < dashboard.lines.length; i += 1) {
+      const key = dashboard.lines[i]!.key
+      if (seenKeys.has(key)) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['lines', i, 'key'],
+          message: `dashboard lines 中存在重复线路键 ${key}`,
+        })
+      }
+      seenKeys.add(key)
+    }
+  })
+
+const monitorStageSpanWireSchema = z.object({
+  stage: monitorStageNameSchema,
+  status: monitorStageSpanStatusSchema,
+  started_at: z.string().optional(),
+  ended_at: z.string().optional(),
+  start_elapsed_ms: nonNegIntSchema.optional(),
+  end_elapsed_ms: nonNegIntSchema.optional(),
+  duration_ms: nullableNonNegIntSchema.optional(),
+  in_progress: z.boolean(),
+  truncated: z.boolean(),
+})
+
 export const monitorRealtimeResponseWireSchema = z.object({
   updated_at: nonEmptyTrimmedStringSchema,
   capabilities: monitorCapabilitiesWireSchema,
@@ -2844,10 +3035,14 @@ export const monitorRealtimeResponseWireSchema = z.object({
   total: nonNegIntSchema,
   limit: posIntSchema,
   offset: nonNegIntSchema,
+  dashboard: monitorRealtimeDashboardWireSchema.optional(),
 })
 
 export const monitorRealtimeDetailResponseWireSchema = z.object({
   detail: monitorCallInfoWireSchema,
+  epoch: nonEmptyTrimmedStringSchema.optional(),
+  as_of: nonEmptyTrimmedStringSchema.optional(),
+  stage_breakdown: z.array(monitorStageSpanWireSchema).optional(),
 })
 
 function projectMonitorStageEvent(
@@ -2860,6 +3055,7 @@ function projectMonitorStageEvent(
   }
   if (ev.trace_id !== undefined) out.traceId = ev.trace_id
   if (ev.channel_id !== undefined) out.channelId = ev.channel_id
+  if (ev.line_id !== undefined) out.lineId = ev.line_id
   if (ev.model !== undefined) out.model = ev.model
   if (ev.status !== undefined) out.status = ev.status
   if (ev.elapsed_ms !== undefined) out.elapsedMs = ev.elapsed_ms
@@ -2877,16 +3073,19 @@ function projectMonitorCallInfo(
     model: item.model,
   }
   if (item.channel_id !== undefined) out.channelId = item.channel_id
+  if (item.line_id !== undefined) out.lineId = item.line_id
   if (item.operation !== undefined) out.operation = item.operation
   if (item.identity_id !== undefined) out.identityId = item.identity_id
   if (item.status !== undefined) out.status = item.status
   if (item.error !== undefined) {
     out.error = sanitizeSafeErrorText(item.error) ?? ''
   }
+  if (item.reason_code !== undefined) out.reasonCode = item.reason_code
   if (item.time !== undefined) out.time = item.time
   if (item.started_at !== undefined) out.startedAt = item.started_at
   if (item.completed_at !== undefined) out.completedAt = item.completed_at
   if (item.duration_ms !== undefined) out.durationMs = item.duration_ms
+  if (item.elapsed_ms !== undefined) out.elapsedMs = item.elapsed_ms
   if (item.active !== undefined) out.active = item.active
   if (item.slow !== undefined) out.slow = item.slow
   if (item.current_stage !== undefined) out.currentStage = item.current_stage
@@ -2896,12 +3095,160 @@ function projectMonitorCallInfo(
   return out
 }
 
+function projectMonitorDashboardTotals(
+  totals: z.infer<typeof monitorDashboardTotalsWireSchema>,
+): MonitorDashboardTotals {
+  return {
+    starts: totals.starts,
+    rps: totals.rps,
+    active: totals.active,
+    completed: totals.completed,
+    success: totals.success,
+    failed: totals.failed,
+    rateLimited: totals.rate_limited,
+    timeout: totals.timeout,
+    unknown: totals.unknown,
+    exceptions: totals.exceptions,
+    successRate: totals.success_rate,
+    avgDurationMs: totals.avg_duration_ms,
+    p95DurationMs: totals.p95_duration_ms,
+    p95Approx: totals.p95_approx,
+    p95LowerMs: totals.p95_lower_ms,
+    p95Overflow: totals.p95_overflow,
+    p95Degraded: totals.p95_degraded,
+    durationSampleCount: totals.duration_sample_count,
+    slowCount: totals.slow_count,
+    verySlowCount: totals.very_slow_count,
+  }
+}
+
+function projectMonitorDashboardLine(
+  line: z.infer<typeof monitorDashboardLineWireSchema>,
+): MonitorDashboardLine {
+  return {
+    key: line.key,
+    channelId: line.channel_id,
+    lineId: line.line_id,
+    label: line.label.trim(),
+    active: line.active,
+    assigned: line.assigned,
+    completed: line.completed,
+    success: line.success,
+    failed: line.failed,
+    rateLimited: line.rate_limited,
+    timeout: line.timeout,
+    unknown: line.unknown,
+    exceptions: line.exceptions,
+    successRate: line.success_rate,
+    avgDurationMs: line.avg_duration_ms,
+    p95DurationMs: line.p95_duration_ms,
+    p95Approx: line.p95_approx,
+    p95LowerMs: line.p95_lower_ms,
+    p95Overflow: line.p95_overflow,
+    p95Degraded: line.p95_degraded,
+    durationSampleCount: line.duration_sample_count,
+  }
+}
+
+function projectMonitorDashboardUnassigned(
+  unassigned: z.infer<typeof monitorDashboardUnassignedWireSchema>,
+): MonitorDashboardUnassigned {
+  return {
+    active: unassigned.active,
+    completed: unassigned.completed,
+    success: unassigned.success,
+    failed: unassigned.failed,
+    rateLimited: unassigned.rate_limited,
+    timeout: unassigned.timeout,
+    unknown: unassigned.unknown,
+    exceptions: unassigned.exceptions,
+  }
+}
+
+function projectMonitorDashboardSeriesPoint(
+  point: z.infer<typeof monitorDashboardSeriesPointWireSchema>,
+): MonitorDashboardSeriesPoint {
+  return {
+    at: point.at.trim(),
+    atUnix: point.at_unix,
+    covered: point.covered,
+    rpm: point.rpm,
+    active: point.active,
+    p95DurationMs: point.p95_duration_ms,
+    p95Overflow: point.p95_overflow,
+    p95Degraded: point.p95_degraded,
+    failed5s: point.failed_5s,
+    rateLimited5s: point.rate_limited_5s,
+  }
+}
+
+function projectMonitorDashboardDetailScope(
+  scope: z.infer<typeof monitorDashboardDetailScopeWireSchema>,
+): MonitorDashboardDetailScope {
+  return {
+    activeReturned: scope.active_returned,
+    activeTotal: scope.active_total,
+    activeCapacity: scope.active_capacity,
+    activeTruncated: scope.active_truncated,
+    recentReturned: scope.recent_returned,
+    recentRetained: scope.recent_retained,
+    recentCapacity: scope.recent_capacity,
+    exceptionsReturned: scope.exceptions_returned,
+    exceptionsRetained: scope.exceptions_retained,
+    exceptionsCapacity: scope.exceptions_capacity,
+    exceptionsTruncated: scope.exceptions_truncated,
+    eventsReturned: scope.events_returned,
+    eventsRetained: scope.events_retained,
+    eventsCapacity: scope.events_capacity,
+  }
+}
+
+function projectMonitorRealtimeDashboard(
+  dashboard: z.infer<typeof monitorRealtimeDashboardWireSchema>,
+): MonitorRealtimeDashboard {
+  return {
+    epoch: dashboard.epoch.trim(),
+    asOf: dashboard.as_of.trim(),
+    asOfUnix: dashboard.as_of_unix,
+    rangeSeconds: dashboard.range_seconds,
+    windowSeconds: dashboard.window_seconds,
+    coverageSeconds: dashboard.coverage_seconds,
+    complete: dashboard.complete,
+    clockReset: dashboard.clock_reset,
+    totals: projectMonitorDashboardTotals(dashboard.totals),
+    lines: dashboard.lines.map(projectMonitorDashboardLine),
+    unassigned: projectMonitorDashboardUnassigned(dashboard.unassigned),
+    series: dashboard.series.map(projectMonitorDashboardSeriesPoint),
+    detailScope: projectMonitorDashboardDetailScope(dashboard.detail_scope),
+    exceptions: dashboard.exceptions.map(projectMonitorCallInfo),
+  }
+}
+
+function projectMonitorStageSpan(
+  span: z.infer<typeof monitorStageSpanWireSchema>,
+): MonitorStageSpan {
+  const out: MonitorStageSpan = {
+    stage: span.stage,
+    status: span.status,
+    durationMs: span.duration_ms ?? null,
+    inProgress: span.in_progress,
+    truncated: span.truncated,
+  }
+  if (span.started_at !== undefined) out.startedAt = span.started_at
+  if (span.ended_at !== undefined) out.endedAt = span.ended_at
+  if (span.start_elapsed_ms !== undefined) {
+    out.startElapsedMs = span.start_elapsed_ms
+  }
+  if (span.end_elapsed_ms !== undefined) out.endElapsedMs = span.end_elapsed_ms
+  return out
+}
+
 export function parseMonitorRealtimeResponse(
   raw: unknown,
   fetchedAt: string = new Date().toISOString(),
 ): MonitorRealtimeSnapshot {
   const parsed = monitorRealtimeResponseWireSchema.parse(raw)
-  return {
+  const out: MonitorRealtimeSnapshot = {
     updatedAt: parsed.updated_at.trim(),
     fetchedAt,
     capabilities: {
@@ -2948,6 +3295,10 @@ export function parseMonitorRealtimeResponse(
     limit: parsed.limit,
     offset: parsed.offset,
   }
+  if (parsed.dashboard !== undefined) {
+    out.dashboard = projectMonitorRealtimeDashboard(parsed.dashboard)
+  }
+  return out
 }
 
 export function parseMonitorRealtimeDetailResponse(
@@ -2955,6 +3306,21 @@ export function parseMonitorRealtimeDetailResponse(
 ): MonitorCallRecord {
   const parsed = monitorRealtimeDetailResponseWireSchema.parse(raw)
   return projectMonitorCallInfo(parsed.detail)
+}
+
+export function parseMonitorRealtimeDetailWithMetaResponse(
+  raw: unknown,
+): MonitorCallDetailResult {
+  const parsed = monitorRealtimeDetailResponseWireSchema.parse(raw)
+  const out: MonitorCallDetailResult = {
+    detail: projectMonitorCallInfo(parsed.detail),
+  }
+  if (parsed.epoch !== undefined) out.epoch = parsed.epoch.trim()
+  if (parsed.as_of !== undefined) out.asOf = parsed.as_of.trim()
+  if (parsed.stage_breakdown !== undefined) {
+    out.stageBreakdown = parsed.stage_breakdown.map(projectMonitorStageSpan)
+  }
+  return out
 }
 
 // ---------------------------------------------------------------------------
@@ -4382,6 +4748,29 @@ export function parseProxyRuntimeResponse(raw: unknown): ProxyRuntimeSnapshot {
   }
 }
 
+const proxyTestResponseWireSchema = z.object({
+  reachable: z.boolean(),
+  status: nonNegIntSchema,
+  latency_ms: nonNegIntSchema,
+  masked_proxy: z.string(),
+  reason: z.string(),
+  checked_at: isoTimestampSchema,
+})
+
+export function parseProxyTestResponse(raw: unknown): ProxyTestResult {
+  const parsed = proxyTestResponseWireSchema.parse(raw)
+  const safeMaskedProxy = maskEmbeddedCredentials(parsed.masked_proxy.trim())
+  const safeReason = sanitizeSafeErrorText(parsed.reason) ?? ''
+  return {
+    reachable: parsed.reachable,
+    status: parsed.status,
+    latencyMs: parsed.latency_ms,
+    maskedProxy: safeMaskedProxy,
+    reason: safeReason,
+    checkedAt: parsed.checked_at,
+  }
+}
+
 // 仅白名单投影 /api/settings 的 F3 代理切片，严格丢弃所有 F5 非代理字段与敏感凭据
 const settingsBasicProxyWireSchema = z.object({
   proxy: z.string().optional(),
@@ -5169,6 +5558,8 @@ const imageTaskPageSizeWireSchema = z.union([
   z.literal(20),
   z.literal(50),
   z.literal(100),
+  z.literal(200),
+  z.literal(500),
 ])
 
 const imageTasksListResponseWireSchema = z.object({

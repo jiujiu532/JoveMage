@@ -25,10 +25,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
+	"time"
 
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 )
@@ -405,4 +408,345 @@ func bodyFloat(value any, fallback float64) float64 {
 		}
 	}
 	return fallback
+}
+
+const (
+	defaultProxyTestTargetURL = "https://chatgpt.com"
+	defaultProxyTestTimeoutMS = 8000
+	minProxyTestTimeoutMS     = 1000
+	maxProxyTestTimeoutMS     = 15000
+)
+
+type proxyTestResponse struct {
+	Reachable   bool   `json:"reachable"`
+	Status      int    `json:"status"`
+	LatencyMS   int    `json:"latency_ms"`
+	MaskedProxy string `json:"masked_proxy"`
+	Reason      string `json:"reason"`
+	CheckedAt   string `json:"checked_at"`
+}
+
+// handleAPIProxyTest 实现只读代理连通性探测接口（POST /api/proxy/test）：
+//   - 仅限已登录管理员并经 SameOrigin/CSRF 校验，响应头强制 Cache-Control: no-store；
+//   - 严格只读：不修改任何配置、内存注册表、节点健康状态或数据库；
+//   - 支持 proxy_url / profile_id / group_id(+node_id) / egress:"default" 四选一互斥定位；
+//   - 复用 proxy.NewProber 强制经代理探测（RequireProxy=true，绝不回退直连），并对响应做双层凭据脱敏。
+func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
+	if r.Method != http.MethodPost {
+		s.methodNotAllowed(w, r)
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	if _, ok := s.requireAdmin(w, r); !ok {
+		return
+	}
+
+	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "读取请求体失败", nil)
+		return
+	}
+	if len(strings.TrimSpace(string(bodyBytes))) == 0 {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请求体不能为空", nil)
+		return
+	}
+	var raw map[string]any
+	if err := jsonio.Unmarshal(bodyBytes, &raw); err != nil || raw == nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请求体必须是合法 JSON 对象", nil)
+		return
+	}
+
+	proxyURL, err := strictStringField(raw, "proxy_url")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	profileID, err := strictStringField(raw, "profile_id")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	groupID, err := strictStringField(raw, "group_id")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	nodeID, err := strictStringField(raw, "node_id")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	egress, err := strictStringField(raw, "egress")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+	targetURL, err := strictStringField(raw, "target_url")
+	if err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+
+	proxyURL = strings.TrimSpace(proxyURL)
+	profileID = strings.TrimSpace(profileID)
+	groupID = strings.TrimSpace(groupID)
+	nodeID = strings.TrimSpace(nodeID)
+	egress = strings.TrimSpace(egress)
+	targetURL = strings.TrimSpace(targetURL)
+
+	timeoutMS := defaultProxyTestTimeoutMS
+	if rawTimeout, hasTimeout := raw["timeout_ms"]; hasTimeout && rawTimeout != nil {
+		parsedTimeout, tErr := strictIntField(raw, "timeout_ms")
+		if tErr != nil {
+			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", tErr.Error(), nil)
+			return
+		}
+		if parsedTimeout < minProxyTestTimeoutMS || parsedTimeout > maxProxyTestTimeoutMS {
+			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request",
+				fmt.Sprintf("timeout_ms 必须在 %d 到 %d 毫秒之间", minProxyTestTimeoutMS, maxProxyTestTimeoutMS), nil)
+			return
+		}
+		timeoutMS = parsedTimeout
+	}
+
+	if targetURL == "" {
+		targetURL = defaultProxyTestTargetURL
+	}
+	if err := validateProxyTestTargetURL(targetURL); err != nil {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		return
+	}
+
+	locatorCount := 0
+	if proxyURL != "" {
+		locatorCount++
+	}
+	if profileID != "" {
+		locatorCount++
+	}
+	if groupID != "" {
+		locatorCount++
+	}
+	if egress != "" {
+		locatorCount++
+	}
+	if locatorCount == 0 {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请指定 proxy_url、profile_id、group_id 或 egress 之一", nil)
+		return
+	}
+	if locatorCount > 1 {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "proxy_url、profile_id、group_id 与 egress 只能指定其一", nil)
+		return
+	}
+	if nodeID != "" && groupID == "" {
+		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "指定 node_id 时必须同时提供 group_id", nil)
+		return
+	}
+
+	rawCfg := map[string]any{}
+	if cfg := s.config(); cfg != nil {
+		if loaded := cfg.Raw(); loaded != nil {
+			rawCfg = loaded
+		}
+	}
+
+	var (
+		resolvedProxy string
+		directNotice  bool
+		statusCode    int
+		errCode       string
+		errMsg        string
+	)
+	switch {
+	case proxyURL != "":
+		resolvedProxy, statusCode, errCode, errMsg = validateDirectTestProxyURL(proxyURL)
+	case profileID != "":
+		resolvedProxy, statusCode, errCode, errMsg = resolveProfileRawProxyForTest(rawCfg, profileID)
+	case groupID != "":
+		resolvedProxy, statusCode, errCode, errMsg = resolveGroupRawProxyForTest(rawCfg, groupID, nodeID)
+	case egress != "":
+		if !strings.EqualFold(egress, "default") {
+			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "egress 仅支持 default", nil)
+			return
+		}
+		resolvedProxy, directNotice, statusCode, errCode, errMsg = resolveDefaultEgressProxyForTest(rawCfg)
+	}
+	if statusCode != 0 {
+		s.writeProxyError(w, r, statusCode, errCode, errMsg, nil)
+		return
+	}
+	if directNotice {
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, proxyTestResponse{
+			Reachable:   false,
+			Status:      0,
+			LatencyMS:   0,
+			MaskedProxy: proxy.SourceDirect,
+			Reason:      "当前默认出口为直连模式，未配置代理地址",
+			CheckedAt:   time.Now().UTC().Format(time.RFC3339),
+		})
+		return
+	}
+
+	prober := proxy.NewProber(nil, nil)
+	probeRes := prober.Probe(r.Context(), proxy.ProbeRequest{
+		ProxyURL:  resolvedProxy,
+		TargetURL: targetURL,
+		Timeout:   time.Duration(timeoutMS) * time.Millisecond,
+	})
+
+	maskedProxy := proxy.MaskProxyURL(resolvedProxy)
+	if maskedProxy == "" {
+		maskedProxy = proxy.MaskProxyURL(probeRes.MaskedProxy)
+	}
+	reason := ""
+	if strings.TrimSpace(probeRes.Reason) != "" {
+		reason = observability.RedactAuth(proxy.MaskProxyCredentials(probeRes.Reason), 300)
+	}
+	checkedAt := probeRes.CheckedAt.UTC()
+	if checkedAt.IsZero() {
+		checkedAt = time.Now().UTC()
+	}
+
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, proxyTestResponse{
+		Reachable:   probeRes.Reachable,
+		Status:      probeRes.Status,
+		LatencyMS:   probeRes.LatencyMS,
+		MaskedProxy: maskedProxy,
+		Reason:      reason,
+		CheckedAt:   checkedAt.Format(time.RFC3339),
+	})
+}
+
+func validateProxyTestTargetURL(target string) error {
+	if strings.ContainsAny(target, "\r\n\x00 \t") {
+		return errors.New("target_url 包含非法空白或控制字符")
+	}
+	parsed, err := url.Parse(target)
+	if err != nil {
+		return errors.New("target_url 格式无效，仅允许 http:// 或 https:// 地址")
+	}
+	scheme := strings.ToLower(strings.TrimSpace(parsed.Scheme))
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Host) == "" {
+		return errors.New("target_url 仅允许有效的 http:// 或 https:// 地址")
+	}
+	return nil
+}
+
+func validateDirectTestProxyURL(raw string) (string, int, string, string) {
+	trimmed := strings.TrimSpace(raw)
+	if trimmed == "" {
+		return "", http.StatusBadRequest, "invalid_request", "代理地址不能为空"
+	}
+	if strings.Contains(strings.ToLower(trimmed), "[redacted]") ||
+		strings.Contains(trimmed, "***") ||
+		strings.Contains(trimmed, "••••") {
+		return "", http.StatusBadRequest, "invalid_request", "代理地址包含脱敏占位符，请输入完整的代理地址后再测试"
+	}
+	if strings.ContainsAny(trimmed, "\r\n\x00 \t") {
+		return "", http.StatusBadRequest, "invalid_request", "代理地址包含非法空白或控制字符"
+	}
+	lower := strings.ToLower(trimmed)
+	if lower == proxy.SourceDirect || lower == "global" ||
+		strings.HasPrefix(lower, "profile:") || strings.HasPrefix(lower, "group:") {
+		return "", http.StatusBadRequest, "invalid_request", "proxy_url 必须是具体的代理地址，不支持 direct/global/profile:/group: 引用"
+	}
+	normalized := proxy.NormalizeProxyURL(trimmed)
+	parsed, err := url.Parse(normalized)
+	if err != nil || strings.TrimSpace(parsed.Host) == "" {
+		return "", http.StatusBadRequest, "invalid_request", "代理地址格式无效，仅支持 http://、https://、socks5://、socks5h:// 或 host:port"
+	}
+	switch strings.ToLower(parsed.Scheme) {
+	case "http", "https", "socks5h":
+		return normalized, 0, "", ""
+	default:
+		return "", http.StatusBadRequest, "invalid_request", "不支持的代理协议，仅支持 http、https、socks5 与 socks5h"
+	}
+}
+
+func resolveProfileRawProxyForTest(rawCfg map[string]any, profileID string) (string, int, string, string) {
+	want := proxy.SlugID(proxy.StripPrefix(profileID, "profile:"))
+	if want == "" {
+		return "", http.StatusBadRequest, "invalid_request", "profile_id 无效"
+	}
+	for _, item := range proxy.ConfigList(rawCfg["proxy_profiles"]) {
+		if proxy.SlugID(cleanString(item["id"])) != want {
+			continue
+		}
+		rawURL := strings.TrimSpace(cleanString(item["proxy"]))
+		if rawURL == "" {
+			return "", http.StatusBadRequest, "invalid_request", "该命名代理配置未设置代理地址"
+		}
+		return validateDirectTestProxyURL(rawURL)
+	}
+	return "", http.StatusNotFound, "not_found", "未找到指定的命名代理配置"
+}
+
+func resolveGroupRawProxyForTest(rawCfg map[string]any, groupID, nodeID string) (string, int, string, string) {
+	wantGroup := proxy.SlugID(proxy.StripPrefix(groupID, "group:"))
+	if wantGroup == "" {
+		return "", http.StatusBadRequest, "invalid_request", "group_id 无效"
+	}
+	for _, groupItem := range proxy.ConfigList(rawCfg["proxy_groups"]) {
+		if proxy.SlugID(cleanString(groupItem["id"])) != wantGroup {
+			continue
+		}
+		rawNodes := proxy.ConfigList(groupItem["nodes"])
+		if nodeID != "" {
+			wantNodeSlug := proxy.SlugID(nodeID)
+			for idx, node := range rawNodes {
+				rawNodeID := cleanString(node["id"])
+				effectiveID := rawNodeID
+				if effectiveID == "" {
+					effectiveID = fmt.Sprintf("node-%d", idx+1)
+				}
+				if rawNodeID == nodeID || effectiveID == nodeID ||
+					(wantNodeSlug != "" && proxy.SlugID(effectiveID) == wantNodeSlug) {
+					rawURL := strings.TrimSpace(cleanString(node["url"]))
+					if rawURL == "" {
+						return "", http.StatusBadRequest, "invalid_request", "该代理节点未设置代理地址"
+					}
+					return validateDirectTestProxyURL(rawURL)
+				}
+			}
+			return "", http.StatusNotFound, "not_found", "未在代理组中找到指定节点"
+		}
+		for _, node := range rawNodes {
+			if !bodyBool(node["enabled"], true) {
+				continue
+			}
+			if rawURL := strings.TrimSpace(cleanString(node["url"])); rawURL != "" {
+				return validateDirectTestProxyURL(rawURL)
+			}
+		}
+		return "", http.StatusBadRequest, "invalid_request", "该代理组暂无已启用的可用代理节点"
+	}
+	return "", http.StatusNotFound, "not_found", "未找到指定的代理组"
+}
+
+func resolveDefaultEgressProxyForTest(rawCfg map[string]any) (string, bool, int, string, string) {
+	defaultRef := strings.TrimSpace(cleanString(rawCfg["proxy"]))
+	if defaultRef == "" {
+		if basic, ok := rawCfg["basic"].(map[string]any); ok {
+			defaultRef = strings.TrimSpace(cleanString(basic["proxy"]))
+		}
+	}
+	if defaultRef == "" {
+		if rt, ok := rawCfg["proxy_runtime"].(map[string]any); ok {
+			defaultRef = strings.TrimSpace(cleanString(rt["single_proxy"]))
+		}
+	}
+	lower := strings.ToLower(defaultRef)
+	if defaultRef == "" || lower == proxy.SourceDirect || lower == "global" {
+		return "", true, 0, "", ""
+	}
+	if strings.HasPrefix(lower, "profile:") {
+		u, status, code, msg := resolveProfileRawProxyForTest(rawCfg, defaultRef)
+		return u, false, status, code, msg
+	}
+	if strings.HasPrefix(lower, "group:") {
+		u, status, code, msg := resolveGroupRawProxyForTest(rawCfg, defaultRef, "")
+		return u, false, status, code, msg
+	}
+	u, status, code, msg := validateDirectTestProxyURL(defaultRef)
+	return u, false, status, code, msg
 }

@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Activity,
   AlertTriangle,
   Layers,
   Loader2,
@@ -16,9 +17,12 @@ import type {
   ProxyGroupsListSnapshot,
   ProxyGroupStrategy,
   ProxyNodeInput,
+  ProxyTestInput,
+  ProxyTestResult,
 } from '@/contracts/console'
 import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/console/EmptyState'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -39,6 +43,7 @@ import {
 import { StretchSwitch } from '@/components/ui/stretch-switch'
 import {
   DEFAULT_NODE_CONCURRENCY,
+  MASKED_PROXY_TEST_ERROR,
   MASKED_URL_VALIDATION_ERROR,
   MAX_NODE_CONCURRENCY,
   MAX_ROTATION_MINUTES,
@@ -47,6 +52,8 @@ import {
   containsMaskedProxyToken,
   createProxyIdempotencyKey,
   formatConcurrencyLabel,
+  formatProxyTestError,
+  formatProxyTestResult,
   formatStrategyLabel,
   hasAsciiSlugChar,
   hasProxyCredentials,
@@ -54,6 +61,7 @@ import {
   parseStrictRotationMinutes,
   restoreProxyFocus,
   validateCustomProxyUrl,
+  type ProxyConnectivityFeedback,
 } from './proxyHelpers'
 
 export interface ProxyGroupEditorModalHandle {
@@ -79,6 +87,10 @@ export interface ProxyGroupEditorModalProps {
   onSaveGroup: (input: ProxyGroupSaveInput) => Promise<ProxyGroupSaveResult>
   onReloadGroups: () => Promise<ProxyGroupsListSnapshot | null>
   onSavedSuccess: (result: ProxyGroupSaveResult) => Promise<void>
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
   onRequestClose: () => void
   onForceClose: () => void
   onDirtyChange: (dirty: boolean) => void
@@ -301,6 +313,10 @@ interface ProxyGroupEditorModalBodyProps {
   onSaveGroup: (input: ProxyGroupSaveInput) => Promise<ProxyGroupSaveResult>
   onReloadGroups: () => Promise<ProxyGroupsListSnapshot | null>
   onSavedSuccess: (result: ProxyGroupSaveResult) => Promise<void>
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
   onRequestClose: () => void
   onForceClose: () => void
   onDirtyChange: (dirty: boolean) => void
@@ -317,6 +333,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
     onSaveGroup,
     onReloadGroups,
     onSavedSuccess,
+    onTestConnectivity,
     onRequestClose,
     onForceClose,
     onDirtyChange,
@@ -346,6 +363,12 @@ const ProxyGroupEditorModalBody = React.forwardRef<
     string | null
   >(null)
   const [saving, setSaving] = React.useState(false)
+  const [testingNodes, setTestingNodes] = React.useState<
+    Record<string, boolean>
+  >({})
+  const [nodeTestResults, setNodeTestResults] = React.useState<
+    Record<string, ProxyConnectivityFeedback>
+  >({})
 
   const nodeSeqRef = React.useRef(1)
   const savingRef = React.useRef(false)
@@ -353,19 +376,70 @@ const ProxyGroupEditorModalBody = React.forwardRef<
   const mountedRef = React.useRef(true)
   const epochRef = React.useRef(sessionEpoch)
   const baselineRef = React.useRef(baseline)
+  const draftRef = React.useRef(draft)
   const conflictStateRef = React.useRef<GroupConflictState | null>(conflictState)
+  const testingNodeSetRef = React.useRef<Set<string>>(new Set())
+  const nodeAbortMapRef = React.useRef<Map<string, AbortController>>(new Map())
+  const nodeProbeSeqRef = React.useRef<Map<string, number>>(new Map())
 
   React.useLayoutEffect(() => {
     epochRef.current = sessionEpoch
     baselineRef.current = baseline
+    draftRef.current = draft
     conflictStateRef.current = conflictState
   })
 
   React.useEffect(() => {
     mountedRef.current = true
+    const abortMap = nodeAbortMapRef.current
+    const activeSet = testingNodeSetRef.current
+    const probeSeqMap = nodeProbeSeqRef.current
     return () => {
       mountedRef.current = false
+      for (const [key, seq] of probeSeqMap.entries()) {
+        probeSeqMap.set(key, seq + 1)
+      }
+      for (const controller of abortMap.values()) {
+        controller.abort()
+      }
+      abortMap.clear()
+      activeSet.clear()
     }
+  }, [])
+
+  const abortNodeTest = React.useCallback((clientKey: string) => {
+    nodeProbeSeqRef.current.set(
+      clientKey,
+      (nodeProbeSeqRef.current.get(clientKey) ?? 0) + 1,
+    )
+    nodeAbortMapRef.current.get(clientKey)?.abort()
+    nodeAbortMapRef.current.delete(clientKey)
+    testingNodeSetRef.current.delete(clientKey)
+    setTestingNodes((prev) => {
+      if (!prev[clientKey]) return prev
+      const next = { ...prev }
+      delete next[clientKey]
+      return next
+    })
+    setNodeTestResults((prev) => {
+      if (!prev[clientKey]) return prev
+      const next = { ...prev }
+      delete next[clientKey]
+      return next
+    })
+  }, [])
+
+  const abortAllNodeTests = React.useCallback(() => {
+    for (const [key, seq] of nodeProbeSeqRef.current.entries()) {
+      nodeProbeSeqRef.current.set(key, seq + 1)
+    }
+    for (const controller of nodeAbortMapRef.current.values()) {
+      controller.abort()
+    }
+    nodeAbortMapRef.current.clear()
+    testingNodeSetRef.current.clear()
+    setTestingNodes({})
+    setNodeTestResults({})
   }, [])
 
   const updateConflictState = React.useCallback(
@@ -393,6 +467,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
           setFormAlert(null)
         }
       }
+      draftRef.current = next
       setDraft(next)
       onDirtyChange(isGroupDraftDirty(compareBase, next))
     },
@@ -412,15 +487,20 @@ const ProxyGroupEditorModalBody = React.forwardRef<
     ref,
     () => ({
       clearSensitiveInputs: () => {
-        setDraft((prev) => ({
-          ...prev,
-          nodes: prev.nodes.map((node) =>
-            hasProxyCredentials(node.url) ? { ...node, url: '' } : node,
-          ),
-        }))
+        abortAllNodeTests()
+        setDraft((prev) => {
+          const next = {
+            ...prev,
+            nodes: prev.nodes.map((node) =>
+              hasProxyCredentials(node.url) ? { ...node, url: '' } : node,
+            ),
+          }
+          draftRef.current = next
+          return next
+        })
       },
     }),
-    [],
+    [abortAllNodeTests],
   )
 
   const handleAddNode = () => {
@@ -444,6 +524,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
   }
 
   const handleRemoveNode = (clientKey: string) => {
+    abortNodeTest(clientKey)
     setFormAlert(null)
     setFieldErrors((prev) => {
       const nextNodes = { ...prev.nodes }
@@ -460,6 +541,9 @@ const ProxyGroupEditorModalBody = React.forwardRef<
     clientKey: string,
     patch: Partial<NodeDraft>,
   ) => {
+    if (patch.url !== undefined) {
+      abortNodeTest(clientKey)
+    }
     setFormAlert(null)
     setFieldErrors((prev) => {
       if (!prev.nodes[clientKey]) return prev
@@ -473,6 +557,123 @@ const ProxyGroupEditorModalBody = React.forwardRef<
         node.clientKey === clientKey ? { ...node, ...patch } : node,
       ),
     })
+  }
+
+  const handleTestNodeUrl = async (node: NodeDraft) => {
+    if (!onTestConnectivity || testingNodeSetRef.current.has(node.clientKey)) {
+      return
+    }
+    const trimmedUrl = node.url.trim()
+    if (!trimmedUrl) {
+      setNodeTestResults((prev) => ({
+        ...prev,
+        [node.clientKey]: {
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '无法测试',
+          reason: '请先填写节点代理地址后再测试连通性。',
+          checkedAt: null,
+        },
+      }))
+      return
+    }
+    if (containsMaskedProxyToken(trimmedUrl)) {
+      setNodeTestResults((prev) => ({
+        ...prev,
+        [node.clientKey]: {
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '需完整地址',
+          reason: MASKED_PROXY_TEST_ERROR,
+          checkedAt: null,
+        },
+      }))
+      return
+    }
+    const urlErr = validateCustomProxyUrl(trimmedUrl, '代理节点地址')
+    if (urlErr) {
+      setNodeTestResults((prev) => ({
+        ...prev,
+        [node.clientKey]: {
+          ok: false,
+          status: 0,
+          latencyMs: null,
+          maskedProxy: '',
+          summary: '地址无效',
+          reason: urlErr,
+          checkedAt: null,
+        },
+      }))
+      return
+    }
+
+    nodeAbortMapRef.current.get(node.clientKey)?.abort()
+    const controller = new AbortController()
+    nodeAbortMapRef.current.set(node.clientKey, controller)
+    testingNodeSetRef.current.add(node.clientKey)
+
+    const seq = (nodeProbeSeqRef.current.get(node.clientKey) ?? 0) + 1
+    nodeProbeSeqRef.current.set(node.clientKey, seq)
+    const startEpoch = epochRef.current
+
+    setTestingNodes((prev) => ({ ...prev, [node.clientKey]: true }))
+
+    const nodeStillExists = () =>
+      draftRef.current.nodes.some((item) => item.clientKey === node.clientKey)
+
+    try {
+      const result = await onTestConnectivity(
+        { proxyUrl: trimmedUrl },
+        controller.signal,
+      )
+      if (
+        controller.signal.aborted ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        nodeProbeSeqRef.current.get(node.clientKey) !== seq ||
+        !nodeStillExists()
+      ) {
+        return
+      }
+      setNodeTestResults((prev) => ({
+        ...prev,
+        [node.clientKey]: formatProxyTestResult(result),
+      }))
+    } catch (error) {
+      if (
+        controller.signal.aborted ||
+        isAbortError(error) ||
+        !mountedRef.current ||
+        epochRef.current !== startEpoch ||
+        nodeProbeSeqRef.current.get(node.clientKey) !== seq ||
+        !nodeStillExists()
+      ) {
+        return
+      }
+      setNodeTestResults((prev) => ({
+        ...prev,
+        [node.clientKey]: formatProxyTestError(error),
+      }))
+    } finally {
+      if (nodeAbortMapRef.current.get(node.clientKey) === controller) {
+        nodeAbortMapRef.current.delete(node.clientKey)
+      }
+      if (nodeProbeSeqRef.current.get(node.clientKey) === seq) {
+        testingNodeSetRef.current.delete(node.clientKey)
+        if (mountedRef.current) {
+          setTestingNodes((prev) => {
+            if (!prev[node.clientKey]) return prev
+            const next = { ...prev }
+            delete next[node.clientKey]
+            return next
+          })
+        }
+      }
+    }
   }
 
   const hasMaskedNodeUrl = draft.nodes.some((node) =>
@@ -642,6 +843,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
 
   const handleDiscardAndLoadLatest = () => {
     if (!conflictState) return
+    abortAllNodeTests()
     if (
       editorSession.mode === 'edit' &&
       conflictState.latestSnapshot &&
@@ -675,9 +877,35 @@ const ProxyGroupEditorModalBody = React.forwardRef<
       setServerTargetDeleted(false)
       updateConflictState(null)
       setFormAlert(null)
+      setFieldErrors({ nodes: {} })
       const resetBase = buildInitialGroupDraft(editorSession.baseGroup)
       applyDraft(resetBase, resetBase)
+      toast.info('已放弃本地草稿并重置为最新基线')
+      return
     }
+    // 兜底：409 重载列表失败（latestSnapshot === null）时恢复至打开前初始基线并解除冲突禁用态
+    setActiveGeneration(editorSession.frozenGeneration)
+    setServerTargetDeleted(false)
+    updateConflictState(null)
+    setFormAlert(null)
+    setFieldErrors({ nodes: {} })
+    const fallbackBase = buildInitialGroupDraft(editorSession.baseGroup)
+    applyDraft(fallbackBase, fallbackBase)
+    toast.info('已放弃本地草稿，恢复至打开前的初始内容')
+  }
+
+  const handleConflictContinueEditing = () => {
+    if (
+      !conflictState?.latestSnapshot ||
+      !isValidGeneration(conflictState.latestSnapshot.generation)
+    ) {
+      return
+    }
+    const nextGen = conflictState.latestSnapshot.generation
+    setActiveGeneration(nextGen)
+    updateConflictState(null)
+    setFormAlert(null)
+    toast.info(`已切换至最新基线 v${nextGen}，可继续核对与编辑草稿`)
   }
 
   const handleConflictResubmit = () => {
@@ -811,12 +1039,12 @@ const ProxyGroupEditorModalBody = React.forwardRef<
               </div>
             )}
 
-            {/* 409 版本冲突对比面板 */}
+            {/* 409 版本冲突精简对比面板（避免压死下方节点表单） */}
             {conflictState && (
               <div
                 role="alert"
                 aria-label="代理组版本冲突对比"
-                className="space-y-3 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/45 p-3.5 text-[12px]"
+                className="space-y-2.5 rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)]/40 p-3 text-[12px]"
               >
                 <div className="flex items-start gap-2">
                   <AlertTriangle
@@ -826,7 +1054,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                   />
                   <div className="min-w-0 space-y-0.5">
                     <p className="font-medium text-[var(--foreground)] tabular-nums">
-                      检测到代理组版本冲突（提交基于 v
+                      代理组版本已变更（原基线 v
                       {conflictState.previousGeneration}
                       {conflictState.latestSnapshot &&
                       isValidGeneration(conflictState.latestSnapshot.generation)
@@ -837,7 +1065,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                       ）
                     </p>
                     <p className="text-[var(--muted-foreground)]">
-                      您的整组草稿已保留，系统不会静默合并不同节点或策略。请核对服务端最新状态后手动选择操作。
+                      整组草稿已保留；可刷新基线继续编辑核对，或确认后按最新基线提交。
                     </p>
                   </div>
                 </div>
@@ -847,60 +1075,52 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                     {conflictState.reloadError}
                   </div>
                 ) : conflictState.serverGroup ? (
-                  <div className="grid grid-cols-1 gap-3 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2.5 sm:grid-cols-2">
-                    <div className="space-y-1">
+                  <div className="grid grid-cols-1 gap-2 border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 sm:grid-cols-2">
+                    <div className="space-y-0.5">
                       <p className="text-[11.5px] font-semibold text-[var(--muted-foreground)]">
-                        服务端最新状态
+                        服务端最新
                       </p>
-                      <p>
-                        名称：{conflictState.serverGroup.name}（
+                      <p className="truncate">
+                        {conflictState.serverGroup.name}（
                         {conflictState.serverGroup.enabled ? '已启用' : '已停用'}
                         ）
                       </p>
-                      <p>
-                        策略：
-                        {formatStrategyLabel(conflictState.serverGroup.strategy)}
-                        （轮换 {conflictState.serverGroup.rotationIntervalMinutes}{' '}
-                        分钟）
-                      </p>
-                      <p className="tabular-nums">
-                        节点数：{conflictState.serverGroup.nodes.length} 个（启用{' '}
+                      <p className="text-[11.5px] text-[var(--muted-foreground)] tabular-nums">
+                        {formatStrategyLabel(conflictState.serverGroup.strategy)} ·{' '}
+                        {conflictState.serverGroup.nodes.length} 节点（启用{' '}
                         {
                           conflictState.serverGroup.nodes.filter((n) => n.enabled)
                             .length
-                        }{' '}
-                        个）
+                        }
+                        ）
                       </p>
                     </div>
 
-                    <div className="space-y-1 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
+                    <div className="space-y-0.5 border-t border-[var(--border)] pt-2 sm:border-t-0 sm:border-l sm:pt-0 sm:pl-3">
                       <p className="text-[11.5px] font-semibold text-[var(--primary-text)]">
-                        你的待提交草稿
+                        你的草稿
                       </p>
-                      <p>
-                        名称：{draft.name || '—'}（
-                        {draft.enabled ? '已启用' : '已停用'}）
+                      <p className="truncate">
+                        {draft.name || '—'}（{draft.enabled ? '已启用' : '已停用'}
+                        ）
                       </p>
-                      <p>
-                        策略：{formatStrategyLabel(draft.strategy)}（轮换{' '}
-                        {draft.rotationText || '0'} 分钟）
-                      </p>
-                      <p className="tabular-nums">
-                        节点数：{draft.nodes.length} 个（启用{' '}
-                        {draft.nodes.filter((n) => n.enabled).length} 个）
+                      <p className="text-[11.5px] text-[var(--muted-foreground)] tabular-nums">
+                        {formatStrategyLabel(draft.strategy)} ·{' '}
+                        {draft.nodes.length} 节点（启用{' '}
+                        {draft.nodes.filter((n) => n.enabled).length}）
                       </p>
                     </div>
                   </div>
                 ) : (
-                  <div className="space-y-2">
+                  <div className="space-y-1.5">
                     <p className="border-y border-[var(--border)] bg-[var(--card)]/75 px-3 py-2 text-[var(--muted-foreground)]">
                       {editorSession.mode === 'edit'
-                        ? '该代理组在服务端已被其他操作删除；重新提交将按当前草稿重新创建，或选择放弃并关闭。'
-                        : '服务端代理配置版本号已更新，当前尚未存在同名 ID 代理组，可确认后以最新版本继续提交。'}
+                        ? '该代理组在服务端已被删除；确认提交将按当前草稿新建，或放弃并关闭。'
+                        : '服务端代理配置版本号已更新，可刷新基线继续编辑或按最新基线提交。'}
                     </p>
                     {deletedTargetMaskedUrlsBlocked && (
                       <p className="border-l-2 border-[var(--status-abnormal)] pl-3 text-[var(--status-abnormal)]">
-                        原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请将所有含遮罩节点替换为完整新代理地址后再提交，或选择放弃并关闭。
+                        原代理组已在服务端被删除，草稿中仍包含已遮罩口令（[REDACTED]@）的节点地址；删除后已遮罩凭据无法再保留，请刷新基线后替换为完整新地址再提交，或放弃并关闭。
                       </p>
                     )}
                   </div>
@@ -908,13 +1128,26 @@ const ProxyGroupEditorModalBody = React.forwardRef<
 
                 <div className="flex flex-wrap items-center justify-end gap-2">
                   <Button
-                    variant="outline"
+                    variant="ghost"
                     size="sm"
                     disabled={saving}
                     onClick={handleDiscardAndLoadLatest}
                   >
-                    放弃草稿并加载最新
+                    {conflictState.reloadError !== null
+                      ? '放弃草稿'
+                      : '放弃草稿加载最新'}
                   </Button>
+                  {conflictState.latestSnapshot &&
+                    isValidGeneration(conflictState.latestSnapshot.generation) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        disabled={saving || outcomeUnknownLocked}
+                        onClick={handleConflictContinueEditing}
+                      >
+                        以最新基线继续编辑
+                      </Button>
+                    )}
                   <Button
                     variant="primary"
                     size="sm"
@@ -927,7 +1160,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                     }
                     onClick={handleConflictResubmit}
                   >
-                    以最新版本重新提交我的草稿
+                    以最新基线提交草稿
                   </Button>
                 </div>
               </div>
@@ -1187,7 +1420,7 @@ const ProxyGroupEditorModalBody = React.forwardRef<
               tone="neutral"
               icon={<Layers strokeWidth={1.75} />}
               title="暂无代理节点"
-              description="点击上方「添加节点」配置出口地址，新建节点默认并发上限为 30。"
+              description="添加出口节点后可按调度策略分配流量，新节点默认并发上限为 30。"
               className="min-h-32 py-6"
             />
           ) : (
@@ -1200,6 +1433,8 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                 const parsedConc = parseStrictConcurrencyLimit(
                   node.concurrencyText,
                 )
+                const isTestingNode = Boolean(testingNodes[node.clientKey])
+                const nodeProbeResult = nodeTestResults[node.clientKey]
 
                 return (
                   <div
@@ -1224,7 +1459,36 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                         )}
                       </div>
 
-                      <div className="flex items-center gap-2.5">
+                      <div className="flex flex-wrap items-center gap-2">
+                        {onTestConnectivity && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="xs"
+                            disabled={saving || isTestingNode}
+                            aria-busy={isTestingNode || undefined}
+                            aria-label={`测试节点 ${idx + 1} 连通性`}
+                            onClick={() => void handleTestNodeUrl(node)}
+                            className="h-7 px-2 text-[11.5px]"
+                          >
+                            {isTestingNode ? (
+                              <Loader2
+                                className="size-3 animate-spin"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Activity
+                                className="size-3"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                            )}
+                            <span>
+                              {isTestingNode ? '测试中…' : '测试连通性'}
+                            </span>
+                          </Button>
+                        )}
                         <div className="inline-flex items-center gap-2">
                           <span className="text-[12px] text-[var(--muted-foreground)]">
                             {node.enabled ? '启用' : '停用'}
@@ -1258,6 +1522,38 @@ const ProxyGroupEditorModalBody = React.forwardRef<
                         </Button>
                       </div>
                     </div>
+
+                    {nodeProbeResult && (
+                      <div
+                        role="status"
+                        className={cn(
+                          'flex flex-wrap items-center gap-x-2 gap-y-1 rounded-md px-2.5 py-1.5 text-[11.5px] tabular-nums',
+                          nodeProbeResult.ok
+                            ? 'bg-[var(--status-normal-bg)] text-[var(--status-normal)]'
+                            : 'bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]',
+                        )}
+                      >
+                        <span
+                          aria-hidden="true"
+                          className={cn(
+                            'size-1.5 shrink-0 rounded-full',
+                            nodeProbeResult.ok
+                              ? 'bg-[var(--status-normal-bar)]'
+                              : 'bg-[var(--status-abnormal-bar)]',
+                          )}
+                        />
+                        <span className="font-medium">
+                          {nodeProbeResult.ok
+                            ? nodeProbeResult.summary
+                            : `${nodeProbeResult.summary}：${nodeProbeResult.reason}`}
+                        </span>
+                        {nodeProbeResult.maskedProxy && (
+                          <span className="font-mono text-[11px] opacity-85">
+                            {nodeProbeResult.maskedProxy}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-12">
                       <div className="space-y-1 sm:col-span-4">
@@ -1444,6 +1740,7 @@ export const ProxyGroupEditorModal = React.forwardRef<
     onSaveGroup,
     onReloadGroups,
     onSavedSuccess,
+    onTestConnectivity,
     onRequestClose,
     onForceClose,
     onDirtyChange,
@@ -1572,6 +1869,7 @@ export const ProxyGroupEditorModal = React.forwardRef<
             onSaveGroup={onSaveGroup}
             onReloadGroups={onReloadGroups}
             onSavedSuccess={onSavedSuccess}
+            onTestConnectivity={onTestConnectivity}
             onRequestClose={onRequestClose}
             onForceClose={onForceClose}
             onDirtyChange={onDirtyChange}

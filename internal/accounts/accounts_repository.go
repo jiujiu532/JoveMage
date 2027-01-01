@@ -51,6 +51,7 @@ type AccountUpdateInput struct {
 	Quota          *int
 	Proxy          *string
 	GroupID        *string
+	Notes          *string
 	Cookie         *string
 	SessionToken   *string
 }
@@ -73,7 +74,8 @@ func (u AccountUpdateInput) lookupKey() string {
 func (u AccountUpdateInput) hasAnyField() bool {
 	return u.NewAccessToken != nil || u.RefreshToken != nil ||
 		u.Type != nil || u.SourceType != nil || u.ChannelID != nil || u.Status != nil ||
-		u.Quota != nil || u.Proxy != nil || u.GroupID != nil || u.Cookie != nil || u.SessionToken != nil
+		u.Quota != nil || u.Proxy != nil || u.GroupID != nil || u.Notes != nil ||
+		u.Cookie != nil || u.SessionToken != nil
 }
 
 // AccountDeleteInput 是 DELETE /api/accounts 的 DTO。
@@ -1692,6 +1694,13 @@ func (r *AccountsRepository) applyAccountUpdate(next, projected map[string]any, 
 			changed = true
 		}
 	}
+	if input.Notes != nil {
+		value := strings.TrimSpace(*input.Notes)
+		if cleanAccountString(next["notes"]) != value {
+			next["notes"] = value
+			changed = true
+		}
+	}
 	if input.NewAccessToken != nil {
 		req := strings.TrimSpace(*input.NewAccessToken)
 		projectedAccess := strings.TrimSpace(cleanAccountString(projected["access_token"]))
@@ -1858,6 +1867,9 @@ func updateFingerprintPayload(input AccountUpdateInput) map[string]any {
 	}
 	if input.GroupID != nil {
 		payload["group_id"] = *input.GroupID
+	}
+	if input.Notes != nil {
+		payload["notes"] = *input.Notes
 	}
 	if input.Cookie != nil {
 		payload["cookie"] = *input.Cookie

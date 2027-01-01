@@ -1716,10 +1716,10 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(getOverviewCalls).toHaveBeenCalledTimes(1)
   })
 
-  it('底部右侧「近期异常与待核验」展示最多 5 条待核验/失败/限流并支持直达；零异常时展示绿灯健康提示与 3 个快捷业务入口；接口异常绝不阻塞主概览', async () => {
+  it('底部右侧「近期异常与待核验」展示待核验与近期异常三栏列表、支持分段筛选与直达；零异常时展示绿灯健康提示与 3 个快捷业务入口；接口异常绝不阻塞主概览', async () => {
     const user = userEvent.setup()
 
-    // 场景 A：有待核验任务 + 近期失败/限流调用 → 待核验置顶且总数上限 5 条，点击直达对应路由
+    // 场景 A：有待核验任务 + 近期失败/限流调用 → 待核验置顶、支持分段筛选，点击直达对应路由
     const onNavigateA = vi.fn()
     const listImageTasksA = vi.fn(async () => ({
       items: [
@@ -1841,15 +1841,30 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
       name: '近期异常与待核验列表',
     })
     const opsButtons = within(opsList).getAllByRole('button')
-    expect(opsButtons).toHaveLength(5)
+    expect(opsButtons).toHaveLength(6)
     expect(opsButtons[0]).toHaveTextContent('待核验')
-    expect(opsButtons[0]).toHaveTextContent('task-pen')
+    expect(opsButtons[0]).toHaveTextContent('task-pending-0001')
+    expect(opsButtons[0]).toHaveTextContent('文生图 · prod-key')
+    expect(opsButtons[0]).toHaveTextContent('ChatGPT · Web')
 
     await user.click(opsButtons[0]!)
     expect(onNavigateA).toHaveBeenLastCalledWith('/logs/tasks')
 
     await user.click(opsButtons[1]!)
     expect(onNavigateA).toHaveBeenLastCalledWith('/monitor')
+
+    // 同时存在待核验与异常时，支持在卡头切换「仅异常」与「仅待核验」
+    const opsFilterGroup = screen.getByRole('group', {
+      name: '异常与待核验筛选',
+    })
+    await user.click(
+      within(opsFilterGroup).getByRole('button', { name: '异常 5' }),
+    )
+    expect(within(opsList).getAllByRole('button')).toHaveLength(5)
+    await user.click(
+      within(opsFilterGroup).getByRole('button', { name: '待核验 1' }),
+    )
+    expect(within(opsList).getAllByRole('button')).toHaveLength(1)
     viewA.unmount()
 
     // 场景 B：0 异常且 0 待核验 → 清爽绿灯健康提示 + 底部 3 个快捷业务入口
@@ -1915,6 +1930,24 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(
       await screen.findByText('运行健康，当前无待核验任务与近期异常调用'),
     ).toBeInTheDocument()
+    const opsFilterGroupB = screen.getByRole('group', {
+      name: '异常与待核验筛选',
+    })
+    expect(
+      within(opsFilterGroupB).getByRole('button', { name: '待核验 0' }),
+    ).toBeInTheDocument()
+    expect(
+      within(opsFilterGroupB).getByRole('button', { name: '异常 0' }),
+    ).toBeInTheDocument()
+    await user.click(
+      within(opsFilterGroupB).getByRole('button', { name: '异常 0' }),
+    )
+    expect(
+      screen.getByText('当前实时监控窗口无异常调用'),
+    ).toBeInTheDocument()
+    await user.click(
+      within(opsFilterGroupB).getByRole('button', { name: '全部' }),
+    )
     await user.click(screen.getByRole('button', { name: '单图检测' }))
     expect(onNavigateB).toHaveBeenLastCalledWith('/debug')
     await user.click(screen.getByRole('button', { name: 'API 密钥' }))

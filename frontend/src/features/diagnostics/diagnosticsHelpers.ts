@@ -18,6 +18,13 @@ import {
 import { isSafeInlineImageDataUrl } from '@/lib/mediaPaths'
 import type { AccountChannel } from '@/lib/routes'
 
+export type DebugActiveTab = 'diagnose' | 'pending'
+
+export const DEBUG_TAB_PAGE_TITLES: Record<DebugActiveTab, string> = {
+  diagnose: '单图检测',
+  pending: '待核验',
+}
+
 /** Radix Select 禁用空串 value，采用受控哨兵表示未显式指定该可选参数 */
 export const OPTIONAL_SELECT_DEFAULT = '__default__'
 
@@ -147,6 +154,16 @@ export function lineStatusBadgeVariant(
 export function formatCatalogLineTitle(line: ModelCatalogLineItem): string {
   if (line.channelId === 'chatgpt') {
     return `ChatGPT · ${formatRouteLineLabel(line.lineId)}`
+  }
+  return formatChannelLabel(line.channelId)
+}
+
+/** 紧凑 2×2 速选格短名，确保 390px 手机端两条 ChatGPT 线路清晰区分不撞脸 */
+export function formatCatalogLineShortTitle(
+  line: ModelCatalogLineItem,
+): string {
+  if (line.channelId === 'chatgpt') {
+    return `ChatGPT ${formatRouteLineLabel(line.lineId)}`
   }
   return formatChannelLabel(line.channelId)
 }
@@ -429,12 +446,28 @@ export function formatUnixSecondsUtc8(ts: number | null | undefined): string {
 export function formatPendingSourceLabel(
   source: PendingVerificationSource,
 ): string {
-  return source === 'dedup_fact' ? '孤立防重事实' : '图片任务'
+  return source === 'dedup_fact' ? '防重记录' : '图片任务'
+}
+
+export function formatPendingStatusLabel(status: string): string {
+  switch (status.trim().toLowerCase()) {
+    case 'pending_verification':
+      return '待核验'
+    case 'failed':
+      return '已失败'
+    case 'succeeded':
+      return '已成功'
+    case '':
+      return '—'
+    default:
+      return status
+  }
 }
 
 export function formatRecoveryStateLabel(state: string): string {
   switch (state.trim().toLowerCase()) {
     case 'manual_required':
+    case 'awaiting_manual_verification':
       return '待人工核验'
     case 'recovering':
       return '后台恢复中'
@@ -442,8 +475,9 @@ export function formatRecoveryStateLabel(state: string): string {
       return '已恢复'
     case 'failed':
       return '恢复失败'
+    case 'none':
     case '':
-      return '—'
+      return ''
     default:
       return state
   }
@@ -799,9 +833,13 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     textarea.setAttribute('readonly', '')
     textarea.style.position = 'fixed'
     textarea.style.opacity = '0'
-    document.body.appendChild(textarea)
+    const host =
+      (document.activeElement?.closest('[role="dialog"]') as HTMLElement | null) ??
+      document.body
+    host.appendChild(textarea)
     textarea.select()
     const ok = document.execCommand('copy')
+    textarea.value = ''
     textarea.remove()
     return ok
   } catch {

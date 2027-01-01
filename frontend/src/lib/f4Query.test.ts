@@ -153,7 +153,7 @@ describe('f4Query URL 查询白名单、任务号草稿与标签解析', () => {
       trace_id: 'tr_1',
       rel: '2026/a.png',
       startDate: '2026-12-01',
-      page_size: '200',
+      page_size: '250',
     })
     expect(dirty.state).toEqual({
       channel: 'vivify',
@@ -168,6 +168,14 @@ describe('f4Query URL 查询白名单、任务号草稿与标签解析', () => {
     expect(serialized).toEqual({ channel: 'vivify', page_size: '20' })
     expect('task_id' in serialized).toBe(false)
     expect('resolution_token' in serialized).toBe(false)
+
+    // 放宽支持 200 / 500 档位（同时兼容 20 / 50 / 100）
+    const expanded200 = parseImageTasksSearch({ page_size: '200' })
+    expect(expanded200.state.pageSize).toBe(200)
+    expect(expanded200.hadNormalizedOrDropped).toBe(false)
+    const expanded500 = parseImageTasksSearch({ page_size: 500 })
+    expect(expanded500.state.pageSize).toBe(500)
+    expect(expanded500.hadNormalizedOrDropped).toBe(false)
 
     // 裸列表采纳合法偏好
     const bare = parseImageTasksSearch({}, { preferredPageSize: 100 })

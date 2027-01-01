@@ -161,6 +161,9 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	execReq.OnMetaResolved = func(resolvedChannel, _, resolvedModel string) {
 		callRec.UpdateMeta(resolvedChannel, "", resolvedModel)
 	}
+	execReq.OnRouteAssigned = func(resolvedChannel, resolvedLine string) {
+		callRec.AssignRoute(resolvedChannel, resolvedLine)
+	}
 
 	res, err := s.ImageService.Execute(ctx, execReq)
 	elapsedMS := time.Since(startedAt).Milliseconds()

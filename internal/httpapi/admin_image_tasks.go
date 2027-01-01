@@ -195,7 +195,7 @@ func parseImageTasksListQuery(rawURL *url.URL) (media.ImageTaskListQuery, string
 
 	pageSize, psErr := parseStrictAllowedPageSize(vals["page_size"], adminImageTasksDefaultPageSize)
 	if psErr != nil {
-		return media.ImageTaskListQuery{}, "invalid_page_size", "无效的 page_size 参数，仅支持 20、50、100"
+		return media.ImageTaskListQuery{}, "invalid_page_size", "无效的 page_size 参数，仅支持 20、50、100、200、500"
 	}
 
 	page, pErr := parseStrictPositivePage(vals["page"], pageSize)
@@ -235,7 +235,7 @@ func parsePendingVerificationsQuery(rawURL *url.URL) (media.PendingVerificationQ
 
 	pageSize, psErr := parseStrictAllowedPageSize(vals["page_size"], adminPendingDefaultPageSize)
 	if psErr != nil {
-		return media.PendingVerificationQuery{}, "invalid_page_size", "无效的 page_size 参数，仅支持 20、50、100"
+		return media.PendingVerificationQuery{}, "invalid_page_size", "无效的 page_size 参数，仅支持 20、50、100、200、500"
 	}
 
 	page, pErr := parseStrictPositivePage(vals["page"], pageSize)
@@ -395,7 +395,7 @@ func parseStrictAllowedPageSize(raw string, defaultSize int) (int, error) {
 		return 0, err
 	}
 	switch n {
-	case 20, 50, 100:
+	case 20, 50, 100, 200, 500:
 		return n, nil
 	default:
 		return 0, errors.New("unsupported page_size")

@@ -297,6 +297,25 @@ export type MonitorStageName =
 
 export type MonitorStageStatus = 'started' | 'ok' | 'failed' | 'skipped'
 
+export type MonitorLineId = 'web' | 'codex' | 'vivify' | 'igly'
+
+export type MonitorDashboardLineKey =
+  | 'chatgpt:web'
+  | 'chatgpt:codex'
+  | 'vivify:vivify'
+  | 'igly:igly'
+
+export type MonitorReasonCode = 'timeout'
+
+export type MonitorStageSpanStatus =
+  | 'started'
+  | 'ok'
+  | 'failed'
+  | 'skipped'
+  | 'unknown'
+
+export type MonitorDashboardRangeSeconds = 300 | 900
+
 export interface MonitorCapabilities {
   activeTracking: boolean
   durationTracking: boolean
@@ -320,6 +339,7 @@ export interface MonitorStageEvent {
   callId: string
   traceId?: string
   channelId?: string
+  lineId?: MonitorLineId
   model?: string
   stage: MonitorStageName
   status?: MonitorStageStatus
@@ -333,18 +353,145 @@ export interface MonitorCallRecord {
   endpoint: string
   model: string
   channelId?: string
+  lineId?: MonitorLineId
   operation?: string
   identityId?: string
   status?: number
   error?: string
+  reasonCode?: MonitorReasonCode
   time?: string
   startedAt?: string
   completedAt?: string
   durationMs?: number
+  elapsedMs?: number
   active?: boolean
   slow?: boolean
   currentStage?: MonitorStageName
   stages?: MonitorStageEvent[]
+}
+
+export interface MonitorDashboardTotals {
+  starts: number
+  rps: number
+  active: number
+  completed: number
+  success: number
+  failed: number
+  rateLimited: number
+  timeout: number
+  unknown: number
+  exceptions: number
+  successRate: number | null
+  avgDurationMs: number | null
+  p95DurationMs: number | null
+  p95Approx: boolean
+  p95LowerMs: number | null
+  p95Overflow: boolean
+  p95Degraded: boolean
+  durationSampleCount: number
+  slowCount: number
+  verySlowCount: number
+}
+
+export interface MonitorDashboardLine {
+  key: MonitorDashboardLineKey
+  channelId: 'chatgpt' | 'vivify' | 'igly'
+  lineId: MonitorLineId
+  label: string
+  active: number
+  assigned: number
+  completed: number
+  success: number
+  failed: number
+  rateLimited: number
+  timeout: number
+  unknown: number
+  exceptions: number
+  successRate: number | null
+  avgDurationMs: number | null
+  p95DurationMs: number | null
+  p95Approx: boolean
+  p95LowerMs: number | null
+  p95Overflow: boolean
+  p95Degraded: boolean
+  durationSampleCount: number
+}
+
+export interface MonitorDashboardUnassigned {
+  active: number
+  completed: number
+  success: number
+  failed: number
+  rateLimited: number
+  timeout: number
+  unknown: number
+  exceptions: number
+}
+
+export interface MonitorDashboardSeriesPoint {
+  at: string
+  atUnix: number
+  covered: boolean
+  rpm: number | null
+  active: number | null
+  p95DurationMs: number | null
+  p95Overflow: boolean
+  p95Degraded: boolean
+  failed5s: number
+  rateLimited5s: number
+}
+
+export interface MonitorDashboardDetailScope {
+  activeReturned: number
+  activeTotal: number
+  activeCapacity: number
+  activeTruncated: boolean
+  recentReturned: number
+  recentRetained: number
+  recentCapacity: number
+  exceptionsReturned: number
+  exceptionsRetained: number
+  exceptionsCapacity: number
+  exceptionsTruncated: boolean
+  eventsReturned: number
+  eventsRetained: number
+  eventsCapacity: number
+}
+
+export interface MonitorRealtimeDashboard {
+  epoch: string
+  asOf: string
+  asOfUnix: number
+  rangeSeconds: MonitorDashboardRangeSeconds
+  windowSeconds: number
+  coverageSeconds: number
+  complete: boolean
+  clockReset: boolean
+  totals: MonitorDashboardTotals
+  lines: MonitorDashboardLine[]
+  unassigned: MonitorDashboardUnassigned
+  series: MonitorDashboardSeriesPoint[]
+  detailScope: MonitorDashboardDetailScope
+  exceptions: MonitorCallRecord[]
+}
+
+export interface MonitorStageSpan {
+  stage: MonitorStageName
+  status: MonitorStageSpanStatus
+  startedAt?: string
+  endedAt?: string
+  startElapsedMs?: number
+  endElapsedMs?: number
+  durationMs: number | null
+  inProgress: boolean
+  truncated: boolean
+}
+
+export interface MonitorCallDetailResult {
+  detail: MonitorCallRecord
+  epoch?: string
+  asOf?: string
+  stageBreakdown?: MonitorStageSpan[]
 }
 
 export interface MonitorRealtimeSummary {
@@ -381,6 +528,7 @@ export interface MonitorRealtimeSnapshot {
   total: number
   limit: number
   offset: number
+  dashboard?: MonitorRealtimeDashboard
 }
 
 export interface MonitorRealtimeQuery {
@@ -392,6 +540,8 @@ export interface MonitorRealtimeQuery {
   endpoint?: string
   limit?: number
   offset?: number
+  view?: 'dashboard'
+  rangeSeconds?: MonitorDashboardRangeSeconds
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +671,8 @@ export interface AccountUpdateInput extends AccountWriteMeta {
   quota?: number | null
   groupId?: string | null
   proxy?: string | null
+  /** 可选备注（传空串清空，省略或 null 保持不变） */
+  notes?: string | null
   /** 替换 Access 凭据专用字段；仅显式非空非遮罩值提交 */
   newAccessToken?: string | null
   refreshToken?: string | null
@@ -805,6 +957,8 @@ export interface AccountListResult {
   snapshotAt: string
   summarySnapshotAt?: string | null
   summaryDegraded?: boolean
+  /** accounts 域同快照乐观并发版本号（后端未返回时省略） */
+  generation?: number
 }
 
 export type SetupBackend = 'sqlite' | 'mysql' | 'postgres'
@@ -1227,6 +1381,32 @@ export interface ProxyRuntimeSnapshot {
   status: ProxyRuntimeStatusView
 }
 
+export interface ProxyTestInput {
+  /** 直接探测完整代理地址（禁止含 [REDACTED]@ 脱敏占位） */
+  proxyUrl?: string
+  /** 探测已保存命名代理配置 ID */
+  profileId?: string
+  /** 探测已保存代理组 ID（省略 nodeId 时取首个已启用节点） */
+  groupId?: string
+  /** 与 groupId 搭配使用的节点 ID */
+  nodeId?: string
+  /** 探测当前系统默认出口（仅支持 default） */
+  egress?: 'default'
+  /** 可选探测目标地址（仅允许 http:// 或 https://） */
+  targetUrl?: string
+  /** 可选探测超时毫秒数（1000..15000，默认 8000） */
+  timeoutMs?: number
+}
+
+export interface ProxyTestResult {
+  reachable: boolean
+  status: number
+  latencyMs: number
+  maskedProxy: string
+  reason: string
+  checkedAt: string
+}
+
 export interface ProxySettingsRuntimeClearanceSlice {
   enabled: boolean
   mode: ProxyClearanceMode
@@ -1519,7 +1699,7 @@ export interface ImageTasksQuery {
   endDate?: string
   taskId?: string
   page?: number
-  pageSize?: 20 | 50 | 100
+  pageSize?: 20 | 50 | 100 | 200 | 500
 }
 
 export interface ImageTaskStorageSummary {
@@ -1558,7 +1738,7 @@ export interface ImageTasksListResponse {
   items: ImageTaskSummaryItem[]
   total: number
   page: number
-  pageSize: 20 | 50 | 100
+  pageSize: 20 | 50 | 100 | 200 | 500
   asOf: string
 }
 
@@ -2006,7 +2186,7 @@ export interface PendingVerificationsQuery {
   taskId?: string
   channel?: string
   page?: number
-  pageSize?: 20 | 50 | 100
+  pageSize?: 20 | 50 | 100 | 200 | 500
 }
 
 export interface PendingVerificationListItem {
@@ -2044,7 +2224,7 @@ export interface PendingVerificationsResponse {
   items: PendingVerificationListItem[]
   total: number
   page: number
-  pageSize: 20 | 50 | 100
+  pageSize: 20 | 50 | 100 | 200 | 500
   asOf: string
 }
 
@@ -2181,6 +2361,11 @@ export interface ConsoleDataSource {
     callId: string,
     signal?: AbortSignal,
   ) => Promise<MonitorCallRecord>
+  getMonitorCallDetailWithMeta?: (
+    callId: string,
+    options?: { view?: 'dashboard' },
+    signal?: AbortSignal,
+  ) => Promise<MonitorCallDetailResult>
 
   // --- F2 账号与分组管理 ---
   getAccountGroupsCatalog?: (
@@ -2307,6 +2492,10 @@ export interface ConsoleDataSource {
     input: ProxySettingsUpdateInput,
     signal?: AbortSignal,
   ) => Promise<ProxySettingsUpdateResult>
+  testProxyConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
 
   // --- F4 系统日志与运行日志 ---
   listSystemLogs?: (

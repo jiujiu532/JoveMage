@@ -68,7 +68,8 @@ const HEALTH_META: Record<
 
 const heading =
   'sticky top-0 z-10 h-[32px] border-b border-[var(--border)] bg-[var(--card)] text-[12px] font-medium text-[var(--muted-foreground)]'
-const scroll = 'console-scroll max-h-[280px] overflow-auto scroll-pt-[32px]'
+const scroll =
+  'console-scroll min-h-0 flex-1 overflow-auto scroll-pt-[32px]'
 
 /**
  * 底部 1:1 运维明细区：
@@ -152,10 +153,10 @@ export function ChannelDetails({
       aria-label="渠道状态与近期运维"
       className="grid min-w-0 gap-3 text-[12.5px] num-tabular xl:grid-cols-2"
     >
-      {/* 左卡：合并后的「渠道状态」卡（[账号 | 余额] 分段切换） */}
+      {/* 左卡：合并后的「渠道状态」卡（固定窗口高度，内部表格独立滚动，不限制整页滑动） */}
       <Card
         data-slot="overview-channel-status-card"
-        className="flex min-w-0 flex-col overflow-hidden"
+        className="flex h-[320px] min-w-0 flex-col overflow-hidden"
       >
         <div className="flex min-h-[46px] shrink-0 flex-wrap items-center justify-between gap-2 border-b border-[var(--border)]/70 px-3.5 py-2">
           <div className="flex min-w-0 items-baseline gap-2">

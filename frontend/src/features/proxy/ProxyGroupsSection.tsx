@@ -1,5 +1,6 @@
 import * as React from 'react'
 import {
+  Activity,
   AlertTriangle,
   Layers,
   Loader2,
@@ -12,7 +13,10 @@ import type {
   ProxyAggregateSnapshot,
   ProxyGroupRecord,
   ProxyPublicNodeHealth,
+  ProxyTestInput,
+  ProxyTestResult,
 } from '@/contracts/console'
+import { isAbortError } from '@/api/http'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
 import { EmptyState } from '@/components/console/EmptyState'
@@ -27,8 +31,11 @@ import { StretchSwitch } from '@/components/ui/stretch-switch'
 import { cn } from '@/lib/utils'
 import {
   formatConcurrencyLabel,
+  formatProxyTestError,
+  formatProxyTestResult,
   formatStrategyLabel,
   maskProxyUrlForDisplay,
+  type ProxyConnectivityFeedback,
 } from './proxyHelpers'
 
 export interface ProxyDomainNotice {
@@ -45,6 +52,7 @@ export interface ProxyGroupsSectionProps {
   loading: boolean
   error: string | null
   canWrite: boolean
+  sessionEpoch: number
   togglingGroupId: string | null
   deletingGroupId: string | null
   actionLocked: boolean
@@ -57,6 +65,10 @@ export interface ProxyGroupsSectionProps {
     group: ProxyGroupRecord,
     triggerEl: HTMLElement | null,
   ) => void
+  onTestConnectivity?: (
+    input: ProxyTestInput,
+    signal?: AbortSignal,
+  ) => Promise<ProxyTestResult>
 }
 
 function summarizeGroupConcurrency(group: ProxyGroupRecord): string {
@@ -86,6 +98,55 @@ function findPublicNodeHealth(
   const group = aggregate.groups.find((g) => g.id === groupId)
   if (!group) return null
   return group.nodes.find((n) => n.id === nodeId) ?? null
+}
+
+function InlineProbeResultPill({
+  feedback,
+  compact = false,
+}: {
+  feedback: ProxyConnectivityFeedback
+  compact?: boolean
+}) {
+  const latencyText =
+    feedback.ok && feedback.latencyMs !== null
+      ? `${feedback.latencyMs}ms`
+      : feedback.summary
+
+  return (
+    <span
+      role="status"
+      title={
+        feedback.ok
+          ? feedback.maskedProxy
+            ? `${feedback.summary}（${feedback.maskedProxy}）`
+            : feedback.summary
+          : feedback.reason
+      }
+      className={cn(
+        'inline-flex max-w-full items-center gap-1 rounded-md px-1.5 py-0.5 text-[11.5px] leading-tight font-medium tabular-nums',
+        feedback.ok
+          ? 'bg-[var(--status-normal-bg)] text-[var(--status-normal)]'
+          : 'bg-[var(--status-abnormal-bg)] text-[var(--status-abnormal)]',
+      )}
+    >
+      <span
+        aria-hidden="true"
+        className={cn(
+          'size-1.5 shrink-0 rounded-full',
+          feedback.ok
+            ? 'bg-[var(--status-normal-bar)]'
+            : 'bg-[var(--status-abnormal-bar)]',
+        )}
+      />
+      <span className={cn('truncate', compact ? 'max-w-[140px]' : 'max-w-[200px]')}>
+        {feedback.ok
+          ? compact
+            ? latencyText
+            : feedback.summary
+          : `${feedback.summary}：${feedback.reason}`}
+      </span>
+    </span>
+  )
 }
 
 function ProxyGroupRowMoreMenu({
@@ -203,6 +264,7 @@ export function ProxyGroupsSection({
   loading,
   error,
   canWrite,
+  sessionEpoch,
   togglingGroupId,
   deletingGroupId,
   actionLocked,
@@ -212,7 +274,102 @@ export function ProxyGroupsSection({
   onEditGroup,
   onToggleGroup,
   onDeleteGroup,
+  onTestConnectivity,
 }: ProxyGroupsSectionProps) {
+  const [testingKeys, setTestingKeys] = React.useState<Record<string, boolean>>(
+    {},
+  )
+  const [testResults, setTestResults] = React.useState<
+    Record<string, ProxyConnectivityFeedback>
+  >({})
+
+  const testingRef = React.useRef<Set<string>>(new Set())
+  const abortMapRef = React.useRef<Map<string, AbortController>>(new Map())
+  const seqMapRef = React.useRef<Map<string, number>>(new Map())
+  const mountedRef = React.useRef(true)
+  const epochRef = React.useRef(sessionEpoch)
+
+  React.useLayoutEffect(() => {
+    epochRef.current = sessionEpoch
+  })
+
+  React.useEffect(() => {
+    mountedRef.current = true
+    const abortMap = abortMapRef.current
+    const activeSet = testingRef.current
+    return () => {
+      mountedRef.current = false
+      for (const controller of abortMap.values()) {
+        controller.abort()
+      }
+      abortMap.clear()
+      activeSet.clear()
+    }
+  }, [])
+
+  const runProbe = React.useCallback(
+    async (probeKey: string, input: ProxyTestInput) => {
+      if (!onTestConnectivity || testingRef.current.has(probeKey)) return
+
+      abortMapRef.current.get(probeKey)?.abort()
+      const controller = new AbortController()
+      abortMapRef.current.set(probeKey, controller)
+      testingRef.current.add(probeKey)
+
+      const nextSeq = (seqMapRef.current.get(probeKey) ?? 0) + 1
+      seqMapRef.current.set(probeKey, nextSeq)
+      const startEpoch = epochRef.current
+
+      setTestingKeys((prev) => ({ ...prev, [probeKey]: true }))
+
+      try {
+        const result = await onTestConnectivity(input, controller.signal)
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          epochRef.current !== startEpoch ||
+          seqMapRef.current.get(probeKey) !== nextSeq
+        ) {
+          return
+        }
+        setTestResults((prev) => ({
+          ...prev,
+          [probeKey]: formatProxyTestResult(result),
+        }))
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          !mountedRef.current ||
+          epochRef.current !== startEpoch ||
+          seqMapRef.current.get(probeKey) !== nextSeq
+        ) {
+          return
+        }
+        setTestResults((prev) => ({
+          ...prev,
+          [probeKey]: formatProxyTestError(err),
+        }))
+      } finally {
+        if (abortMapRef.current.get(probeKey) === controller) {
+          abortMapRef.current.delete(probeKey)
+        }
+        if (seqMapRef.current.get(probeKey) === nextSeq) {
+          testingRef.current.delete(probeKey)
+          if (mountedRef.current) {
+            setTestingKeys((prev) => {
+              if (!prev[probeKey]) return prev
+              const next = { ...prev }
+              delete next[probeKey]
+              return next
+            })
+          }
+        }
+      }
+    },
+    [onTestConnectivity],
+  )
+
   const hasValidGen = isValidGeneration(generation)
   const writeDisabled =
     !canWrite || !hasValidGen || Boolean(error) || actionLocked
@@ -226,7 +383,7 @@ export function ProxyGroupsSection({
         : null
 
   return (
-    <div aria-label="代理组与节点面板" className="flex min-w-0 flex-1 flex-col">
+    <div aria-label="代理组与节点面板" className="flex min-w-0 grow shrink-0 flex-col">
       {(error || disabledReason) && (
         <div
           role="alert"
@@ -312,7 +469,8 @@ export function ProxyGroupsSection({
           tone="neutral"
           icon={<Layers strokeWidth={1.75} />}
           title="暂无代理组"
-          description="点击右上角「新建代理组」创建多节点出口组，创建后可绑定至默认出口、备用出口或账号分组。"
+          description="创建多节点代理组后，可分配给默认出口或账号分组。"
+          className="flex-1 justify-center"
         />
       ) : (
         <ul
@@ -324,6 +482,9 @@ export function ProxyGroupsSection({
             const isToggling = togglingGroupId === group.id
             const isDeleting = deletingGroupId === group.id
             const rowBusy = isToggling || isDeleting
+            const groupProbeKey = `group:${group.id}`
+            const isTestingGroup = Boolean(testingKeys[groupProbeKey])
+            const groupProbeResult = testResults[groupProbeKey]
             const strategyText =
               group.strategy === 'time_window' ||
               group.rotationIntervalMinutes > 0
@@ -346,6 +507,9 @@ export function ProxyGroupsSection({
                       <Badge variant={group.enabled ? 'normal' : 'disabled'}>
                         {group.enabled ? '已启用' : '已停用'}
                       </Badge>
+                      {groupProbeResult && (
+                        <InlineProbeResultPill feedback={groupProbeResult} />
+                      )}
                     </div>
 
                     <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-[var(--muted-foreground)] tabular-nums">
@@ -368,6 +532,45 @@ export function ProxyGroupsSection({
                   </div>
 
                   <div className="flex shrink-0 items-center gap-1.5">
+                    {onTestConnectivity && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="xs"
+                        disabled={
+                          isTestingGroup ||
+                          group.nodes.length === 0 ||
+                          rowBusy
+                        }
+                        aria-busy={isTestingGroup || undefined}
+                        aria-label={`测试代理组 ${group.name} 连通性`}
+                        title={
+                          group.nodes.length === 0
+                            ? '当前代理组暂无节点可测'
+                            : '测试代理组连通性'
+                        }
+                        onClick={() =>
+                          void runProbe(groupProbeKey, { groupId: group.id })
+                        }
+                        className="h-7 px-2 text-[11.5px]"
+                      >
+                        {isTestingGroup ? (
+                          <Loader2
+                            className="size-3 animate-spin"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <Activity
+                            className="size-3"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span>{isTestingGroup ? '测试中…' : '测速'}</span>
+                      </Button>
+                    )}
+
                     <StretchSwitch
                       size="sm"
                       checked={group.enabled}
@@ -406,7 +609,7 @@ export function ProxyGroupsSection({
                   </div>
                 </div>
 
-                {/* 组内节点缩进平铺行（零嵌套圆角框，脱敏地址支持微复制） */}
+                {/* 组内节点缩进平铺行（零嵌套圆角框，脱敏地址支持微复制与单节点测速） */}
                 {group.nodes.length > 0 && (
                   <div className="ml-1.5 divide-y divide-[var(--border)]/60 border-l-2 border-[var(--border)] pl-3.5">
                     {group.nodes.map((node) => {
@@ -416,6 +619,10 @@ export function ProxyGroupsSection({
                         node.id,
                       )
                       const maskedUrl = maskProxyUrlForDisplay(node.url)
+                      const nodeProbeKey = `node:${group.id}:${node.id}`
+                      const isTestingNode = Boolean(testingKeys[nodeProbeKey])
+                      const nodeProbeResult = testResults[nodeProbeKey]
+
                       return (
                         <div
                           key={node.id}
@@ -460,6 +667,13 @@ export function ProxyGroupsSection({
                           </div>
 
                           <div className="flex shrink-0 flex-wrap items-center gap-2 tabular-nums">
+                            {nodeProbeResult && (
+                              <InlineProbeResultPill
+                                feedback={nodeProbeResult}
+                                compact
+                              />
+                            )}
+
                             <span
                               className={cn(
                                 'text-[11.5px]',
@@ -473,14 +687,16 @@ export function ProxyGroupsSection({
                               )}
                             </span>
 
-                            {health && health.lastLatencyMs !== null && (
-                              <span
-                                className="text-[11.5px] text-[var(--muted-foreground)]"
-                                title="只读历史观测延迟（非主动测速）"
-                              >
-                                {health.lastLatencyMs} ms
-                              </span>
-                            )}
+                            {!nodeProbeResult &&
+                              health &&
+                              health.lastLatencyMs !== null && (
+                                <span
+                                  className="text-[11.5px] text-[var(--muted-foreground)]"
+                                  title="只读历史观测延迟（非主动测速）"
+                                >
+                                  {health.lastLatencyMs} ms
+                                </span>
+                              )}
 
                             {health && health.failCount > 0 && (
                               <Badge
@@ -489,6 +705,38 @@ export function ProxyGroupsSection({
                               >
                                 历史失败 {health.failCount}
                               </Badge>
+                            )}
+
+                            {onTestConnectivity && (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="icon-xs"
+                                disabled={isTestingNode || rowBusy}
+                                aria-busy={isTestingNode || undefined}
+                                aria-label={`测试节点 ${node.name || node.id} 连通性`}
+                                title="测试该节点连通性"
+                                onClick={() =>
+                                  void runProbe(nodeProbeKey, {
+                                    groupId: group.id,
+                                    nodeId: node.id,
+                                  })
+                                }
+                              >
+                                {isTestingNode ? (
+                                  <Loader2
+                                    className="size-3 animate-spin"
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <Activity
+                                    className="size-3"
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                              </Button>
                             )}
                           </div>
                         </div>

@@ -16,6 +16,8 @@ import type {
   ProxySettingsSnapshot,
   ProxySettingsUpdateInput,
   ProxySettingsUpdateResult,
+  ProxyTestInput,
+  ProxyTestResult,
 } from '@/contracts/console'
 import { isAbortError } from '@/api/http'
 import { useConsoleServices } from '@/contracts/context'
@@ -84,6 +86,15 @@ function ProxyWorkspace({
   const canWriteProfiles =
     typeof dataSource.saveProxyProfile === 'function' &&
     typeof dataSource.deleteProxyProfile === 'function'
+  const testProxyConnectivityFn = dataSource.testProxyConnectivity
+  const handleTestProxyConnectivity = React.useMemo(
+    () =>
+      typeof testProxyConnectivityFn === 'function'
+        ? (input: ProxyTestInput, signal?: AbortSignal): Promise<ProxyTestResult> =>
+            testProxyConnectivityFn(input, signal)
+        : undefined,
+    [testProxyConnectivityFn],
+  )
 
   // -------------------------------------------------------------------------
   // 5 路严格分域查询（均按 sessionEpoch 隔离；aggregate 与 runtime 仅作只读展示）
@@ -1165,9 +1176,9 @@ function ProxyWorkspace({
   return (
     <section
       aria-label="代理管理工作区"
-      className={`flex w-full min-w-0 flex-1 flex-col gap-4 ${egressDirty ? 'pb-16' : 'pb-4'}`}
+      className={`flex w-full min-w-0 grow shrink-0 flex-col gap-4 ${egressDirty ? 'pb-16' : ''}`}
     >
-      {/* 上半部：紧凑默认与备用出口配置卡（settings 域） */}
+      {/* 上半部：单行紧凑默认出口策略带（含可折叠备用出口，settings 域） */}
       <EgressSettingsSection
         ref={egressRef}
         settings={settingsQuery.data}
@@ -1175,6 +1186,10 @@ function ProxyWorkspace({
         settingsError={settingsErrorMessage}
         groups={groups}
         profiles={profiles}
+        groupsError={groupsQuery.isError}
+        profilesError={profilesQuery.isError}
+        groupsLoading={groupsQuery.isPending}
+        profilesLoading={profilesQuery.isPending}
         runtime={runtimeQuery.data}
         aggregate={aggregateQuery.data}
         runtimeError={runtimeQuery.isError}
@@ -1185,6 +1200,7 @@ function ProxyWorkspace({
         onRetryReadSettings={reloadSettingsFresh}
         onSubmitSettings={handleSubmitSettings}
         onAfterSettingsSaved={handleAfterSettingsSaved}
+        onTestConnectivity={handleTestProxyConnectivity}
         onDirtyChange={setEgressDirty}
         onSavingChange={setEgressSaving}
       />
@@ -1192,7 +1208,7 @@ function ProxyWorkspace({
       {/* 下半部：唯一主列表卡（2-Tab 统一承载「代理组与节点」与「命名代理配置」，proxy 域） */}
       <Card
         aria-label="代理资源列表"
-        className="flex min-h-[320px] min-w-0 flex-1 flex-col overflow-hidden"
+        className="flex min-h-[320px] min-w-0 grow shrink-0 flex-col overflow-hidden"
       >
         <div className="flex min-h-[54px] flex-wrap items-center justify-between gap-2.5 border-b border-[var(--border)] px-5 py-2.5">
           <SegmentedControl
@@ -1246,12 +1262,12 @@ function ProxyWorkspace({
             )}
 
             <RefreshIconButton
-              compact
               fetching={isAnyFetching}
               stale={isAnyReadError}
               label="刷新代理配置"
               disabled={!authenticated}
               onRefresh={refreshAllReadViews}
+              className="h-8 w-8 border border-[var(--border)] bg-[var(--card)] hover:border-[var(--border-strong)] hover:bg-[var(--elevated)]"
             />
           </div>
         </div>
@@ -1264,6 +1280,7 @@ function ProxyWorkspace({
             loading={groupsQuery.isPending}
             error={groupsErrorMessage}
             canWrite={canWriteGroups}
+            sessionEpoch={sessionEpoch}
             togglingGroupId={togglingGroupId}
             deletingGroupId={deletingGroupId}
             actionLocked={groupActionLocked}
@@ -1273,6 +1290,7 @@ function ProxyWorkspace({
             onEditGroup={handleOpenEditGroup}
             onToggleGroup={(group) => void handleQuickToggleGroup(group)}
             onDeleteGroup={handleRequestDeleteGroup}
+            onTestConnectivity={handleTestProxyConnectivity}
           />
         ) : (
           <ProxyProfilesSection
@@ -1281,6 +1299,7 @@ function ProxyWorkspace({
             loading={profilesQuery.isPending}
             error={profilesErrorMessage}
             canWrite={canWriteProfiles}
+            sessionEpoch={sessionEpoch}
             togglingProfileId={togglingProfileId}
             deletingProfileId={deletingProfileId}
             actionLocked={profileActionLocked}
@@ -1290,6 +1309,7 @@ function ProxyWorkspace({
             onEditProfile={handleOpenEditProfile}
             onToggleProfile={(profile) => void handleQuickToggleProfile(profile)}
             onDeleteProfile={handleRequestDeleteProfile}
+            onTestConnectivity={handleTestProxyConnectivity}
           />
         )}
       </Card>
@@ -1304,6 +1324,7 @@ function ProxyWorkspace({
         onSaveGroup={handleSaveProxyGroup}
         onReloadGroups={reloadGroupsFresh}
         onSavedSuccess={syncAfterProxyGroupMutation}
+        onTestConnectivity={handleTestProxyConnectivity}
         onRequestClose={handleRequestCloseGroupEditor}
         onForceClose={handleCloseGroupEditorForce}
         onDirtyChange={setGroupModalDirty}
@@ -1320,6 +1341,7 @@ function ProxyWorkspace({
         onSaveProfile={handleSaveProxyProfile}
         onReloadProfiles={reloadProfilesFresh}
         onSavedSuccess={syncAfterProxyProfileMutation}
+        onTestConnectivity={handleTestProxyConnectivity}
         onRequestClose={handleRequestCloseProfileEditor}
         onForceClose={handleCloseProfileEditorForce}
         onDirtyChange={setProfileModalDirty}

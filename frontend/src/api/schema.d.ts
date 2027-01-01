@@ -766,6 +766,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/proxy/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行只读代理出口连通性探测（强制经代理访问，绝不修改配置或回退直连，响应严格脱敏） */
+        post: operations["postApiProxyTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/runtime-logs": {
         parameters: {
             query?: never;
@@ -1258,6 +1275,8 @@ export interface components {
             all_total: number;
             /** Format: date-time */
             as_of: string;
+            /** @description 当前账号域同快照乐观并发版本号（accounts 域写仓储未装配时可省略） */
+            generation?: number;
             items: components["schemas"]["AdminAccountWireItem"][];
             page: number;
             page_size: number;
@@ -1274,6 +1293,8 @@ export interface components {
             id?: string;
             idempotency_key?: string;
             new_access_token?: string | null;
+            /** @description 可选账号备注（传入空串可清空，省略或 null 保持不变） */
+            notes?: string | null;
             proxy?: string | null;
             quota?: number | null;
             refresh_token?: string | null;
@@ -1892,7 +1913,7 @@ export interface components {
             items: components["schemas"]["ImageTaskListItem"][];
             page: number;
             /** @enum {integer} */
-            page_size: 20 | 50 | 100;
+            page_size: 20 | 50 | 100 | 200 | 500;
             total: number;
         };
         ImageTaskRecoveryView: {
@@ -2120,11 +2141,14 @@ export interface components {
             completed_at?: string;
             current_stage?: components["schemas"]["MonitorStageName"];
             duration_ms?: number;
+            elapsed_ms?: number;
             endpoint: string;
             error?: string;
             identity_id?: string;
+            line_id?: components["schemas"]["MonitorLineId"];
             model: string;
             operation?: string;
+            reason_code?: components["schemas"]["MonitorReasonCode"];
             request_id: string;
             slow?: boolean;
             stages?: components["schemas"]["MonitorStageEvent"][];
@@ -2136,6 +2160,93 @@ export interface components {
         MonitorCountMap: {
             [key: string]: number;
         };
+        MonitorDashboardDetailScope: {
+            active_capacity: number;
+            active_returned: number;
+            active_total: number;
+            active_truncated: boolean;
+            events_capacity: number;
+            events_retained: number;
+            events_returned: number;
+            exceptions_capacity: number;
+            exceptions_retained: number;
+            exceptions_returned: number;
+            exceptions_truncated: boolean;
+            recent_capacity: number;
+            recent_retained: number;
+            recent_returned: number;
+        };
+        MonitorDashboardLine: {
+            active: number;
+            assigned: number;
+            avg_duration_ms: number | null;
+            /** @enum {string} */
+            channel_id: "chatgpt" | "vivify" | "igly";
+            completed: number;
+            duration_sample_count: number;
+            exceptions: number;
+            failed: number;
+            /** @enum {string} */
+            key: "chatgpt:web" | "chatgpt:codex" | "vivify:vivify" | "igly:igly";
+            label: string;
+            line_id: components["schemas"]["MonitorLineId"];
+            p95_approx: boolean;
+            p95_degraded: boolean;
+            p95_duration_ms: number | null;
+            p95_lower_ms: number | null;
+            p95_overflow: boolean;
+            rate_limited: number;
+            success: number;
+            success_rate: number | null;
+            timeout: number;
+            unknown: number;
+        };
+        MonitorDashboardSeriesPoint: {
+            active: number | null;
+            at: string;
+            at_unix: number;
+            covered: boolean;
+            failed_5s: number;
+            p95_degraded: boolean;
+            p95_duration_ms: number | null;
+            p95_overflow: boolean;
+            rate_limited_5s: number;
+            rpm: number | null;
+        };
+        MonitorDashboardTotals: {
+            active: number;
+            avg_duration_ms: number | null;
+            completed: number;
+            duration_sample_count: number;
+            exceptions: number;
+            failed: number;
+            p95_approx: boolean;
+            p95_degraded: boolean;
+            p95_duration_ms: number | null;
+            p95_lower_ms: number | null;
+            p95_overflow: boolean;
+            rate_limited: number;
+            rps: number;
+            slow_count: number;
+            starts: number;
+            success: number;
+            success_rate: number | null;
+            timeout: number;
+            unknown: number;
+            very_slow_count: number;
+        };
+        MonitorDashboardUnassigned: {
+            active: number;
+            completed: number;
+            exceptions: number;
+            failed: number;
+            rate_limited: number;
+            success: number;
+            timeout: number;
+            unknown: number;
+        };
+        /** @enum {string} */
+        MonitorLineId: "web" | "codex" | "vivify" | "igly";
         MonitorRealtimeCapabilities: {
             active_tracking: boolean;
             duration_tracking: boolean;
@@ -2143,12 +2254,33 @@ export interface components {
             slow_threshold_ms: number;
             stage_events: boolean;
         };
+        MonitorRealtimeDashboard: {
+            as_of: string;
+            as_of_unix: number;
+            clock_reset: boolean;
+            complete: boolean;
+            coverage_seconds: number;
+            detail_scope: components["schemas"]["MonitorDashboardDetailScope"];
+            epoch: string;
+            exceptions: components["schemas"]["MonitorCallInfo"][];
+            lines: components["schemas"]["MonitorDashboardLine"][];
+            /** @enum {integer} */
+            range_seconds: 300 | 900;
+            series: components["schemas"]["MonitorDashboardSeriesPoint"][];
+            totals: components["schemas"]["MonitorDashboardTotals"];
+            unassigned: components["schemas"]["MonitorDashboardUnassigned"];
+            window_seconds: number;
+        };
         MonitorRealtimeDetailResponse: {
+            as_of?: string;
             detail: components["schemas"]["MonitorCallInfo"];
+            epoch?: string;
+            stage_breakdown?: components["schemas"]["MonitorStageSpan"][];
         };
         MonitorRealtimeResponse: {
             active: components["schemas"]["MonitorCallInfo"][];
             capabilities: components["schemas"]["MonitorRealtimeCapabilities"];
+            dashboard?: components["schemas"]["MonitorRealtimeDashboard"];
             events: components["schemas"]["MonitorStageEvent"][];
             limit: number;
             offset: number;
@@ -2188,11 +2320,14 @@ export interface components {
             events: number;
             events_capacity: number;
         };
+        /** @enum {string} */
+        MonitorReasonCode: "timeout";
         MonitorStageEvent: {
             at: string;
             call_id: string;
             channel_id?: string;
             elapsed_ms?: number;
+            line_id?: components["schemas"]["MonitorLineId"];
             model?: string;
             stage: components["schemas"]["MonitorStageName"];
             status?: components["schemas"]["MonitorStageStatus"];
@@ -2200,6 +2335,19 @@ export interface components {
         };
         /** @enum {string} */
         MonitorStageName: "ingress" | "account_select" | "proxy_resolve" | "upstream_execute" | "result_save";
+        MonitorStageSpan: {
+            duration_ms?: number | null;
+            end_elapsed_ms?: number;
+            ended_at?: string;
+            in_progress: boolean;
+            stage: components["schemas"]["MonitorStageName"];
+            start_elapsed_ms?: number;
+            started_at?: string;
+            status: components["schemas"]["MonitorStageSpanStatus"];
+            truncated: boolean;
+        };
+        /** @enum {string} */
+        MonitorStageSpanStatus: "started" | "ok" | "failed" | "skipped" | "unknown";
         /** @enum {string} */
         MonitorStageStatus: "started" | "ok" | "failed" | "skipped";
         OkResponse: {
@@ -2359,7 +2507,7 @@ export interface components {
             items: components["schemas"]["PendingVerificationItem"][];
             page: number;
             /** @enum {integer} */
-            page_size: 20 | 50 | 100;
+            page_size: 20 | 50 | 100 | 200 | 500;
             total: number;
         };
         /**
@@ -2601,6 +2749,38 @@ export interface components {
         ProxyRuntimeResponse: {
             runtime: components["schemas"]["ProxyPublicRuntimeSettings"];
             status: components["schemas"]["ProxyPublicRuntimeStatus"];
+        };
+        /** @description 代理连通性只读探测请求：proxy_url、profile_id、group_id（可选搭配 node_id）与 egress（仅支持 default）四选一互斥。 */
+        ProxyTestRequest: {
+            /**
+             * @description 探测当前系统默认出口（仅支持 default）
+             * @enum {string}
+             */
+            egress?: "default";
+            /** @description 待测代理组 ID（未传 node_id 时取首个已启用节点） */
+            group_id?: string;
+            /** @description 与 group_id 搭配使用的指定节点 ID */
+            node_id?: string;
+            /** @description 待测命名代理配置 ID（由服务端读取未脱敏原始地址探测） */
+            profile_id?: string;
+            /** @description 待测完整代理地址（禁止含 [REDACTED]@ 脱敏占位） */
+            proxy_url?: string;
+            /** @description 可选探测目标地址（仅允许 http:// 或 https://，默认 https://chatgpt.com） */
+            target_url?: string;
+            /**
+             * @description 可选探测超时毫秒数（1000..15000，默认 8000）
+             * @default 8000
+             */
+            timeout_ms: number;
+        };
+        ProxyTestResponse: {
+            /** Format: date-time */
+            checked_at: string;
+            latency_ms: number;
+            masked_proxy: string;
+            reachable: boolean;
+            reason: string;
+            status: number;
         };
         RemoteRetentionReport: {
             candidates: number;
@@ -3041,8 +3221,8 @@ export interface components {
         ImageTasksEndDateParam: string;
         /** @description 1-based 页码，默认 1（禁止重复提供） */
         ImageTasksPageParam: number;
-        /** @description 每页条数，仅支持 20、50、100（默认 20） */
-        ImageTasksPageSizeParam: 20 | 50 | 100;
+        /** @description 每页条数，仅支持 20、50、100、200、500（默认 20） */
+        ImageTasksPageSizeParam: 20 | 50 | 100 | 200 | 500;
         /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
         ImageTasksStartDateParam: string;
         /** @description 可选任务状态筛选（all / submitting / pending_verification / result_saved / succeeded / failed，禁止重复提供） */
@@ -3089,10 +3269,14 @@ export interface components {
         MonitorOffsetParam: number;
         /** @description 按操作类型精确筛选（不区分大小写） */
         MonitorOperationParam: string;
+        /** @description dashboard 时间序列窗口长度（秒），仅支持 300（近 5 分钟）或 900（近 15 分钟） */
+        MonitorRangeSecondsParam: 300 | 900;
         /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
         MonitorStatusParam: string;
         /** @description 按追踪 ID 精确筛选 */
         MonitorTraceIdParam: string;
+        /** @description 可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变 */
+        MonitorViewParam: "dashboard";
         /** @description 结束自然日（YYYY-MM-DD，UTC+8，含当日；须与 start_date 成对提供，不晚于今日 UTC+8） */
         OverviewStatsEndDateParam: string;
         /** @description 滚动时间范围，目前仅支持 24h，与 start_date/end_date 严格互斥 */
@@ -3105,8 +3289,8 @@ export interface components {
         PendingVerificationsChannelParam: "all" | "chatgpt" | "vivify" | "igly";
         /** @description 1-based 页码，默认 1（禁止重复提供） */
         PendingVerificationsPageParam: number;
-        /** @description 每页条数，仅支持 20、50、100（默认 50） */
-        PendingVerificationsPageSizeParam: 20 | 50 | 100;
+        /** @description 每页条数，仅支持 20、50、100、200、500（默认 50） */
+        PendingVerificationsPageSizeParam: 20 | 50 | 100 | 200 | 500;
         /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
         PendingVerificationsTaskIdParam: string;
         /** @description 代理分组稳定 ID（动态路径单段 URL 编码） */
@@ -4662,7 +4846,7 @@ export interface operations {
                 channel?: components["parameters"]["PendingVerificationsChannelParam"];
                 /** @description 1-based 页码，默认 1（禁止重复提供） */
                 page?: components["parameters"]["PendingVerificationsPageParam"];
-                /** @description 每页条数，仅支持 20、50、100（默认 50） */
+                /** @description 每页条数，仅支持 20、50、100、200、500（默认 50） */
                 page_size?: components["parameters"]["PendingVerificationsPageSizeParam"];
                 /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
                 task_id?: components["parameters"]["PendingVerificationsTaskIdParam"];
@@ -4732,7 +4916,7 @@ export interface operations {
                 channel?: components["parameters"]["PendingVerificationsChannelParam"];
                 /** @description 1-based 页码，默认 1（禁止重复提供） */
                 page?: components["parameters"]["PendingVerificationsPageParam"];
-                /** @description 每页条数，仅支持 20、50、100（默认 50） */
+                /** @description 每页条数，仅支持 20、50、100、200、500（默认 50） */
                 page_size?: components["parameters"]["PendingVerificationsPageSizeParam"];
                 /** @description 大小写精确匹配的目标任务 ID（1~128 位字母/数字/_ . : -，排除 . 及 ..） */
                 task_id?: components["parameters"]["PendingVerificationsTaskIdParam"];
@@ -4847,7 +5031,7 @@ export interface operations {
                 end_date?: components["parameters"]["ImageTasksEndDateParam"];
                 /** @description 1-based 页码，默认 1（禁止重复提供） */
                 page?: components["parameters"]["ImageTasksPageParam"];
-                /** @description 每页条数，仅支持 20、50、100（默认 20） */
+                /** @description 每页条数，仅支持 20、50、100、200、500（默认 20） */
                 page_size?: components["parameters"]["ImageTasksPageSizeParam"];
                 /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
                 start_date?: components["parameters"]["ImageTasksStartDateParam"];
@@ -4913,7 +5097,7 @@ export interface operations {
                 end_date?: components["parameters"]["ImageTasksEndDateParam"];
                 /** @description 1-based 页码，默认 1（禁止重复提供） */
                 page?: components["parameters"]["ImageTasksPageParam"];
-                /** @description 每页条数，仅支持 20、50、100（默认 20） */
+                /** @description 每页条数，仅支持 20、50、100、200、500（默认 20） */
                 page_size?: components["parameters"]["ImageTasksPageSizeParam"];
                 /** @description 任务创建起始自然日（YYYY-MM-DD，UTC+8，含当日） */
                 start_date?: components["parameters"]["ImageTasksStartDateParam"];
@@ -6473,10 +6657,14 @@ export interface operations {
                 offset?: components["parameters"]["MonitorOffsetParam"];
                 /** @description 按操作类型精确筛选（不区分大小写） */
                 operation?: components["parameters"]["MonitorOperationParam"];
+                /** @description dashboard 时间序列窗口长度（秒），仅支持 300（近 5 分钟）或 900（近 15 分钟） */
+                range_seconds?: components["parameters"]["MonitorRangeSecondsParam"];
                 /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
                 status?: components["parameters"]["MonitorStatusParam"];
                 /** @description 按追踪 ID 精确筛选 */
                 trace_id?: components["parameters"]["MonitorTraceIdParam"];
+                /** @description 可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变 */
+                view?: components["parameters"]["MonitorViewParam"];
             };
             header?: never;
             path?: never;
@@ -6484,7 +6672,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 进程内实时调用监控快照与有效样本耗时/P95 统计 */
+            /** @description 进程内实时调用监控快照与有效样本耗时/P95 统计（view=dashboard 时附加全局滚动统计、分线路聚合、时间序列与异常列表） */
             200: {
                 headers: {
                     "Cache-Control": components["headers"]["CacheControlNoStore"];
@@ -6492,6 +6680,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MonitorRealtimeResponse"];
+                };
+            };
+            /** @description 查询参数校验失败（如非法 view 或 range_seconds） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
                 };
             };
             /** @description 未登录或管理员会话失效（unauthorized） */
@@ -6531,10 +6729,14 @@ export interface operations {
                 offset?: components["parameters"]["MonitorOffsetParam"];
                 /** @description 按操作类型精确筛选（不区分大小写） */
                 operation?: components["parameters"]["MonitorOperationParam"];
+                /** @description dashboard 时间序列窗口长度（秒），仅支持 300（近 5 分钟）或 900（近 15 分钟） */
+                range_seconds?: components["parameters"]["MonitorRangeSecondsParam"];
                 /** @description 按 HTTP 状态码字符串（如 200 / 429 / 500）或 unknown 筛选 */
                 status?: components["parameters"]["MonitorStatusParam"];
                 /** @description 按追踪 ID 精确筛选 */
                 trace_id?: components["parameters"]["MonitorTraceIdParam"];
+                /** @description 可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变 */
+                view?: components["parameters"]["MonitorViewParam"];
             };
             header?: never;
             path?: never;
@@ -6543,13 +6745,17 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
             401: components["responses"]["HeadUnauthorizedNoStore"];
             503: components["responses"]["HeadServiceUnavailableNoStore"];
         };
     };
     getApiMonitorRealtimeDetail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变 */
+                view?: components["parameters"]["MonitorViewParam"];
+            };
             header?: never;
             path: {
                 /** @description 单次调用唯一标识 */
@@ -6559,7 +6765,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description 单条实时调用详情（含当前在途状态与实际经过的受控阶段事件） */
+            /** @description 单条实时调用详情（含当前在途状态与实际经过的受控阶段事件；view=dashboard 时附加可选 epoch、as_of 与 stage_breakdown） */
             200: {
                 headers: {
                     "Cache-Control": components["headers"]["CacheControlNoStore"];
@@ -6567,6 +6773,16 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MonitorRealtimeDetailResponse"];
+                };
+            };
+            /** @description 查询参数校验失败（如非法 view） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
                 };
             };
             /** @description 未登录或管理员会话失效（unauthorized） */
@@ -6603,7 +6819,10 @@ export interface operations {
     };
     headApiMonitorRealtimeDetail: {
         parameters: {
-            query?: never;
+            query?: {
+                /** @description 可选视图模式；传 dashboard 时返回实时监控大盘滚动聚合或详情阶段分解，省略保持旧响应结构不变 */
+                view?: components["parameters"]["MonitorViewParam"];
+            };
             header?: never;
             path: {
                 /** @description 单次调用唯一标识 */
@@ -6614,6 +6833,7 @@ export interface operations {
         requestBody?: never;
         responses: {
             200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
             401: components["responses"]["HeadUnauthorizedNoStore"];
             404: components["responses"]["HeadNotFoundNoStore"];
             503: components["responses"]["HeadServiceUnavailableNoStore"];
@@ -7241,6 +7461,81 @@ export interface operations {
             200: components["responses"]["HeadOk"];
             401: components["responses"]["HeadUnauthorized"];
             503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    postApiProxyTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProxyTestRequest"];
+            };
+        };
+        responses: {
+            /** @description 代理连通性探测脱敏结果（绝不含代理密码明文） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProxyTestResponse"];
+                };
+            };
+            /** @description 请求体非法、缺少定位目标、目标互斥冲突、包含 [REDACTED]@ 脱敏占位、无启用节点或 target_url/timeout_ms 非法（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定的命名代理配置、代理组或节点不存在（not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或维护态（setup_required / maintenance_mode） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     getApiRuntimeLogs: {

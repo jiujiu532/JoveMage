@@ -864,6 +864,9 @@ func parseAccountUpdateBody(r *http.Request) (accounts.AccountUpdateInput, accou
 	if input.GroupID, err = optionalStringField(raw, "group_id"); err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}
+	if input.Notes, err = optionalStringField(raw, "notes"); err != nil {
+		return accounts.AccountUpdateInput{}, meta, err
+	}
 	if input.Cookie, err = optionalStringField(raw, "cookie"); err != nil {
 		return accounts.AccountUpdateInput{}, meta, err
 	}

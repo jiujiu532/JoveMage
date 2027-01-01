@@ -7,6 +7,8 @@ export interface SegmentedOption<T extends string> {
   icon?: React.ComponentType<{ className?: string }>
   /** 可选数量徽标（严格使用无衬线 tabular-nums，杜绝等宽斜杠零混排） */
   count?: number
+  /** 可选数量徽标语义色（如待核验积压时使用 warning） */
+  countTone?: 'neutral' | 'warning' | 'danger'
   disabled?: boolean
 }
 
@@ -16,6 +18,8 @@ export interface SegmentedControlProps<T extends string> {
   options: readonly SegmentedOption<T>[]
   ariaLabel: string
   size?: 'sm' | 'xs'
+  /** 整体禁用（真实传递原生 disabled，防止键盘 Tab+Space 穿透） */
+  disabled?: boolean
   /**
    * 视觉模态：
    * - surface（默认）：浅面浮起滑块（工具栏/图表/模式切换）；
@@ -41,6 +45,7 @@ export function SegmentedControl<T extends string>({
   options,
   ariaLabel,
   size = 'sm',
+  disabled = false,
   variant = 'surface',
   equal = false,
   className,
@@ -106,7 +111,7 @@ export function SegmentedControl<T extends string>({
         hopTimerRef.current = window.setTimeout(() => {
           slider.classList.remove('is-hopping')
           hopTimerRef.current = null
-        }, 250)
+        }, 290)
       }
     },
     [value],
@@ -206,14 +211,17 @@ export function SegmentedControl<T extends string>({
               }
             }}
             type="button"
-            disabled={option.disabled}
+            disabled={disabled || option.disabled}
             aria-pressed={active}
             aria-label={
               option.count === undefined
                 ? undefined
                 : `${option.label} ${option.count}`
             }
-            onClick={() => onValueChange(option.value)}
+            onClick={() => {
+              if (disabled || option.disabled) return
+              onValueChange(option.value)
+            }}
             className="dk-seg-btn"
           >
             {Icon && (
@@ -223,7 +231,15 @@ export function SegmentedControl<T extends string>({
               {option.label}
             </span>
             {option.count !== undefined && (
-              <span className="dk-seg-count font-sans tabular-nums">
+              <span
+                className={cn(
+                  'dk-seg-count font-sans tabular-nums',
+                  option.countTone === 'warning' &&
+                    'rounded-full bg-[var(--status-limited-bg)] px-1.5 py-0.5 text-[11px] font-semibold text-[#7a4604] dark:text-[var(--status-limited)]',
+                  option.countTone === 'danger' &&
+                    'rounded-full bg-[var(--status-abnormal-bg)] px-1.5 py-0.5 text-[11px] font-semibold text-[#9c211b] dark:text-[var(--status-abnormal)]',
+                )}
+              >
                 {option.count}
               </span>
             )}

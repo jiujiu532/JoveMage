@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -937,5 +938,142 @@ func TestF2CompatHTTP_DirectProxyRoundTripAndEgressVerification(t *testing.T) {
 	t.Run("SQL backend", func(t *testing.T) {
 		h, _, reg, _ := newF2SQLAccountsServer(t, rawCfg, nil, time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
 		runHTTPProxySuite(t, h, reg)
+	})
+}
+
+// TestAccountsListGenerationAndNotesUpdate_JSONAndSQL 验证：
+//  1. GET /api/accounts 返回同快照 accounts 域 generation；
+//  2. POST /api/accounts/update 支持更新与清空 notes 字段并持久化回读；
+//  3. 基于 GET /api/accounts 返回的 generation 进行 expected_generation 并发校验（匹配成功、过期 409）。
+func TestAccountsListGenerationAndNotesUpdate_JSONAndSQL(t *testing.T) {
+	runSuite := func(t *testing.T, handler http.Handler) {
+		t.Helper()
+		// 1. 初始列表包含 generation（非负整数）
+		initList := authUsersRequest(t, handler, http.MethodGet, "/api/accounts", "test-auth", "")
+		if initList.Code != http.StatusOK {
+			t.Fatalf("initial GET /api/accounts status=%d body=%s", initList.Code, initList.Body.String())
+		}
+		initBody := decodeAuthResult(t, initList)
+		initGenVal, hasGen := initBody["generation"]
+		if !hasGen {
+			t.Fatalf("GET /api/accounts missing generation field: %#v", initBody)
+		}
+		initGen := uint64(initGenVal.(float64))
+
+		// 2. 创建账号推进 generation，随后回读 GET /api/accounts 拿到最新 generation
+		createRec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts", "test-auth", `{
+			"accounts": [
+				{"id":"acc-notes-1","access_token":"tok-notes-1","source_type":"web","notes":"初始备注"}
+			],
+			"refresh": false,
+			"return_items": true
+		}`)
+		if createRec.Code != http.StatusOK {
+			t.Fatalf("POST /api/accounts status=%d body=%s", createRec.Code, createRec.Body.String())
+		}
+		afterCreate := authUsersRequest(t, handler, http.MethodGet, "/api/accounts", "test-auth", "")
+		if afterCreate.Code != http.StatusOK {
+			t.Fatalf("GET /api/accounts after create status=%d body=%s", afterCreate.Code, afterCreate.Body.String())
+		}
+		afterCreateBody := decodeAuthResult(t, afterCreate)
+		genAfterCreate := uint64(afterCreateBody["generation"].(float64))
+		if genAfterCreate <= initGen {
+			t.Fatalf("generation did not advance after create: init=%d after=%d", initGen, genAfterCreate)
+		}
+
+		// 3. 使用当前 generation 更新 notes
+		updRec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/update", "test-auth",
+			fmt.Sprintf(`{"account_id":"acc-notes-1","notes":"  VIP 主力号  ","expected_generation":%d}`, genAfterCreate))
+		if updRec.Code != http.StatusOK {
+			t.Fatalf("update notes status=%d body=%s", updRec.Code, updRec.Body.String())
+		}
+		updBody := decodeAuthResult(t, updRec)
+		updItem, _ := updBody["item"].(map[string]any)
+		if updItem == nil || updItem["notes"] != "VIP 主力号" {
+			t.Fatalf("updated item notes=%#v, want VIP 主力号", updItem)
+		}
+		genAfterUpdate := uint64(updBody["generation"].(float64))
+		if genAfterUpdate <= genAfterCreate {
+			t.Fatalf("generation did not advance after notes update: before=%d after=%d", genAfterCreate, genAfterUpdate)
+		}
+
+		// 4. 过期 expected_generation 必须 409 generation_conflict
+		staleRec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/update", "test-auth",
+			fmt.Sprintf(`{"account_id":"acc-notes-1","notes":"stale","expected_generation":%d}`, genAfterCreate))
+		if staleRec.Code != http.StatusConflict {
+			t.Fatalf("stale update status=%d body=%s, want 409", staleRec.Code, staleRec.Body.String())
+		}
+
+		// 5. GET /api/accounts 回读确认持久化新 notes 与最新 generation
+		listAfterUpdate := authUsersRequest(t, handler, http.MethodGet, "/api/accounts", "test-auth", "")
+		if listAfterUpdate.Code != http.StatusOK {
+			t.Fatalf("GET /api/accounts after update status=%d body=%s", listAfterUpdate.Code, listAfterUpdate.Body.String())
+		}
+		listAfterUpdateBody := decodeAuthResult(t, listAfterUpdate)
+		if gotGen := uint64(listAfterUpdateBody["generation"].(float64)); gotGen != genAfterUpdate {
+			t.Fatalf("GET /api/accounts generation=%d, want %d", gotGen, genAfterUpdate)
+		}
+		listedItems := listAfterUpdateBody["items"].([]any)
+		if len(listedItems) != 1 || listedItems[0].(map[string]any)["notes"] != "VIP 主力号" {
+			t.Fatalf("GET /api/accounts items=%#v, want notes=VIP 主力号", listedItems)
+		}
+
+		// 6. 传入空串清空 notes 并回读确认已清空
+		clearRec := authUsersRequest(t, handler, http.MethodPost, "/api/accounts/update", "test-auth",
+			fmt.Sprintf(`{"account_id":"acc-notes-1","notes":"","expected_generation":%d}`, genAfterUpdate))
+		if clearRec.Code != http.StatusOK {
+			t.Fatalf("clear notes status=%d body=%s", clearRec.Code, clearRec.Body.String())
+		}
+		clearBody := decodeAuthResult(t, clearRec)
+		clearItem, _ := clearBody["item"].(map[string]any)
+		if cleanString(clearItem["notes"]) != "" {
+			t.Fatalf("cleared item notes=%#v, want empty", clearItem["notes"])
+		}
+		listAfterClear := authUsersRequest(t, handler, http.MethodGet, "/api/accounts", "test-auth", "")
+		if listAfterClear.Code != http.StatusOK {
+			t.Fatalf("GET /api/accounts after clear status=%d", listAfterClear.Code)
+		}
+		afterClearItems := decodeAuthResult(t, listAfterClear)["items"].([]any)
+		if len(afterClearItems) != 1 || cleanString(afterClearItems[0].(map[string]any)["notes"]) != "" {
+			t.Fatalf("GET /api/accounts after clear notes=%#v, want empty", afterClearItems)
+		}
+	}
+
+	rawCfg := map[string]any{"auth-key": "test-auth"}
+	t.Run("JSON backend", func(t *testing.T) {
+		cfgBytes, _ := json.Marshal(rawCfg)
+		dir := t.TempDir()
+		cfgPath := filepath.Join(dir, "config.json")
+		if err := os.WriteFile(cfgPath, cfgBytes, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		store, err := config.Load(config.LoadOptions{Path: cfgPath, Version: "0.9.1", Env: accountGroupsNoopEnv})
+		if err != nil {
+			t.Fatal(err)
+		}
+		writer := storage.NewJSONWriter(storage.JSONOptions{DataDir: dir})
+		accountsPath, _, _ := writer.Paths()
+		reader := storage.NewJSONReader(storage.JSONOptions{DataDir: dir})
+		reg := proxy.LoadGroupRegistry(store.Raw())
+		pool := accounts.NewPool(accounts.NewMemoryRepository(), accounts.PoolConfig{Concurrency: 2})
+		domain := accounts.NewAccountsDomain(store, writer, accountsPath, reg, pool)
+		domain.SetChannelRegistry(channels.Default())
+		h := NewWithOptions(Options{
+			Config:        store,
+			Logger:        observability.NewLogger(nil),
+			Calls:         observability.NewCallRecorder(),
+			Storage:       reader,
+			Channels:      channels.Default(),
+			AccountsRepo:  accounts.NewAccountsRepository(domain),
+			AccountGroups: accounts.FromAccountDomain(domain),
+			Proxy:         reg,
+			Accounts:      pool,
+		})
+		runSuite(t, h)
+	})
+
+	t.Run("SQL backend", func(t *testing.T) {
+		h, _, _, _ := newF2SQLAccountsServer(t, rawCfg, nil, time.Date(2026, 12, 29, 9, 0, 0, 0, time.UTC))
+		runSuite(t, h)
 	})
 }

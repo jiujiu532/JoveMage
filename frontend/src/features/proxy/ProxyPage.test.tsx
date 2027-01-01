@@ -39,6 +39,8 @@ import {
   type ProxySettingsSnapshot,
   type ProxySettingsUpdateInput,
   type ProxySettingsUpdateResult,
+  type ProxyTestInput,
+  type ProxyTestResult,
 } from '@/contracts/console'
 import {
   ConsoleServicesProvider,
@@ -48,6 +50,8 @@ import { TooltipProvider } from '@/components/ui/tooltip'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import { ProxyPage } from './ProxyPage'
 import {
+  HONEST_FALLBACK_SHORT_NOTICE,
+  MASKED_PROXY_TEST_ERROR,
   MASKED_URL_VALIDATION_ERROR,
   buildEgressDeltaPatch,
   maskProxyUrlForDisplay,
@@ -468,6 +472,19 @@ function renderProxyHarness(options?: HarnessOptions) {
     },
   )
 
+  const testProxyConnectivity = vi.fn(
+    async (input: ProxyTestInput): Promise<ProxyTestResult> => ({
+      reachable: true,
+      status: 200,
+      latencyMs: 128,
+      maskedProxy: input.proxyUrl
+        ? maskProxyUrlForDisplay(input.proxyUrl)
+        : 'http://[REDACTED]@proxy-a.example.com:8080',
+      reason: '',
+      checkedAt: '2026-01-01T00:00:00Z',
+    }),
+  )
+
   const readOnlyDataSource = options?.readOnlyDataSource === true
 
   const dataSource: ConsoleDataSource = {
@@ -489,6 +506,7 @@ function renderProxyHarness(options?: HarnessOptions) {
           deleteProxyGroup,
           saveProxyProfile,
           deleteProxyProfile,
+          testProxyConnectivity,
         }),
     ...options?.overrides,
   }
@@ -558,7 +576,17 @@ function renderProxyHarness(options?: HarnessOptions) {
       deleteProxyProfile,
       getProxyAggregate,
       getProxyRuntime,
+      testProxyConnectivity,
     },
+  }
+}
+
+async function expandFallbackEgress(
+  user: ReturnType<typeof userEvent.setup>,
+) {
+  if (!screen.queryByRole('combobox', { name: '备用出口模式' })) {
+    await user.click(screen.getByRole('button', { name: '备用出口' }))
+    await screen.findByRole('combobox', { name: '备用出口模式' })
   }
 }
 
@@ -711,7 +739,7 @@ describe('proxyHelpers pure validations', () => {
 })
 
 describe('ProxyPage', () => {
-  it('方案 A：全宽左对齐 + 顶部紧凑出口卡（2 列并排+卡头 StatPills）+ 下方 2-Tab 唯一主列表卡，缺写方法时禁用写控件', async () => {
+  it('单行紧凑默认出口策略带 + 折叠备用出口 + 下方 2-Tab 唯一主列表卡，缺写方法与测速接口时安全降级', async () => {
     const user = userEvent.setup()
     const { container, spies } = renderProxyHarness({
       readOnlyDataSource: true,
@@ -719,7 +747,7 @@ describe('ProxyPage', () => {
 
     await screen.findByText('时间窗出口组')
     expect(
-      screen.getByRole('heading', { name: '默认与备用出口配置', level: 2 }),
+      screen.getByRole('heading', { name: '默认出口', level: 2 }),
     ).toBeInTheDocument()
     // 彻底移除演示/只读预览横幅、顶部裸飘状态操作栏、4 格运行态条与孤立 InfoTip
     expect(screen.queryByText(/只读预览模式/)).not.toBeInTheDocument()
@@ -748,23 +776,58 @@ describe('ProxyPage', () => {
     expect(screen.queryByText(/no_proxy:/)).not.toBeInTheDocument()
     expect(screen.queryByText(/按完整代理组原子维护/)).not.toBeInTheDocument()
 
-    // 上半部卡头右侧紧凑只读 StatPills（当前生效 / 参考并发 / 代理池）
+    // 单行策略带右侧精炼运行态摘要（当前生效 / 代理池 / 并发），统一无衬线无 font-mono-tech
     const statGroup = screen.getByRole('group', { name: '代理状态汇总' })
     expect(within(statGroup).getByText('当前生效')).toBeInTheDocument()
     expect(within(statGroup).getByText('直连')).toBeInTheDocument()
-    expect(within(statGroup).getByText('参考并发')).toBeInTheDocument()
-    expect(within(statGroup).getByText('30 并发')).toBeInTheDocument()
     expect(within(statGroup).getByText('代理池')).toBeInTheDocument()
     expect(within(statGroup).getByText('1 组 · 1 命名')).toBeInTheDocument()
+    expect(within(statGroup).getByText('并发')).toBeInTheDocument()
+    expect(within(statGroup).getByText('30')).toBeInTheDocument()
     expect(statGroup.querySelectorAll('.font-mono-tech').length).toBe(0)
 
-    // 出口表单采用 2 列并排网格（grid-cols-1 lg:grid-cols-2）
-    const egressForm = screen.getByRole('form', {
-      name: '默认与备用出口设置表单',
+    // 默认出口下拉收敛宽度 sm:w-[260px]，且默认空态下「备用出口」收起且无通栏免责条
+    const defaultModeTrigger = screen.getByRole('combobox', {
+      name: '默认出口模式',
     })
-    expect(egressForm.querySelector('.lg\\:grid-cols-2')).not.toBeNull()
+    expect(defaultModeTrigger.className).toContain('sm:w-[260px]')
+    expect(defaultModeTrigger).toBeDisabled()
+    expect(
+      screen.queryByRole('combobox', { name: '备用出口模式' }),
+    ).not.toBeInTheDocument()
+    expect(screen.queryByText(HONEST_FALLBACK_SHORT_NOTICE)).not.toBeInTheDocument()
+    const fallbackToggle = screen.getByRole('button', { name: '备用出口' })
+    expect(fallbackToggle).toHaveAttribute('aria-expanded', 'false')
 
-    // 下半部唯一主列表卡：左侧 .dk-seg 2-Tab 分段切换，右侧仅放当前 Tab 主按钮 + 刷新图标
+    // 未装配 testProxyConnectivity 时不渲染测速按钮
+    expect(
+      screen.queryByRole('button', { name: /测试.*连通性/ }),
+    ).not.toBeInTheDocument()
+
+    // 展开备用出口后展示紧凑下拉与 1 行诚实说明，且只读态禁用
+    await user.click(fallbackToggle)
+    expect(fallbackToggle).toHaveAttribute('aria-expanded', 'true')
+    expect(
+      screen.getByRole('combobox', { name: '备用出口模式' }),
+    ).toBeDisabled()
+    expect(screen.getByText(HONEST_FALLBACK_SHORT_NOTICE)).toBeInTheDocument()
+
+    // 下半部唯一主列表卡：grow shrink-0 撑满剩余视口且多条时自然撑高，顶卡 shrink-0 防矮屏挤压
+    expect(workspace.className).toContain('grow')
+    expect(workspace.className).toContain('shrink-0')
+    expect(workspace.className).not.toContain('flex-1')
+
+    const egressCard = screen
+      .getByRole('heading', { name: '默认出口', level: 2 })
+      .closest('[aria-labelledby="proxy-egress-heading"]')
+    expect(egressCard).not.toBeNull()
+    expect(egressCard!.className).toContain('shrink-0')
+
+    const resourceCard = screen.getByLabelText('代理资源列表')
+    expect(resourceCard.className).toContain('grow')
+    expect(resourceCard.className).toContain('shrink-0')
+    expect(resourceCard.className).not.toContain('flex-1')
+
     const listSeg = screen.getByRole('group', { name: '代理列表分类' })
     expect(listSeg).toHaveAttribute('data-slot', 'segmented-control')
     expect(
@@ -774,9 +837,11 @@ describe('ProxyPage', () => {
       within(listSeg).getByRole('button', { name: '命名代理配置 1' }),
     ).toHaveAttribute('aria-pressed', 'false')
 
-    expect(
-      screen.getByRole('button', { name: '刷新代理配置' }),
-    ).toHaveAttribute('data-slot', 'refresh-icon-button')
+    const refreshBtn = screen.getByRole('button', { name: '刷新代理配置' })
+    expect(refreshBtn).toHaveAttribute('data-slot', 'refresh-icon-button')
+    expect(refreshBtn.className).toContain('h-8')
+    expect(refreshBtn.className).toContain('w-8')
+    expect(refreshBtn.className).toContain('border')
     expect(
       screen.getByRole('button', { name: /新建代理组/ }),
     ).toBeDisabled()
@@ -795,12 +860,6 @@ describe('ProxyPage', () => {
     expect(
       container.querySelectorAll('select:not([aria-hidden="true"])').length,
     ).toBe(0)
-    expect(
-      screen.getByRole('combobox', { name: '默认出口模式' }),
-    ).toBeDisabled()
-    expect(
-      screen.getByRole('combobox', { name: '备用出口模式' }),
-    ).toBeDisabled()
 
     // 无未保存改动时不挂载底部 DirtySaveBar
     expect(
@@ -894,7 +953,8 @@ describe('ProxyPage', () => {
       rotationIntervalMinutes: 15,
     })
 
-    // settings generation=0 允许单独写入备用出口（通过底部悬浮 DirtySaveBar 提交），不混用 proxy 域版本
+    // settings generation=0 允许单独写入备用出口（先展开备用出口折叠区，再通过底部悬浮 DirtySaveBar 提交），不混用 proxy 域版本
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
@@ -1066,25 +1126,29 @@ describe('ProxyPage', () => {
 
     await screen.findByText('时间窗出口组')
     // 管理员仅修改备用出口为 direct
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const dialog1 = await screen.findByRole('dialog')
     await user.click(within(dialog1).getByRole('button', { name: '确认保存' }))
 
-    // 出现冲突对比面板，展示对方修改的 proxy=group:egress-window，且己方草稿保留
+    // 出现单一冲突对比面板（无叠加重复 feedback 横幅），展示对方修改的 proxy=group:egress-window，且己方草稿保留
     const conflictRegion = await screen.findByLabelText('出口配置版本冲突对比')
     expect(within(conflictRegion).getByText(/服务端最新 v2/)).toBeInTheDocument()
     expect(
       within(conflictRegion).getByText(/代理组：时间窗出口组/),
     ).toBeInTheDocument()
     expect(
-      within(conflictRegion).getByText(/未改动（重提时省略，保留服务端最新）/),
+      within(conflictRegion).getByText(/未改动（保留服务端最新）/),
     ).toBeInTheDocument()
+    expect(
+      screen.queryByText(/配置已被其他操作更新（版本冲突 409）/),
+    ).not.toBeInTheDocument()
 
-    // 确认以最新版本重新应用己方改动
+    // 确认以最新基线应用己方改动
     await user.click(
       within(conflictRegion).getByRole('button', {
-        name: '以最新版本重新应用我的改动',
+        name: '以最新基线应用我的改动',
       }),
     )
     const dialog2 = await screen.findByRole('dialog')
@@ -1147,6 +1211,7 @@ describe('ProxyPage', () => {
     await screen.findByText('时间窗出口组')
 
     // 先在 Layer 1 制造未保存草稿，验证代理组保存不会覆盖 Layer 1 草稿
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
 
@@ -1295,10 +1360,10 @@ describe('ProxyPage', () => {
     expect(within(conflictBox).getByText(/其他窗口已改名/)).toBeInTheDocument()
     expect(within(dialog).getByLabelText('代理组名称')).toHaveValue('我的新组名')
 
-    // 显式以最新版本重新提交
+    // 显式以最新基线提交草稿
     await user.click(
       within(conflictBox).getByRole('button', {
-        name: '以最新版本重新提交我的草稿',
+        name: '以最新基线提交草稿',
       }),
     )
 
@@ -1573,6 +1638,7 @@ describe('ProxyPage', () => {
     await screen.findByText('时间窗出口组')
 
     // 1. Layer 1 进入脏态后手动刷新，服务端数据已变化但绝不覆写草稿与冻结基线
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
     setServerSettings(
@@ -1824,7 +1890,7 @@ describe('ProxyPage', () => {
     )
     await user.click(
       within(groupConflictBox).getByRole('button', {
-        name: '以最新版本重新提交我的草稿',
+        name: '以最新基线提交草稿',
       }),
     )
 
@@ -1928,7 +1994,7 @@ describe('ProxyPage', () => {
     )
     await user.click(
       within(profileConflictBox).getByRole('button', {
-        name: '以最新版本重新提交我的草稿',
+        name: '以最新基线提交草稿',
       }),
     )
 
@@ -2065,7 +2131,7 @@ describe('ProxyPage', () => {
     ).toBeInTheDocument()
     expect(
       within(gConflict).getByRole('button', {
-        name: '以最新版本重新提交我的草稿',
+        name: '以最新基线提交草稿',
       }),
     ).toBeDisabled()
     expect(
@@ -2156,7 +2222,7 @@ describe('ProxyPage', () => {
     ).toBeInTheDocument()
     expect(
       within(pConflict).getByRole('button', {
-        name: '以最新版本重新提交我的草稿',
+        name: '以最新基线提交草稿',
       }),
     ).toBeDisabled()
 
@@ -2221,10 +2287,10 @@ describe('ProxyPage', () => {
 
     const conflictRegion = await screen.findByLabelText('出口配置版本冲突对比')
     expect(
-      within(conflictRegion).getByText(/冲突处理期间下方出口选项已暂时锁定/),
+      within(conflictRegion).getByText(/请核对下方差异后直接以最新基线应用改动/),
     ).toBeInTheDocument()
 
-    // 所有 Layer 1 出口控件与底部保存按钮均已锁定
+    // 409 冲突涉及服务端最新备用出口 -> 自动展开备用出口区，且所有出口控件在确认前暂锁
     expect(
       screen.getByRole('combobox', { name: '默认出口模式' }),
     ).toBeDisabled()
@@ -2236,9 +2302,9 @@ describe('ProxyPage', () => {
       screen.getByRole('button', { name: /保存出口配置/ }),
     ).toBeDisabled()
 
-    // 选择“放弃草稿并加载最新”后解除锁定
+    // 选择「返回继续编辑」以最新基线保留草稿并立即解锁控件
     await user.click(
-      within(conflictRegion).getByRole('button', { name: '放弃草稿并加载最新' }),
+      within(conflictRegion).getByRole('button', { name: '返回继续编辑' }),
     )
     await waitFor(() => {
       expect(
@@ -2249,6 +2315,13 @@ describe('ProxyPage', () => {
       screen.getByRole('combobox', { name: '默认出口模式' }),
     ).not.toBeDisabled()
     expect(screen.getByLabelText('默认出口自定义代理地址')).not.toBeDisabled()
+    // 保留己方默认出口草稿值，未改动的备用出口已同步为服务端最新代理组引用
+    expect(screen.getByLabelText('默认出口自定义代理地址')).toHaveValue(
+      'http://draft.example.com:8080',
+    )
+    expect(screen.getByRole('combobox', { name: '备用出口代理组' })).toHaveTextContent(
+      '时间窗出口组',
+    )
   })
 
   it('R2-W5: 出口重试读取与三处 outcomeUnknown 刷新核对网络失败时展示脱敏错误并保留草稿/锁定，零 Unhandled Promise Rejection', async () => {
@@ -2311,7 +2384,8 @@ describe('ProxyPage', () => {
         },
       })
 
-      await screen.findByRole('combobox', { name: '备用出口模式' })
+      await screen.findByRole('combobox', { name: '默认出口模式' })
+      await expandFallbackEgress(user)
       await selectRadixOption(user, '备用出口模式', '明确直连')
       await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
       const egressDlg = await screen.findByRole('dialog')
@@ -2592,7 +2666,8 @@ describe('ProxyPage', () => {
         }),
       },
     })
-    await screen.findByRole('combobox', { name: '备用出口模式' })
+    await screen.findByRole('combobox', { name: '默认出口模式' })
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const confirmDlg = await screen.findByRole('dialog')
@@ -2616,7 +2691,7 @@ describe('ProxyPage', () => {
     })
     unknownHarness.unmount()
 
-    // 3. T2-N3: 409 冲突且重载失败时，按钮文案为「放弃草稿」而非「放弃草稿并加载最新」
+    // 3. T2-N3: 409 冲突且重载失败时，按钮文案为「放弃草稿」而非「放弃草稿加载最新」
     let conflictReads = 0
     const reloadFailHarness = renderProxyHarness({
       overrides: {
@@ -2641,7 +2716,8 @@ describe('ProxyPage', () => {
         }),
       },
     })
-    await screen.findByRole('combobox', { name: '备用出口模式' })
+    await screen.findByRole('combobox', { name: '默认出口模式' })
+    await expandFallbackEgress(user)
     await selectRadixOption(user, '备用出口模式', '明确直连')
     await user.click(screen.getByRole('button', { name: /保存出口配置/ }))
     const cDlg = await screen.findByRole('dialog')
@@ -2652,8 +2728,710 @@ describe('ProxyPage', () => {
       within(conflictBox).getByRole('button', { name: '放弃草稿' }),
     ).toBeInTheDocument()
     expect(
-      within(conflictBox).queryByRole('button', { name: '放弃草稿并加载最新' }),
+      within(conflictBox).queryByRole('button', { name: '放弃草稿加载最新' }),
     ).not.toBeInTheDocument()
     reloadFailHarness.unmount()
+  })
+
+  it('新回归 1：默认空态「备用出口」默认折叠，点击展开后可编辑；已有非空备用出口时自动展开', async () => {
+    const user = userEvent.setup()
+
+    // 1. 默认空态：收起备用出口，不渲染 50 字免责横幅
+    const emptyFallback = renderProxyHarness({
+      settings: makeDefaultSettings({ proxy: '', fallbackProxy: '' }),
+    })
+    await screen.findByRole('combobox', { name: '默认出口模式' })
+    const toggleBtn = screen.getByRole('button', { name: '备用出口' })
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(toggleBtn).not.toHaveAttribute('aria-controls')
+    expect(toggleBtn).not.toBeDisabled()
+    expect(
+      screen.queryByRole('combobox', { name: '备用出口模式' }),
+    ).not.toBeInTheDocument()
+
+    // 点击展开 -> 出现备用出口下拉与 1 行简短诚实说明，可编辑，并绑定有效的 aria-controls
+    await user.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    const controlsId = toggleBtn.getAttribute('aria-controls')
+    expect(controlsId).toBeTruthy()
+    expect(document.getElementById(controlsId!)).toBeInTheDocument()
+    expect(
+      screen.getByRole('combobox', { name: '备用出口模式' }),
+    ).toBeInTheDocument()
+    expect(screen.getByText(HONEST_FALLBACK_SHORT_NOTICE)).toBeInTheDocument()
+
+    // 未改动时再次点击可收起，且折叠态移除悬空 aria-controls
+    await user.click(toggleBtn)
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'false')
+    expect(toggleBtn).not.toHaveAttribute('aria-controls')
+    expect(
+      screen.queryByRole('combobox', { name: '备用出口模式' }),
+    ).not.toBeInTheDocument()
+
+    // 展开并修改后自动进入脏态且强制保持展开：按钮呈禁用态并提供清晰 title 说明，不静默吞点击
+    await user.click(toggleBtn)
+    await selectRadixOption(user, '备用出口模式', '明确直连')
+    expect(screen.getByText('有 1 项出口配置未保存')).toBeInTheDocument()
+    expect(toggleBtn).toHaveAttribute('aria-expanded', 'true')
+    expect(toggleBtn).toBeDisabled()
+    expect(toggleBtn.getAttribute('title')).toContain('暂保持展开')
+    emptyFallback.unmount()
+
+    // 2. 服务端已保存非空备用出口 -> 首次进入自动展开
+    const configuredFallback = renderProxyHarness({
+      settings: makeDefaultSettings({
+        proxy: 'group:egress-window',
+        fallbackProxy: 'direct',
+        hasProxy: true,
+        hasFallbackProxy: true,
+      }),
+    })
+    await screen.findByRole('combobox', { name: '默认出口模式' })
+    expect(screen.getByRole('button', { name: '备用出口' })).toHaveAttribute(
+      'aria-expanded',
+      'true',
+    )
+    expect(
+      screen.getByRole('combobox', { name: '备用出口模式' }),
+    ).toHaveTextContent('明确直连')
+    configuredFallback.unmount()
+  })
+
+  it('新回归 2：代理组与命名配置列表加载失败时，不得将已保存出口引用误报为「未找到 / 已被删除」', async () => {
+    renderProxyHarness({
+      settings: makeDefaultSettings({
+        proxy: 'group:egress-window',
+        fallbackProxy: 'profile:legacy-corp',
+        hasProxy: true,
+        hasFallbackProxy: true,
+        generation: 4,
+      }),
+      overrides: {
+        listProxyGroups: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: 503,
+            code: 'config_unavailable',
+            message: 'proxy groups unavailable',
+          })
+        }),
+        listProxyProfiles: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: 503,
+            code: 'config_unavailable',
+            message: 'proxy profiles unavailable',
+          })
+        }),
+      },
+    })
+
+    const defaultGroupTrigger = await screen.findByRole('combobox', {
+      name: '默认出口代理组',
+    })
+    const fallbackProfileTrigger = await screen.findByRole('combobox', {
+      name: '备用出口命名配置',
+    })
+
+    await waitFor(() => {
+      expect(defaultGroupTrigger).toHaveTextContent('列表暂未加载')
+      expect(fallbackProfileTrigger).toHaveTextContent('列表暂未加载')
+    })
+
+    // 严禁误报为「未找到」或「已被删除」
+    expect(screen.queryByText(/当前未找到/)).not.toBeInTheDocument()
+    expect(screen.queryByText(/已被删除/)).not.toBeInTheDocument()
+  })
+
+  it('新回归 3：代理连通性测试全链路（默认出口 / 代理组与节点 / 命名配置 / 弹窗遮罩拦截与失败保稿）', async () => {
+    const user = userEvent.setup()
+    const secretPass = 'probe-secret-4242'
+    const testSpy = vi.fn(async (input: ProxyTestInput): Promise<ProxyTestResult> => {
+      if (input.egress === 'default') {
+        return {
+          reachable: true,
+          status: 200,
+          latencyMs: 112,
+          maskedProxy: 'http://[REDACTED]@proxy-a.example.com:8080',
+          reason: '',
+          checkedAt: '2026-01-01T00:00:00Z',
+        }
+      }
+      if (input.groupId === 'egress-window' && !input.nodeId) {
+        return {
+          reachable: true,
+          status: 200,
+          latencyMs: 124,
+          maskedProxy: 'http://[REDACTED]@proxy-a.example.com:8080',
+          reason: '',
+          checkedAt: '2026-01-01T00:00:00Z',
+        }
+      }
+      if (input.groupId === 'egress-window' && input.nodeId === 'node-masked') {
+        return {
+          reachable: true,
+          status: 200,
+          latencyMs: 88,
+          maskedProxy: 'http://[REDACTED]@proxy-a.example.com:8080',
+          reason: '',
+          checkedAt: '2026-01-01T00:00:00Z',
+        }
+      }
+      if (input.profileId === 'legacy-corp') {
+        return {
+          reachable: false,
+          status: 502,
+          latencyMs: 3001,
+          maskedProxy: 'http://[REDACTED]@corp.example.com:3128',
+          reason: `dial proxy http://admin:${secretPass}@corp.example.com:3128 timeout`,
+          checkedAt: '2026-01-01T00:00:00Z',
+        }
+      }
+      throw new ConsoleServiceError({
+        kind: 'unavailable',
+        status: 502,
+        code: 'proxy_unavailable',
+        message: `connect failed via http://bob:${secretPass}@bad.example.com:8080`,
+      })
+    })
+
+    renderProxyHarness({
+      settings: makeDefaultSettings({
+        proxy: 'group:egress-window',
+        fallbackProxy: '',
+        hasProxy: true,
+        generation: 3,
+      }),
+      overrides: {
+        testProxyConnectivity: testSpy,
+      },
+    })
+
+    await screen.findByRole('list', { name: '代理组列表' })
+    await screen.findByRole('button', { name: '测试连通性' })
+
+    // 1. 默认出口测试连通性（已保存绑定代理组走 egress: 'default'）
+    await user.click(screen.getByRole('button', { name: '测试连通性' }))
+    expect(await screen.findByText('可达 · 112ms')).toBeInTheDocument()
+    expect(testSpy).toHaveBeenCalledWith(
+      { egress: 'default' },
+      expect.any(AbortSignal),
+    )
+
+    // 切换为明确直连 -> 隐藏测试连通性按钮
+    await selectRadixOption(user, '默认出口模式', '明确直连')
+    expect(
+      screen.queryByRole('button', { name: '测试连通性' }),
+    ).not.toBeInTheDocument()
+    await user.click(screen.getByRole('button', { name: '放弃更改' }))
+
+    // 2. 代理组列表行与节点行测速
+    await user.click(
+      screen.getByRole('button', { name: '测试代理组 时间窗出口组 连通性' }),
+    )
+    expect(await screen.findByText('可达 · 124ms')).toBeInTheDocument()
+    expect(testSpy).toHaveBeenCalledWith(
+      { groupId: 'egress-window' },
+      expect.any(AbortSignal),
+    )
+
+    await user.click(
+      screen.getByRole('button', { name: '测试节点 带口令节点 连通性' }),
+    )
+    expect(await screen.findByText('88ms')).toBeInTheDocument()
+    expect(testSpy).toHaveBeenCalledWith(
+      { groupId: 'egress-window', nodeId: 'node-masked' },
+      expect.any(AbortSignal),
+    )
+
+    // 2.5 代理组弹窗内节点测速：含 [REDACTED]@ 本地拦截（0 请求），完整地址失败脱敏且保稿
+    await user.click(
+      screen.getByRole('button', { name: '编辑代理组 时间窗出口组' }),
+    )
+    const groupDlg = await screen.findByRole('dialog')
+    const callsBeforeGroupMasked = testSpy.mock.calls.length
+    await user.click(
+      within(groupDlg).getByRole('button', { name: '测试节点 1 连通性' }),
+    )
+    expect(
+      await within(groupDlg).findByText(
+        new RegExp(MASKED_PROXY_TEST_ERROR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      ),
+    ).toBeInTheDocument()
+    expect(testSpy).toHaveBeenCalledTimes(callsBeforeGroupMasked)
+    await user.click(within(groupDlg).getByRole('button', { name: '取消' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+
+    // 3. 命名配置列表行测速：不可达原因严格脱敏，零口令明文泄露
+    await switchProxyListTab(user, 'profiles')
+    await screen.findByText('历史公司出口')
+    await user.click(
+      screen.getByRole('button', { name: '测试命名配置 历史公司出口 连通性' }),
+    )
+    expect(
+      await screen.findByText(/不可达：.*\[REDACTED\]@corp\.example\.com:3128/),
+    ).toBeInTheDocument()
+    expect(document.body.textContent).not.toContain(secretPass)
+
+    // 4. 命名配置弹窗内测速：拦截 [REDACTED]@（0 请求），完整地址失败时脱敏并保留全部草稿输入
+    await user.click(
+      screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
+    )
+    const profileDlg = await screen.findByRole('dialog')
+    const callsBeforeMasked = testSpy.mock.calls.length
+    await user.click(
+      within(profileDlg).getByRole('button', {
+        name: '测试当前代理地址连通性',
+      }),
+    )
+    expect(
+      await within(profileDlg).findByText(
+        new RegExp(MASKED_PROXY_TEST_ERROR.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')),
+      ),
+    ).toBeInTheDocument()
+    expect(testSpy).toHaveBeenCalledTimes(callsBeforeMasked)
+
+    const urlInput = within(profileDlg).getByLabelText('命名配置代理地址')
+    const typedUrl = `http://bob:${secretPass}@bad.example.com:8080`
+    await user.clear(urlInput)
+    await user.type(urlInput, typedUrl)
+    await user.click(
+      within(profileDlg).getByRole('button', {
+        name: '测试当前代理地址连通性',
+      }),
+    )
+    expect(
+      await within(profileDlg).findByText(
+        /测试失败：.*\[REDACTED\]@bad\.example\.com:8080/,
+      ),
+    ).toBeInTheDocument()
+    // 失败后草稿完整保留，不丢稿，且告警区无口令明文
+    expect(urlInput).toHaveValue(typedUrl)
+    const statusBanner = within(profileDlg).getByRole('status')
+    expect(statusBanner.textContent).not.toContain(secretPass)
+  })
+
+  it('新回归 4：Ctrl/⌘+S 在非脏态拦截默认事件不穿透浏览器另存为，且不触发写请求；代理组 409 支持以最新基线继续编辑', async () => {
+    const user = userEvent.setup()
+    const initialGroups = makeDefaultGroups({ generation: 2 })
+    const latestGroups: ProxyGroupsListSnapshot = {
+      generation: 5,
+      groups: [
+        {
+          ...initialGroups.groups[0]!,
+          name: '并发修改后的组名',
+        },
+      ],
+    }
+    let listCalls = 0
+    let saveCalls = 0
+    const saveGroupSpy = vi.fn(async (input: ProxyGroupSaveInput) => {
+      saveCalls += 1
+      if (saveCalls === 1) {
+        throw new ConsoleServiceError({
+          kind: 'conflict',
+          status: 409,
+          code: 'generation_conflict',
+          message: 'version conflict',
+          conflictGeneration: 5,
+        })
+      }
+      return {
+        group: { ...initialGroups.groups[0]!, name: input.name },
+        groups: [{ ...initialGroups.groups[0]!, name: input.name }],
+        profiles: [],
+        generation: 6,
+        previousGeneration: 5,
+        idempotent: false,
+        degraded: false,
+      }
+    })
+
+    const { spies } = renderProxyHarness({
+      groups: initialGroups,
+      overrides: {
+        listProxyGroups: vi.fn(async () => {
+          listCalls += 1
+          return listCalls === 1 ? initialGroups : latestGroups
+        }),
+        saveProxyGroup: saveGroupSpy,
+      },
+    })
+
+    await screen.findByText('时间窗出口组')
+
+    // 1. 非脏态下按 Ctrl+S 与 Meta+S：均调用 preventDefault() 拦截浏览器另存为，且不发请求、不弹窗
+    const ctrlSEvent = new KeyboardEvent('keydown', {
+      key: 's',
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => {
+      window.dispatchEvent(ctrlSEvent)
+    })
+    expect(ctrlSEvent.defaultPrevented).toBe(true)
+
+    const metaSEvent = new KeyboardEvent('keydown', {
+      key: 's',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    })
+    act(() => {
+      window.dispatchEvent(metaSEvent)
+    })
+    expect(metaSEvent.defaultPrevented).toBe(true)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(spies.updateProxySettings).not.toHaveBeenCalled()
+
+    // 2. 代理组弹窗 409 冲突 -> 点击「以最新基线继续编辑」推进版本号至 v5，保留草稿并允许核对后再提交
+    await user.click(
+      screen.getByRole('button', { name: '编辑代理组 时间窗出口组' }),
+    )
+    const dlg = await screen.findByRole('dialog')
+    const nameInput = within(dlg).getByLabelText('代理组名称')
+    await user.clear(nameInput)
+    await user.type(nameInput, '核对保留草稿')
+    await user.click(within(dlg).getByRole('button', { name: '保存代理组' }))
+
+    const conflictBox = await within(dlg).findByLabelText('代理组版本冲突对比')
+    await user.click(
+      within(conflictBox).getByRole('button', { name: '以最新基线继续编辑' }),
+    )
+    expect(
+      within(dlg).queryByLabelText('代理组版本冲突对比'),
+    ).not.toBeInTheDocument()
+    expect(within(dlg).getByText('v5')).toBeInTheDocument()
+    expect(nameInput).toHaveValue('核对保留草稿')
+
+    await user.click(within(dlg).getByRole('button', { name: '保存代理组' }))
+    await waitFor(() => {
+      expect(saveGroupSpy).toHaveBeenCalledTimes(2)
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    expect(saveGroupSpy.mock.calls[1]![0].expectedGeneration).toBe(5)
+  })
+
+  it('[A-02] 连通性测速改稿/删节点竞态：即使请求无视 AbortSignal 迟到返回或报错，绝不回写新草稿或已删节点', async () => {
+    const user = userEvent.setup()
+
+    // 1. EgressSettingsSection：默认出口测速在途时修改默认出口地址 -> 迟到 resolve 与 reject 均不回写
+    const egressProbe1 = createDeferred<ProxyTestResult>()
+    const egressProbe2 = createDeferred<ProxyTestResult>()
+    let egressProbeCall = 0
+    const egressTestSpy = vi.fn(() => {
+      egressProbeCall += 1
+      return egressProbeCall === 1 ? egressProbe1.promise : egressProbe2.promise
+    })
+
+    const egressHarness = renderProxyHarness({
+      settings: makeDefaultSettings({
+        proxy: 'http://old-egress.example.com:8080',
+        hasProxy: true,
+        generation: 3,
+      }),
+      overrides: {
+        testProxyConnectivity: egressTestSpy,
+      },
+    })
+
+    const egressUrlInput = await screen.findByLabelText('默认出口自定义代理地址')
+    await user.click(screen.getByRole('button', { name: '测试连通性' }))
+    expect(egressTestSpy).toHaveBeenCalledTimes(1)
+
+    // 测速在途时改稿 -> 立即中止并清态
+    await user.clear(egressUrlInput)
+    await user.type(egressUrlInput, 'http://new-egress.example.com:8080')
+    expect(
+      screen.getByRole('button', { name: '测试连通性' }),
+    ).not.toBeDisabled()
+
+    // 模拟忽略 AbortSignal 的迟到成功响应 -> 绝不能回写旧延迟
+    await act(async () => {
+      egressProbe1.resolve({
+        reachable: true,
+        status: 200,
+        latencyMs: 777,
+        maskedProxy: 'http://old-egress.example.com:8080',
+        reason: '',
+        checkedAt: '2026-01-01T00:00:00Z',
+      })
+    })
+    expect(screen.queryByText(/777ms/)).not.toBeInTheDocument()
+
+    // 再次测速后改稿，模拟迟到非 Abort 错误 -> 绝不能回写错误提示
+    await user.click(screen.getByRole('button', { name: '测试连通性' }))
+    expect(egressTestSpy).toHaveBeenCalledTimes(2)
+    await user.type(egressUrlInput, '1')
+    await act(async () => {
+      egressProbe2.reject(
+        new ConsoleServiceError({
+          kind: 'unavailable',
+          status: 502,
+          code: 'proxy_unavailable',
+          message: 'stale egress failure',
+        }),
+      )
+    })
+    expect(screen.queryByText(/stale egress failure/)).not.toBeInTheDocument()
+    egressHarness.unmount()
+
+    // 2. ProxyProfileEditorModal：URL 改稿后迟到测速响应绝不回写
+    const profileProbeDeferred = createDeferred<ProxyTestResult>()
+    const profileTestSpy = vi.fn(() => profileProbeDeferred.promise)
+
+    const profileHarness = renderProxyHarness({
+      overrides: {
+        testProxyConnectivity: profileTestSpy,
+      },
+    })
+
+    await screen.findByText('时间窗出口组')
+    await switchProxyListTab(user, 'profiles')
+    await screen.findByText('历史公司出口')
+    await user.click(
+      screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
+    )
+    const profileDlg = await screen.findByRole('dialog')
+    const profileUrlInput = within(profileDlg).getByLabelText('命名配置代理地址')
+    await user.clear(profileUrlInput)
+    await user.type(profileUrlInput, 'http://probe-a.example.com:3128')
+
+    await user.click(
+      within(profileDlg).getByRole('button', {
+        name: '测试当前代理地址连通性',
+      }),
+    )
+    expect(profileTestSpy).toHaveBeenCalledTimes(1)
+
+    // 测速在途时修改 URL
+    await user.clear(profileUrlInput)
+    await user.type(profileUrlInput, 'http://probe-b.example.com:3128')
+
+    // 迟到响应到达 -> 绝不渲染旧测速状态
+    await act(async () => {
+      profileProbeDeferred.resolve({
+        reachable: true,
+        status: 200,
+        latencyMs: 666,
+        maskedProxy: 'http://probe-a.example.com:3128',
+        reason: '',
+        checkedAt: '2026-01-01T00:00:00Z',
+      })
+    })
+    expect(within(profileDlg).queryByText(/666ms/)).not.toBeInTheDocument()
+    profileHarness.unmount()
+
+    // 3. ProxyGroupEditorModal：节点改稿与删除节点后迟到测速响应绝不回写
+    const nodeEditProbe = createDeferred<ProxyTestResult>()
+    const nodeRemoveProbe = createDeferred<ProxyTestResult>()
+    let groupProbeCall = 0
+    const groupTestSpy = vi.fn(() => {
+      groupProbeCall += 1
+      return groupProbeCall === 1
+        ? nodeEditProbe.promise
+        : nodeRemoveProbe.promise
+    })
+
+    const groupHarness = renderProxyHarness({
+      overrides: {
+        testProxyConnectivity: groupTestSpy,
+      },
+    })
+
+    await screen.findByText('时间窗出口组')
+    await user.click(
+      screen.getByRole('button', { name: '编辑代理组 时间窗出口组' }),
+    )
+    const groupDlg = await screen.findByRole('dialog')
+
+    // 节点 2（socks5h://proxy-b.example.com:1080）测速在途时改 URL -> 迟到结果不回写
+    await user.click(
+      within(groupDlg).getByRole('button', { name: '测试节点 2 连通性' }),
+    )
+    expect(groupTestSpy).toHaveBeenCalledTimes(1)
+    const node2UrlInput = within(groupDlg).getByLabelText('节点 2 地址')
+    await user.clear(node2UrlInput)
+    await user.type(node2UrlInput, 'socks5h://proxy-b-updated.example.com:1080')
+
+    await act(async () => {
+      nodeEditProbe.resolve({
+        reachable: true,
+        status: 200,
+        latencyMs: 555,
+        maskedProxy: 'socks5h://proxy-b.example.com:1080',
+        reason: '',
+        checkedAt: '2026-01-01T00:00:00Z',
+      })
+    })
+    expect(within(groupDlg).queryByText(/555ms/)).not.toBeInTheDocument()
+
+    // 再次发起节点 2 测速并立即移除节点 2 -> 迟到响应不回写、不报错、不残留状态
+    await user.click(
+      within(groupDlg).getByRole('button', { name: '测试节点 2 连通性' }),
+    )
+    expect(groupTestSpy).toHaveBeenCalledTimes(2)
+    await user.click(
+      within(groupDlg).getByRole('button', { name: '移除节点 2' }),
+    )
+    expect(
+      within(groupDlg).queryByLabelText('节点 2 地址'),
+    ).not.toBeInTheDocument()
+
+    await act(async () => {
+      nodeRemoveProbe.resolve({
+        reachable: true,
+        status: 200,
+        latencyMs: 444,
+        maskedProxy: 'socks5h://proxy-b-updated.example.com:1080',
+        reason: '',
+        checkedAt: '2026-01-01T00:00:00Z',
+      })
+    })
+    expect(within(groupDlg).queryByText(/444ms/)).not.toBeInTheDocument()
+    groupHarness.unmount()
+  })
+
+  it('[A-03] 409 冲突且重载列表失败（reloadError !== null）时，代理组与命名配置弹窗点击「放弃草稿」可恢复初始基线并解除保存禁用态', async () => {
+    const user = userEvent.setup()
+
+    // 1. ProxyProfileEditorModal：409 + 重载失败 -> 点击「放弃草稿」清空冲突、恢复打开前初始值、解锁保存按钮并清除脏态
+    let profileReads = 0
+    const profileHarness = renderProxyHarness({
+      overrides: {
+        listProxyProfiles: vi.fn(async () => {
+          profileReads += 1
+          if (profileReads === 1) return makeDefaultProfiles({ generation: 2 })
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: 503,
+            code: 'config_unavailable',
+            message: 'profile list reload failed',
+          })
+        }),
+        saveProxyProfile: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'generation_conflict',
+            message: 'version conflict',
+            conflictGeneration: 5,
+          })
+        }),
+      },
+    })
+
+    await screen.findByText('时间窗出口组')
+    await switchProxyListTab(user, 'profiles')
+    await screen.findByText('历史公司出口')
+    await user.click(
+      screen.getByRole('button', { name: '编辑命名配置 历史公司出口' }),
+    )
+    const profileDlg = await screen.findByRole('dialog')
+    const profileNameInput = within(profileDlg).getByLabelText('命名配置名称')
+    await user.clear(profileNameInput)
+    await user.type(profileNameInput, '临时草稿名')
+    await user.click(
+      within(profileDlg).getByRole('button', { name: '保存命名配置' }),
+    )
+
+    const profileConflict = await within(profileDlg).findByLabelText(
+      '命名代理配置版本冲突对比',
+    )
+    expect(
+      within(profileConflict).getByText(/profile list reload failed/),
+    ).toBeInTheDocument()
+    expect(
+      within(profileDlg).getByRole('button', { name: '保存命名配置' }),
+    ).toBeDisabled()
+
+    await user.click(
+      within(profileConflict).getByRole('button', { name: '放弃草稿' }),
+    )
+
+    expect(
+      within(profileDlg).queryByLabelText('命名代理配置版本冲突对比'),
+    ).not.toBeInTheDocument()
+    expect(profileNameInput).toHaveValue('历史公司出口')
+    expect(
+      within(profileDlg).getByRole('button', { name: '保存命名配置' }),
+    ).not.toBeDisabled()
+
+    // 脏态已归零，点击取消可直接关闭弹窗而不再触发未保存放弃确认
+    await user.click(within(profileDlg).getByRole('button', { name: '取消' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    profileHarness.unmount()
+
+    // 2. ProxyGroupEditorModal：409 + 重载失败 -> 点击「放弃草稿」清空冲突、恢复打开前初始值、解锁保存按钮并清除脏态
+    let groupReads = 0
+    const groupHarness = renderProxyHarness({
+      overrides: {
+        listProxyGroups: vi.fn(async () => {
+          groupReads += 1
+          if (groupReads === 1) return makeDefaultGroups({ generation: 2 })
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: 503,
+            code: 'config_unavailable',
+            message: 'group list reload failed',
+          })
+        }),
+        saveProxyGroup: vi.fn(async () => {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'generation_conflict',
+            message: 'version conflict',
+            conflictGeneration: 6,
+          })
+        }),
+      },
+    })
+
+    await screen.findByText('时间窗出口组')
+    await user.click(
+      screen.getByRole('button', { name: '编辑代理组 时间窗出口组' }),
+    )
+    const groupDlg = await screen.findByRole('dialog')
+    const groupNameInput = within(groupDlg).getByLabelText('代理组名称')
+    await user.clear(groupNameInput)
+    await user.type(groupNameInput, '临时代理组草稿')
+    await user.click(
+      within(groupDlg).getByRole('button', { name: '保存代理组' }),
+    )
+
+    const groupConflict = await within(groupDlg).findByLabelText(
+      '代理组版本冲突对比',
+    )
+    expect(
+      within(groupConflict).getByText(/group list reload failed/),
+    ).toBeInTheDocument()
+    expect(
+      within(groupDlg).getByRole('button', { name: '保存代理组' }),
+    ).toBeDisabled()
+
+    await user.click(
+      within(groupConflict).getByRole('button', { name: '放弃草稿' }),
+    )
+
+    expect(
+      within(groupDlg).queryByLabelText('代理组版本冲突对比'),
+    ).not.toBeInTheDocument()
+    expect(groupNameInput).toHaveValue('时间窗出口组')
+    expect(
+      within(groupDlg).getByRole('button', { name: '保存代理组' }),
+    ).not.toBeDisabled()
+
+    // 脏态已归零，点击取消直接关闭
+    await user.click(within(groupDlg).getByRole('button', { name: '取消' }))
+    await waitFor(() => {
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    })
+    groupHarness.unmount()
   })
 })

@@ -176,6 +176,37 @@ func (d *SQLAccountsDomain) LoadRawAccounts(ctx context.Context) ([]map[string]a
 	return items, nil
 }
 
+// LoadRawAccountsWithGeneration 在同一数据库只读事务快照中返回全部原始账号记录与 accounts 域 generation，
+// 供 GET /api/accounts 提供与列表同快照的乐观并发版本号。
+func (d *SQLAccountsDomain) LoadRawAccountsWithGeneration(ctx context.Context) ([]map[string]any, uint64, error) {
+	if d == nil || d.store == nil || d.store.DB() == nil {
+		return nil, 0, fmt.Errorf("%w: accounts sql store is not initialized", storage.ErrDatabaseUnavailable)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+	var (
+		items []map[string]any
+		gen   uint64
+	)
+	err := d.store.DB().WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var txErr error
+		_, items, txErr = loadAllAccountRowsTx(tx)
+		if txErr != nil {
+			return txErr
+		}
+		gen, txErr = readDomainGenerationTx(tx, storage.DomainAccounts)
+		return txErr
+	})
+	if err != nil {
+		return nil, 0, sanitizeSQLAccountErr(err)
+	}
+	return items, gen, nil
+}
+
 // LoadAccountGroups 从 jm_account_groups 按 seq_id 升序读取全部账号分组配置。
 // 任何数据库错误或损坏记录均直接返回错误，绝不以空切片掩盖故障。
 func (d *SQLAccountsDomain) LoadAccountGroups(ctx context.Context) ([]map[string]any, error) {
@@ -2353,6 +2384,13 @@ func (d *SQLAccountsDomain) applyAccountUpdateTxLocked(tx *gorm.DB, next, projec
 		}
 		if cleanAccountString(next["group_id"]) != value {
 			next["group_id"] = value
+			changed = true
+		}
+	}
+	if input.Notes != nil {
+		value := strings.TrimSpace(*input.Notes)
+		if cleanAccountString(next["notes"]) != value {
+			next["notes"] = value
 			changed = true
 		}
 	}

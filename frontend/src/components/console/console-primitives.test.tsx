@@ -491,6 +491,11 @@ describe('SegmentedControl', () => {
       act(() => {
         vi.advanceTimersByTime(250)
       })
+      expect(slider).toHaveClass('is-hopping')
+
+      act(() => {
+        vi.advanceTimersByTime(40)
+      })
       expect(slider).not.toHaveClass('is-hopping')
     } finally {
       offsetLeftSpy.mockRestore()

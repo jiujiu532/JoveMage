@@ -2,6 +2,8 @@ package httpapi
 
 import (
 	"encoding/json"
+	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/storage"
+	"github.com/jiujiu532/jovemage/internal/testkit"
 )
 
 // 本文件覆盖 Proxy 域 HTTP 写 handler（internal/httpapi/admin_proxy.go）：
@@ -354,5 +357,203 @@ func TestProxyWriteFailsClosedAfterRestoreFailure(t *testing.T) {
 	detail, _ := payload["detail"].(map[string]any)
 	if detail["code"] != "proxy_unavailable" {
 		t.Fatalf("code = %#v body=%s", detail["code"], second.Body.String())
+	}
+}
+
+func TestProxyTestEndpoint_AuthValidationReachabilityAndSanitization(t *testing.T) {
+	proxyUser := "probe-admin-user"
+	proxyPass := "pr0be-top-s3cret-999"
+	mockProxy := testkit.NewMockProxy(t, proxyUser, proxyPass)
+
+	// 本地模拟探测目标，绝不访问外网。
+	upstreamHits := 0
+	targetSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		upstreamHits++
+		w.WriteHeader(http.StatusNoContent)
+	}))
+	defer targetSrv.Close()
+
+	// 申请一个立即关闭的本地端口，确保代理不可达且不触发直连回退。
+	deadLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen dead port: %v", err)
+	}
+	deadAddr := deadLn.Addr().String()
+	_ = deadLn.Close()
+	deadProxyURL := fmt.Sprintf("http://%s:%s@%s", proxyUser, proxyPass, deadAddr)
+
+	cfgJSON := fmt.Sprintf(`{
+		"auth-key": "test-auth",
+		"proxy": "profile:office",
+		"proxy_profiles": [
+			{"id":"office","name":"Office","proxy":%q,"enabled":true,"notes":""}
+		],
+		"proxy_groups": [
+			{
+				"id":"edge",
+				"name":"Edge",
+				"strategy":"round_robin",
+				"enabled":true,
+				"nodes":[
+					{"id":"n-disabled","name":"Disabled","url":%q,"enabled":false},
+					{"id":"n-live","name":"Live","url":%q,"enabled":true},
+					{"id":"n-dead","name":"Dead","url":%q,"enabled":true}
+				]
+			},
+			{
+				"id":"empty-grp",
+				"name":"Empty Group",
+				"strategy":"round_robin",
+				"enabled":true,
+				"nodes":[
+					{"id":"n-off","name":"Off","url":%q,"enabled":false}
+				]
+			}
+		]
+	}`, mockProxy.ProxyURL(), deadProxyURL, mockProxy.ProxyURL(), deadProxyURL, mockProxy.ProxyURL())
+
+	handler, cfgPath := proxyWriteServer(t, cfgJSON, nil)
+	beforeCfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// 1. 鉴权与 CSRF 防护：无凭据 401、API Key 401、无 CSRF 403。
+	noAuthRec := httptest.NewRecorder()
+	handler.ServeHTTP(noAuthRec, httptest.NewRequest(http.MethodPost, "/api/proxy/test", strings.NewReader(`{"egress":"default"}`)))
+	if noAuthRec.Code != http.StatusUnauthorized {
+		t.Fatalf("no-auth status = %d %s, want 401", noAuthRec.Code, noAuthRec.Body.String())
+	}
+	if cc := noAuthRec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+		t.Fatalf("Cache-Control = %q, want no-store", cc)
+	}
+
+	keyHandler := NewWithOptions(Options{
+		Config:  mustLoadFromMap(t, map[string]any{"auth-key": "test-auth"}),
+		Storage: storage.Memory{AuthKeys: userKeyStore()},
+	})
+	apiKeyRec := proxyAdminRequest(t, keyHandler, http.MethodPost, "/api/proxy/test", "sk-user-live", `{"egress":"default"}`)
+	if apiKeyRec.Code != http.StatusUnauthorized {
+		t.Fatalf("api key status = %d %s, want 401", apiKeyRec.Code, apiKeyRec.Body.String())
+	}
+
+	cookie, _ := loginAdminTestSession(t, handler, "test-auth")
+	noCSRFReq := httptest.NewRequest(http.MethodPost, "/api/proxy/test", strings.NewReader(`{"egress":"default"}`))
+	noCSRFReq.AddCookie(cookie)
+	noCSRFRec := httptest.NewRecorder()
+	handler.ServeHTTP(noCSRFRec, noCSRFReq)
+	if noCSRFRec.Code != http.StatusForbidden {
+		t.Fatalf("missing CSRF status = %d %s, want 403", noCSRFRec.Code, noCSRFRec.Body.String())
+	}
+
+	// 2. 非法请求、含 [REDACTED]@、互斥参数、非法 target_url / timeout_ms → 400。
+	badBodies := []string{
+		``,
+		`{}`,
+		`{"proxy_url":"http://[REDACTED]@127.0.0.1:8080"}`,
+		`{"proxy_url":"http://127.0.0.1:8080","profile_id":"office"}`,
+		`{"node_id":"n-live"}`,
+		`{"egress":"fallback"}`,
+		`{"profile_id":"office","target_url":"ftp://example.com"}`,
+		`{"profile_id":"office","timeout_ms":500}`,
+		`{"profile_id":"office","timeout_ms":20000}`,
+		`{"group_id":"empty-grp"}`,
+	}
+	for _, body := range badBodies {
+		rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/test", "test-auth", body)
+		if rec.Code != http.StatusBadRequest {
+			t.Fatalf("bad body %q status = %d body=%s, want 400", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 3. 不存在的 profile_id / group_id / node_id → 404。
+	for _, body := range []string{
+		`{"profile_id":"ghost"}`,
+		`{"group_id":"ghost"}`,
+		`{"group_id":"edge","node_id":"ghost-node"}`,
+	} {
+		rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/test", "test-auth", body)
+		if rec.Code != http.StatusNotFound {
+			t.Fatalf("not-found body %q status = %d body=%s, want 404", body, rec.Code, rec.Body.String())
+		}
+	}
+
+	// 4. 代理可达（覆盖 proxy_url、profile_id、group_id 首启用节点、group_id+node_id、egress:default），响应脱敏且走本地代理。
+	reachableBodies := []string{
+		fmt.Sprintf(`{"proxy_url":%q,"target_url":%q,"timeout_ms":3000}`, mockProxy.ProxyURL(), targetSrv.URL),
+		fmt.Sprintf(`{"profile_id":"office","target_url":%q,"timeout_ms":3000}`, targetSrv.URL),
+		fmt.Sprintf(`{"group_id":"edge","target_url":%q,"timeout_ms":3000}`, targetSrv.URL),
+		fmt.Sprintf(`{"group_id":"edge","node_id":"n-live","target_url":%q,"timeout_ms":3000}`, targetSrv.URL),
+		fmt.Sprintf(`{"egress":"default","target_url":%q,"timeout_ms":3000}`, targetSrv.URL),
+	}
+	for _, body := range reachableBodies {
+		beforeHits := upstreamHits
+		rec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/test", "test-auth", body)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("reachable body %s status=%d resp=%s", body, rec.Code, rec.Body.String())
+		}
+		if cc := rec.Header().Get("Cache-Control"); !strings.Contains(cc, "no-store") {
+			t.Fatalf("Cache-Control = %q, want no-store", cc)
+		}
+		testkit.AssertNoSecrets(t, "proxy test reachable response", rec.Body.String(), proxyUser, proxyPass)
+		var resp proxyTestResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+			t.Fatalf("unmarshal resp: %v", err)
+		}
+		if !resp.Reachable || resp.Status != http.StatusNoContent || resp.CheckedAt == "" {
+			t.Fatalf("unexpected reachable resp for %s: %+v", body, resp)
+		}
+		if !strings.Contains(resp.MaskedProxy, "[REDACTED]@") {
+			t.Fatalf("expected masked proxy with [REDACTED]@, got %q", resp.MaskedProxy)
+		}
+		if upstreamHits != beforeHits+1 {
+			t.Fatalf("expected +1 proxied upstream hit for %s, before=%d after=%d", body, beforeHits, upstreamHits)
+		}
+	}
+
+	// 5. 不可达代理：返回 200 reachable=false、0 直连泄露、密码完全脱敏。
+	beforeDeadHits := upstreamHits
+	deadRec := proxyAdminRequest(t, handler, http.MethodPost, "/api/proxy/test", "test-auth",
+		fmt.Sprintf(`{"group_id":"edge","node_id":"n-dead","target_url":%q,"timeout_ms":2000}`, targetSrv.URL))
+	if deadRec.Code != http.StatusOK {
+		t.Fatalf("dead proxy status=%d body=%s", deadRec.Code, deadRec.Body.String())
+	}
+	testkit.AssertNoSecrets(t, "proxy test unreachable response", deadRec.Body.String(), proxyUser, proxyPass)
+	var deadResp proxyTestResponse
+	if err := json.Unmarshal(deadRec.Body.Bytes(), &deadResp); err != nil {
+		t.Fatalf("unmarshal dead resp: %v", err)
+	}
+	if deadResp.Reachable || deadResp.Reason == "" || !strings.Contains(deadResp.MaskedProxy, "[REDACTED]@") {
+		t.Fatalf("unexpected unreachable resp: %+v", deadResp)
+	}
+	if upstreamHits != beforeDeadHits {
+		t.Fatalf("unreachable proxy must NEVER fall back direct! upstreamHits=%d want=%d", upstreamHits, beforeDeadHits)
+	}
+
+	// 6. 默认出口为直连时返回 200 reachable=false, masked_proxy="direct" 且不发起任何出站请求。
+	directHandler, _ := proxyWriteServer(t, `{"auth-key":"test-auth","proxy":"direct"}`, nil)
+	directRec := proxyAdminRequest(t, directHandler, http.MethodPost, "/api/proxy/test", "test-auth",
+		fmt.Sprintf(`{"egress":"default","target_url":%q}`, targetSrv.URL))
+	if directRec.Code != http.StatusOK {
+		t.Fatalf("direct egress test status=%d body=%s", directRec.Code, directRec.Body.String())
+	}
+	var directResp proxyTestResponse
+	if err := json.Unmarshal(directRec.Body.Bytes(), &directResp); err != nil {
+		t.Fatalf("unmarshal direct resp: %v", err)
+	}
+	if directResp.Reachable || directResp.MaskedProxy != "direct" || directResp.Reason == "" || directResp.CheckedAt == "" {
+		t.Fatalf("unexpected direct egress resp: %+v", directResp)
+	}
+	if upstreamHits != beforeDeadHits {
+		t.Fatalf("direct egress test must not hit upstream! upstreamHits=%d want=%d", upstreamHits, beforeDeadHits)
+	}
+
+	// 7. 严格只读验证：配置文件字节未发生任何变更。
+	afterCfgBytes, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(beforeCfgBytes) != string(afterCfgBytes) {
+		t.Fatalf("POST /api/proxy/test mutated config file!")
 	}
 }

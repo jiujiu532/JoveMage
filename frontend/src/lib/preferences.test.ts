@@ -37,11 +37,13 @@ describe('preferences F4 独立分页/窗口偏好与旧键只读兼容', () => 
     expect(DEFAULT_SYSTEM_LOGS_PAGE_SIZE).toBe(20)
     expect(ALLOWED_RUNTIME_LOGS_LIMITS).toEqual([100, 300, 500, 1000, 2000])
     expect(DEFAULT_RUNTIME_LOGS_LIMIT).toBe(500)
-    expect(ALLOWED_IMAGE_TASKS_PAGE_SIZES).toEqual([20, 50, 100])
+    expect(ALLOWED_IMAGE_TASKS_PAGE_SIZES).toEqual([20, 50, 100, 200, 500])
     expect(DEFAULT_IMAGE_TASKS_PAGE_SIZE).toBe(20)
     expect(ALLOWED_GALLERY_PAGE_SIZES).toEqual([24, 48, 96])
     expect(DEFAULT_GALLERY_PAGE_SIZE).toBe(24)
-    expect(ALLOWED_PENDING_VERIFICATIONS_PAGE_SIZES).toEqual([20, 50, 100])
+    expect(ALLOWED_PENDING_VERIFICATIONS_PAGE_SIZES).toEqual([
+      20, 50, 100, 200, 500,
+    ])
     expect(DEFAULT_PENDING_VERIFICATIONS_PAGE_SIZE).toBe(50)
 
     expect(readSystemLogsPageSizePreference()).toBe(20)
@@ -65,7 +67,9 @@ describe('preferences F4 独立分页/窗口偏好与旧键只读兼容', () => 
 
     expect(parseImageTasksPageSize(50)).toBe(50)
     expect(parseImageTasksPageSize('100')).toBe(100)
-    expect(parseImageTasksPageSize('200')).toBeNull()
+    expect(parseImageTasksPageSize('200')).toBe(200)
+    expect(parseImageTasksPageSize(500)).toBe(500)
+    expect(parseImageTasksPageSize('250')).toBeNull()
 
     expect(parseGalleryPageSize(48)).toBe(48)
     expect(parseGalleryPageSize('96')).toBe(96)
@@ -73,7 +77,9 @@ describe('preferences F4 独立分页/窗口偏好与旧键只读兼容', () => 
 
     expect(parsePendingVerificationsPageSize(20)).toBe(20)
     expect(parsePendingVerificationsPageSize('100')).toBe(100)
-    expect(parsePendingVerificationsPageSize('500')).toBeNull()
+    expect(parsePendingVerificationsPageSize(200)).toBe(200)
+    expect(parsePendingVerificationsPageSize('500')).toBe(500)
+    expect(parsePendingVerificationsPageSize('999')).toBeNull()
   })
 
   it('只读回退 Vue 旧键且写入仅落在隔离前缀键，绝不覆写旧键', () => {

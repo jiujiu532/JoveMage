@@ -21,9 +21,9 @@ import (
 
 const (
 	defaultImageTaskListPageSize = 20
-	maxImageTaskListPageSize     = 100
+	maxImageTaskListPageSize     = 500
 	defaultPendingListPageSize   = 50
-	maxPendingListPageSize       = 100
+	maxPendingListPageSize       = 500
 
 	maxRelatedLogTraceCandidates = 25
 	maxRelatedLogReturnedItems   = 20
@@ -966,12 +966,16 @@ func (r *SQLImageTaskReader) ListPendingVerifications(
 	}
 
 	taskByID := make(map[string]pendingImageTaskRow, len(taskIDs))
-	if len(taskIDs) > 0 {
+	for start := 0; start < len(taskIDs); start += sqlTaskBatchChunkSize {
+		end := start + sqlTaskBatchChunkSize
+		if end > len(taskIDs) {
+			end = len(taskIDs)
+		}
 		var taskRows []pendingImageTaskRow
 		if err := db.Session(&gorm.Session{}).
 			Table(storage.TableImageTasks).
 			Select(pendingImageTaskColumns).
-			Where("task_id IN ? AND status = ?", taskIDs, string(ExecStatusPendingVerification)).
+			Where("task_id IN ? AND status = ?", taskIDs[start:end], string(ExecStatusPendingVerification)).
 			Find(&taskRows).Error; err != nil {
 			return PendingVerificationListResult{}, fmt.Errorf("media: batch load pending image tasks failed: %w", err)
 		}
@@ -981,12 +985,16 @@ func (r *SQLImageTaskReader) ListPendingVerifications(
 	}
 
 	factByID := make(map[string]pendingDedupFactRow, len(factIDs))
-	if len(factIDs) > 0 {
+	for start := 0; start < len(factIDs); start += sqlTaskBatchChunkSize {
+		end := start + sqlTaskBatchChunkSize
+		if end > len(factIDs) {
+			end = len(factIDs)
+		}
 		var factRows []pendingDedupFactRow
 		if err := db.Session(&gorm.Session{}).
 			Table(storage.TableDedupFacts).
 			Select(pendingDedupFactColumns).
-			Where("task_id IN ? AND status = ? AND usage_settled = ?", factIDs, string(ExecStatusPendingVerification), false).
+			Where("task_id IN ? AND status = ? AND usage_settled = ?", factIDs[start:end], string(ExecStatusPendingVerification), false).
 			Find(&factRows).Error; err != nil {
 			return PendingVerificationListResult{}, fmt.Errorf("media: batch load pending dedup facts failed: %w", err)
 		}

@@ -127,6 +127,9 @@ func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, e
 	execReq.OnMetaResolved = func(resolvedChannel, _, resolvedModel string) {
 		started.UpdateMeta(resolvedChannel, "", resolvedModel)
 	}
+	execReq.OnRouteAssigned = func(resolvedChannel, resolvedLine string) {
+		started.AssignRoute(resolvedChannel, resolvedLine)
+	}
 
 	res, err := s.ImageService.Execute(ctx, execReq)
 	if err != nil {

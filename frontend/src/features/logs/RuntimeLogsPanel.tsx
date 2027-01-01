@@ -3,11 +3,11 @@ import {
   AlertTriangle,
   ArrowUpToLine,
   Check,
-  ChevronDown,
   ChevronRight,
   Copy,
   Download,
   SlidersHorizontal,
+  Terminal,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { isAbortError } from '@/api/http'
@@ -23,11 +23,6 @@ import {
   DialogTitle,
 } from '@/components/ui/dialog'
 import {
-  Popover,
-  PopoverContent,
-  PopoverTrigger,
-} from '@/components/ui/popover'
-import {
   Select,
   SelectContent,
   SelectItem,
@@ -42,6 +37,7 @@ import {
 } from '@/components/ui/tooltip'
 import {
   ConsoleServiceError,
+  type RuntimeLogItem,
   type RuntimeLogLevel,
   type RuntimeLogsResponse,
 } from '@/contracts/console'
@@ -68,17 +64,43 @@ import {
 
 type RuntimeLevelFilter = 'all' | RuntimeLogLevel
 type TerminalLevelTone = 'info' | 'warn' | 'error' | 'debug'
+type RuntimeLogSurface = 'paper' | 'darkroom'
 
 const AUTO_REFRESH_INTERVAL_MS = 8_000
 const DEFAULT_MEMORY_CAPACITY = 1000
 const FOLLOW_PAUSE_THRESHOLD_PX = 24
 const FOLLOW_RESUME_THRESHOLD_PX = 16
 const MAX_INLINE_KV_VALUE_LEN = 96
+const RUNTIME_LOG_SURFACE_STORAGE_KEY = 'jm-console:runtime-log-surface'
+const SKELETON_ROW_WIDTHS = [68, 84, 52, 76, 60, 88, 46, 72] as const
 
 interface ParsedStructuredLog {
   readonly headline: string
   readonly pairs: ReadonlyArray<{ readonly key: string; readonly value: string }>
   readonly prettyJson: string
+}
+
+interface PendingScrollAnchor {
+  readonly scopeKey: string
+  readonly prevScrollHeight: number
+  readonly prevScrollTop: number
+}
+
+function readRuntimeLogSurfacePreference(): RuntimeLogSurface {
+  try {
+    const raw = window.localStorage.getItem(RUNTIME_LOG_SURFACE_STORAGE_KEY)
+    return raw === 'darkroom' ? 'darkroom' : 'paper'
+  } catch {
+    return 'paper'
+  }
+}
+
+function writeRuntimeLogSurfacePreference(surface: RuntimeLogSurface): void {
+  try {
+    window.localStorage.setItem(RUNTIME_LOG_SURFACE_STORAGE_KEY, surface)
+  } catch {
+    // 隐私模式或存储受限时静默忽略
+  }
 }
 
 function resolveTerminalLevelTone(level: string | undefined): TerminalLevelTone {
@@ -221,19 +243,22 @@ function renderHighlightedMessage(
 }
 
 function hasActiveTextSelection(): boolean {
-  if (typeof window === 'undefined' || typeof window.getSelection !== 'function') {
+  if (
+    typeof window === 'undefined' ||
+    typeof window.getSelection !== 'function'
+  ) {
     return false
   }
   return Boolean(window.getSelection()?.toString())
 }
 
 /**
- * 运行日志面板（`/logs` 页内标签，所有参数仅驻留内存，绝不写入 URL）：
- * - 单行紧凑工具栏 + DawmUI 深色终端视口 `.dk-log-console`；
- * - 行号经 `.dk-logline::before { content: attr(data-line); }` 渲染，用户拖选/复制正文零行号污染；
- * - JSON 行自动提取 `event`/`msg` 与紧凑 `key=value`，支持原地点击展开格式化 JSON；
- * - 可选「8 秒自动刷新」采用单飞串行 `setTimeout(8000)`，切页签/离页/失活/维护态/401 立即清除定时器与 abort；
- * - 底部 28px 终端状态脚条呈现内存环形缓冲计数与跟随最新状态。
+ * 运行日志一体化工作台（`/logs` 页内标签，所有查询参数仅驻留内存，绝不写入 URL）：
+ * - 单一圆角合围器物 `.dk-log-console` 整合统一 `h-8` 控制头、正文流与底部 `28px` 稳锁状态脚条；
+ * - 默认 `paper` 纸面材质跟随全站亮/暗主题（亮色暖棉纸、暗色黑曜石石墨），并提供可选暖炭 `darkroom` 轻切换；
+ * - 行号经 `.dk-logline::before { content: attr(data-line); }` 渲染并带 1px gutter 分界，划选/单行复制零行号污染；
+ * - 暂停跟随时在顶部插入新行自动补偿 `scrollTop` 防止画面跳行；
+ * - 完整闭环 `pagehide` 清敏与 `pageshow(persisted)` BFCache 恢复，初载 0..150ms 静默留位、150ms 后 `.dawm-shimmer` 同形骨架。
  */
 export function RuntimeLogsPanel() {
   const { dataSource } = useConsoleServices()
@@ -246,12 +271,14 @@ export function RuntimeLogsPanel() {
   const [limit, setLimit] = React.useState<RuntimeLogsLimit>(() =>
     readRuntimeLogsLimitPreference(),
   )
+  const [surfaceMode, setSurfaceMode] = React.useState<RuntimeLogSurface>(() =>
+    readRuntimeLogSurfacePreference(),
+  )
   // 智能跟随最新日志意图（最新日志在顶部）：用户离开顶部时自动暂停跟随，滚回顶部自动恢复
   const [followLatest, setFollowLatest] = React.useState(true)
   const [autoRefresh, setAutoRefresh] = React.useState(false)
-  const [exportMenuOpen, setExportMenuOpen] = React.useState(false)
   const [mobileFilterOpen, setMobileFilterOpen] = React.useState(false)
-  const [copiedWindow, setCopiedWindow] = React.useState(false)
+  const [copiedLineId, setCopiedLineId] = React.useState<string | null>(null)
   const [expandedJsonState, setExpandedJsonState] = React.useState<{
     scopeKey: string
     ids: ReadonlySet<string>
@@ -277,7 +304,7 @@ export function RuntimeLogsPanel() {
   const searchInputRef = React.useRef<HTMLInputElement | null>(null)
   const isComposingRef = React.useRef(false)
   const searchTimerRef = React.useRef<number | null>(null)
-  const copyFeedbackTimerRef = React.useRef<number | null>(null)
+  const copyLineTimerRef = React.useRef<number | null>(null)
   const autoTimerRef = React.useRef<number | null>(null)
   const activeAbortRef = React.useRef<AbortController | null>(null)
   const reqSeqRef = React.useRef(0)
@@ -288,6 +315,12 @@ export function RuntimeLogsPanel() {
   const sessionEpochRef = React.useRef(session.sessionEpoch)
   const authenticatedRef = React.useRef(session.authenticated)
   const suspendedRef = React.useRef(false)
+  const prevRenderSnapshotRef = React.useRef<{
+    scopeKey: string
+    firstId: string | null
+    count: number
+  }>({ scopeKey: '', firstId: null, count: 0 })
+  const pendingScrollAnchorRef = React.useRef<PendingScrollAnchor | null>(null)
 
   React.useLayoutEffect(() => {
     autoRefreshRef.current = autoRefresh
@@ -319,13 +352,14 @@ export function RuntimeLogsPanel() {
       mountedRef.current = false
       clearAutoTimer()
       abortActiveRequest()
+      pendingScrollAnchorRef.current = null
       if (searchTimerRef.current !== null) {
         window.clearTimeout(searchTimerRef.current)
         searchTimerRef.current = null
       }
-      if (copyFeedbackTimerRef.current !== null) {
-        window.clearTimeout(copyFeedbackTimerRef.current)
-        copyFeedbackTimerRef.current = null
+      if (copyLineTimerRef.current !== null) {
+        window.clearTimeout(copyLineTimerRef.current)
+        copyLineTimerRef.current = null
       }
     }
   }, [abortActiveRequest, clearAutoTimer])
@@ -383,13 +417,32 @@ export function RuntimeLogsPanel() {
             return
           }
 
+          // 倒序新行顶部插入前：若用户正暂停跟随阅读旧日志，记录插入前 scrollHeight 供提交后精确补偿 scrollTop
+          const prevMeta = prevRenderSnapshotRef.current
+          const nextFirstId = res.items[0]?.id ?? null
+          const isSameScopeRefresh =
+            prevMeta.scopeKey === targetScopeKey && prevMeta.count > 0
+          const viewport = scrollContainerRef.current
+
+          if (
+            isSameScopeRefresh &&
+            !followLatestRef.current &&
+            viewport &&
+            viewport.scrollTop > 0 &&
+            (nextFirstId !== prevMeta.firstId ||
+              res.items.length > prevMeta.count)
+          ) {
+            pendingScrollAnchorRef.current = {
+              scopeKey: targetScopeKey,
+              prevScrollHeight: viewport.scrollHeight,
+              prevScrollTop: viewport.scrollTop,
+            }
+          } else {
+            pendingScrollAnchorRef.current = null
+          }
+
           setSnapshotEntry({ scopeKey: targetScopeKey, data: res })
           setErrorEntry({ scopeKey: targetScopeKey, message: null })
-
-          // 最新日志在前：处于自动跟随态时随刷新定位至顶部，用户离开顶部浏览旧日志时不打断
-          if (followLatestRef.current) {
-            scrollContainerRef.current?.scrollTo?.({ top: 0 })
-          }
         } catch (err) {
           if (
             !mountedRef.current ||
@@ -536,36 +589,46 @@ export function RuntimeLogsPanel() {
     }
   }, [abortActiveRequest, clearAutoTimer, fetchRuntimeLogs, scopeKey])
 
-  // 浏览器 pagehide 立即停表、abort 在途请求并清空内存运行日志，防止 BFCache 残留敏感日志
+  // 浏览器 pagehide 清敏停表 + pageshow(persisted) BFCache 恢复拉取闭环
   React.useEffect(() => {
     if (typeof window === 'undefined') return
     const handlePageHide = () => {
       suspendedRef.current = true
       autoRefreshRef.current = false
+      pendingScrollAnchorRef.current = null
       clearAutoTimer()
       abortActiveRequest()
       if (searchTimerRef.current !== null) {
         window.clearTimeout(searchTimerRef.current)
         searchTimerRef.current = null
       }
-      if (copyFeedbackTimerRef.current !== null) {
-        window.clearTimeout(copyFeedbackTimerRef.current)
-        copyFeedbackTimerRef.current = null
+      if (copyLineTimerRef.current !== null) {
+        window.clearTimeout(copyLineTimerRef.current)
+        copyLineTimerRef.current = null
       }
       setAutoRefresh(false)
       setFollowLatest(true)
-      setExportMenuOpen(false)
       setMobileFilterOpen(false)
-      setCopiedWindow(false)
+      setCopiedLineId(null)
       setExpandedJsonState({ scopeKey: '', ids: new Set() })
       setSnapshotEntry({ scopeKey: '', data: null })
       setErrorEntry({ scopeKey: '', message: null })
     }
+
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (!event.persisted) return
+      if (!mountedRef.current || !authenticatedRef.current) return
+      suspendedRef.current = false
+      void fetchRuntimeLogs(scopeKey, 'initial')
+    }
+
     window.addEventListener('pagehide', handlePageHide)
+    window.addEventListener('pageshow', handlePageShow)
     return () => {
       window.removeEventListener('pagehide', handlePageHide)
+      window.removeEventListener('pageshow', handlePageShow)
     }
-  }, [abortActiveRequest, clearAutoTimer])
+  }, [abortActiveRequest, clearAutoTimer, fetchRuntimeLogs, scopeKey])
 
   const hasListApi = typeof dataSource.listRuntimeLogs === 'function'
   const snapshot =
@@ -591,6 +654,33 @@ export function RuntimeLogsPanel() {
     expandedJsonState.scopeKey === scopeKey
       ? expandedJsonState.ids
       : new Set<string>()
+
+  // DOM 更新后同步处理：自动跟随态回顶，暂停跟随态按新增高度补偿 scrollTop 防跳行
+  React.useLayoutEffect(() => {
+    const currentItems = snapshot?.items ?? []
+    prevRenderSnapshotRef.current = {
+      scopeKey: snapshot ? scopeKey : '',
+      firstId: currentItems[0]?.id ?? null,
+      count: currentItems.length,
+    }
+
+    const anchor = pendingScrollAnchorRef.current
+    pendingScrollAnchorRef.current = null
+    const viewport = scrollContainerRef.current
+    if (!viewport || !snapshot) return
+
+    if (followLatestRef.current) {
+      viewport.scrollTo?.({ top: 0 })
+      return
+    }
+
+    if (anchor && anchor.scopeKey === scopeKey) {
+      const delta = viewport.scrollHeight - anchor.prevScrollHeight
+      if (delta > 0) {
+        viewport.scrollTop = anchor.prevScrollTop + delta
+      }
+    }
+  }, [snapshot, scopeKey])
 
   const toggleExpandJsonRow = React.useCallback(
     (id: string) => {
@@ -624,6 +714,14 @@ export function RuntimeLogsPanel() {
     setLimit(parsed)
   }
 
+  const handleToggleSurface = () => {
+    setSurfaceMode((prev) => {
+      const next: RuntimeLogSurface = prev === 'darkroom' ? 'paper' : 'darkroom'
+      writeRuntimeLogSurfacePreference(next)
+      return next
+    })
+  }
+
   const handleViewportScroll = (event: React.UIEvent<HTMLDivElement>) => {
     const top = event.currentTarget.scrollTop
     if (top > FOLLOW_PAUSE_THRESHOLD_PX && followLatestRef.current) {
@@ -650,20 +748,21 @@ export function RuntimeLogsPanel() {
     }
   }
 
-  const handleCopyWindow = async () => {
-    if (items.length === 0) return
-    const text = items.map(formatRuntimeLogLine).join('\n')
+  const handleCopyLine = async (item: RuntimeLogItem) => {
+    const text = formatRuntimeLogLine(item)
     const ok = await copyTextSafely(text)
+    if (!mountedRef.current) return
     if (ok) {
-      setCopiedWindow(true)
-      if (copyFeedbackTimerRef.current !== null) {
-        window.clearTimeout(copyFeedbackTimerRef.current)
+      setCopiedLineId(item.id)
+      if (copyLineTimerRef.current !== null) {
+        window.clearTimeout(copyLineTimerRef.current)
       }
-      copyFeedbackTimerRef.current = window.setTimeout(() => {
-        copyFeedbackTimerRef.current = null
-        setCopiedWindow(false)
+      copyLineTimerRef.current = window.setTimeout(() => {
+        copyLineTimerRef.current = null
+        if (!mountedRef.current) return
+        setCopiedLineId(null)
       }, 1500)
-      toast.success(`已复制当前 ${items.length} 条运行日志`)
+      toast.success('已复制该条运行日志')
     } else {
       toast.error('复制运行日志失败，请检查剪贴板权限')
     }
@@ -683,7 +782,9 @@ export function RuntimeLogsPanel() {
 
   const hasActiveFilters = level !== 'all' || Boolean(committedSearch)
   const mobileSheetBadgeCount =
-    (level !== 'all' ? 1 : 0) + (autoRefresh ? 1 : 0)
+    (level !== 'all' ? 1 : 0) +
+    (autoRefresh ? 1 : 0) +
+    (surfaceMode === 'darkroom' ? 1 : 0)
 
   const handleResetFilters = () => {
     if (searchTimerRef.current !== null) {
@@ -728,80 +829,58 @@ export function RuntimeLogsPanel() {
 
   const refreshButton = (
     <RefreshIconButton
-      compact={!isMobile}
+      compact={false}
       fetching={isFetching}
       stale={isRefreshError}
       label="刷新运行日志"
       onRefresh={() => fetchRuntimeLogs(scopeKey, 'manual')}
+      className="border border-[var(--border)] bg-[var(--card)] shadow-[var(--elevation-sm)] hover:border-[var(--border-strong)] hover:bg-[var(--elevated)]"
     />
   )
 
-  const copyButton = (
-    <Button
-      variant="outline"
-      size="sm"
-      disabled={items.length === 0}
-      onClick={() => void handleCopyWindow()}
-      aria-label="复制运行日志"
-      className="h-7 gap-1 px-2.5 text-[12px]"
-    >
-      {copiedWindow ? (
-        <Check
-          className="size-3.5 text-[var(--status-normal)]"
-          strokeWidth={1.75}
-          aria-hidden="true"
-        />
-      ) : (
-        <Copy className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
-      )}
-      <span>{copiedWindow ? '已复制' : '复制'}</span>
-    </Button>
+  const surfaceToggleButton = (
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <Button
+          variant={surfaceMode === 'darkroom' ? 'subtle' : 'outline'}
+          size="icon-sm"
+          onClick={handleToggleSurface}
+          aria-pressed={surfaceMode === 'darkroom'}
+          aria-label={
+            surfaceMode === 'darkroom' ? '切换为纸面终端' : '切换为深色终端'
+          }
+          className="h-8 w-8 rounded-lg pointer-coarse:min-w-10"
+        >
+          <Terminal className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+        </Button>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6}>
+        {surfaceMode === 'darkroom'
+          ? '当前：深色终端，点击恢复纸面终端'
+          : '当前：纸面终端（跟随主题），点击切换深色终端'}
+      </TooltipContent>
+    </Tooltip>
   )
 
-  const exportDropdown = (
-    <Popover open={exportMenuOpen} onOpenChange={setExportMenuOpen}>
-      <PopoverTrigger asChild>
+  const exportButton = (
+    <Tooltip>
+      <TooltipTrigger asChild>
         <Button
           variant="outline"
           size="sm"
           disabled={!snapshot}
+          onClick={handleExportWindow}
           aria-label="导出运行日志"
-          className="h-7 gap-1 px-2.5 text-[12px]"
+          className="h-8 gap-1.5 rounded-lg px-2.5 text-[12px]"
         >
           <Download className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
           <span>导出</span>
-          <ChevronDown className="size-3" strokeWidth={1.75} aria-hidden="true" />
         </Button>
-      </PopoverTrigger>
-      <PopoverContent
-        align="end"
-        sideOffset={6}
-        aria-label="运行日志导出菜单"
-        className="w-60 p-1.5"
-      >
-        <button
-          type="button"
-          disabled={!snapshot}
-          onClick={() => {
-            setExportMenuOpen(false)
-            handleExportWindow()
-          }}
-          className="flex w-full cursor-pointer flex-col items-start gap-0.5 rounded-lg px-2.5 py-2 text-left transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
-        >
-          <span className="flex items-center gap-1.5 text-[12.5px] font-medium text-[var(--foreground)]">
-            <Download
-              className="size-3.5 text-[var(--primary-text)]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>导出当前窗口 JSON</span>
-          </span>
-          <span className="pl-5 text-[11px] text-[var(--muted-foreground)] num-tabular">
-            共 {items.length} 条运行日志
-          </span>
-        </button>
-      </PopoverContent>
-    </Popover>
+      </TooltipTrigger>
+      <TooltipContent side="bottom" sideOffset={6}>
+        导出当前返回窗口 JSON（共 {items.length} 条）
+      </TooltipContent>
+    </Tooltip>
   )
 
   const followStatusControl = !followLatest ? (
@@ -810,20 +889,21 @@ export function RuntimeLogsPanel() {
       size="sm"
       onClick={handleJumpToLatest}
       aria-label="已暂停自动跟随，点击回到最新日志"
-      className="h-7 gap-1.5 px-2.5 text-[12px]"
+      className="h-8 gap-1.5 rounded-lg px-2.5 text-[12px] font-medium"
     >
       <ArrowUpToLine className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
       <span>回到最新</span>
     </Button>
   ) : (
     <Button
-      variant="ghost"
+      variant="outline"
       size="sm"
       onClick={handleToggleFollow}
       data-slot="runtime-follow-indicator"
+      aria-pressed={true}
       aria-label="跟随最新，点击暂停自动跟随"
       title="最新日志显示在顶部；点击可暂停自动跟随，向下滚动也会自动暂停"
-      className="h-7 gap-1.5 px-2 text-[12px] text-[var(--muted-foreground)] hover:text-[var(--foreground)]"
+      className="h-8 gap-1.5 rounded-lg px-2.5 text-[12px] font-medium text-[var(--foreground)]"
     >
       <span
         aria-hidden="true"
@@ -840,72 +920,26 @@ export function RuntimeLogsPanel() {
   return (
     <div
       className={cn(
-        'flex min-w-0 flex-col gap-2.5',
-        !isMobile && 'h-full min-h-0 flex-1',
+        'flex min-w-0 flex-col',
+        !isMobile && 'min-h-0 flex-1 overflow-hidden pb-4',
       )}
     >
-      {/* DawmUI 紧凑单行工具栏（桌面 .dk-toolbar-box 单行；移动端紧凑单行 + 底部筛选 Sheet） */}
-      <section
-        aria-label="运行日志筛选与控制工具栏"
-        className="flex shrink-0 flex-col gap-2"
+      {/* DawmUI 一体化圆角运行日志工作台（统一控制头 + 正文流 + 28px 稳锁底栏） */}
+      <div
+        data-testid="runtime-log-console"
+        data-surface={surfaceMode}
+        className={cn(
+          'dk-log-console',
+          !isMobile ? 'min-h-0 flex-1' : 'max-h-[72dvh] min-h-[380px]',
+        )}
       >
-        {isMobile ? (
-          <div className="flex flex-wrap items-center gap-2">
-            <ExpandableSearchInput
-              value={searchInput}
-              onChange={handleSearchChange}
-              onClear={handleSearchClear}
-              onCompositionStart={() => {
-                isComposingRef.current = true
-              }}
-              onCompositionEnd={(e) => {
-                isComposingRef.current = false
-                const val = e.currentTarget.value
-                setSearchInput(val)
-                scheduleSearch(val)
-              }}
-              onKeyDown={handleSearchKeyDown}
-              inputRef={searchInputRef}
-              ariaLabel="运行日志关键词搜索"
-              placeholder="搜索运行日志…"
-              clearLabel="清空运行日志搜索"
-            />
-
-            <Button
-              variant={mobileSheetBadgeCount > 0 ? 'subtle' : 'secondary'}
-              size="sm"
-              onClick={() => setMobileFilterOpen(true)}
-              aria-label={
-                mobileSheetBadgeCount > 0
-                  ? `筛选（已启用 ${mobileSheetBadgeCount} 项）`
-                  : '筛选'
-              }
-              className="h-8 shrink-0 px-2.5"
-            >
-              <SlidersHorizontal
-                className="size-3.5"
-                strokeWidth={1.75}
-                aria-hidden="true"
-              />
-              <span>筛选</span>
-              {mobileSheetBadgeCount > 0 && (
-                <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
-                  {mobileSheetBadgeCount}
-                </span>
-              )}
-            </Button>
-
-            <div className="ml-auto flex shrink-0 items-center gap-1.5">
-              {!followLatest && followStatusControl}
-              {refreshButton}
-              {copyButton}
-              {exportDropdown}
-            </div>
-          </div>
-        ) : (
-          <div className="dk-toolbar-box flex flex-wrap items-center justify-between gap-2 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3 py-2 shadow-[var(--shadow-sm)] [@media(max-height:480px)]:py-1">
-            {/* 左侧：弹性搜索 + 级别 + 上限 + 清筛 */}
-            <div className="flex min-w-0 flex-wrap items-center gap-2">
+        {/* 1. 一体化控制头：所有控件统一 h-8 (32px) 视觉节奏 */}
+        <section
+          aria-label="运行日志筛选与控制工具栏"
+          className="dk-log-console-header"
+        >
+          {isMobile ? (
+            <div className="flex flex-wrap items-center gap-2">
               <ExpandableSearchInput
                 value={searchInput}
                 onChange={handleSearchChange}
@@ -926,119 +960,170 @@ export function RuntimeLogsPanel() {
                 clearLabel="清空运行日志搜索"
               />
 
-              <Select
-                value={level}
-                onValueChange={(v) => setLevel(v as RuntimeLevelFilter)}
+              <Button
+                variant={mobileSheetBadgeCount > 0 ? 'subtle' : 'outline'}
+                size="sm"
+                onClick={() => setMobileFilterOpen(true)}
+                aria-label={
+                  mobileSheetBadgeCount > 0
+                    ? `筛选（已启用 ${mobileSheetBadgeCount} 项）`
+                    : '筛选'
+                }
+                className="h-8 shrink-0 rounded-lg px-2.5 text-[12px]"
               >
-                <SelectTrigger
-                  size="sm"
-                  filtered={level !== 'all'}
-                  aria-label="筛选运行日志级别"
-                  className="w-[108px] shrink-0 px-2 text-[12.5px]"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectItem value="all">全部级别</SelectItem>
-                  <SelectItem value="debug">DEBUG</SelectItem>
-                  <SelectItem value="info">INFO</SelectItem>
-                  <SelectItem value="warning">WARNING</SelectItem>
-                  <SelectItem value="error">ERROR</SelectItem>
-                </SelectContent>
-              </Select>
+                <SlidersHorizontal
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>筛选</span>
+                {mobileSheetBadgeCount > 0 && (
+                  <span className="inline-flex h-4 min-w-4 items-center justify-center rounded-full bg-[var(--primary)] px-1 text-[11px] font-semibold text-[var(--primary-foreground)] num-tabular">
+                    {mobileSheetBadgeCount}
+                  </span>
+                )}
+              </Button>
 
-              <Select value={String(limit)} onValueChange={handleLimitChange}>
-                <SelectTrigger
-                  size="sm"
-                  aria-label="请求窗口条数上限"
-                  className="w-[112px] shrink-0 px-2 text-[12.5px]"
+              <div className="ml-auto flex shrink-0 items-center gap-1.5">
+                {!followLatest && followStatusControl}
+                {refreshButton}
+                {exportButton}
+              </div>
+            </div>
+          ) : (
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              {/* 左侧过滤区：下拉前置 + 宽幅弹性搜索向开放中区伸展（零邻项推挤）+ 清筛 */}
+              <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5 xl:gap-2">
+                <Select
+                  value={level}
+                  onValueChange={(v) => setLevel(v as RuntimeLevelFilter)}
                 >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {ALLOWED_RUNTIME_LOGS_LIMITS.map((opt) => (
-                    <SelectItem key={opt} value={String(opt)}>
-                      上限 {opt} 条
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                  <SelectTrigger
+                    size="sm"
+                    filtered={level !== 'all'}
+                    aria-label="筛选运行日志级别"
+                    className="h-8 w-[104px] shrink-0 px-2.5 text-[12.5px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">全部级别</SelectItem>
+                    <SelectItem value="debug">DEBUG</SelectItem>
+                    <SelectItem value="info">INFO</SelectItem>
+                    <SelectItem value="warning">WARNING</SelectItem>
+                    <SelectItem value="error">ERROR</SelectItem>
+                  </SelectContent>
+                </Select>
 
-              <ClearFiltersButton
-                visible={hasActiveFilters}
-                onClear={handleResetFilters}
-                label="清除全部运行日志筛选"
-                focusAfterClearRef={searchInputRef}
+                <Select value={String(limit)} onValueChange={handleLimitChange}>
+                  <SelectTrigger
+                    size="sm"
+                    aria-label="请求窗口条数上限"
+                    className="h-8 w-[112px] shrink-0 px-2.5 text-[12.5px]"
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {ALLOWED_RUNTIME_LOGS_LIMITS.map((opt) => (
+                      <SelectItem key={opt} value={String(opt)}>
+                        上限 {opt} 条
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+
+                <ExpandableSearchInput
+                  value={searchInput}
+                  onChange={handleSearchChange}
+                  onClear={handleSearchClear}
+                  onCompositionStart={() => {
+                    isComposingRef.current = true
+                  }}
+                  onCompositionEnd={(e) => {
+                    isComposingRef.current = false
+                    const val = e.currentTarget.value
+                    setSearchInput(val)
+                    scheduleSearch(val)
+                  }}
+                  onKeyDown={handleSearchKeyDown}
+                  inputRef={searchInputRef}
+                  ariaLabel="运行日志关键词搜索"
+                  placeholder="搜索运行日志…"
+                  clearLabel="清空运行日志搜索"
+                  className="min-[641px]:w-[196px] xl:w-[216px] data-[expanded=true]:min-[641px]:w-[256px]"
+                />
+
+                <ClearFiltersButton
+                  visible={hasActiveFilters}
+                  onClear={handleResetFilters}
+                  focusAfterClearRef={searchInputRef}
+                />
+              </div>
+
+              {/* 右侧状态与操作区：全部统一 h-8 (32px) 对齐 */}
+              <div className="dk-toolbar-maint ml-auto flex shrink-0 flex-wrap items-center gap-1.5">
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <label className="inline-flex h-8 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--card)] px-2.5 text-[12px] font-medium text-[var(--foreground)] shadow-[var(--elevation-sm)] transition-colors select-none hover:border-[var(--border-strong)]">
+                      <StretchSwitch
+                        size="sm"
+                        checked={autoRefresh}
+                        aria-label="自动刷新"
+                        onCheckedChange={(checked) => {
+                          suspendedRef.current = false
+                          setAutoRefresh(checked)
+                        }}
+                      />
+                      <span>自动刷新</span>
+                    </label>
+                  </TooltipTrigger>
+                  <TooltipContent side="bottom" className="max-w-xs">
+                    开启后每次请求结束间隔 8 秒自动更新，切页或离开自动停止
+                  </TooltipContent>
+                </Tooltip>
+
+                {followStatusControl}
+
+                <span
+                  aria-hidden="true"
+                  className="mx-0.5 h-4 w-px shrink-0 bg-[var(--border)]"
+                />
+
+                {refreshButton}
+                {surfaceToggleButton}
+                {exportButton}
+              </div>
+            </div>
+          )}
+        </section>
+
+        {/* 2. 同条件刷新失败保留旧窗口内嵌提示 */}
+        {isRefreshError && (
+          <div role="alert" className="dk-log-console-alert">
+            <div className="flex min-w-0 items-start gap-2">
+              <AlertTriangle
+                className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
+                aria-hidden="true"
               />
+              <div className="min-w-0">
+                <p className="font-medium text-[var(--foreground)]">
+                  刷新运行日志失败，当前保留上次窗口内容
+                </p>
+                <p className="text-[var(--muted-foreground)]">{loadError}</p>
+              </div>
             </div>
-
-            {/* 右侧：自动刷新 + 跟随最新切换/回底 + 刷新 + 复制 + 导出 */}
-            <div className="dk-toolbar-maint flex shrink-0 flex-wrap items-center gap-2">
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <label className="inline-flex cursor-pointer items-center gap-1.5 text-[12px] font-medium text-[var(--foreground)] select-none">
-                    <StretchSwitch
-                      size="sm"
-                      checked={autoRefresh}
-                      aria-label="自动刷新"
-                      onCheckedChange={(checked) => {
-                        suspendedRef.current = false
-                        setAutoRefresh(checked)
-                      }}
-                    />
-                    <span>自动刷新</span>
-                  </label>
-                </TooltipTrigger>
-                <TooltipContent side="bottom" className="max-w-xs">
-                  开启后每次请求结束间隔 8 秒自动更新，切页或离开自动停止
-                </TooltipContent>
-              </Tooltip>
-
-              {followStatusControl}
-              {refreshButton}
-              {copyButton}
-              {exportDropdown}
-            </div>
+            <Button
+              variant="outline"
+              size="sm"
+              className="h-8 shrink-0 rounded-lg"
+              onClick={() => void fetchRuntimeLogs(scopeKey, 'manual')}
+            >
+              重试
+            </Button>
           </div>
         )}
-      </section>
 
-      {/* 同条件刷新失败保留旧窗口提示 */}
-      {isRefreshError && (
-        <div
-          role="alert"
-          className="flex shrink-0 items-center justify-between gap-3 rounded-xl border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3 py-2 text-[12px]"
-        >
-          <div className="flex min-w-0 items-start gap-2">
-            <AlertTriangle
-              className="mt-0.5 size-4 shrink-0 text-[var(--status-limited)]"
-              aria-hidden="true"
-            />
-            <div className="min-w-0">
-              <p className="font-medium text-[var(--foreground)]">
-                刷新运行日志失败，当前保留上次窗口内容
-              </p>
-              <p className="text-[var(--muted-foreground)]">{loadError}</p>
-            </div>
-          </div>
-          <Button
-            variant="outline"
-            size="sm"
-            onClick={() => void fetchRuntimeLogs(scopeKey, 'manual')}
-          >
-            重试
-          </Button>
-        </div>
-      )}
-
-      {/* DawmUI 深色终端日志视口（.dk-log-console）：暖深炭背景 + 零行号复制 + 28px 底部终端状态脚条 */}
-      <div
-        data-testid="runtime-log-console"
-        className={cn(
-          'dk-log-console',
-          !isMobile ? 'min-h-0 flex-1' : 'min-h-[360px]',
-        )}
-      >
+        {/* 3. 日志正文输出窗口 */}
         <div
           ref={scrollContainerRef}
           role="region"
@@ -1052,14 +1137,14 @@ export function RuntimeLogsPanel() {
               role="alert"
               className="flex flex-1 flex-col items-center justify-center gap-3 px-6 py-10 text-center"
             >
-              <div className="inline-flex size-10 items-center justify-center rounded-full bg-[rgba(235,107,98,0.16)] text-[#f0847c]">
+              <div className="inline-flex size-10 items-center justify-center rounded-full bg-[var(--status-danger-bg)] text-[var(--status-danger-text)]">
                 <AlertTriangle className="size-5" aria-hidden="true" />
               </div>
               <div className="space-y-1">
-                <h2 className="text-[14.5px] font-semibold text-[#f3efe6]">
+                <h2 className="text-[14px] font-semibold text-[var(--log-event)]">
                   运行日志读取失败
                 </h2>
-                <p className="max-w-md text-[12px] text-[#969eae]">
+                <p className="max-w-md text-[12px] text-[var(--log-ts)]">
                   {loadError}
                 </p>
               </div>
@@ -1074,20 +1159,27 @@ export function RuntimeLogsPanel() {
           ) : isInitialLoading ? (
             showSkeleton ? (
               <div
-                className="space-y-2 p-3.5"
+                className="space-y-1.5 px-3 py-2.5"
                 data-testid="runtime-logs-skeleton"
+                aria-hidden="true"
               >
-                {Array.from({ length: 8 }, (_, idx) => (
+                {SKELETON_ROW_WIDTHS.map((widthPct, idx) => (
                   <div
                     key={`rt-skel-${idx}`}
-                    className="h-5 animate-pulse rounded bg-white/[0.06]"
-                  />
+                    className="flex items-center gap-3 py-0.5"
+                  >
+                    <div className="dawm-shimmer h-3.5 w-8 shrink-0 rounded" />
+                    <div className="dawm-shimmer h-3.5 w-32 shrink-0 rounded" />
+                    <div className="dawm-shimmer h-4 w-11 shrink-0 rounded" />
+                    <div
+                      className="dawm-shimmer h-3.5 rounded"
+                      style={{ width: `${widthPct}%` }}
+                    />
+                  </div>
                 ))}
               </div>
             ) : (
-              <div className="flex min-h-[160px] flex-1 items-center justify-center text-[12.5px] text-[#969eae]">
-                正在读取运行日志…
-              </div>
+              <div className="min-h-[180px] flex-1" aria-hidden="true" />
             )
           ) : items.length === 0 ? (
             <div className="flex min-h-[220px] flex-1 flex-col items-center justify-center">
@@ -1112,6 +1204,7 @@ export function RuntimeLogsPanel() {
                 const structured = parseStructuredRuntimeMessage(item.message)
                 const isExpanded =
                   structured !== null && activeExpandedIds.has(item.id)
+                const isCopied = copiedLineId === item.id
 
                 return (
                   <li
@@ -1140,9 +1233,37 @@ export function RuntimeLogsPanel() {
                           </span>
                         </div>
 
-                        {structured ? (
-                          <div className="flex min-w-0 flex-1 items-baseline gap-1.5">
-                            <div className="min-w-0 flex-1 break-words">
+                        <div className="min-w-0 flex-1 break-words">
+                          {structured ? (
+                            <>
+                              <button
+                                type="button"
+                                aria-expanded={isExpanded}
+                                aria-label={
+                                  isExpanded
+                                    ? '收起格式化 JSON'
+                                    : '展开格式化 JSON'
+                                }
+                                title={
+                                  isExpanded
+                                    ? '收起格式化 JSON'
+                                    : '展开格式化 JSON'
+                                }
+                                onClick={(event) => {
+                                  event.stopPropagation()
+                                  toggleExpandJsonRow(item.id)
+                                }}
+                                className="dk-log-inline-btn mr-1"
+                              >
+                                <ChevronRight
+                                  className={cn(
+                                    'size-3.5 duration-150 motion-safe:transition-transform',
+                                    isExpanded && 'rotate-90',
+                                  )}
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                              </button>
                               {structured.headline && (
                                 <span className="dk-log-event">
                                   {renderHighlightedMessage(
@@ -1165,44 +1286,42 @@ export function RuntimeLogsPanel() {
                                   </span>
                                 </span>
                               ))}
-                            </div>
-                            <button
-                              type="button"
-                              aria-expanded={isExpanded}
-                              aria-label={
-                                isExpanded
-                                  ? '收起格式化 JSON'
-                                  : '展开格式化 JSON'
-                              }
-                              onClick={(event) => {
-                                event.stopPropagation()
-                                toggleExpandJsonRow(item.id)
-                              }}
-                              className="inline-flex size-5 shrink-0 cursor-pointer items-center justify-center rounded text-[#7d8595] transition-colors hover:bg-white/10 hover:text-[#f3efe6]"
-                            >
-                              {isExpanded ? (
-                                <ChevronDown
-                                  className="size-3.5"
-                                  strokeWidth={1.75}
-                                  aria-hidden="true"
-                                />
-                              ) : (
-                                <ChevronRight
-                                  className="size-3.5"
-                                  strokeWidth={1.75}
-                                  aria-hidden="true"
-                                />
+                            </>
+                          ) : (
+                            <span className="dk-log-msg">
+                              {renderHighlightedMessage(
+                                item.message,
+                                committedSearch,
                               )}
-                            </button>
-                          </div>
-                        ) : (
-                          <span className="min-w-0 flex-1 break-words text-[#e6e3dc]">
-                            {renderHighlightedMessage(
-                              item.message,
-                              committedSearch,
+                            </span>
+                          )}
+
+                          <button
+                            type="button"
+                            data-copied={isCopied ? 'true' : undefined}
+                            aria-label={`复制第 ${index + 1} 行运行日志`}
+                            title={isCopied ? '已复制' : '复制此行日志'}
+                            onClick={(event) => {
+                              event.stopPropagation()
+                              void handleCopyLine(item)
+                            }}
+                            className="dk-log-inline-btn dk-log-copy-btn ml-1.5"
+                          >
+                            {isCopied ? (
+                              <Check
+                                className="size-3"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
+                            ) : (
+                              <Copy
+                                className="size-3"
+                                strokeWidth={1.75}
+                                aria-hidden="true"
+                              />
                             )}
-                          </span>
-                        )}
+                          </button>
+                        </div>
                       </div>
 
                       {structured && isExpanded && (
@@ -1225,7 +1344,7 @@ export function RuntimeLogsPanel() {
           )}
         </div>
 
-        {/* 底部 28px 终端状态脚条 */}
+        {/* 4. 底部 28px 终端状态脚条（始终稳锁于一体化工作台底边） */}
         <footer className="dk-log-console-footer">
           <div
             role="status"
@@ -1328,6 +1447,27 @@ export function RuntimeLogsPanel() {
                 onCheckedChange={(checked) => {
                   suspendedRef.current = false
                   setAutoRefresh(checked)
+                }}
+              />
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-xl border border-[var(--border)] bg-[var(--canvas)]/60 px-3.5 py-2.5">
+              <div className="min-w-0 space-y-0.5">
+                <span className="block text-[13px] font-medium text-[var(--foreground)]">
+                  深色终端
+                </span>
+                <span className="block text-[11.5px] text-[var(--muted-foreground)]">
+                  关闭时跟随系统主题（纸面终端），开启后始终使用暖炭暗房
+                </span>
+              </div>
+              <StretchSwitch
+                size="sm"
+                checked={surfaceMode === 'darkroom'}
+                aria-label="移动端深色终端"
+                onCheckedChange={(checked) => {
+                  const next: RuntimeLogSurface = checked ? 'darkroom' : 'paper'
+                  writeRuntimeLogSurfacePreference(next)
+                  setSurfaceMode(next)
                 }}
               />
             </div>
