@@ -10,6 +10,7 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/auth"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
@@ -114,17 +115,52 @@ func (s *Server) handleAPIKeysCreate(w http.ResponseWriter, r *http.Request) {
 	}
 	create, meta, parseErr := parseAPIKeyCreate(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "keys", "key_create", "api_key", "", "", "invalid_request", "创建应用 API 密钥请求格式错误")
 		s.writeAPIKeysError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if !s.apiKeysWriteReady(w, r) {
 		return
 	}
-	result, err := s.Keys.Create(r.Context(), create, meta, auth.Actor{ID: identity.ID})
+	_, isSQL := s.Keys.(*auth.SQLKeyRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "keys",
+		Action:         "key_create",
+		TargetType:     "api_key",
+		TargetLabel:    strings.TrimSpace(create.Name),
+		ScopeKind:      ops.ScopeKindSingle,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("keys", "key_create", map[string]any{
+			"name":             strings.TrimSpace(create.Name),
+			"enabled":          create.Enabled,
+			"allowed_channels": create.AllowedChannels,
+			"allowed_routes":   create.AllowedRoutes,
+			"ip_allow":         create.IPAllow,
+			"ip_deny":          create.IPDeny,
+		}),
+		Summary: "创建应用 API 密钥",
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.Keys.Create(auditCtx, create, meta, auth.Actor{ID: identity.ID})
 	if err != nil {
+		st, code := classifyAPIKeyWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "创建应用 API 密钥未完成")
 		s.writeAPIKeysWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    cleanString(result.Item["id"]),
+		TargetLabel: cleanString(result.Item["name"]),
+		Diff: map[string]any{
+			"name":       cleanString(result.Item["name"]),
+			"key_prefix": cleanString(result.Item["key_prefix"]),
+			"enabled":    result.Item["enabled"],
+		},
+		Summary: fmt.Sprintf("创建应用 API 密钥 %s", cleanString(result.Item["name"])),
+	})
 	s.enrichAPIKeyResultUsage(r.Context(), &result)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
 }
@@ -142,21 +178,55 @@ func (s *Server) handleAPIKeysUpdate(w http.ResponseWriter, r *http.Request) {
 		if isValidationErr {
 			code = "validation_error"
 		}
+		s.recordRejectedSyncAudit(r, identity, "keys", "key_update", "api_key", keyID, keyID, code, "更新应用 API 密钥校验未通过")
 		s.writeAPIKeysError(w, r, http.StatusBadRequest, code, parseErr.Error(), nil)
 		return
 	}
 	if len(patch.Fields) == 0 {
+		s.recordRejectedSyncAudit(r, identity, "keys", "key_update", "api_key", keyID, keyID, "validation_error", "更新应用 API 密钥未包含有效修改字段")
 		s.writeAPIKeysError(w, r, http.StatusBadRequest, "validation_error", "还没有检测到改动，请修改后再保存", nil)
 		return
 	}
 	if !s.apiKeysWriteReady(w, r) {
 		return
 	}
-	result, err := s.Keys.Update(r.Context(), keyID, patch, meta, auth.Actor{ID: identity.ID})
+	_, isSQL := s.Keys.(*auth.SQLKeyRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "keys",
+		Action:         "key_update",
+		TargetType:     "api_key",
+		TargetID:       keyID,
+		TargetLabel:    keyID,
+		ScopeKind:      ops.ScopeKindSingle,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("keys", "key_update", map[string]any{
+			"key_id":           keyID,
+			"fields":           patch.Fields,
+			"name":             patch.Name,
+			"enabled":          patch.Enabled,
+			"allowed_channels": patch.Scope,
+			"allowed_routes":   patch.AllowedRoutes,
+			"ip_allow":         patch.IPAllow,
+			"ip_deny":          patch.IPDeny,
+		}),
+		Summary: "更新应用 API 密钥 " + keyID,
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.Keys.Update(auditCtx, keyID, patch, meta, auth.Actor{ID: identity.ID})
 	if err != nil {
+		st, code := classifyAPIKeyWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "更新应用 API 密钥未完成")
 		s.writeAPIKeysWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    keyID,
+		TargetLabel: cleanString(result.Item["name"]),
+		Summary:     fmt.Sprintf("更新应用 API 密钥 %s", cleanString(result.Item["name"])),
+	})
 	s.enrichAPIKeyResultUsage(r.Context(), &result)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
 }
@@ -175,17 +245,45 @@ func (s *Server) handleAPIKeyRotate(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(r.PathValue("id"))
 	meta, parseErr := parseOptionalAPIKeyControlMeta(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "keys", "key_rotate", "api_key", keyID, keyID, "invalid_request", "轮换应用 API 密钥请求格式错误")
 		s.writeAPIKeysError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if !s.apiKeysWriteReady(w, r) {
 		return
 	}
-	result, err := s.Keys.Rotate(r.Context(), keyID, meta, auth.Actor{ID: identity.ID})
+	_, isSQL := s.Keys.(*auth.SQLKeyRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "keys",
+		Action:             "key_rotate",
+		TargetType:         "api_key",
+		TargetID:           keyID,
+		TargetLabel:        keyID,
+		ScopeKind:          ops.ScopeKindSingle,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("keys", "key_rotate", map[string]any{"key_id": keyID}),
+		Summary:            "轮换应用 API 密钥 " + keyID,
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.Keys.Rotate(auditCtx, keyID, meta, auth.Actor{ID: identity.ID})
 	if err != nil {
+		st, code := classifyAPIKeyWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "轮换应用 API 密钥未完成")
 		s.writeAPIKeysWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    keyID,
+		TargetLabel: cleanString(result.Item["name"]),
+		Diff: map[string]any{
+			"credential": map[string]any{"changed": true},
+			"key_prefix": cleanString(result.Item["key_prefix"]),
+		},
+		Summary: fmt.Sprintf("轮换应用 API 密钥 %s", cleanString(result.Item["name"])),
+	})
 	s.enrichAPIKeyResultUsage(r.Context(), &result)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
 }
@@ -199,19 +297,78 @@ func (s *Server) handleAPIKeysDelete(w http.ResponseWriter, r *http.Request) {
 	keyID := strings.TrimSpace(r.PathValue("id"))
 	meta, parseErr := parseOptionalAPIKeyControlMeta(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "keys", "key_delete", "api_key", keyID, keyID, "invalid_request", "删除应用 API 密钥请求格式错误")
 		s.writeAPIKeysError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if !s.apiKeysWriteReady(w, r) {
 		return
 	}
-	result, err := s.Keys.Delete(r.Context(), keyID, meta, auth.Actor{ID: identity.ID})
+	_, isSQL := s.Keys.(*auth.SQLKeyRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "keys",
+		Action:             "key_delete",
+		TargetType:         "api_key",
+		TargetID:           keyID,
+		TargetLabel:        keyID,
+		ScopeKind:          ops.ScopeKindSingle,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("keys", "key_delete", map[string]any{"key_id": keyID}),
+		Summary:            "删除应用 API 密钥 " + keyID,
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.Keys.Delete(auditCtx, keyID, meta, auth.Actor{ID: identity.ID})
 	if err != nil {
+		st, code := classifyAPIKeyWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "删除应用 API 密钥未完成")
 		s.writeAPIKeysWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    keyID,
+		TargetLabel: keyID,
+		Diff:        map[string]any{"deleted": true},
+		Summary:     "删除应用 API 密钥 " + keyID,
+	})
 	s.enrichAPIKeyResultUsage(r.Context(), &result)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+}
+
+func classifyAPIKeyWriteErr(err error) (status, code string) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var generation *auth.GenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idemConflict *auth.IdempotencyConflictError
+	if errors.As(err, &idemConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var replay *auth.SecretReplayUnavailableError
+	if errors.As(err, &replay) {
+		return ops.OpStatusRejected, "secret_replay_unavailable"
+	}
+	var notFound *auth.NotFoundError
+	if errors.As(err, &notFound) {
+		return ops.OpStatusRejected, "not_found"
+	}
+	var validation *auth.ValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *auth.KeyUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "api_keys_unavailable"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "api_keys_write_failed"
 }
 
 func (s *Server) enrichAPIKeyResultUsage(ctx context.Context, result *auth.APIKeyResult) {
@@ -258,6 +415,14 @@ func (s *Server) apiKeysWriteReady(w http.ResponseWriter, r *http.Request) bool 
 }
 
 func (s *Server) writeAPIKeysWriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeAPIKeysError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var generation *auth.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeAPIKeysError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)

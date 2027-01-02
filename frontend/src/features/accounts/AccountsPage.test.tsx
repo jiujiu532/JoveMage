@@ -27,6 +27,13 @@ import { ConsoleServicesProvider } from '@/contracts/context'
 import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { LONG_CHINESE_GROUP } from '@/test/fixtures/dataset'
 import { readAccountsPageSizePreference } from '@/lib/preferences'
+import {
+  clearAllConsoleHandoffsAndReturnState,
+  consumeConsoleHandoff,
+  consumeConsoleReturnSnapshot,
+  saveConsoleReturnSnapshot,
+  setConsoleHandoffSessionEpochReader,
+} from '@/lib/consoleHandoff'
 import type { AccountsUrlSearch } from '@/lib/routes'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { AccountsPage } from './AccountsPage'
@@ -931,7 +938,7 @@ describe('AccountsPage F1 真实只读接入', () => {
     expect(within(drawer).queryByText('合成 ID')).not.toBeInTheDocument()
     expect(within(drawer).getByText('生图冷却截止')).toBeInTheDocument()
     expect(
-      within(drawer).getByText('2026-12-29T14:30:00.000Z'),
+      within(drawer).getByText('2026-12-29 22:30:00 (UTC+8)'),
     ).toBeInTheDocument()
     expect(within(drawer).getByText('上传冷却截止')).toBeInTheDocument()
     expect(within(drawer).getByText('无冷却')).toBeInTheDocument()
@@ -955,7 +962,7 @@ describe('AccountsPage F1 真实只读接入', () => {
       '上一条 (Alt+↑)',
       '下一条 (Alt+↓)',
       '复制诊断信息',
-      '复制账号标识',
+      '复制账号',
       '复制账号 ID',
     ])
     expect(
@@ -1025,13 +1032,13 @@ describe('AccountsPage F1 真实只读接入', () => {
       await screen.findByText('筛选 1 / 渠道 1 / 已选 0'),
     ).toBeInTheDocument()
 
-    // 打开详情验证：uploadCooldownUntil 有值、imageCooldownUntil 无冷却、今日已生图/最近核检/最近使用均为「不可用」
+    // 打开详情验证：uploadCooldownUntil 有值（UTC+8 可读）、imageCooldownUntil 无冷却、今日已生图/上次检测/最近使用均为「不可用」
     await user.click(
       screen.getByRole('button', { name: '查看 cg***@example.com 详情' }),
     )
     const drawer = await screen.findByRole('dialog')
     expect(
-      within(drawer).getByText('2026-12-29T15:00:00.000Z'),
+      within(drawer).getByText('2026-12-29 23:00:00 (UTC+8)'),
     ).toBeInTheDocument()
     expect(within(drawer).getByText('无冷却')).toBeInTheDocument()
     expect(within(drawer).getAllByText('不可用')).toHaveLength(3)
@@ -1055,12 +1062,12 @@ describe('AccountsPage F1 真实只读接入', () => {
       within(bulkBar).queryByRole('button', { name: '核对范围' }),
     ).not.toBeInTheDocument()
 
-    // 切至移动端（≤640px）自动渲染卡片流，核检时间 null 展示「核检 不可用」而非「核检 null」
+    // 切至移动端（≤640px）自动渲染卡片流，上次检测时间 null 展示「上次检测 不可用」而非「上次检测 null」
     act(() => {
       viewport.setWidth(390)
     })
-    expect(await screen.findByText('核检 不可用')).toBeInTheDocument()
-    expect(screen.queryByText(/核检\s*null/)).not.toBeInTheDocument()
+    expect(await screen.findByText('上次检测 不可用')).toBeInTheDocument()
+    expect(screen.queryByText(/上次检测\s*null/)).not.toBeInTheDocument()
   })
 
   it('真实模式刷新后已打开详情行从当前页消失：自动关闭抽屉并回焦当前可见首个详情按钮（空页回焦页标题）', async () => {
@@ -1467,13 +1474,12 @@ describe('AccountsPage F1 真实只读接入', () => {
       }),
     })
 
-    // 脱敏标识正常展示，原始邮箱不泄露
-    const maskedIdentifier = 'al***@secret-corp.example'
-    expect(await screen.findByText(maskedIdentifier)).toBeInTheDocument()
+    // A06：已认证管理员台账默认展示完整非凭据邮箱原文，同时六类上游凭据/代理口令/原始错误 100% 剥离
+    expect(await screen.findByText(rawEmail)).toBeInTheDocument()
 
-    // 打开详情抽屉并核对脱敏视图
+    // 打开详情抽屉并核对完整邮箱与不透明 ID
     await user.click(
-      screen.getByRole('button', { name: `查看 ${maskedIdentifier} 详情` }),
+      screen.getByRole('button', { name: `查看 ${rawEmail} 详情` }),
     )
     const drawer = await screen.findByRole('dialog')
     expect(
@@ -1487,13 +1493,13 @@ describe('AccountsPage F1 真实只读接入', () => {
 
     // 勾选后验证 BulkActionDock 浮岛出现且不含任何敏感凭据
     await user.click(
-      screen.getByRole('checkbox', { name: `选择账号 ${maskedIdentifier}` }),
+      screen.getByRole('checkbox', { name: `选择账号 ${rawEmail}` }),
     )
     expect(
       screen.getByRole('region', { name: '本页批量选择栏' }),
     ).toHaveAttribute('data-slot', 'bulk-action-dock')
 
-    // 全量扫描 DOM、QueryClient 缓存与 localStorage，确保零凭据残留
+    // 全量扫描 DOM、QueryClient 缓存与 localStorage，确保六类秘密零残留
     const domSnapshot = `${document.body.innerHTML}\n${document.body.textContent ?? ''}`
     const cacheSnapshot = JSON.stringify(
       queryClient.getQueryCache().getAll().map((q) => ({
@@ -1511,7 +1517,6 @@ describe('AccountsPage F1 真实只读接入', () => {
       secretSession,
       secretProxy,
       secretRawErr,
-      rawEmail,
     ]) {
       expect(domSnapshot).not.toContain(secret)
       expect(cacheSnapshot).not.toContain(secret)
@@ -1578,22 +1583,22 @@ describe('AccountsPage F1 真实只读接入', () => {
     )
     expect(listRegion).not.toHaveAttribute('data-privacy', 'masked')
 
-    // 5. 展开公共 TableColumnMenu（自定义显示列）：验证锁定列与可切换列持久化
+    // 5. 展开公共 TableColumnMenu（自定义显示列）：验证锁定列（「账号」「操作」）与可切换列（「上次检测」）持久化
     await user.click(colMenuBtn)
     const menu = await screen.findByRole('dialog', { name: '自定义显示列' })
     expect(
-      within(menu).getByRole('checkbox', { name: '账号标识' }),
+      within(menu).getByRole('checkbox', { name: '账号' }),
     ).toBeDisabled()
     expect(
       within(menu).getByRole('checkbox', { name: '操作' }),
     ).toBeDisabled()
     expect(
-      screen.getByRole('columnheader', { name: '最近核检' }),
+      screen.getByRole('columnheader', { name: '上次检测' }),
     ).toBeInTheDocument()
 
-    await user.click(within(menu).getByRole('checkbox', { name: '最近核检' }))
+    await user.click(within(menu).getByRole('checkbox', { name: '上次检测' }))
     expect(
-      screen.queryByRole('columnheader', { name: '最近核检' }),
+      screen.queryByRole('columnheader', { name: '上次检测' }),
     ).not.toBeInTheDocument()
     expect(
       window.localStorage.getItem('jm-console:cols:accounts'),
@@ -1601,7 +1606,7 @@ describe('AccountsPage F1 真实只读接入', () => {
 
     await user.click(within(menu).getByRole('button', { name: '恢复默认列' }))
     expect(
-      screen.getByRole('columnheader', { name: '最近核检' }),
+      screen.getByRole('columnheader', { name: '上次检测' }),
     ).toBeInTheDocument()
     expect(window.localStorage.getItem('jm-console:cols:accounts')).toBeNull()
     await user.keyboard('{Escape}')
@@ -1636,7 +1641,7 @@ describe('AccountsPage F1 真实只读接入', () => {
     )
     expect(await screen.findByText('没有符合条件的账号')).toBeInTheDocument()
     expect(
-      screen.getByRole('columnheader', { name: '账号标识' }),
+      screen.getByRole('columnheader', { name: '账号' }),
     ).toBeInTheDocument()
     const emptyEl = container.querySelector('[data-slot="empty-state"]')
     expect(emptyEl).toHaveAttribute('data-variant', 'table')
@@ -1673,5 +1678,316 @@ describe('AccountsPage F1 真实只读接入', () => {
     expect(
       screen.queryByRole('option', { name: '业务分组 1' }),
     ).not.toBeInTheDocument()
+  })
+
+  it('C02 · A06：长短邮箱/缺邮箱/同名不同 ID 稳定渲染 52px 行高，连续切换隐私打码 10 次复制按钮不卸载且打码态仍复制完整邮箱', async () => {
+    const user = userEvent.setup()
+    const writeTextMock = vi.fn(async () => {})
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    })
+
+    const longEmail =
+      'very.long.operations.department.image.gateway.account.2026@enterprise-subdomain.example.com'
+    const shortEmail = 'a@b.io'
+    const dupEmail = 'shared.team@example.com'
+
+    const projected = projectAccountsListResponse({
+      items: [
+        {
+          id: 'acc-long-01',
+          email: longEmail,
+          channel_id: 'chatgpt',
+          source_type: 'codex',
+          effective_status: 'normal',
+          enabled: true,
+          quota: 10,
+        },
+        {
+          id: 'acc-short-02',
+          email: shortEmail,
+          channel_id: 'chatgpt',
+          source_type: 'web',
+          effective_status: 'normal',
+          enabled: true,
+          quota: 5,
+        },
+        {
+          id: 'acc-no-email-03',
+          channel_id: 'vivify',
+          source_type: 'vivify',
+          effective_status: 'normal',
+          enabled: true,
+          remaining_credits: 20,
+        },
+        {
+          id: 'acc-dup-04',
+          email: dupEmail,
+          channel_id: 'igly',
+          source_type: 'igly',
+          effective_status: 'normal',
+          enabled: true,
+          remaining_credits: 30,
+        },
+        {
+          id: 'acc-dup-05',
+          email: dupEmail,
+          channel_id: 'igly',
+          source_type: 'igly',
+          effective_status: 'disabled',
+          enabled: false,
+          remaining_credits: 0,
+        },
+      ],
+      total: 5,
+      all_total: 5,
+      page: 1,
+      page_size: 20,
+      as_of: '2026-12-29T13:20:00Z',
+    })
+
+    const records: AccountRecord[] = projected.items.map((item) => ({
+      id: item.id,
+      identifier: item.identifier,
+      channel: item.channel,
+      routeLine: item.routeLine,
+      status: item.effectiveStatus,
+      statusSummary: item.statusSummary,
+      statusReason: item.statusReason,
+      groupId: item.groupId,
+      group: item.groupName,
+      quota: item.quota,
+      lastCheckedAt: item.lastCheckedAt,
+      lastUsedAt: item.lastUsedAt,
+      imageCooldownUntil: item.imageCooldownUntil,
+      uploadCooldownUntil: item.uploadCooldownUntil,
+      dailyImageCount: item.dailyImageCount,
+    }))
+
+    renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async () => ({
+        items: records,
+        filteredTotal: 5,
+        channelTotal: 5,
+        totalAll: 5,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+        snapshotAt: '2026-12-29T13:20:00Z',
+      }),
+    })
+
+    // 1. 默认完整邮箱、缺邮箱回退安全不透明 ID、同名不同 ID 各自独立行且保持 h-[52px]
+    expect(await screen.findByText(longEmail)).toBeInTheDocument()
+    expect(screen.getByText(shortEmail)).toBeInTheDocument()
+    expect(screen.getByText('acc-no-email-03')).toBeInTheDocument()
+    expect(screen.getAllByText(dupEmail)).toHaveLength(2)
+
+    const listRegion = screen.getByRole('region', { name: '账号列表内容' })
+    const rows = listRegion.querySelectorAll('tbody tr[data-account-row]')
+    expect(rows).toHaveLength(5)
+    for (const row of rows) {
+      expect(row.className).toContain('h-[52px]')
+    }
+
+    // 2. 连续切换打码 10 次：复制按钮数量始终恒定为 5（绝不卸载），打码开启态点击仍复制完整邮箱
+    for (let i = 0; i < 10; i += 1) {
+      const toggleBtn = screen.getByRole('button', {
+        name: i % 2 === 0 ? '开启隐私脱敏' : '关闭隐私脱敏',
+      })
+      await user.click(toggleBtn)
+      expect(
+        listRegion.querySelectorAll('[data-slot="micro-copy-button"]'),
+      ).toHaveLength(5)
+    }
+
+    // 再开启打码，验证 data-privacy="masked" 且点击复制按钮复制的是完整长邮箱原文
+    await user.click(screen.getByRole('button', { name: '开启隐私脱敏' }))
+    expect(listRegion).toHaveAttribute('data-privacy', 'masked')
+    await user.click(screen.getByRole('button', { name: '复制账号 acc-long-01' }))
+    expect(writeTextMock).toHaveBeenCalledWith(longEmail)
+  })
+
+  it('C03 C2 / W1：J05 返回 /accounts 时恢复分组递增 filterRevision 触发重查，并在存在侧栏 .console-scroll 时精准恢复 [data-slot="table-scroll"] 滚动位且跳过归零竞争', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+    setConsoleHandoffSessionEpochReader(() => 7)
+
+    // 预先保存来自 J05 的返回上下文（第 2 页 + 分组 grp-vip + 滚动位 340 + 目标容器 [data-slot="table-scroll"]）
+    saveConsoleReturnSnapshot(
+      '/accounts',
+      {
+        filters: {
+          channel: 'chatgpt',
+          status: 'normal',
+          group: 'grp-vip',
+        },
+        page: 2,
+        pageSize: 20,
+        scrollTop: 340,
+        scrollContainerSelector: '[data-slot="table-scroll"]',
+      },
+      { sessionEpoch: 7 },
+    )
+
+    // 模拟左侧导航栏先于主体挂载的 .console-scroll 容器，确保恢复绝不误选侧栏
+    const sidebarNav = document.createElement('nav')
+    sidebarNav.className = 'console-scroll'
+    sidebarNav.scrollTop = 0
+    document.body.prepend(sidebarNav)
+
+    const receivedQueries: AccountListQuery[] = []
+    const harness = renderRealAccountsHarness({
+      initialSearch: { page_size: 20 },
+      listAccounts: async (query) => {
+        receivedQueries.push(query)
+        return {
+          items: [
+            {
+              id: `acc-${query.group}-p${query.page}`,
+              identifier: `user-${query.group}-p${query.page}@example.com`,
+              channel: query.channel === 'all' ? 'chatgpt' : query.channel,
+              routeLine: 'codex',
+              status: 'normal',
+              statusSummary: '正常',
+              statusReason: '',
+              groupId: query.group === 'all' ? null : query.group,
+              group: query.group === 'grp-vip' ? 'VIP 组' : '未分组',
+              quota: { kind: 'numeric', value: 10, unit: 'images_per_day', label: '10 张/日' },
+              lastCheckedAt: '2026-12-29T13:00:00Z',
+              lastUsedAt: null,
+              imageCooldownUntil: null,
+              uploadCooldownUntil: null,
+              dailyImageCount: 1,
+            },
+          ],
+          filteredTotal: 40,
+          channelTotal: 40,
+          totalAll: 40,
+          page: query.page,
+          pageSize: query.pageSize,
+          totalPages: 2,
+          availableGroups: [
+            { id: '__ungrouped__', name: '未分组' },
+            { id: 'grp-vip', name: 'VIP 组' },
+          ],
+          snapshotAt: '2026-12-29T13:20:00Z',
+        }
+      },
+    })
+
+    // 1. C2：恢复分组时递增 filterRevision，触发携带 group='grp-vip'、channel='chatgpt'、page=2 的真实查询
+    await screen.findByText('user-grp-vip-p2@example.com')
+    const restoredQuery = receivedQueries.find(
+      (q) =>
+        q.channel === 'chatgpt' &&
+        q.status === 'normal' &&
+        q.group === 'grp-vip' &&
+        q.page === 2,
+    )
+    expect(restoredQuery).toBeDefined()
+    expect(restoredQuery?.filterRevision).toBeGreaterThan(0)
+
+    // 2. W1：目标容器具备 data-slot="table-scroll" 且在目标数据就绪后精准恢复 scrollTop=340，侧栏 .console-scroll 保持 0
+    const tableScroll = document.querySelector<HTMLElement>(
+      '[data-slot="table-scroll"]',
+    )
+    expect(tableScroll).not.toBeNull()
+    await waitFor(() => {
+      expect(tableScroll!.scrollTop).toBe(340)
+    })
+    expect(sidebarNav.scrollTop).toBe(0)
+
+    // 确认快照已被一次性消费
+    expect(consumeConsoleReturnSnapshot('/accounts', { sessionEpoch: 7 })).toBeNull()
+
+    harness.unmount()
+    sidebarNav.remove()
+    clearAllConsoleHandoffsAndReturnState()
+  })
+
+  it('C04 · J04：账号详情抽屉「查看全部请求」仅发布不透明 accountId 交接跳往 /logs，绝不传邮箱', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+    const user = userEvent.setup()
+    const onViewAccountCalls = vi.fn()
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const secretEmail = 'j04-private-email@example.com'
+    const sampleAccount: AccountRecord = {
+      id: 'acc-opaque-j04-999',
+      identifier: secretEmail,
+      channel: 'chatgpt',
+      routeLine: 'web',
+      status: 'normal',
+      statusSummary: '正常',
+      statusReason: '',
+      groupId: null,
+      group: '未分组',
+      quota: { kind: 'numeric', remaining: 12, unit: 'images_per_day', label: '12 张/日' },
+      lastCheckedAt: '2026-12-29T13:00:00Z',
+      lastUsedAt: null,
+      imageCooldownUntil: null,
+      uploadCooldownUntil: null,
+      dailyImageCount: 2,
+    }
+    const dataSource: ConsoleDataSource = {
+      mode: 'real',
+      getAccountPoolSummary: async () => {
+        throw new Error('unused')
+      },
+      getChannelCatalog: async () => {
+        throw new Error('unused')
+      },
+      getOverviewCalls: async () => {
+        throw new Error('unused')
+      },
+      listAccounts: async () => ({
+        items: [sampleAccount],
+        filteredTotal: 1,
+        channelTotal: 1,
+        totalAll: 1,
+        page: 1,
+        pageSize: 20,
+        totalPages: 1,
+        availableGroups: [{ id: '__ungrouped__', name: '未分组' }],
+        snapshotAt: '2026-12-29T13:20:00Z',
+      }),
+    }
+
+    render(
+      <QueryClientProvider client={queryClient}>
+        <ConsoleServicesProvider
+          value={{ auth: createMockRealAuth(), dataSource }}
+        >
+          <TooltipProvider>
+            <AccountsPage
+              urlSearch={{ page_size: 20 }}
+              onUpdateUrlSearch={vi.fn()}
+              onViewAccountCalls={onViewAccountCalls}
+            />
+          </TooltipProvider>
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+
+    const detailBtn = await screen.findByRole('button', {
+      name: `查看 ${secretEmail} 详情`,
+    })
+    await user.click(detailBtn)
+    const drawer = await screen.findByRole('dialog')
+    const viewCallsBtn = within(drawer).getByTestId('account-view-all-calls')
+    await user.click(viewCallsBtn)
+
+    expect(onViewAccountCalls).toHaveBeenCalledWith('acc-opaque-j04-999')
+    const handoff = consumeConsoleHandoff(['J04'], { sessionEpoch: 7 })
+    expect(handoff?.payload).toEqual({
+      flowId: 'J04',
+      accountId: 'acc-opaque-j04-999',
+    })
+    expect(JSON.stringify(handoff)).not.toContain(secretEmail)
+    clearAllConsoleHandoffsAndReturnState()
   })
 })

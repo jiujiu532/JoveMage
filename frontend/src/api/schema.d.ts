@@ -39,6 +39,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/account-jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 原子冻结目标并提交异步账号批次作业（新建返回 202，幂等重放返回 200） */
+        post: operations["postApiAccountJobs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/account-jobs/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 只读预览账号批次目标数量、资格分布、账号代次与确定性摘要（零副作用） */
+        post: operations["postApiAccountJobsPreview"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/accounts": {
         parameters: {
             query?: never;
@@ -197,6 +231,77 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/admin-operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询管理操作头与同条件状态汇总（默认限定当前实例代次） */
+        get: operations["getApiAdminOperations"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测管理操作列表响应头（无响应体） */
+        head: operations["headApiAdminOperations"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin-operations/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 查询单个管理操作头及其有界阶段事件列表 */
+        get: operations["getApiAdminOperationById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测单个管理操作响应头（无响应体） */
+        head: operations["headApiAdminOperationById"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin-operations/{id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 幂等请求停止单个可取消管理批作业（先置 cancel_requested 或直接收敛至 cancelled，不影响其他并发批次） */
+        post: operations["postApiAdminOperationCancel"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/admin-operations/{id}/items": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 按冻结顺序分页读取批次逐项结果槽（支持状态与仅异常筛选） */
+        get: operations["getApiAdminOperationItems"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测批次逐项明细响应头（无响应体） */
+        head: operations["headApiAdminOperationItems"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/auth/password": {
         parameters: {
             query?: never;
@@ -208,6 +313,147 @@ export interface paths {
         put?: never;
         /** 修改唯一管理员密码并撤销全部既有管理员会话 */
         post: operations["postApiAuthPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 列出脱敏备份归档摘要列表（维护态期间仍可读） */
+        get: operations["listApiBackups"];
+        put?: never;
+        /** 创建同版本逻辑备份归档（支持可选含图与独立 age 密码加密；维护态期间禁止） */
+        post: operations["createApiBackup"];
+        delete?: never;
+        options?: never;
+        /** 探测备份归档列表（无响应体） */
+        head: operations["headApiBackups"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 受保护流式下载指定备份归档（.zip / .zip.age，带 Cache-Control: no-store 与 nosniff；仅记服务端传输审计） */
+        get: operations["downloadApiBackup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测指定备份归档可下载性与大小（无响应体，不触发下载审计） */
+        head: operations["headApiBackupDownload"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 隔离暂存区只读预检逻辑备份（校验完整性/密码/版本并返回 SHA-256 与影响摘要，绝不执行恢复） */
+        post: operations["inspectApiBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups/restore": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 执行空白实例导入或带预检 SHA-256 与实例 ID 绑定的原地覆盖恢复（维护态期间允许用安全快照恢复） */
+        post: operations["restoreApiBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/backups/upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 有界流式上传外部逻辑备份归档（.zip / .zip.age，字段名 file，维护态期间允许） */
+        post: operations["uploadApiBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calls": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询外部 /v1 业务请求调用日志轻量摘要与同条件汇总、捕获降级健康度 */
+        get: operations["getApiCalls"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测调用日志列表响应头（无响应体） */
+        head: operations["headApiCalls"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calls/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取单笔外部业务调用详情（含脱敏请求/响应头、五阶段与四线路子事件、已验证关联图片任务与多图产物） */
+        get: operations["getApiCallById"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测单笔调用详情响应头（无响应体） */
+        head: operations["headApiCallById"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/calls/delete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 显式清理指定范围的调用日志记录（仅操作 jm_call_records，绝不触碰任务账本、防重事实、用量、产物与管理审计） */
+        post: operations["postApiCallsDelete"];
         delete?: never;
         options?: never;
         head?: never;
@@ -425,6 +671,24 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/images/sync/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 分页查询图片副本同步作业队列（支持按状态、节点、批次、相对路径与来源筛选及跨批汇总） */
+        get: operations["getApiImagesSyncJobs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测同步作业分页列表响应头（无响应体） */
+        head: operations["headApiImagesSyncJobs"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/images/sync/retry": {
         parameters: {
             query?: never;
@@ -434,7 +698,7 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** 重新入队失败或已恢复启用节点的补传任务（非空 job_ids 优先于 rels；两者均空表示全量重试） */
+        /** 重新入队失败补传任务（job_ids 与 rels 互斥且非空；省略两者或空请求体表示全量重试） */
         post: operations["postApiImagesSyncRetry"];
         delete?: never;
         options?: never;
@@ -801,6 +1065,25 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/security/ip-policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取全站业务 IP/CIDR 黑白名单、可信反向代理及各自乐观版本号 */
+        get: operations["getApiSecurityIpPolicy"];
+        put?: never;
+        /** 单事务原子更新全站业务 IP/CIDR 黑白名单与可信反向代理（严格乐观版本控制，支持独立 global_generation 与 trusted_proxies_generation） */
+        post: operations["postApiSecurityIpPolicy"];
+        delete?: never;
+        options?: never;
+        /** 探测全站访问控制策略接口响应头（无响应体） */
+        head: operations["headApiSecurityIpPolicy"];
+        patch?: never;
+        trace?: never;
+    };
     "/api/settings": {
         parameters: {
             query?: never;
@@ -808,15 +1091,50 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** 获取脱敏管理端配置投影与同快照 settings 域 generation（F3 覆盖默认/备用代理与运行态代理字段，F5 扩展其余配置项） */
+        /** 读取管理端共享配置脱敏投影与当前版本号（含代理、存储、系统基础/三渠道/图片错误及只读访问控制摘要） */
         get: operations["getApiSettings"];
         put?: never;
-        /** 增量更新管理端配置白名单字段（推荐结构化 {patch, expected_generation, idempotency_key} DTO；F3 用于独立保存默认/备用代理） */
+        /** 按白名单增量更新管理端共享配置（支持 expected_generation 与 idempotency_key，返回真实 apply_mode） */
         post: operations["postApiSettings"];
         delete?: never;
         options?: never;
         /** 探测管理端配置接口响应头（无响应体） */
         head: operations["headApiSettings"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** 读取当前存储后端类型、数据库健康态、Schema 版本、连接池与维护态信息 */
+        get: operations["getApiStorageInfo"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        /** 探测存储后端信息响应头（无响应体） */
+        head: operations["headApiStorageInfo"];
+        patch?: never;
+        trace?: never;
+    };
+    "/api/storage/webdav/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** 显式探测单个 WebDAV 节点连通性（跨源变更 URL 须提供明文新密码，禁止借用旧密码） */
+        post: operations["postApiStorageWebdavTest"];
+        delete?: never;
+        options?: never;
+        head?: never;
         patch?: never;
         trace?: never;
     };
@@ -1198,6 +1516,77 @@ export interface components {
             total: number;
         };
         AccountIdsResponse: components["schemas"]["AccountIdsOpaqueResponse"] | components["schemas"]["AccountIdsLegacyResponse"];
+        /** @enum {string} */
+        AccountJobAction: "probe" | "refresh" | "enable" | "disable" | "group" | "delete";
+        /** @description 账号批次动作的可选参数（仅 group 动作允许 group_id/clear_group，delete 动作要求显式确认） */
+        AccountJobParams: {
+            clear_group?: boolean;
+            confirm_delete?: boolean;
+            confirm_phrase?: string;
+            group_id?: string;
+        };
+        AccountJobPreviewRequest: {
+            action: components["schemas"]["AccountJobAction"];
+            params?: components["schemas"]["AccountJobParams"];
+            scope: components["schemas"]["AccountJobScope"];
+        };
+        AccountJobPreviewResponse: {
+            accounts_generation: number;
+            action: components["schemas"]["AccountJobAction"];
+            eligible_count: number;
+            is_unfiltered_all_pool: boolean;
+            matched_count: number;
+            preview_digest: string;
+            requires_confirm_delete: boolean;
+            requires_confirm_phrase: boolean;
+            sample_targets: components["schemas"]["AccountJobSampleTarget"][];
+            scope_kind: components["schemas"]["AccountJobScopeKind"];
+            scope_summary: string;
+            skip_reasons: {
+                [key: string]: number;
+            };
+            skipped_count: number;
+        };
+        AccountJobSampleTarget: {
+            account_id: string;
+            channel_id?: string;
+            eligible: boolean;
+            group_id?: string;
+            label: string;
+            skip_reason?: string;
+        };
+        /** @description 三种严格互斥的账号批次目标范围（filter / ids / single 不可混用） */
+        AccountJobScope: {
+            account_id?: string;
+            filter?: components["schemas"]["AccountJobScopeFilter"];
+            ids?: string[];
+            kind: components["schemas"]["AccountJobScopeKind"];
+        };
+        /** @description 与 GET /api/accounts 同源的多维筛选条件（默认 status_mode=effective，拒绝未知键与已删除历史渠道） */
+        AccountJobScopeFilter: {
+            channel?: string;
+            channel_id?: string;
+            group_id?: string;
+            keyword?: string;
+            source_type?: string;
+            status?: string;
+            /** @enum {string} */
+            status_mode?: "effective" | "stored";
+        };
+        /** @enum {string} */
+        AccountJobScopeKind: "filter" | "ids" | "single";
+        AccountJobSubmitRequest: {
+            action: components["schemas"]["AccountJobAction"];
+            expected_generation?: number;
+            idempotency_key?: string;
+            params?: components["schemas"]["AccountJobParams"];
+            preview_digest: string;
+            scope: components["schemas"]["AccountJobScope"];
+        };
+        AccountJobSubmitResponse: {
+            idempotent_replay: boolean;
+            operation: components["schemas"]["AdminOperationHeader"];
+        };
         AccountPoolSummaryResponse: {
             /** Format: date-time */
             as_of: string;
@@ -1359,9 +1748,177 @@ export interface components {
             ok: true;
             version: string;
         };
+        AdminOperationCancelResponse: {
+            operation: components["schemas"]["AdminOperationHeader"];
+        };
+        AdminOperationCounts: {
+            cancelled: number;
+            failed: number;
+            queued: number;
+            running: number;
+            skipped: number;
+            succeeded: number;
+            total: number;
+            unknown: number;
+        };
+        AdminOperationDetailResponse: {
+            events: components["schemas"]["AdminOperationEvent"][];
+            operation: components["schemas"]["AdminOperationHeader"];
+        };
+        AdminOperationEvent: {
+            created_at_ms: number;
+            event_type: string;
+            level: string;
+            message: string;
+            meta?: {
+                [key: string]: unknown;
+            };
+            operation_id: string;
+            seq_id: number;
+        };
+        AdminOperationHeader: {
+            action: string;
+            actor_id: string;
+            /** @enum {string} */
+            actor_type: "admin" | "unauthenticated_security";
+            can_cancel: boolean;
+            cancel_requested: boolean;
+            counts: components["schemas"]["AdminOperationCounts"];
+            created_at_ms: number;
+            diff?: {
+                [key: string]: unknown;
+            };
+            finished_at_ms?: number;
+            instance_generation: number;
+            kind: components["schemas"]["AdminOperationKind"];
+            module: string;
+            operation_id: string;
+            reason_code?: string;
+            revision: number;
+            scope?: {
+                [key: string]: unknown;
+            };
+            scope_digest: string;
+            scope_kind: string;
+            seq_id: number;
+            source_ip: string;
+            started_at_ms?: number;
+            status: components["schemas"]["AdminOperationStatus"];
+            summary: string;
+            target_id: string;
+            target_label: string;
+            target_type: string;
+            updated_at_ms: number;
+        };
+        AdminOperationItem: {
+            attempt_count: number;
+            error_message?: string;
+            finished_at_ms?: number;
+            operation_id: string;
+            reason_code?: string;
+            result?: {
+                [key: string]: unknown;
+            };
+            seq_id: number;
+            started_at_ms?: number;
+            status: components["schemas"]["AdminOperationItemStatus"];
+            target_id: string;
+            target_index: number;
+            target_label: string;
+            target_type: string;
+            updated_at_ms: number;
+        };
+        AdminOperationItemsResponse: {
+            counts: components["schemas"]["AdminOperationCounts"];
+            items: components["schemas"]["AdminOperationItem"][];
+            operation_id: string;
+            page: number;
+            page_size: number;
+            revision: number;
+            total: number;
+        };
+        /** @enum {string} */
+        AdminOperationItemStatus: "queued" | "running" | "succeeded" | "skipped" | "failed" | "cancelled" | "unknown";
+        /** @enum {string} */
+        AdminOperationKind: "sync" | "batch_job" | "security_event";
+        AdminOperationsListResponse: {
+            as_of: number;
+            console_generation: number;
+            global_active: number;
+            items: components["schemas"]["AdminOperationHeader"][];
+            page: number;
+            page_size: number;
+            summary: components["schemas"]["AdminOperationsSummary"];
+            total: number;
+        };
+        AdminOperationsSummary: {
+            active: number;
+            cancel_requested: number;
+            cancelled: number;
+            failed: number;
+            interrupted: number;
+            partial: number;
+            queued: number;
+            rejected: number;
+            running: number;
+            succeeded: number;
+            total: number;
+            uncertain: number;
+        };
+        /** @enum {string} */
+        AdminOperationStatus: "queued" | "running" | "cancel_requested" | "succeeded" | "partial" | "failed" | "cancelled" | "interrupted" | "rejected" | "uncertain";
         AdminPasswordChangeRequest: {
             current_password: string;
             new_password: string;
+        };
+        /** @description 远端 R2 / 定时备份配置公开脱敏投影（access_key_id / secret_access_key / passphrase 永不回显明文，仅透出 has_* 标志） */
+        AdminSettingsBackup: {
+            access_key_id?: string;
+            account_id?: string;
+            bucket?: string;
+            enabled?: boolean;
+            encrypt?: boolean;
+            has_access_key_id?: boolean;
+            has_passphrase?: boolean;
+            has_secret_access_key?: boolean;
+            include?: components["schemas"]["AdminSettingsBackupInclude"];
+            interval_minutes?: number;
+            passphrase?: string;
+            prefix?: string;
+            provider?: string;
+            rotation_keep?: number;
+            secret_access_key?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        AdminSettingsBackupInclude: {
+            accounts_snapshot?: boolean;
+            auth_keys_snapshot?: boolean;
+            config?: boolean;
+            dashboard_metrics?: boolean;
+            image_tasks?: boolean;
+            images?: boolean;
+            logs?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description C07 备份配置单域增量写入对象（留空 access_key_id/secret_access_key/passphrase 配合 has_*=true 沿用服务端既有秘密；显式传空字符串且 has_*=false 可清空） */
+        AdminSettingsBackupPatch: {
+            access_key_id?: string;
+            account_id?: string;
+            bucket?: string;
+            enabled?: boolean;
+            encrypt?: boolean;
+            has_access_key_id?: boolean;
+            has_passphrase?: boolean;
+            has_secret_access_key?: boolean;
+            include?: components["schemas"]["AdminSettingsBackupInclude"];
+            interval_minutes?: number;
+            passphrase?: string;
+            prefix?: string;
+            provider?: string;
+            rotation_keep?: number;
+            secret_access_key?: string;
         };
         AdminSettingsBasic: {
             base_url?: string;
@@ -1370,17 +1927,79 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
-        /** @description 管理端共享配置公开脱敏投影（F3 显式覆盖代理字段 proxy / fallback_proxy / proxy_runtime，F4 新增只读 image_storage 节点投影，保留 additionalProperties: true 供 F5 扩展其余配置项） */
+        /** @description 保留三渠道命名空间配置（严格仅允许 chatgpt / vivify / igly，已删四渠道禁止写入） */
+        AdminSettingsChannels: {
+            chatgpt?: components["schemas"]["AdminSettingsChatGPTChannel"];
+            igly?: components["schemas"]["AdminSettingsIglyChannel"];
+            vivify?: components["schemas"]["AdminSettingsVivifyChannel"];
+        };
+        /** @description channels.chatgpt 命名空间配置（三态 auto_remove_* 为 null 表示跟随全局） */
+        AdminSettingsChatGPTChannel: {
+            account_daily_limit?: number;
+            auto_remove_exhausted?: boolean | null;
+            auto_remove_invalid?: boolean | null;
+            codex_image_model?: string;
+            codex_model?: string;
+            codex_timeout_secs?: number;
+            default_upstream_model_name?: string;
+            image_model_name?: string;
+            probe_interval_minutes?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description 管理端共享配置公开脱敏投影（覆盖代理、存储、系统基础/三渠道/图片错误与只读访问控制摘要，保留 additionalProperties: true 供 C07 备份域扩展） */
         AdminSettingsConfig: {
+            auto_remove_invalid_accounts?: boolean;
+            auto_remove_rate_limited_accounts?: boolean;
+            backup?: components["schemas"]["AdminSettingsBackup"];
+            base_url?: string;
             basic?: components["schemas"]["AdminSettingsBasic"];
+            channels?: components["schemas"]["AdminSettingsChannels"];
+            default_upstream_model_name?: string;
             /** @description 备用出口配置（空串表示关闭，与显式 direct 含义不同） */
             fallback_proxy?: string;
+            global_system_prompt?: string;
             has_fallback_proxy?: boolean;
             has_proxy?: boolean;
+            image_account_concurrency?: number;
+            image_account_daily_limit?: number;
+            image_codex_image_model?: string;
+            image_codex_model?: string;
+            image_codex_timeout_secs?: number;
+            image_error_friendly_enabled?: boolean;
+            image_error_messages?: components["schemas"]["AdminSettingsImageErrorMessages"];
+            image_model_name?: string;
+            image_parallel_generation?: boolean;
+            image_poll_initial_wait_secs?: number;
+            image_poll_interval_secs?: number;
+            image_poll_timeout_secs?: number;
+            image_remove_conversation_after_result?: boolean;
+            image_retention_days?: number;
+            image_settle_enabled?: boolean;
+            image_settle_secs?: number;
             image_storage?: components["schemas"]["AdminSettingsImageStorageSummary"];
+            image_stream_timeout_secs?: number;
+            image_timeout_retry_secs?: number;
+            image_upscale_enabled?: boolean;
+            /** @enum {string} */
+            image_upscale_engine?: "sharp_lanczos3" | "pillow_lanczos";
+            ip_access?: components["schemas"]["SecurityIPAccessList"];
+            log_levels?: ("debug" | "info" | "warning" | "error")[];
+            log_retention_days?: number;
             /** @description 默认出口配置（空串 / direct / group:<id> / profile:<id> / 脱敏代理 URL） */
             proxy?: string;
             proxy_runtime?: components["schemas"]["AdminSettingsProxyRuntime"];
+            refresh_account_interval_minute?: number;
+            sensitive_words?: string[];
+            trusted_proxies?: string[];
+            unreachable_threshold?: number;
+            vivify_base_url?: string;
+            vivify_credits_ttl_minutes?: number;
+            vivify_default_model?: string;
+            vivify_enabled?: boolean;
+            vivify_gen_timeout_sec?: number;
+            vivify_poll_interval_sec?: number;
+            vivify_retry_max_attempts?: number;
         } & {
             [key: string]: unknown;
         };
@@ -1388,26 +2007,104 @@ export interface components {
             config: components["schemas"]["AdminSettingsConfig"];
             generation: number;
         };
-        /** @description F4 图库存储弹层消费的 WebDAV 节点只读摘要投影（保留 additionalProperties: true 供 F5 配置页扩展） */
+        /** @description channels.igly 命名空间配置（禁止使用平铺 igly_* 键） */
+        AdminSettingsIglyChannel: {
+            auto_remove_exhausted?: boolean | null;
+            auto_remove_invalid?: boolean | null;
+            base_url?: string;
+            credits_ttl_minutes?: number;
+            default_model?: string;
+            enabled?: boolean;
+            gen_timeout_sec?: number;
+            poll_interval_sec?: number;
+            probe_interval_minutes?: number;
+            retry_max_attempts?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description 图片友好错误提示文案字典（11 个固定场景键） */
+        AdminSettingsImageErrorMessages: {
+            connection_failed?: string;
+            connection_timeout?: string;
+            fallback?: string;
+            local_busy?: string;
+            no_account?: string;
+            poll_timeout?: string;
+            quota?: string;
+            stream_interrupted?: string;
+            text_reply?: string;
+            token_invalid?: string;
+            unsupported_model?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        /** @description WebDAV 节点配置投影（GET 永不回传明文 password，仅含 has_password 布尔标记） */
         AdminSettingsImageStorageNodeSummary: {
             enabled: boolean;
+            has_password?: boolean;
             id: string;
             name: string;
+            password?: string;
+            root_path?: string;
+            url?: string;
+            username?: string;
         } & {
             [key: string]: unknown;
         };
-        /** @description F4 图库存储弹层只读消费的 image_storage 节点切片（保留 additionalProperties: true 供 F5 扩展完整存储配置） */
+        /** @description 完整图片存储配置域（仅归属 /storage 编辑，严禁在其他设置页覆写） */
         AdminSettingsImageStorageSummary: {
             default_node_id?: string;
+            enabled?: boolean;
+            local_retention_days?: number;
+            /** @enum {string} */
+            mode?: "local" | "webdav" | "both";
             nodes?: components["schemas"]["AdminSettingsImageStorageNodeSummary"][];
+            public_base_url?: string;
+            thumbnail_retention_days?: number;
+            webdav_auto_cleanup?: boolean;
+            webdav_retention_days?: number;
         } & {
             [key: string]: unknown;
         };
-        /** @description 配置增量补丁对象（F3 显式覆盖 proxy / fallback_proxy / proxy_runtime，保留 additionalProperties: true 供 F5 扩展其余白名单键） */
+        /** @description 配置增量补丁对象（仅提交当前业务域变更字段，禁止顺带覆盖他域或在此写入 ip_access/trusted_proxies；保留 additionalProperties: true 供 C07 备份域扩展） */
         AdminSettingsPatch: {
+            auto_remove_invalid_accounts?: boolean;
+            auto_remove_rate_limited_accounts?: boolean;
+            backup?: components["schemas"]["AdminSettingsBackupPatch"];
+            base_url?: string;
+            channels?: components["schemas"]["AdminSettingsChannels"];
+            default_upstream_model_name?: string;
             fallback_proxy?: string;
+            global_system_prompt?: string;
+            image_account_concurrency?: number;
+            image_account_daily_limit?: number;
+            image_codex_image_model?: string;
+            image_codex_model?: string;
+            image_codex_timeout_secs?: number;
+            image_error_friendly_enabled?: boolean;
+            image_error_messages?: components["schemas"]["AdminSettingsImageErrorMessages"];
+            image_model_name?: string;
+            image_parallel_generation?: boolean;
+            image_poll_initial_wait_secs?: number;
+            image_poll_interval_secs?: number;
+            image_poll_timeout_secs?: number;
+            image_remove_conversation_after_result?: boolean;
+            image_retention_days?: number;
+            image_settle_enabled?: boolean;
+            image_settle_secs?: number;
+            image_storage?: components["schemas"]["AdminSettingsImageStorageSummary"];
+            image_stream_timeout_secs?: number;
+            image_timeout_retry_secs?: number;
+            image_upscale_enabled?: boolean;
+            /** @enum {string} */
+            image_upscale_engine?: "sharp_lanczos3" | "pillow_lanczos";
+            log_levels?: ("debug" | "info" | "warning" | "error")[];
+            log_retention_days?: number;
             proxy?: string;
             proxy_runtime?: components["schemas"]["AdminSettingsProxyRuntime"];
+            refresh_account_interval_minute?: number;
+            sensitive_words?: string[];
+            unreachable_threshold?: number;
         } & {
             [key: string]: unknown;
         };
@@ -1455,6 +2152,21 @@ export interface components {
             generation: number;
             idempotent: boolean;
             previous_generation: number;
+        };
+        /** @description channels.vivify 命名空间配置 */
+        AdminSettingsVivifyChannel: {
+            auto_remove_exhausted?: boolean | null;
+            auto_remove_invalid?: boolean | null;
+            base_url?: string;
+            credits_ttl_minutes?: number;
+            default_model?: string;
+            enabled?: boolean;
+            gen_timeout_sec?: number;
+            poll_interval_sec?: number;
+            probe_interval_minutes?: number;
+            retry_max_attempts?: number;
+        } & {
+            [key: string]: unknown;
         };
         /** @description 应用 API 密钥轮换与删除的可选 JSON 控制体 */
         APIKeyControlMetaRequest: {
@@ -1555,6 +2267,361 @@ export interface components {
             authenticated: false;
             /** @constant */
             ok: false;
+        };
+        BackupCreateRequest: {
+            confirm_passphrase?: string;
+            encrypt?: boolean;
+            include_images?: boolean;
+            passphrase?: string;
+        };
+        BackupCreateResponse: {
+            format_version?: string;
+            item: components["schemas"]["BackupSummaryItem"];
+            ok: boolean;
+            operation_id?: string;
+        };
+        BackupInspectPreview: {
+            archive_sha256: string;
+            encrypted: boolean;
+            impact_summary?: {
+                [key: string]: unknown;
+            };
+            manifest: components["schemas"]["BackupManifest"];
+            target_instance_id: string;
+            target_is_blank: boolean;
+            warnings?: string[];
+        } & {
+            [key: string]: unknown;
+        };
+        BackupInspectRequest: {
+            backup_id?: string;
+            file_name?: string;
+            id?: string;
+            passphrase?: string;
+        };
+        BackupInspectResponse: {
+            archive_sha256: string;
+            encrypted: boolean;
+            impact_summary?: {
+                [key: string]: unknown;
+            };
+            manifest: components["schemas"]["BackupManifest"];
+            ok: boolean;
+            operation_id?: string;
+            preview?: components["schemas"]["BackupInspectPreview"];
+            target_instance_id: string;
+            target_is_blank: boolean;
+            warnings?: string[];
+        };
+        BackupManifest: {
+            app_version?: string;
+            backup_id?: string;
+            created_at?: string;
+            domain_counts?: {
+                [key: string]: number;
+            };
+            files?: components["schemas"]["BackupManifestEntry"][];
+            format_version?: string;
+            image_bytes?: number;
+            image_count?: number;
+            include_images?: boolean;
+            is_safety_snapshot?: boolean;
+            mode?: string;
+            schema_version?: number;
+            source_backend?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        BackupManifestEntry: {
+            name?: string;
+            sha256?: string;
+            size?: number;
+        } & {
+            [key: string]: unknown;
+        };
+        BackupRestoreRequest: {
+            backup_id?: string;
+            confirm_overwrite?: boolean;
+            expected_archive_sha256?: string;
+            expected_instance_id?: string;
+            file_name?: string;
+            id?: string;
+            passphrase?: string;
+            target_config_path?: string;
+            target_data_dir?: string;
+        };
+        BackupRestoreResponse: {
+            app_version?: string;
+            archive_sha256?: string;
+            backup_id: string;
+            created_at?: string;
+            domains?: string[];
+            encrypted?: boolean;
+            format_version: string;
+            include_images?: boolean;
+            local_images_available?: number;
+            local_images_missing?: number;
+            mode?: string;
+            ok: boolean;
+            operation_id?: string;
+            restored_counts?: {
+                [key: string]: number;
+            };
+            restored_files?: number;
+            result?: components["schemas"]["BackupRestoreResult"];
+            safety_snapshot_file?: string;
+            safety_snapshot_id?: string;
+            source_backend?: string;
+            target_backend?: string;
+            target_instance_id?: string;
+            was_blank_target?: boolean;
+        };
+        BackupRestoreResult: {
+            app_version?: string;
+            archive_sha256?: string;
+            backup_id?: string;
+            created_at?: string;
+            domains?: string[];
+            encrypted?: boolean;
+            format_version?: string;
+            include_images?: boolean;
+            local_images_available?: number;
+            local_images_missing?: number;
+            mode?: string;
+            restored_counts?: {
+                [key: string]: number;
+            };
+            restored_files?: number;
+            safety_snapshot_file?: string;
+            safety_snapshot_id?: string;
+            source_backend?: string;
+            target_backend?: string;
+            target_instance_id?: string;
+            was_blank_target?: boolean;
+        } & {
+            [key: string]: unknown;
+        };
+        BackupsListResponse: {
+            format_version: string;
+            items: components["schemas"]["BackupSummaryItem"][];
+            mode?: string;
+            total: number;
+        };
+        BackupSummaryItem: {
+            app_version?: string;
+            created_at: string;
+            domain_counts?: {
+                [key: string]: number;
+            };
+            domains?: string[];
+            encrypted?: boolean;
+            file_count: number;
+            file_name: string;
+            format_version: string;
+            id: string;
+            include_images?: boolean;
+            is_safety_snapshot?: boolean;
+            mode?: string;
+            schema_version?: number;
+            sha256?: string;
+            size_bytes: number;
+            source_backend?: string;
+        } & {
+            [key: string]: unknown;
+        };
+        BackupUploadResponse: {
+            item: components["schemas"]["BackupSummaryItem"];
+            ok: boolean;
+            operation_id?: string;
+        };
+        CallCaptureHealth: {
+            degraded: boolean;
+            dropped_full: number;
+            dropped_paused: number;
+            dropped_write_failed: number;
+            enqueued: number;
+            first_degraded_at_ms?: number;
+            flushed: number;
+            last_degraded_at_ms?: number;
+            queue_capacity: number;
+            queue_depth: number;
+        };
+        /** @enum {string} */
+        CallFinalStatus: "succeeded" | "partial" | "pending_verification" | "rate_limited" | "failed" | "cancelled" | "unknown";
+        /** @enum {string} */
+        CallIdempotencyOutcome: "none" | "created" | "replayed" | "conflict" | "in_progress" | "pending_verification";
+        CallLinkedTaskImage: {
+            height?: number;
+            local_available?: boolean;
+            mime_type?: string;
+            rel: string;
+            remote_synced?: boolean;
+            replica_status?: string;
+            size_bytes?: number;
+            thumbnail_url: string;
+            url: string;
+            width?: number;
+        };
+        CallLinkedTaskRecoveryEvent: {
+            detail?: string;
+            outcome: string;
+            source: string;
+            ts: string;
+        };
+        CallLinkedTaskSummary: {
+            channel_id: string;
+            created_at?: string;
+            error_code?: string;
+            error_message?: string;
+            execution_duration_ms?: number | null;
+            finished_at?: string;
+            images: components["schemas"]["CallLinkedTaskImage"][];
+            line_id: string;
+            model: string;
+            operation: string;
+            pending_verification: boolean;
+            recovery_events: components["schemas"]["CallLinkedTaskRecoveryEvent"][];
+            recovery_source?: string;
+            requested_count: number;
+            settlement_status?: string;
+            status: string;
+            succeeded_count: number;
+            task_id: string;
+        };
+        CallRecordDetailResponse: {
+            call: components["schemas"]["CallRecordSummary"];
+            meta: {
+                proxy_source?: string;
+                snapshot_truncated: boolean;
+                source: string;
+                stages_truncated: boolean;
+            };
+            related_call_ids: string[];
+            request: components["schemas"]["CallRequestSnapshot"];
+            response: components["schemas"]["CallResponseSnapshot"];
+            task?: components["schemas"]["CallLinkedTaskSummary"] | null;
+            /** @enum {string} */
+            task_correlation_status: "none" | "linked" | "not_found" | "conflict_rejected";
+            trace: components["schemas"]["CallTraceSnapshot"];
+        };
+        CallRecordsDeleteRequest: {
+            before_ms?: number;
+            call_ids?: string[];
+            idempotency_key?: string;
+        };
+        CallRecordsDeleteResponse: {
+            removed: number;
+            scope: string;
+            untouched_domains: string[];
+        };
+        CallRecordsListResponse: {
+            as_of: number;
+            capture_health: components["schemas"]["CallCaptureHealth"];
+            console_generation: number;
+            items: components["schemas"]["CallRecordSummary"][];
+            page: number;
+            page_size: number;
+            summary: components["schemas"]["CallRecordsSummary"];
+            total: number;
+        };
+        CallRecordsSummary: {
+            cancelled: number;
+            failed: number;
+            partial: number;
+            pending_verification: number;
+            rate_limited: number;
+            succeeded: number;
+            total: number;
+            unknown: number;
+        };
+        CallRecordSummary: {
+            account_id: string;
+            account_label: string;
+            api_key_id: string;
+            api_key_name: string;
+            call_id: string;
+            /** @enum {string} */
+            caller_kind: "api_key" | "anonymous";
+            channel_id: string;
+            duration_ms: number;
+            ended_at_ms: number;
+            endpoint: string;
+            error_code: string;
+            error_stage: string;
+            final_status: components["schemas"]["CallFinalStatus"];
+            has_images: boolean;
+            http_status: number;
+            idempotency_outcome: components["schemas"]["CallIdempotencyOutcome"];
+            instance_generation: number;
+            line_id: string;
+            method: string;
+            model: string;
+            operation: string;
+            outbound_attempts: number;
+            request_id: string;
+            requested_count: number;
+            seq_id: number;
+            snapshot_truncated: boolean;
+            stages_truncated: boolean;
+            started_at_ms: number;
+            succeeded_count: number;
+            summary: string;
+            task_final_status?: string;
+            task_id: string;
+            trace_id: string;
+        };
+        CallRequestSnapshot: {
+            client_category: string;
+            headers: {
+                [key: string]: string;
+            };
+            idempotency_key_present: boolean;
+            params: {
+                has_mask?: boolean;
+                input_image_count?: number;
+                model?: string;
+                n?: number;
+                operation?: string;
+                quality?: string;
+                response_format?: string;
+                size?: string;
+            };
+        };
+        CallResponseSnapshot: {
+            error_code?: string;
+            error_message?: string;
+            error_type?: string;
+            headers: {
+                [key: string]: string;
+            };
+            http_status: number;
+        };
+        CallTraceSnapshot: {
+            spans: components["schemas"]["CallTraceStageSpan"][];
+            stages_truncated: boolean;
+            sub_events: components["schemas"]["CallTraceSubEvent"][];
+        };
+        CallTraceStageSpan: {
+            duration_ms?: number | null;
+            end_offset_ms?: number | null;
+            in_progress?: boolean;
+            incomplete?: boolean;
+            reason?: string;
+            stage: string;
+            start_offset_ms?: number | null;
+            status: string;
+        };
+        CallTraceSubEvent: {
+            count: number;
+            duration_ms?: number | null;
+            end_offset_ms?: number | null;
+            first_duration_ms?: number | null;
+            last_duration_ms?: number | null;
+            parent_stage: string;
+            reason?: string;
+            start_offset_ms?: number | null;
+            status: string;
+            sub_stage: string;
         };
         ChannelAccountSummary: {
             by_status: components["schemas"]["StatusCounts"];
@@ -2046,6 +3113,16 @@ export interface components {
             ok: true;
             report: components["schemas"]["RetentionRunReport"];
         };
+        MediaSyncBatchSummary: {
+            batch_id: string;
+            failed: number;
+            latest_updated_at: number;
+            node_id: string;
+            paused_node_disabled: number;
+            pending: number;
+            succeeded: number;
+            total: number;
+        };
         MediaSyncHistoryRequest: {
             /** @description 目标已启用 WebDAV 节点 ID；留空时使用默认写入节点 */
             node_id?: string;
@@ -2056,6 +3133,7 @@ export interface components {
             node_id: string;
             /** @constant */
             ok: true;
+            operation_id?: string;
             scanned: number;
             skipped_already_queued: number;
             skipped_already_synced: number;
@@ -2063,6 +3141,39 @@ export interface components {
             skipped_no_local: number;
             skipped_other_node: number;
             skipped_unowned: number;
+        };
+        MediaSyncJobItem: {
+            attempts: number;
+            batch_id: string;
+            created_at: number;
+            job_id: string;
+            last_error: string;
+            max_attempts: number;
+            node_id: string;
+            rel: string;
+            /** @enum {string} */
+            source_kind: "local" | "staging";
+            /** @enum {string} */
+            status: "pending" | "running" | "cleanup_staging" | "succeeded" | "failed" | "paused_node_disabled";
+            updated_at: number;
+        };
+        MediaSyncJobsListResponse: {
+            batches: components["schemas"]["MediaSyncBatchSummary"][];
+            has_more: boolean;
+            items: components["schemas"]["MediaSyncJobItem"][];
+            page: number;
+            page_size: number;
+            summary: components["schemas"]["MediaSyncJobsSummary"];
+            total: number;
+        };
+        MediaSyncJobsSummary: {
+            cleanup_staging: number;
+            failed: number;
+            paused_node_disabled: number;
+            pending: number;
+            running: number;
+            succeeded: number;
+            total: number;
         };
         MediaSyncRecentErrorItem: {
             attempts: number;
@@ -2076,7 +3187,7 @@ export interface components {
             status: string;
             updated_at: number;
         };
-        /** @description 非空 job_ids 优先于 rels；两者均为空或省略时执行全量重试（控制台须单独确认全量意图，禁止过滤空数组意外扩大为全量） */
+        /** @description job_ids 与 rels 互斥；任一字段显式出现时必须为非空字符串数组（显式传 [] / null / 空白元素一律返回 400 零变更）；省略两字段或发送空对象 {} 时执行全量重试（控制台须单独二次确认全量意图） */
         MediaSyncRetryRequest: {
             job_ids?: string[];
             rels?: string[];
@@ -2084,6 +3195,7 @@ export interface components {
         MediaSyncRetryResponse: {
             /** @constant */
             ok: true;
+            operation_id?: string;
             retried: number;
         };
         MediaSyncStatusResponse: {
@@ -2832,6 +3944,36 @@ export interface components {
             files: string[];
             memory: boolean;
         };
+        SecurityIPAccessList: {
+            allow: string[];
+            deny: string[];
+        };
+        SecurityIPPolicyResponse: {
+            global_generation: number;
+            ip_access: components["schemas"]["SecurityIPAccessList"];
+            ip_allow: string[];
+            ip_deny: string[];
+            trusted_proxies: string[];
+            trusted_proxies_generation: number;
+        };
+        /** @description 单事务更新全局 IP/CIDR 名单与可信反向代理；至少须包含 ip_access / ip_allow / ip_deny / trusted_proxies 之一 */
+        SecurityIPPolicyUpdateRequest: {
+            expected_global_generation?: number;
+            expected_trusted_proxies_generation?: number;
+            ip_access?: components["schemas"]["SecurityIPAccessList"] | null;
+            ip_allow?: string[] | null;
+            ip_deny?: string[] | null;
+            trusted_proxies?: string[] | null;
+        };
+        SecurityIPPolicyUpdateResponse: {
+            global_generation: number;
+            ip_access: components["schemas"]["SecurityIPAccessList"];
+            ip_allow: string[];
+            ip_deny: string[];
+            ok: boolean;
+            trusted_proxies: string[];
+            trusted_proxies_generation: number;
+        };
         /** @enum {string} */
         SettingsApplyMode: "hot" | "restart_required" | "rolled_back" | "degraded";
         /** @description 结构化数据库连接输入（严禁传入原始 DSN 或自定义 SQLite 路径） */
@@ -2875,6 +4017,31 @@ export interface components {
             disabled: number;
             limited: number;
             normal: number;
+        };
+        StorageInfoResponse: {
+            backend: {
+                type: string;
+            } & {
+                [key: string]: unknown;
+            };
+            health: {
+                business_storage_ready?: boolean;
+                maintenance?: boolean;
+                maintenance_reason?: string;
+                ok: boolean;
+                pool?: {
+                    [key: string]: unknown;
+                };
+                reason?: string;
+                schema_version?: number;
+                server_version?: string;
+                status: string;
+                unready_domains?: string[];
+            } & {
+                [key: string]: unknown;
+            };
+        } & {
+            [key: string]: unknown;
         };
         /** @description 系统调用日志脱敏明细对象（覆盖 SQL / JSONL / 内存三类来源的常见结构化字段） */
         SystemLogDetail: {
@@ -3075,6 +4242,20 @@ export interface components {
             retention_days: number;
             snapshot_id?: string;
         };
+        WebDAVTestRequest: {
+            node_id?: string;
+            password?: string;
+            root_path?: string;
+            url?: string;
+            username?: string;
+        };
+        WebDAVTestResponse: {
+            latency_ms: number;
+            message: string;
+            ok: boolean;
+            root_exists: boolean;
+            status_code: number;
+        };
     };
     responses: {
         /** @description HEAD 请求参数校验失败（无响应体） */
@@ -3191,8 +4372,84 @@ export interface components {
         AccountsStatusModeParam: "effective" | "stored";
         /** @description 按状态筛选（all / normal / limited / abnormal / disabled 或对应中文标签） */
         AccountsStatusParam: string;
+        /** @description 管理操作唯一标识 operation_id */
+        AdminOperationIdPathParam: string;
+        /** @description 按动作名筛选（如 probe / refresh / enable / disable / group / delete） */
+        AdminOpsActionParam: string;
+        /** @description 按操作来源身份分类筛选（admin / unauthenticated_security） */
+        AdminOpsActorTypeParam: "admin" | "unauthenticated_security";
+        /** @description 结束创建时间（UTC 毫秒时间戳，含） */
+        AdminOpsEndMsParam: number;
+        /** @description 按客户端非秘密幂等键（需同时传 module）安全查证未知结果 */
+        AdminOpsIdempotencyKeyParam: string;
+        /** @description 是否包含逻辑恢复前旧代次的操作记录（默认 false） */
+        AdminOpsIncludePreviousGenerationsParam: boolean;
+        /** @description 按逐项结果状态筛选 */
+        AdminOpsItemStatusParam: components["schemas"]["AdminOperationItemStatus"];
+        /** @description 按管理操作类别筛选 */
+        AdminOpsKindParam: components["schemas"]["AdminOperationKind"];
+        /** @description 按所属模块筛选（如 accounts / keys / settings） */
+        AdminOpsModuleParam: string;
+        /** @description 是否仅返回异常/未成功分项（failed / skipped / cancelled / unknown） */
+        AdminOpsOnlyAbnormalParam: boolean;
+        /** @description 按单个管理操作 ID 精确检索 */
+        AdminOpsOperationIdParam: string;
+        /** @description 1-based 页码，默认 1 */
+        AdminOpsPageParam: number;
+        /** @description 每页条数，默认 50、上限 500 */
+        AdminOpsPageSizeParam: number;
+        /** @description 按 operation_id / target_id / target_label / summary 模糊检索 */
+        AdminOpsQueryParam: string;
+        /** @description 起始创建时间（UTC 毫秒时间戳，含） */
+        AdminOpsStartMsParam: number;
+        /** @description 按操作头状态筛选，支持特殊值 active 匹配全部活跃作业（queued/running/cancel_requested） */
+        AdminOpsStatusParam: "active" | "queued" | "running" | "cancel_requested" | "succeeded" | "partial" | "failed" | "cancelled" | "interrupted" | "rejected" | "uncertain";
+        /** @description 按单个目标 ID 精确筛选 */
+        AdminOpsTargetIdParam: string;
+        /** @description 按目标对象类型筛选（如 account / api_key） */
+        AdminOpsTargetTypeParam: string;
         /** @description 应用 API 密钥稳定 ID（动态路径单段 URL 编码，禁止借 %2F 跨子路由走私） */
         APIKeyIdPathParam: string;
+        /** @description 服务端唯一内部调用标识（call_id） */
+        CallIdPathParam: string;
+        /** @description 按不透明账号 ID 精确检索 */
+        CallsAccountIdParam: string;
+        /** @description 按稳定应用 API Key ID 精确检索（轮换后历史归属不变） */
+        CallsApiKeyIdParam: string;
+        /** @description 按内部唯一 call_id 精确检索 */
+        CallsCallIdParam: string;
+        /** @description 按保留渠道筛选（chatgpt / vivify / igly） */
+        CallsChannelParam: "chatgpt" | "vivify" | "igly";
+        /** @description 结束调用时间（UTC 毫秒时间戳，含） */
+        CallsEndMsParam: number;
+        /** @description 按首次 HTTP 回包状态码精确筛选（0..599） */
+        CallsHttpStatusParam: number;
+        /** @description 是否包含逻辑恢复前旧代次的调用记录（默认 false） */
+        CallsIncludePreviousGenerationsParam: boolean;
+        /** @description 按执行线路筛选（web / codex / chatgpt_web / chatgpt_codex / vivify / igly） */
+        CallsLineParam: string;
+        /** @description 慢请求阈值过滤（毫秒，含） */
+        CallsMinDurationMsParam: number;
+        /** @description 按请求模型名精确检索 */
+        CallsModelParam: string;
+        /** @description 按业务操作筛选（models / generate / edit / image；image 匹配 generate+edit） */
+        CallsOperationParam: "models" | "generate" | "edit" | "image";
+        /** @description 1-based 页码，默认 1 */
+        CallsPageParam: number;
+        /** @description 每页条数，默认 50、上限 500 */
+        CallsPageSizeParam: number;
+        /** @description 受控模糊检索（匹配 call_id / request_id / trace_id / task_id / api_key_name / account_label / model / summary） */
+        CallsQueryParam: string;
+        /** @description 按外部透传 request_id 精确检索（非唯一键） */
+        CallsRequestIdParam: string;
+        /** @description 起始调用时间（UTC 毫秒时间戳，含） */
+        CallsStartMsParam: number;
+        /** @description 按最终结果分桶筛选 */
+        CallsStatusParam: components["schemas"]["CallFinalStatus"];
+        /** @description 按关联图片任务 ID 精确检索 */
+        CallsTaskIdParam: string;
+        /** @description 按外部透传 trace_id 精确检索（非唯一键） */
+        CallsTraceIdParam: string;
         /** @description 可选请求级幂等键（优先于请求体 idempotency_key；均省略时由服务端自动生成 diag-* 键） */
         DiagnosticsIdempotencyKeyHeaderParam: string;
         /** @description 可选渠道筛选，仅允许 all、chatgpt、vivify、igly（禁止重复提供） */
@@ -3307,6 +4564,22 @@ export interface components {
         RuntimeLogsSearchParam: string;
         /** @description 运行日志来源筛选（仅内存实际来源） */
         RuntimeLogsSourceParam: string;
+        /** @description 按历史补传批次 ID 精确筛选 */
+        SyncJobsBatchIdParam: string;
+        /** @description 按目标 WebDAV 节点 ID 精确筛选 */
+        SyncJobsNodeIdParam: string;
+        /** @description 1-based 页码，默认 1 */
+        SyncJobsPageParam: number;
+        /** @description 每页条数，默认 50、上限 200 */
+        SyncJobsPageSizeParam: number;
+        /** @description 按相对路径、作业 ID 或脱敏错误模糊检索 */
+        SyncJobsQueryParam: string;
+        /** @description 按图片相对路径精确筛选（J09 跨页定位） */
+        SyncJobsRelParam: string;
+        /** @description 按源副本位置筛选（local / staging） */
+        SyncJobsSourceKindParam: "local" | "staging";
+        /** @description 按同步状态筛选（单值或逗号分隔：pending/running/cleanup_staging/succeeded/failed/paused_node_disabled/all） */
+        SyncJobsStatusParam: string;
         /** @description 任务唯一 ID */
         TaskIdPathParam: string;
         /** @description 按非敏感投影账号标识筛选 */
@@ -3562,6 +4835,166 @@ export interface operations {
             /** @description 未安装、维护态、业务存储未就绪、写未启用、读取失败或已取消（setup_required / maintenance_mode / business_storage_not_ready / storage_backend_unsupported / write_not_enabled / accounts_unavailable / account_groups_read_failed / cancelled） */
             503: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiAccountJobs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountJobSubmitRequest"];
+            };
+        };
+        responses: {
+            /** @description 相同幂等键与相同载荷重放，直接返回原管理操作头（idempotent_replay=true） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountJobSubmitResponse"];
+                };
+            };
+            /** @description 新建异步账号批次已原子冻结并受理（idempotent_replay=false） */
+            202: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountJobSubmitResponse"];
+                };
+            };
+            /** @description 请求参数非法、缺少删除确认或目标集合为空（invalid_request / confirmation_required / empty_target） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 预览后目标范围已变化或同一幂等键复用了不同参数载荷（scope_changed / idempotency_conflict） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 并发管理作业队列已满（queue_saturated） */
+            429: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态暂停、业务存储未就绪或账号并行作业引擎未装配（setup_required / maintenance_mode / business_storage_not_ready / account_jobs_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiAccountJobsPreview: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AccountJobPreviewRequest"];
+            };
+        };
+        responses: {
+            /** @description 预览成功，返回绑定 generation 与 preview_digest 的只读目标摘要 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccountJobPreviewResponse"];
+                };
+            };
+            /** @description 请求格式错误、动作/范围不合法、伪造筛选或分组参数无效（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪或账号并行作业引擎未装配（setup_required / maintenance_mode / business_storage_not_ready / account_jobs_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -4498,6 +5931,402 @@ export interface operations {
             };
         };
     };
+    getApiAdminOperations: {
+        parameters: {
+            query?: {
+                /** @description 按动作名筛选（如 probe / refresh / enable / disable / group / delete） */
+                action?: components["parameters"]["AdminOpsActionParam"];
+                /** @description 按操作来源身份分类筛选（admin / unauthenticated_security） */
+                actor_type?: components["parameters"]["AdminOpsActorTypeParam"];
+                /** @description 结束创建时间（UTC 毫秒时间戳，含） */
+                end_ms?: components["parameters"]["AdminOpsEndMsParam"];
+                /** @description 按客户端非秘密幂等键（需同时传 module）安全查证未知结果 */
+                idempotency_key?: components["parameters"]["AdminOpsIdempotencyKeyParam"];
+                /** @description 是否包含逻辑恢复前旧代次的操作记录（默认 false） */
+                include_previous_generations?: components["parameters"]["AdminOpsIncludePreviousGenerationsParam"];
+                /** @description 按管理操作类别筛选 */
+                kind?: components["parameters"]["AdminOpsKindParam"];
+                /** @description 按所属模块筛选（如 accounts / keys / settings） */
+                module?: components["parameters"]["AdminOpsModuleParam"];
+                /** @description 按单个管理操作 ID 精确检索 */
+                operation_id?: components["parameters"]["AdminOpsOperationIdParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["AdminOpsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["AdminOpsPageSizeParam"];
+                /** @description 按 operation_id / target_id / target_label / summary 模糊检索 */
+                q?: components["parameters"]["AdminOpsQueryParam"];
+                /** @description 起始创建时间（UTC 毫秒时间戳，含） */
+                start_ms?: components["parameters"]["AdminOpsStartMsParam"];
+                /** @description 按操作头状态筛选，支持特殊值 active 匹配全部活跃作业（queued/running/cancel_requested） */
+                status?: components["parameters"]["AdminOpsStatusParam"];
+                /** @description 按单个目标 ID 精确筛选 */
+                target_id?: components["parameters"]["AdminOpsTargetIdParam"];
+                /** @description 按目标对象类型筛选（如 account / api_key） */
+                target_type?: components["parameters"]["AdminOpsTargetTypeParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 管理操作头分页列表及同条件汇总 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationsListResponse"];
+                };
+            };
+            /** @description 查询参数非法（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或管理操作仓库未装配（setup_required / maintenance_mode / admin_operations_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiAdminOperations: {
+        parameters: {
+            query?: {
+                /** @description 按动作名筛选（如 probe / refresh / enable / disable / group / delete） */
+                action?: components["parameters"]["AdminOpsActionParam"];
+                /** @description 按操作来源身份分类筛选（admin / unauthenticated_security） */
+                actor_type?: components["parameters"]["AdminOpsActorTypeParam"];
+                /** @description 结束创建时间（UTC 毫秒时间戳，含） */
+                end_ms?: components["parameters"]["AdminOpsEndMsParam"];
+                /** @description 按客户端非秘密幂等键（需同时传 module）安全查证未知结果 */
+                idempotency_key?: components["parameters"]["AdminOpsIdempotencyKeyParam"];
+                /** @description 是否包含逻辑恢复前旧代次的操作记录（默认 false） */
+                include_previous_generations?: components["parameters"]["AdminOpsIncludePreviousGenerationsParam"];
+                /** @description 按管理操作类别筛选 */
+                kind?: components["parameters"]["AdminOpsKindParam"];
+                /** @description 按所属模块筛选（如 accounts / keys / settings） */
+                module?: components["parameters"]["AdminOpsModuleParam"];
+                /** @description 按单个管理操作 ID 精确检索 */
+                operation_id?: components["parameters"]["AdminOpsOperationIdParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["AdminOpsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["AdminOpsPageSizeParam"];
+                /** @description 按 operation_id / target_id / target_label / summary 模糊检索 */
+                q?: components["parameters"]["AdminOpsQueryParam"];
+                /** @description 起始创建时间（UTC 毫秒时间戳，含） */
+                start_ms?: components["parameters"]["AdminOpsStartMsParam"];
+                /** @description 按操作头状态筛选，支持特殊值 active 匹配全部活跃作业（queued/running/cancel_requested） */
+                status?: components["parameters"]["AdminOpsStatusParam"];
+                /** @description 按单个目标 ID 精确筛选 */
+                target_id?: components["parameters"]["AdminOpsTargetIdParam"];
+                /** @description 按目标对象类型筛选（如 account / api_key） */
+                target_type?: components["parameters"]["AdminOpsTargetTypeParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiAdminOperationById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理操作唯一标识 operation_id */
+                id: components["parameters"]["AdminOperationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单个管理操作头与有界事件（最多 200 条） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationDetailResponse"];
+                };
+            };
+            /** @description 路径参数非法或为空（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定管理操作不存在（operation_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或管理操作仓库未装配（setup_required / maintenance_mode / admin_operations_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiAdminOperationById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理操作唯一标识 operation_id */
+                id: components["parameters"]["AdminOperationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiAdminOperationCancel: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 管理操作唯一标识 operation_id */
+                id: components["parameters"]["AdminOperationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 取消请求已受理或批次已处于终态 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationCancelResponse"];
+                };
+            };
+            /** @description 路径参数非法或为空（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定管理操作不存在（operation_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 目标管理操作不支持取消（not_cancellable） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或作业引擎未装配（setup_required / maintenance_mode / account_jobs_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiAdminOperationItems: {
+        parameters: {
+            query?: {
+                /** @description 是否仅返回异常/未成功分项（failed / skipped / cancelled / unknown） */
+                only_abnormal?: components["parameters"]["AdminOpsOnlyAbnormalParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["AdminOpsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["AdminOpsPageSizeParam"];
+                /** @description 按逐项结果状态筛选 */
+                status?: components["parameters"]["AdminOpsItemStatusParam"];
+            };
+            header?: never;
+            path: {
+                /** @description 管理操作唯一标识 operation_id */
+                id: components["parameters"]["AdminOperationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 批次逐项明细分页与最新守恒汇总计数 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminOperationItemsResponse"];
+                };
+            };
+            /** @description 查询参数非法（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定管理操作不存在（operation_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或管理操作仓库未装配（setup_required / maintenance_mode / admin_operations_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiAdminOperationItems: {
+        parameters: {
+            query?: {
+                /** @description 是否仅返回异常/未成功分项（failed / skipped / cancelled / unknown） */
+                only_abnormal?: components["parameters"]["AdminOpsOnlyAbnormalParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["AdminOpsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["AdminOpsPageSizeParam"];
+                /** @description 按逐项结果状态筛选 */
+                status?: components["parameters"]["AdminOpsItemStatusParam"];
+            };
+            header?: never;
+            path: {
+                /** @description 管理操作唯一标识 operation_id */
+                id: components["parameters"]["AdminOperationIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
     postApiAuthPassword: {
         parameters: {
             query?: never;
@@ -4560,6 +6389,855 @@ export interface operations {
             /** @description 未安装、维护态、写路径未启用、配置不可用或请求取消（setup_required / maintenance_mode / write_not_enabled / settings_unavailable / cancelled） */
             503: {
                 headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    listApiBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 备份归档列表（含 jovemage-v3 逻辑模式或兼容模式摘要） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupsListResponse"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 备份列表读取失败（backup_list_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、业务存储未就绪或备份目录未配置（setup_required / business_storage_not_ready / backup_not_configured） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    createApiBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["BackupCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description 备份创建成功（返回脱敏归档摘要与可选审计 operation_id） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupCreateResponse"];
+                };
+            };
+            /** @description 请求参数或加密口令校验失败（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败 */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 已有恢复任务执行中或源目录含旧版遗留文件（restore_in_progress / legacy_source_rejected / idempotency_conflict） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description JSON 请求体超过 1 MiB 限制（request_too_large） */
+            413: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 备份创建失败（backup_create_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态锁定、业务存储未就绪、审计不可用、已取消或服务未配置（setup_required / maintenance_mode / business_storage_not_ready / audit_unavailable / backup_not_configured / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            500: components["responses"]["HeadInternalServerErrorNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    downloadApiBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 备份 ID 或安全归档文件名 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 备份归档二进制流（application/zip 或 application/octet-stream） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/octet-stream": string;
+                    "application/zip": string;
+                };
+            };
+            /** @description 归档标识不合法（archive_security_violation / invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定备份文件不存在（backup_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 打开备份归档发生 I/O 错误（backup_download_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、业务存储未就绪、审计不可用或逻辑备份未配置（setup_required / business_storage_not_ready / audit_unavailable / backup_not_configured） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiBackupDownload: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 备份 ID 或安全归档文件名 */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            500: components["responses"]["HeadInternalServerErrorNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    inspectApiBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupInspectRequest"];
+            };
+        };
+        responses: {
+            /** @description 预检校验通过，返回归档摘要、目标空白态与风险提示 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupInspectResponse"];
+                };
+            };
+            /** @description 参数无效、缺少或错误密码、格式不兼容或完整性校验失败（invalid_request / password_required / invalid_password / incompatible_format / integrity_check_failed / archive_security_violation） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败 */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定备份不存在（backup_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description JSON 请求体超过 1 MiB 限制（request_too_large） */
+            413: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 备份预检失败（backup_inspect_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、业务存储未就绪、审计不可用、服务未配置或已取消（setup_required / business_storage_not_ready / audit_unavailable / backup_not_configured / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    restoreApiBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BackupRestoreRequest"];
+            };
+        };
+        responses: {
+            /** @description 恢复完成，返回脱敏结果摘要、安全快照文件名与新代次审计 operation_id */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRestoreResponse"];
+                };
+            };
+            /** @description 参数无效、缺少或错误密码、格式不兼容或完整性校验失败（invalid_request / password_required / invalid_password / incompatible_format / integrity_check_failed / archive_security_violation） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败 */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定备份不存在（backup_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 预检确认参数失配、已有恢复任务执行中或目标冲突（confirmation_mismatch / restore_in_progress / target_not_empty / target_in_use） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description JSON 请求体超过 1 MiB 限制（request_too_large） */
+            413: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 安全快照失败、恢复失败已回滚或回滚失败进入维护锁（safety_snapshot_failed / backup_restore_failed / rollback_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、排空超时、业务存储未就绪、审计不可用、服务未配置或已取消（setup_required / drain_timeout / business_storage_not_ready / audit_unavailable / backup_not_configured / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    uploadApiBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": {
+                    /**
+                     * Format: binary
+                     * @description jovemage-v3 逻辑备份归档文件（.zip 或 .zip.age，上限 512 MiB）
+                     */
+                    file: string;
+                };
+            };
+        };
+        responses: {
+            /** @description 上传并暂存成功，返回脱敏归档摘要与可选审计 operation_id */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupUploadResponse"];
+                };
+            };
+            /** @description 表单格式错误、缺少 file 字段或归档校验失败（invalid_request / archive_security_violation / integrity_check_failed / incompatible_format） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录管理员会话 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败 */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 上传文件超过 512 MiB 限制（request_too_large） */
+            413: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 上传备份保存失败（backup_upload_failed） */
+            500: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、业务存储未就绪、审计不可用、服务未配置或已取消（setup_required / business_storage_not_ready / audit_unavailable / backup_not_configured / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    getApiCalls: {
+        parameters: {
+            query?: {
+                /** @description 按不透明账号 ID 精确检索 */
+                account_id?: components["parameters"]["CallsAccountIdParam"];
+                /** @description 按稳定应用 API Key ID 精确检索（轮换后历史归属不变） */
+                api_key_id?: components["parameters"]["CallsApiKeyIdParam"];
+                /** @description 按内部唯一 call_id 精确检索 */
+                call_id?: components["parameters"]["CallsCallIdParam"];
+                /** @description 按保留渠道筛选（chatgpt / vivify / igly） */
+                channel?: components["parameters"]["CallsChannelParam"];
+                /** @description 结束调用时间（UTC 毫秒时间戳，含） */
+                end_ms?: components["parameters"]["CallsEndMsParam"];
+                /** @description 按首次 HTTP 回包状态码精确筛选（0..599） */
+                http_status?: components["parameters"]["CallsHttpStatusParam"];
+                /** @description 是否包含逻辑恢复前旧代次的调用记录（默认 false） */
+                include_previous_generations?: components["parameters"]["CallsIncludePreviousGenerationsParam"];
+                /** @description 按执行线路筛选（web / codex / chatgpt_web / chatgpt_codex / vivify / igly） */
+                line?: components["parameters"]["CallsLineParam"];
+                /** @description 慢请求阈值过滤（毫秒，含） */
+                min_duration_ms?: components["parameters"]["CallsMinDurationMsParam"];
+                /** @description 按请求模型名精确检索 */
+                model?: components["parameters"]["CallsModelParam"];
+                /** @description 按业务操作筛选（models / generate / edit / image；image 匹配 generate+edit） */
+                operation?: components["parameters"]["CallsOperationParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["CallsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["CallsPageSizeParam"];
+                /** @description 受控模糊检索（匹配 call_id / request_id / trace_id / task_id / api_key_name / account_label / model / summary） */
+                q?: components["parameters"]["CallsQueryParam"];
+                /** @description 按外部透传 request_id 精确检索（非唯一键） */
+                request_id?: components["parameters"]["CallsRequestIdParam"];
+                /** @description 起始调用时间（UTC 毫秒时间戳，含） */
+                start_ms?: components["parameters"]["CallsStartMsParam"];
+                /** @description 按最终结果分桶筛选 */
+                status?: components["parameters"]["CallsStatusParam"];
+                /** @description 按关联图片任务 ID 精确检索 */
+                task_id?: components["parameters"]["CallsTaskIdParam"];
+                /** @description 按外部透传 trace_id 精确检索（非唯一键） */
+                trace_id?: components["parameters"]["CallsTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 外部请求级调用日志分页摘要（零 detail_json 扫描）、同条件分桶统计与捕获健康度 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallRecordsListResponse"];
+                };
+            };
+            /** @description 查询参数非法或包含未知/重复键（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或调用记录仓库未装配（setup_required / maintenance_mode / calls_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiCalls: {
+        parameters: {
+            query?: {
+                /** @description 按不透明账号 ID 精确检索 */
+                account_id?: components["parameters"]["CallsAccountIdParam"];
+                /** @description 按稳定应用 API Key ID 精确检索（轮换后历史归属不变） */
+                api_key_id?: components["parameters"]["CallsApiKeyIdParam"];
+                /** @description 按内部唯一 call_id 精确检索 */
+                call_id?: components["parameters"]["CallsCallIdParam"];
+                /** @description 按保留渠道筛选（chatgpt / vivify / igly） */
+                channel?: components["parameters"]["CallsChannelParam"];
+                /** @description 结束调用时间（UTC 毫秒时间戳，含） */
+                end_ms?: components["parameters"]["CallsEndMsParam"];
+                /** @description 按首次 HTTP 回包状态码精确筛选（0..599） */
+                http_status?: components["parameters"]["CallsHttpStatusParam"];
+                /** @description 是否包含逻辑恢复前旧代次的调用记录（默认 false） */
+                include_previous_generations?: components["parameters"]["CallsIncludePreviousGenerationsParam"];
+                /** @description 按执行线路筛选（web / codex / chatgpt_web / chatgpt_codex / vivify / igly） */
+                line?: components["parameters"]["CallsLineParam"];
+                /** @description 慢请求阈值过滤（毫秒，含） */
+                min_duration_ms?: components["parameters"]["CallsMinDurationMsParam"];
+                /** @description 按请求模型名精确检索 */
+                model?: components["parameters"]["CallsModelParam"];
+                /** @description 按业务操作筛选（models / generate / edit / image；image 匹配 generate+edit） */
+                operation?: components["parameters"]["CallsOperationParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["CallsPageParam"];
+                /** @description 每页条数，默认 50、上限 500 */
+                page_size?: components["parameters"]["CallsPageSizeParam"];
+                /** @description 受控模糊检索（匹配 call_id / request_id / trace_id / task_id / api_key_name / account_label / model / summary） */
+                q?: components["parameters"]["CallsQueryParam"];
+                /** @description 按外部透传 request_id 精确检索（非唯一键） */
+                request_id?: components["parameters"]["CallsRequestIdParam"];
+                /** @description 起始调用时间（UTC 毫秒时间戳，含） */
+                start_ms?: components["parameters"]["CallsStartMsParam"];
+                /** @description 按最终结果分桶筛选 */
+                status?: components["parameters"]["CallsStatusParam"];
+                /** @description 按关联图片任务 ID 精确检索 */
+                task_id?: components["parameters"]["CallsTaskIdParam"];
+                /** @description 按外部透传 trace_id 精确检索（非唯一键） */
+                trace_id?: components["parameters"]["CallsTraceIdParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    getApiCallById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 服务端唯一内部调用标识（call_id） */
+                id: components["parameters"]["CallIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 单笔调用完整有界详情快照 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallRecordDetailResponse"];
+                };
+            };
+            /** @description 路径参数非法或为空（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 指定调用记录不存在（call_not_found） */
+            404: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态或调用记录仓库未装配（setup_required / maintenance_mode / calls_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiCallById: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description 服务端唯一内部调用标识（call_id） */
+                id: components["parameters"]["CallIdPathParam"];
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            404: components["responses"]["HeadNotFoundNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiCallsDelete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CallRecordsDeleteRequest"];
+            };
+        };
+        responses: {
+            /** @description 清理完成并返回受影响行数与隔离边界声明 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CallRecordsDeleteResponse"];
+                };
+            };
+            /** @description 清理范围参数非法或为空（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 幂等键冲突（idempotency_conflict） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、调用仓库未就绪或审计不可用（setup_required / maintenance_mode / calls_unavailable / audit_unavailable） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5476,6 +8154,7 @@ export interface operations {
             /** @description 历史同步扫描与入队结果（含批次号、目标节点与六类跳过统计） */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5485,6 +8164,7 @@ export interface operations {
             /** @description 请求体无效、目标节点已禁用或未配置可用节点（invalid_request / node_disabled / node_not_configured） */
             400: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5494,6 +8174,7 @@ export interface operations {
             /** @description 未登录或管理员会话失效（unauthorized） */
             401: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5503,6 +8184,7 @@ export interface operations {
             /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
             403: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5512,12 +8194,113 @@ export interface operations {
             /** @description 未安装、维护态、业务存储未就绪、同步引擎未装配或入队失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_not_ready / history_sync_failed） */
             503: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorDetailEnvelope"];
                 };
             };
+        };
+    };
+    getApiImagesSyncJobs: {
+        parameters: {
+            query?: {
+                /** @description 按历史补传批次 ID 精确筛选 */
+                batch_id?: components["parameters"]["SyncJobsBatchIdParam"];
+                /** @description 按目标 WebDAV 节点 ID 精确筛选 */
+                node_id?: components["parameters"]["SyncJobsNodeIdParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["SyncJobsPageParam"];
+                /** @description 每页条数，默认 50、上限 200 */
+                page_size?: components["parameters"]["SyncJobsPageSizeParam"];
+                /** @description 按相对路径、作业 ID 或脱敏错误模糊检索 */
+                q?: components["parameters"]["SyncJobsQueryParam"];
+                /** @description 按图片相对路径精确筛选（J09 跨页定位） */
+                rel?: components["parameters"]["SyncJobsRelParam"];
+                /** @description 按源副本位置筛选（local / staging） */
+                source_kind?: components["parameters"]["SyncJobsSourceKindParam"];
+                /** @description 按同步状态筛选（单值或逗号分隔：pending/running/cleanup_staging/succeeded/failed/paused_node_disabled/all） */
+                status?: components["parameters"]["SyncJobsStatusParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 同步作业有界分页列表、同条件状态汇总与最近批次列表 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaSyncJobsListResponse"];
+                };
+            };
+            /** @description 查询参数非法或包含未知/重复键（invalid_request） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、同步引擎未装配或读取失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_not_ready / media_sync_jobs_failed） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiImagesSyncJobs: {
+        parameters: {
+            query?: {
+                /** @description 按历史补传批次 ID 精确筛选 */
+                batch_id?: components["parameters"]["SyncJobsBatchIdParam"];
+                /** @description 按目标 WebDAV 节点 ID 精确筛选 */
+                node_id?: components["parameters"]["SyncJobsNodeIdParam"];
+                /** @description 1-based 页码，默认 1 */
+                page?: components["parameters"]["SyncJobsPageParam"];
+                /** @description 每页条数，默认 50、上限 200 */
+                page_size?: components["parameters"]["SyncJobsPageSizeParam"];
+                /** @description 按相对路径、作业 ID 或脱敏错误模糊检索 */
+                q?: components["parameters"]["SyncJobsQueryParam"];
+                /** @description 按图片相对路径精确筛选（J09 跨页定位） */
+                rel?: components["parameters"]["SyncJobsRelParam"];
+                /** @description 按源副本位置筛选（local / staging） */
+                source_kind?: components["parameters"]["SyncJobsSourceKindParam"];
+                /** @description 按同步状态筛选（单值或逗号分隔：pending/running/cleanup_staging/succeeded/failed/paused_node_disabled/all） */
+                status?: components["parameters"]["SyncJobsStatusParam"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            400: components["responses"]["HeadBadRequestNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
         };
     };
     postApiImagesSyncRetry: {
@@ -5536,15 +8319,17 @@ export interface operations {
             /** @description 重试入队结果（retried 表示实际重新入队的任务数，不等于同步已完成） */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
                     "application/json": components["schemas"]["MediaSyncRetryResponse"];
                 };
             };
-            /** @description 请求体 JSON 非法（invalid_request） */
+            /** @description 请求体 JSON 非法、显式传入空数组/null/空白元素，或同时指定 job_ids 与 rels（invalid_request，零变更） */
             400: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5554,6 +8339,7 @@ export interface operations {
             /** @description 未登录或管理员会话失效（unauthorized） */
             401: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5563,6 +8349,7 @@ export interface operations {
             /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
             403: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5572,6 +8359,7 @@ export interface operations {
             /** @description 未安装、维护态、业务存储未就绪、同步引擎未装配或重试失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_not_ready / media_sync_retry_failed） */
             503: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5595,6 +8383,7 @@ export interface operations {
             /** @description 同步队列全局统计、批次进度与最多 50 条脱敏近期失败明细 */
             200: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5604,6 +8393,7 @@ export interface operations {
             /** @description 未登录或管理员会话失效（unauthorized） */
             401: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5613,6 +8403,7 @@ export interface operations {
             /** @description 未安装、维护态、业务存储未就绪或队列读取失败（setup_required / maintenance_mode / business_storage_not_ready / media_sync_status_failed） */
             503: {
                 headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
                     [name: string]: unknown;
                 };
                 content: {
@@ -5633,9 +8424,9 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            200: components["responses"]["HeadOk"];
-            401: components["responses"]["HeadUnauthorized"];
-            503: components["responses"]["HeadServiceUnavailable"];
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
         };
     };
     getApiImagesTags: {
@@ -7612,6 +10403,136 @@ export interface operations {
             503: components["responses"]["HeadServiceUnavailable"];
         };
     };
+    getApiSecurityIpPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 当前全局访问控制策略、可信反代列表与版本号 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityIPPolicyResponse"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、已取消或策略存储不可用（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / access_policy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    postApiSecurityIpPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecurityIPPolicyUpdateRequest"];
+            };
+        };
+        responses: {
+            /** @description 更新成功并返回服务端归一化后的策略与最新版本号 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityIPPolicyUpdateResponse"];
+                };
+            };
+            /** @description 请求体格式错误、未提供有效字段或 IP/CIDR 语法非法（含首尾空白/%zone 等）（invalid_request / validation_error） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未登录或管理员会话失效（unauthorized） */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败（origin_forbidden / csrf_missing / csrf_invalid） */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 并发版本号冲突（generation_conflict，含最新版本号，严禁强制覆盖） */
+            409: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、业务存储未就绪、审计不可用、已取消或策略存储故障（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / audit_unavailable / access_policy_unavailable / cancelled） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiSecurityIpPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
     getApiSettings: {
         parameters: {
             query?: never;
@@ -7717,7 +10638,7 @@ export interface operations {
                     "application/json": components["schemas"]["ErrorDetailEnvelope"];
                 };
             };
-            /** @description 未安装、维护态、业务存储未就绪、写未启用、配置不可用、节点/策略检查失败或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / settings_unavailable / node_reference_check_failed / access_policy_unavailable / cancelled） */
+            /** @description 未安装、维护态、业务存储未就绪、写未启用、配置不可用、节点/策略检查失败或请求已取消（setup_required / maintenance_mode / business_storage_not_ready / write_not_enabled / settings_unavailable / node_reference_check_failed / access_policy_unavailable / cancelled / audit_unavailable） */
             503: {
                 headers: {
                     [name: string]: unknown;
@@ -7740,6 +10661,126 @@ export interface operations {
             200: components["responses"]["HeadOk"];
             401: components["responses"]["HeadUnauthorized"];
             503: components["responses"]["HeadServiceUnavailable"];
+        };
+    };
+    getApiStorageInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description 存储后端与健康快照 */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageInfoResponse"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装或存储层不可用（setup_required） */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+        };
+    };
+    headApiStorageInfo: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: components["responses"]["HeadOkNoStore"];
+            401: components["responses"]["HeadUnauthorizedNoStore"];
+            503: components["responses"]["HeadServiceUnavailableNoStore"];
+        };
+    };
+    postApiStorageWebdavTest: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WebDAVTestRequest"];
+            };
+        };
+        responses: {
+            /** @description 连通性探测结果（成功与远端拒绝均返回 200 并由 ok 标明结果，错误文案已脱敏） */
+            200: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WebDAVTestResponse"];
+                };
+            };
+            /** @description 参数非法或跨源改址未提供新密码（invalid_request / validation_error，零出站） */
+            400: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 管理员未认证 */
+            401: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 同源或 CSRF 校验失败 */
+            403: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
+            /** @description 未安装、维护态、WebDAV 客户端未装配或审计不可用 */
+            503: {
+                headers: {
+                    "Cache-Control": components["headers"]["CacheControlNoStore"];
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorDetailEnvelope"];
+                };
+            };
         };
     };
     getApiTasks: {

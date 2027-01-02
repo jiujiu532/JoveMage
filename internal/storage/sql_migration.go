@@ -24,8 +24,10 @@ const (
 	P4SchemaVersion = 3
 	// P6SchemaVersion 是 P6 运维定位与图片任务恢复检查点的结构版本基线。
 	P6SchemaVersion = 4
-	// CurrentSchemaVersion 是当前 F2 历史调用可重建派生统计表的结构版本号（支持 v1/v2/v3/v4->v5 显式幂等升级）。
-	CurrentSchemaVersion = 5
+	// F2SchemaVersion 是 F2 历史调用可重建派生统计表的结构版本基线。
+	F2SchemaVersion = 5
+	// CurrentSchemaVersion 是当前控制台实例本地旁表与恢复代次隔离的结构版本号（支持 v1/v2/v3/v4/v5->v6 显式幂等升级）。
+	CurrentSchemaVersion = 6
 	installMetaRowID     = 1
 
 	// defaultMigrationTimeout 为建表、增量加列与补索引等 DDL 迁移提供独立有界超时（≥60s），
@@ -185,7 +187,7 @@ func missingBusinessTables(tables []string) []string {
 	return missing
 }
 
-// missingManagedTables 返回目标库中缺失的受管表名列表（含核心业务/恢复表与 Schema v5 派生统计表，不含 jovemage_install_meta）。
+// missingManagedTables 返回目标库中缺失的受管表名列表（含核心业务/恢复表、Schema v5 派生统计表与 Schema v6 控制台旁表，不含 jovemage_install_meta）。
 func missingManagedTables(tables []string) []string {
 	existing := make(map[string]struct{}, len(tables))
 	for _, t := range tables {
@@ -283,6 +285,118 @@ var requiredCallStatsStateV5Columns = []string{
 	"last_success_at_ms",
 	"last_error",
 	"updated_at_ms",
+}
+
+// requiredRestoreStateV6Columns 定义 Schema v6 在 jm_restore_state 上必须存在的增量代次列。
+var requiredRestoreStateV6Columns = []string{
+	"console_generation",
+}
+
+// requiredAdminOperationsV6Columns 定义 Schema v6 在 jm_admin_operations 上必须全部存在的列。
+var requiredAdminOperationsV6Columns = []string{
+	"seq_id",
+	"operation_id",
+	"instance_generation",
+	"module",
+	"action",
+	"kind",
+	"status",
+	"actor_type",
+	"actor_id",
+	"source_ip",
+	"target_type",
+	"target_id",
+	"target_label",
+	"scope_kind",
+	"scope_digest",
+	"scope_json",
+	"idempotency_key_hash",
+	"request_fingerprint",
+	"revision",
+	"can_cancel",
+	"cancel_requested",
+	"total_count",
+	"queued_count",
+	"running_count",
+	"succeeded_count",
+	"skipped_count",
+	"failed_count",
+	"cancelled_count",
+	"unknown_count",
+	"reason_code",
+	"summary",
+	"diff_json",
+	"created_at_ms",
+	"started_at_ms",
+	"updated_at_ms",
+	"finished_at_ms",
+}
+
+// requiredAdminOperationItemsV6Columns 定义 Schema v6 在 jm_admin_operation_items 上必须全部存在的列。
+var requiredAdminOperationItemsV6Columns = []string{
+	"seq_id",
+	"operation_id",
+	"target_index",
+	"target_type",
+	"target_id",
+	"target_id_hash",
+	"target_label",
+	"status",
+	"reason_code",
+	"error_message",
+	"attempt_count",
+	"result_json",
+	"started_at_ms",
+	"finished_at_ms",
+	"updated_at_ms",
+}
+
+// requiredAdminOperationEventsV6Columns 定义 Schema v6 在 jm_admin_operation_events 上必须全部存在的列。
+var requiredAdminOperationEventsV6Columns = []string{
+	"seq_id",
+	"operation_id",
+	"level",
+	"event_type",
+	"message",
+	"meta_json",
+	"created_at_ms",
+}
+
+// requiredCallRecordsV6Columns 定义 Schema v6 在 jm_call_records 上必须全部存在的列。
+var requiredCallRecordsV6Columns = []string{
+	"seq_id",
+	"call_id",
+	"instance_generation",
+	"request_id",
+	"trace_id",
+	"endpoint",
+	"method",
+	"operation",
+	"caller_kind",
+	"api_key_id",
+	"api_key_name",
+	"channel_id",
+	"line_id",
+	"model",
+	"account_id",
+	"account_label",
+	"task_id",
+	"idempotency_outcome",
+	"http_status",
+	"final_status",
+	"error_code",
+	"error_stage",
+	"summary",
+	"started_at_ms",
+	"ended_at_ms",
+	"duration_ms",
+	"requested_count",
+	"succeeded_count",
+	"outbound_attempts",
+	"has_images",
+	"stages_truncated",
+	"snapshot_truncated",
+	"detail_json",
 }
 
 // withMigrationTimeout 为 DDL 迁移分配有界的独立超时上下文，尊重父 ctx 的显式取消与更短 deadline。
@@ -546,7 +660,7 @@ func querySchemaIndexes(ctx context.Context, db *gorm.DB, backend string, secret
 	return out, nil
 }
 
-// verifyRequiredSchemaColumns 通过按后端批量元数据查询核验 Schema v3/v4 必需扩展列与 Schema v5 派生统计表必需列全部存在；
+// verifyRequiredSchemaColumns 通过按后端批量元数据查询核验 Schema v3/v4/v6 必需扩展列与 Schema v5/v6 受管旁表必需列全部存在；
 // 底层查询报错或 ctx 取消/超时原样/脱敏返回，仅在元数据成功返回且确证缺列时返回 ErrTargetNotInitialized。
 func verifyRequiredSchemaColumns(ctx context.Context, db *gorm.DB, backend string, secrets ...string) error {
 	colsByTable, err := querySchemaColumns(ctx, db, backend, []string{
@@ -554,6 +668,11 @@ func verifyRequiredSchemaColumns(ctx context.Context, db *gorm.DB, backend strin
 		TableImageTasks,
 		TableCallStats,
 		TableCallStatsState,
+		TableRestoreState,
+		TableAdminOperations,
+		TableAdminOperationItems,
+		TableAdminOperationEvents,
+		TableCallRecords,
 	}, secrets...)
 	if err != nil {
 		return err
@@ -578,10 +697,35 @@ func verifyRequiredSchemaColumns(ctx context.Context, db *gorm.DB, backend strin
 			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableCallStatsState, col)
 		}
 	}
+	for _, col := range requiredRestoreStateV6Columns {
+		if !hasMetadataEntry(colsByTable, TableRestoreState, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableRestoreState, col)
+		}
+	}
+	for _, col := range requiredAdminOperationsV6Columns {
+		if !hasMetadataEntry(colsByTable, TableAdminOperations, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableAdminOperations, col)
+		}
+	}
+	for _, col := range requiredAdminOperationItemsV6Columns {
+		if !hasMetadataEntry(colsByTable, TableAdminOperationItems, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableAdminOperationItems, col)
+		}
+	}
+	for _, col := range requiredAdminOperationEventsV6Columns {
+		if !hasMetadataEntry(colsByTable, TableAdminOperationEvents, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableAdminOperationEvents, col)
+		}
+	}
+	for _, col := range requiredCallRecordsV6Columns {
+		if !hasMetadataEntry(colsByTable, TableCallRecords, col) {
+			return fmt.Errorf("%w: %s 缺少必需列 %s", ErrTargetNotInitialized, TableCallRecords, col)
+		}
+	}
 	return nil
 }
 
-// verifyRequiredSchemaIndexes 通过单次批量元数据查询核验全部物理受管表（含业务表与 v5 派生统计表）声明的必需索引均已创建就绪；
+// verifyRequiredSchemaIndexes 通过单次批量元数据查询核验全部物理受管表（含业务表、v5 派生统计表与 v6 控制台旁表）声明的必需索引均已创建就绪；
 // 底层查询报错或 ctx 取消/超时原样/脱敏返回，仅在元数据成功返回且确证缺索引时返回 ErrTargetNotInitialized。
 func verifyRequiredSchemaIndexes(ctx context.Context, db *gorm.DB, backend string, secrets ...string) error {
 	indexesByTable, err := querySchemaIndexes(ctx, db, backend, secrets...)
@@ -598,13 +742,14 @@ func verifyRequiredSchemaIndexes(ctx context.Context, db *gorm.DB, backend strin
 	return nil
 }
 
-// upgradeSchemaToCurrent 在已核实实例归属的前提下，将同实例 schema_version（v1/v2/v3/v4）显式幂等升级至当前 v5：
-//   - 补建全部受管表（含 P4 新增 jm_media_sync_jobs 与 F2 新增 jm_call_stats / jm_call_stats_state）并补齐 jm_gallery_items v3 与 jm_image_tasks v4 扩展列及索引；
+// upgradeSchemaToCurrent 在已核实实例归属的前提下，将同实例 schema_version（v1/v2/v3/v4/v5）显式幂等升级至当前 v6：
+//   - 补建全部受管表（含 P4 jm_media_sync_jobs、F2 jm_call_stats / jm_call_stats_state 与 v6 4 张控制台旁表）
+//     并补齐 jm_gallery_items v3、jm_image_tasks v4 与 jm_restore_state v6（console_generation）扩展列及索引；
 //   - 升级阶段绝不扫描历史 jm_call_logs，仅幂等播种 jm_call_stats_state 单例控制行（status='building', backfill_done=false, generation=1, revision=1）；
 //   - 列与索引存在性均通过按后端批量元数据查询判定，避免逐表/逐列/逐索引串行 RTT；
 //   - 分配有界的独立迁移超时（默认 2 分钟，尊重父 ctx 取消），避免 DDL 被短连接探测超时误杀；
 //   - MySQL DDL 可能隐式提交，因此每步均为幂等核验式建表/补列/补索引，中断后同实例重启可安全续办，绝不接管未知陌生表；
-//   - 仅在全量物理受管表清单、v3/v4/v5 关键列与全部必需索引核验通过后才原子推进 schema_version 至 CurrentSchemaVersion。
+//   - 仅在全量物理受管表清单、v3/v4/v5/v6 关键列与全部必需索引核验通过后才原子推进 schema_version 至 CurrentSchemaVersion。
 func upgradeSchemaToCurrent(ctx context.Context, db *gorm.DB, backend, instanceID, appVersion string, fromVersion int, secrets ...string) (InstallMeta, error) {
 	if ctx == nil {
 		ctx = context.Background()
@@ -733,14 +878,15 @@ func upgradeSchemaToCurrent(ctx context.Context, db *gorm.DB, backend, instanceI
 		}
 	}
 
-	// 初始化单行恢复状态记录（id=1, state=idle），幂等不覆盖已有中断恢复状态。
+	// 初始化单行恢复状态记录（id=1, state=idle, console_generation=1），幂等不覆盖已有中断恢复状态。
 	nowMs := time.Now().UTC().UnixMilli()
 	var stateRow RestoreStateRow
 	if err := db.WithContext(migCtx).Where("id = ?", restoreStateRowID).First(&stateRow).Error; errors.Is(err, gorm.ErrRecordNotFound) {
 		seed := RestoreStateRow{
-			ID:          restoreStateRowID,
-			State:       RestoreStateIdle,
-			UpdatedAtMs: nowMs,
+			ID:                restoreStateRowID,
+			State:             RestoreStateIdle,
+			ConsoleGeneration: 1,
+			UpdatedAtMs:       nowMs,
 		}
 		if createErr := db.WithContext(migCtx).Create(&seed).Error; createErr != nil {
 			return InstallMeta{}, fmt.Errorf("%w: 初始化恢复状态表失败: %s", ErrDatabaseUnavailable, SanitizeDBError(createErr, secrets...))

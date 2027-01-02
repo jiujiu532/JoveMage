@@ -10,6 +10,7 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 	"github.com/jiujiu532/jovemage/internal/usage"
@@ -30,6 +31,7 @@ func (s *Server) handleAPIUsageAppend(w http.ResponseWriter, r *http.Request) {
 	}
 	entry, meta, err := parseUsageAppend(r)
 	if err != nil {
+		s.recordRejectedSyncAudit(r, identity, "logs", "usage_append", "usage", "", "追加用量记录", "invalid_request", "追加用量请求格式错误")
 		s.writeUsageError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 		return
 	}
@@ -43,11 +45,46 @@ func (s *Server) handleAPIUsageAppend(w http.ResponseWriter, r *http.Request) {
 	if identity != nil {
 		actor.ID = identity.ID
 	}
-	result, err := s.UsageRepo.Append(r.Context(), entry, meta, actor)
+	_, isSQL := s.UsageRepo.(*usage.SQLUsageDomain)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "logs",
+		Action:         "usage_append",
+		TargetType:     "usage",
+		TargetID:       entry.ID,
+		TargetLabel:    firstNonEmptyAuditStr(entry.Channel+"/"+entry.Action, "usage"),
+		ScopeKind:      ops.ScopeKindSingle,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("logs", "usage_append", map[string]any{
+			"id":          strings.TrimSpace(entry.ID),
+			"ts":          entry.TS,
+			"trace_id":    strings.TrimSpace(entry.TraceID),
+			"channel":     strings.TrimSpace(entry.Channel),
+			"account_id":  strings.TrimSpace(entry.AccountID),
+			"action":      strings.ToLower(strings.TrimSpace(entry.Action)),
+			"model":       strings.TrimSpace(entry.Model),
+			"cost":        entry.Cost.Raw,
+			"result":      strings.ToLower(strings.TrimSpace(entry.Result)),
+			"upstream_id": strings.TrimSpace(entry.UpstreamID),
+			"attempt_seq": entry.AttemptSeq,
+			"elapsed_ms":  entry.ElapsedMS,
+		}),
+		Summary: "手工追加渠道用量记录",
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.UsageRepo.Append(auditCtx, entry, meta, actor)
 	if err != nil {
+		st, code := classifyUsageWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "手工追加渠道用量未完成")
 		s.writeUsageWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:  ops.OpStatusSucceeded,
+		Diff:    map[string]any{"channel": entry.Channel, "action": entry.Action, "result": entry.Result},
+		Summary: "已追加渠道用量记录",
+	})
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, usageAppendPayload(result))
 }
 
@@ -65,6 +102,7 @@ func (s *Server) handleAPIUsageRetention(w http.ResponseWriter, r *http.Request)
 	}
 	retentionDays, meta, err := parseUsageRetention(r)
 	if err != nil {
+		s.recordRejectedSyncAudit(r, identity, "logs", "usage_retention_run", "usage", "retention", "渠道用量保留归档", "invalid_request", "执行用量保留归档请求格式错误")
 		s.writeUsageError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
 		return
 	}
@@ -78,12 +116,75 @@ func (s *Server) handleAPIUsageRetention(w http.ResponseWriter, r *http.Request)
 	if identity != nil {
 		actor.ID = identity.ID
 	}
-	result, err := s.UsageRepo.RunRetention(r.Context(), retentionDays, meta, actor)
+	_, isSQL := s.UsageRepo.(*usage.SQLUsageDomain)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "logs",
+		Action:             "usage_retention_run",
+		TargetType:         "usage",
+		TargetID:           "retention",
+		TargetLabel:        "渠道用量保留归档",
+		ScopeKind:          ops.ScopeKindGlobal,
+		Scope:              map[string]any{"retention_days": retentionDays},
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("logs", "usage_retention_run", map[string]any{"retention_days": retentionDays}),
+		Summary:            "手动执行渠道用量保留归档",
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.UsageRepo.RunRetention(auditCtx, retentionDays, meta, actor)
 	if err != nil {
+		st, code := classifyUsageWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "执行渠道用量保留归档未完成")
 		s.writeUsageWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status: ops.OpStatusSucceeded,
+		Diff: map[string]any{
+			"retention_days":         result.RetentionDays,
+			"days_processed":         result.DaysProcessed,
+			"aggregate_rows_written": result.AggregateRowsWritten,
+			"deleted":                result.Deleted,
+		},
+		Summary:               fmt.Sprintf("渠道用量保留归档完成：汇总 %d 天，聚合 %d 行，删除 %d 行", result.DaysProcessed, result.AggregateRowsWritten, result.Deleted),
+		ReleaseIdempotencyKey: result.AggregateRowsWritten == 0 && result.Deleted == 0,
+	})
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, usageRetentionPayload(result))
+}
+
+func classifyUsageWriteErr(err error) (status, code string) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var generation *usage.UsageGenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idem *usage.UsageIdempotencyConflictError
+	if errors.As(err, &idem) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var stale *usage.StaleUsageError
+	if errors.As(err, &stale) {
+		return ops.OpStatusRejected, "stale_write"
+	}
+	var validation *usage.UsageValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *usage.UsageUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "usage_unavailable"
+	}
+	var disabled *usage.UsageWriteNotEnabledError
+	if errors.As(err, &disabled) {
+		return ops.OpStatusFailed, "write_not_enabled"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "usage_write_failed"
 }
 
 // usageWriteReady 判断装配与后端能力：仓库未装配时区分非 JSON backend（503 storage_backend_unsupported）
@@ -110,6 +211,14 @@ func (s *Server) usageWriteReady(w http.ResponseWriter, r *http.Request) bool {
 // 冲突 409，校验失败 400，域不可用/未启用 503，其它 500 脱敏。内部路径、JSON 内容
 // 与请求凭据绝不进入响应。
 func (s *Server) writeUsageWriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeUsageError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var generation *usage.UsageGenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeUsageError(w, r, http.StatusConflict, "generation_conflict", "usage 版本已变化，请刷新后重试", &generation.Current)

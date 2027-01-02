@@ -120,10 +120,20 @@ const (
 )
 
 var (
-	reRemoteURLUserinfo       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^\s/@"'<>]+@)`)
-	reRemoteHTTPURL           = regexp.MustCompile(`(?i)https?://[^\s"'<>]+`)
-	reRemoteAuthScheme        = regexp.MustCompile(`(?i)\b(Basic|Bearer)\s+[A-Za-z0-9+/=._-]+`)
-	reRemoteKVSecret          = regexp.MustCompile(`(?i)\b(password|passwd|pwd|secret|token|authorization)\s*[:=]\s*(?:"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;\"')]+)`)
+	reRemoteURLUserinfo       = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s?#"'><]+)@`)
+	reRemoteHTTPURL           = regexp.MustCompile(`(?i)(?:https?|webdavs?|davs?)://[^\s"'<>]+`)
+	reRemoteJovemageSession   = regexp.MustCompile(`(?i)(jovemage_session=)(?:\[REDACTED\]|[^\s;,'"}]+)`)
+	reRemoteQuotedCookie      = regexp.MustCompile(`(?i)(["']?(?:set-)?cookies?["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	reRemoteCookieHeader      = regexp.MustCompile(`(?i)(\b(?:set-)?cookies?\s*[:=]\s*)(?:\[REDACTED\]|[^\r\n"'}]+)`)
+	reRemoteQuotedAuthHeader  = regexp.MustCompile(`(?i)(["']?[a-z0-9_.-]*authorization["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	reRemoteAuthHeader        = regexp.MustCompile(`(?i)(\b[a-z0-9_.-]*authorization\s*[:=]\s*)(?:\[REDACTED\]|(?:(?:basic|bearer|digest|token|negotiate)\s+)?(?:\[REDACTED\]|[^\s,;"'}\]]+)+)`)
+	reRemoteAuthScheme        = regexp.MustCompile(`(?i)\b(Basic|Bearer|Digest|Token)\s+(?:\[REDACTED\]|[^\s,;"'}\]]+)+`)
+	reRemoteJWT               = regexp.MustCompile(`eyJ[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]{3,}\.[A-Za-z0-9_-]*`)
+	reRemoteJMLiveKey         = regexp.MustCompile(`jm_live_[A-Za-z0-9_-]+`)
+	reRemoteOpenAIKey         = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{8,}`)
+	reRemoteRefreshPrefix     = regexp.MustCompile(`\b(?:rt_|sess_|rtok_)[A-Za-z0-9._-]{3,}`)
+	reRemoteQuotedKVSecret    = regexp.MustCompile(`(?i)(["']?[a-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret[-_]?access[-_]?key|secret|token|api[-_]?key|apikey|access[-_]?key(?:[-_]?id)?|private[-_]?key|auth|authorization)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*')`)
+	reRemoteKVSecret          = regexp.MustCompile(`(?i)(["']?[a-z0-9_.-]*(?:password|passwd|pwd|passphrase|secret[-_]?access[-_]?key|secret|token|api[-_]?key|apikey|access[-_]?key(?:[-_]?id)?|private[-_]?key|auth|authorization)["']?\s*[:=]\s*)(?:\[REDACTED\]|[^\s,;\"')\}\]]+)+`)
 	reRemoteX509ValidForNot   = regexp.MustCompile(`(?i)(x509:\s+certificate is valid for\s+).+?(\s*,\s*not\s+)[^\s,;)"']+`)
 	reRemoteX509ValidFor      = regexp.MustCompile(`(?i)(x509:\s+certificate is valid for\s+)[^:;)"']+`)
 	reRemoteX509NotValidMatch = regexp.MustCompile(`(?i)(x509:\s+certificate is not valid for any names,\s+but wanted to match\s+)[^\s,;)"']+`)
@@ -135,8 +145,20 @@ var (
 	reRemoteBareIPv6Token     = regexp.MustCompile(`[0-9a-fA-F:]+(?:%[A-Za-z0-9_.-]+)?`)
 )
 
+func replaceRemoteQuotedValue(re *regexp.Regexp, s string) string {
+	return re.ReplaceAllStringFunc(s, func(match string) string {
+		sub := re.FindStringSubmatch(match)
+		if len(sub) < 3 || len(sub[2]) == 0 {
+			return remoteRedactedPlaceholder
+		}
+		quote := sub[2][:1]
+		return sub[1] + quote + remoteRedactedPlaceholder + quote
+	})
+}
+
 // SanitizeRemoteError 彻底脱敏远端错误文本，剥离节点密码、用户名、Basic Auth Base64、
-// 节点 URL/Host/路径、x509 SAN 域名列表、底层网络 IP/主机及任意 URL userinfo，
+// 节点 URL/Host/路径、x509 SAN 域名列表、底层网络 IP/主机、Cookie/Session/JWT/API Key、
+// 任意 URL userinfo（含密码内 @）及 http(s)/webdav(s)/dav(s) URL，
 // 并对 1-2 字符短凭据设置门槛、采用单轮占位符保护替换防止破坏 [REDACTED] / [REDACTED_URL]。
 func SanitizeRemoteError(err error, node RemoteNode) string {
 	if err == nil {
@@ -150,32 +172,46 @@ func sanitizeRemoteErrorString(raw string, node RemoteNode) string {
 	if text == "" {
 		return ""
 	}
-	var flat strings.Builder
-	flat.Grow(len(text))
+	// 先替换除 \r/\n 外的控制字符，待整行 Cookie/Set-Cookie 头脱敏后再展平换行，避免多行错误吞掉后续诊断信息。
+	var preFlat strings.Builder
+	preFlat.Grow(len(text))
 	for _, r := range text {
-		if r < 0x20 || r == 0x7f {
-			flat.WriteByte(' ')
+		if (r < 0x20 && r != '\r' && r != '\n') || r == 0x7f {
+			preFlat.WriteByte(' ')
 		} else {
-			flat.WriteRune(r)
+			preFlat.WriteRune(r)
 		}
 	}
-	text = flat.String()
+	text = preFlat.String()
 
-	// 1. 先抹除任意协议 URL userinfo 与 http(s) URL。
+	// 1. 先抹除任意协议 URL userinfo（支持密码内含 @）与 http(s)/webdav(s)/dav(s) URL。
 	text = reRemoteURLUserinfo.ReplaceAllString(text, "${1}"+remoteRedactedPlaceholder+"@")
 	text = reRemoteHTTPURL.ReplaceAllString(text, remoteRedactedURLPlaceholder)
 
-	// 2. 单轮安全替换节点凭据（含 RFC 3986 %20/%3A 大小写不敏感与引号转义变体）及主机路径，
+	// 2. 抹除 Cookie / Set-Cookie（含引号与整行形态）与 jovemage_session=，随后展平换行符。
+	text = reRemoteJovemageSession.ReplaceAllString(text, "${1}"+remoteRedactedPlaceholder)
+	text = replaceRemoteQuotedValue(reRemoteQuotedCookie, text)
+	text = reRemoteCookieHeader.ReplaceAllString(text, "${1}"+remoteRedactedPlaceholder)
+	text = strings.ReplaceAll(strings.ReplaceAll(text, "\r", " "), "\n", " ")
+
+	// 3. 单轮安全替换节点凭据（含 RFC 3986 %20/%3A 大小写不敏感与引号转义变体）及主机路径，
 	//    遇到已生成的 [REDACTED] / [REDACTED_URL] 原子跳过绝不破坏。
 	secrets := collectRemoteNodeSecrets(node)
 	if len(secrets) > 0 {
 		text = replaceRemoteSecretsSinglePass(text, secrets)
 	}
 
-	// 3. 剥离 x509 证书 SAN 域名列表、Basic/Bearer 头、敏感 KV 对及底层网络 IP/主机地址。
+	// 4. 剥离 x509 证书 SAN 域名列表、底层网络 IP/主机、Auth 头/方案、独立令牌前缀及带前缀敏感 KV 对。
 	text = stripRemoteX509AndNetworkDetails(text)
+	text = replaceRemoteQuotedValue(reRemoteQuotedAuthHeader, text)
+	text = reRemoteAuthHeader.ReplaceAllString(text, "${1}"+remoteRedactedPlaceholder)
 	text = reRemoteAuthScheme.ReplaceAllString(text, "${1} "+remoteRedactedPlaceholder)
-	text = reRemoteKVSecret.ReplaceAllString(text, "${1}="+remoteRedactedPlaceholder)
+	text = reRemoteJWT.ReplaceAllString(text, remoteRedactedPlaceholder)
+	text = reRemoteJMLiveKey.ReplaceAllString(text, remoteRedactedPlaceholder)
+	text = reRemoteOpenAIKey.ReplaceAllString(text, remoteRedactedPlaceholder)
+	text = reRemoteRefreshPrefix.ReplaceAllString(text, remoteRedactedPlaceholder)
+	text = replaceRemoteQuotedValue(reRemoteQuotedKVSecret, text)
+	text = reRemoteKVSecret.ReplaceAllString(text, "${1}"+remoteRedactedPlaceholder)
 
 	text = strings.TrimSpace(text)
 	runes := []rune(text)

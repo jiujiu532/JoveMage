@@ -76,7 +76,13 @@ function MonitorRouteComponent() {
         )
       }}
     >
-      <MonitorPage headerSlotElement={headerSlotEl} useHeaderPortal />
+      <MonitorPage
+        headerSlotElement={headerSlotEl}
+        useHeaderPortal
+        onNavigateToCalls={() => {
+          void navigate({ to: '/logs', search: {} })
+        }}
+      />
     </ConsoleShell>
   )
 }

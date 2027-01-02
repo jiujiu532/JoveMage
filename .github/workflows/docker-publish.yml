@@ -34,10 +34,11 @@ jobs:
         run: |
           set -euo pipefail
           v_file=$(tr -d '[:space:]' < VERSION)
-          v_js=$(node -p "require('./web-vue/package.json').version")
-          echo "VERSION=$v_file package.json=$v_js"
-          [ -n "$v_file" ] && [ "$v_file" = "$v_js" ] \
-            || { echo "::error::VERSION and web-vue/package.json must match"; exit 1; }
+          v_frontend=$(node -p "require('./frontend/package.json').version")
+          v_vue=$(node -p "require('./web-vue/package.json').version")
+          echo "VERSION=$v_file frontend/package.json=$v_frontend web-vue/package.json=$v_vue"
+          [ -n "$v_file" ] && [ "$v_file" = "$v_frontend" ] && [ "$v_file" = "$v_vue" ] \
+            || { echo "::error::VERSION, frontend/package.json and web-vue/package.json must match"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             v_tag=${GITHUB_REF_NAME#v}
             [ "$v_tag" = "$v_file" ] \
@@ -73,7 +74,7 @@ jobs:
             type=semver,pattern={{major}}.{{minor}}
           labels: |
             org.opencontainers.image.title=JoveMage
-            org.opencontainers.image.description=Self-hosted pure-Go multi-channel AI image generation gateway and Vue 3 admin console
+            org.opencontainers.image.description=Self-hosted pure-Go multi-channel AI image generation gateway and React 19 admin console
             org.opencontainers.image.source=https://github.com/jiujiu532/JoveMage
 
       - name: Build and push image

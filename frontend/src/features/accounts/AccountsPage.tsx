@@ -5,14 +5,27 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
+  type MutableRefObject,
 } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { AlertTriangle, CheckCircle2 } from 'lucide-react'
+import { useRouter } from '@tanstack/react-router'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Loader2,
+  RefreshCw,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import {
   ConsoleServiceError,
   type AccountCreateItemInput,
   type AccountGroupOption,
+  type AccountJobAction,
+  type AccountJobParams,
+  type AccountJobPreviewResult,
+  type AccountJobScope,
+  type AccountJobScopeFilter,
   type AccountListResult,
   type AccountProbeResult,
   type AccountRecord,
@@ -24,6 +37,11 @@ import {
   sanitizeSafeErrorText,
 } from '@/api/schemas'
 import { useConsoleServices } from '@/contracts/context'
+import {
+  formatAccountJobReasonLabel,
+  formatAdminActionLabel,
+  useAdminAccountJobs,
+} from '@/hooks/useAdminAccountJobs'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { useDrawerPager } from '@/hooks/useDrawerPager'
@@ -31,6 +49,21 @@ import {
   useIsMidNarrowViewport,
   useIsMobileViewport,
 } from '@/hooks/useMediaQuery'
+import {
+  isForcedNavigationBypassActive,
+  onForcedNavigationBypass,
+  useUnsavedGuard,
+  type UnsavedGuardDialogCopy,
+  type UseUnsavedGuardOptions,
+  type UseUnsavedGuardResult,
+} from '@/hooks/useUnsavedGuard'
+import {
+  canTriggerConsoleHandoff,
+  hasPendingReturnSnapshot,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+  useConsoleReturnRestore,
+} from '@/lib/consoleHandoff'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
 import {
   ALLOWED_ACCOUNT_PAGE_SIZES,
@@ -46,7 +79,11 @@ import {
   type AccountsUrlSearch,
 } from '@/lib/routes'
 import { cn } from '@/lib/utils'
-import { ConfirmActionDialog } from '@/components/console/ConfirmActionDialog'
+import { AdminOperationDrawer } from '@/components/console/AdminOperationDrawer'
+import {
+  ConfirmActionDialog,
+  type ConfirmActionSummaryItem,
+} from '@/components/console/ConfirmActionDialog'
 import { DataTablePagination } from '@/components/console/DataTablePagination'
 import { EmptyState } from '@/components/console/EmptyState'
 import type { StatPillItem } from '@/components/console/StatPills'
@@ -90,6 +127,7 @@ import {
   type MobileFilterDraft,
 } from './MobileFilterSheet'
 import {
+  UNGROUPED_OPTION_VALUE,
   isConflictError,
   isUnknownOutcomeError,
   resolveSafeMutationErrorMessage,
@@ -101,6 +139,10 @@ export interface AccountsPageProps {
     next: AccountsUrlSearch,
     options?: { replace?: boolean },
   ) => void | Promise<unknown>
+  /** C03 J05 跨页跳转回调：查看全部任务日志并定位当前批次 */
+  onViewOperationInTaskLogs?: (operationId: string) => void | Promise<unknown>
+  /** C04 J04 跨页跳转回调：按不透明账号 ID 跳转调用日志查看该账号全部请求 */
+  onViewAccountCalls?: (accountId: string) => void | Promise<unknown>
 }
 
 const EMPTY_ITEMS: readonly AccountRecord[] = []
@@ -114,14 +156,262 @@ const ACCOUNTS_DEFAULT_COLUMNS: Record<string, boolean> = {
 }
 
 const ACCOUNTS_COLUMN_OPTIONS: readonly TableColumnMenuOption[] = [
-  { id: 'identifier', label: '账号标识', locked: true },
+  { id: 'identifier', label: '账号', locked: true },
   { id: 'channelRoute', label: '渠道 / 线路', locked: true },
   { id: 'status', label: '状态', locked: true },
   { id: 'quota', label: '额度 / 积分' },
   { id: 'group', label: '分组' },
-  { id: 'lastCheckedAt', label: '最近核检' },
+  { id: 'lastCheckedAt', label: '上次检测' },
   { id: 'actions', label: '操作', locked: true },
 ]
+
+interface JobGroupPickerState {
+  epoch: number
+  scope: AccountJobScope
+  scopeLabel: string
+}
+
+interface JobPreviewFlowState {
+  epoch: number
+  action: AccountJobAction
+  scope: AccountJobScope
+  scopeLabel: string
+  params?: AccountJobParams
+  groupDisplayName?: string
+  loading: boolean
+  preview: AccountJobPreviewResult | null
+  previewError: string | null
+  idempotencyKey: string
+  submitError: string | null
+  scopeChanged: boolean
+  idempotencyConflict: boolean
+  outcomeUnknown: boolean
+  submitting: boolean
+}
+
+const ACCOUNTS_UNSAVED_DIALOG_COPY: UnsavedGuardDialogCopy = {
+  title: '未保存的更改',
+  description:
+    '当前账号抽屉存在未保存的修改，切换页签、切换账号、关闭抽屉或离开页面将丢弃未保存草稿，是否继续？',
+  confirmLabel: '放弃并离开',
+  cancelLabel: '继续编辑',
+  confirmVariant: 'destructive',
+}
+
+interface AccountsPageGuardCallbacks {
+  onDiscard: () => void
+  onForcedBypass: () => void
+  onPageHide: () => void
+}
+
+interface StandalonePendingAction {
+  readonly action: () => void
+  readonly dialog?: UnsavedGuardDialogCopy
+}
+
+/**
+ * 无 TanStack Router 上下文（仅限独立单测直渲染 AccountsPage）时的轻量兜底守卫，
+ * 保持与共享 `useUnsavedGuard` 一致的接口、beforeunload 强制旁路检查与站内确认语义。
+ */
+function useStandaloneUnsavedGuard(
+  options: UseUnsavedGuardOptions,
+): UseUnsavedGuardResult {
+  const {
+    active,
+    bypass = false,
+    shouldBypass,
+    onForcedBypass,
+    onPageHide,
+    dialog,
+  } = options
+  const effectiveActive = active && !bypass
+
+  const [pendingStore] = useState(() => {
+    let current: StandalonePendingAction | null = null
+    const listeners = new Set<() => void>()
+    const emit = () => {
+      for (const listener of Array.from(listeners)) listener()
+    }
+    return {
+      subscribe(listener: () => void) {
+        listeners.add(listener)
+        return () => {
+          listeners.delete(listener)
+        }
+      },
+      getSnapshot: () => current,
+      set(next: StandalonePendingAction | null) {
+        if (current === next) return
+        current = next
+        emit()
+      },
+      clear() {
+        if (current === null) return
+        current = null
+        emit()
+      },
+    }
+  })
+
+  const pendingAction = useSyncExternalStore(
+    pendingStore.subscribe,
+    pendingStore.getSnapshot,
+    pendingStore.getSnapshot,
+  )
+
+  const activeRef = useRef(active)
+  const bypassRef = useRef(bypass)
+  const shouldBypassRef = useRef(shouldBypass)
+  const onForcedBypassRef = useRef(onForcedBypass)
+  const onPageHideRef = useRef(onPageHide)
+
+  useLayoutEffect(() => {
+    activeRef.current = active
+    bypassRef.current = bypass
+    shouldBypassRef.current = shouldBypass
+    onForcedBypassRef.current = onForcedBypass
+    onPageHideRef.current = onPageHide
+  }, [active, bypass, shouldBypass, onForcedBypass, onPageHide])
+
+  const isEffectivelyActiveNow = useCallback((): boolean => {
+    if (!activeRef.current) return false
+    if (bypassRef.current) return false
+    if (isForcedNavigationBypassActive()) return false
+    if (shouldBypassRef.current?.()) return false
+    return true
+  }, [])
+
+  useEffect(() => {
+    if (!effectiveActive) {
+      pendingStore.clear()
+    }
+  }, [effectiveActive, pendingStore])
+
+  useEffect(() => {
+    return onForcedNavigationBypass(() => {
+      pendingStore.clear()
+      onForcedBypassRef.current?.()
+    })
+  }, [pendingStore])
+
+  useEffect(() => {
+    if (!effectiveActive || typeof window === 'undefined') return
+    const handleBeforeUnload = (event: BeforeUnloadEvent) => {
+      if (!isEffectivelyActiveNow()) return
+      event.preventDefault()
+      event.returnValue = ''
+    }
+    window.addEventListener('beforeunload', handleBeforeUnload)
+    return () => {
+      window.removeEventListener('beforeunload', handleBeforeUnload)
+    }
+  }, [effectiveActive, isEffectivelyActiveNow])
+
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handlePageHide = () => {
+      pendingStore.clear()
+      onPageHideRef.current?.()
+    }
+    window.addEventListener('pagehide', handlePageHide)
+    return () => {
+      window.removeEventListener('pagehide', handlePageHide)
+    }
+  }, [pendingStore])
+
+  const cancelBlock = useCallback(() => {
+    pendingStore.clear()
+  }, [pendingStore])
+
+  const confirmProceed = useCallback(() => {
+    const pending = pendingStore.getSnapshot()
+    if (!pending) return
+    pendingStore.clear()
+    pending.action()
+  }, [pendingStore])
+
+  const requestGuardedAction = useCallback(
+    (action: () => void, dialogOverride?: UnsavedGuardDialogCopy): boolean => {
+      if (!isEffectivelyActiveNow()) {
+        action()
+        return true
+      }
+      pendingStore.set({ action, dialog: dialogOverride })
+      return false
+    },
+    [isEffectivelyActiveNow, pendingStore],
+  )
+
+  const runWithoutGuard = useCallback(
+    async <T,>(action: () => Promise<T> | T): Promise<T> => action(),
+    [],
+  )
+
+  const isBlocked = effectiveActive && pendingAction !== null
+  const activeCopy = pendingAction?.dialog ?? dialog
+  const dialogProps = useMemo(
+    () => ({
+      open: isBlocked,
+      onOpenChange: (nextOpen: boolean) => {
+        if (!nextOpen) cancelBlock()
+      },
+      title: activeCopy?.title ?? ACCOUNTS_UNSAVED_DIALOG_COPY.title!,
+      description:
+        activeCopy?.description ?? ACCOUNTS_UNSAVED_DIALOG_COPY.description!,
+      warningNote: activeCopy?.warningNote,
+      confirmLabel:
+        activeCopy?.confirmLabel ?? ACCOUNTS_UNSAVED_DIALOG_COPY.confirmLabel!,
+      cancelLabel:
+        activeCopy?.cancelLabel ?? ACCOUNTS_UNSAVED_DIALOG_COPY.cancelLabel!,
+      confirmVariant:
+        activeCopy?.confirmVariant ??
+        ACCOUNTS_UNSAVED_DIALOG_COPY.confirmVariant,
+      onConfirm: () => {
+        confirmProceed()
+      },
+    }),
+    [isBlocked, activeCopy, cancelBlock, confirmProceed],
+  )
+
+  return {
+    isActive: effectiveActive,
+    isBlocked,
+    blockSource: isBlocked ? 'action' : null,
+    hasPendingAction: isBlocked,
+    confirmProceed,
+    cancelBlock,
+    requestGuardedAction,
+    runWithoutGuard,
+    dialogProps,
+  }
+}
+
+let clientJobIdemCounter = 0
+
+function createClientJobIdempotencyKey(action: AccountJobAction): string {
+  clientJobIdemCounter += 1
+  if (
+    typeof crypto !== 'undefined' &&
+    typeof crypto.randomUUID === 'function'
+  ) {
+    return `accjob-${action}-${crypto.randomUUID()}`
+  }
+  return `accjob-${action}-${Date.now().toString(36)}-${clientJobIdemCounter.toString(36)}`
+}
+
+function isChannelOnlyFilterScope(filter: AccountJobScopeFilter): boolean {
+  const hasChannel = Boolean(
+    (filter.channel && filter.channel !== 'all') ||
+      (filter.channelId && filter.channelId !== 'all') ||
+      (filter.sourceType && filter.sourceType !== 'all'),
+  )
+  const hasOther = Boolean(
+    (filter.status && filter.status !== 'all') ||
+      (filter.groupId && filter.groupId !== 'all') ||
+      (filter.keyword && filter.keyword.trim().length > 0),
+  )
+  return hasChannel && !hasOther
+}
 
 type BatchRetryPayload =
   | { kind: 'import'; refresh: boolean; items: AccountCreateItemInput[] }
@@ -217,15 +507,35 @@ function buildDeleteScopeSignature(
   return `filter|${ctx.sessionEpoch}|${ctx.channel}|${ctx.status}|${ctx.group}|${ctx.committedSearch}`
 }
 
-export function AccountsPage({
+interface AccountsPageContentProps extends AccountsPageProps {
+  unsavedGuard: UseUnsavedGuardResult
+  hasRouterGuard: boolean
+  detailDirty: boolean
+  onDetailDirtyChange: (dirty: boolean) => void
+  guardCallbacksRef: MutableRefObject<AccountsPageGuardCallbacks>
+}
+
+function AccountsPageContent({
   urlSearch,
   onUpdateUrlSearch,
-}: AccountsPageProps) {
+  onViewOperationInTaskLogs,
+  onViewAccountCalls,
+  unsavedGuard,
+  hasRouterGuard,
+  detailDirty,
+  onDetailDirtyChange,
+  guardCallbacksRef,
+}: AccountsPageContentProps) {
   const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
+  const hasAccountJobs = Boolean(
+    typeof dataSource.previewAccountJob === 'function' &&
+      typeof dataSource.submitAccountJob === 'function',
+  )
   const canManage = Boolean(
-    dataSource.createAccounts ||
+    hasAccountJobs ||
+      dataSource.createAccounts ||
       dataSource.updateAccount ||
       dataSource.deleteAccounts ||
       dataSource.batchUpdateAccounts ||
@@ -253,6 +563,9 @@ export function AccountsPage({
   const pageSize: AccountsPageSize =
     urlSearch.page_size ?? normalizedResolution.normalized.page_size ?? 20
 
+  const unsavedGuardRef = useRef(unsavedGuard)
+  const detailDirtyRef = useRef(detailDirty)
+
   const lastNormalizedSigRef = useRef<string | null>(null)
   useEffect(() => {
     if (urlSearch.page_size !== undefined) {
@@ -265,7 +578,9 @@ export function AccountsPage({
       resolveNormalizedAccountsSearch(urlSearch)
     if (needsReplace) {
       lastNormalizedSigRef.current = sig
-      onUpdateUrlSearch(normalized, { replace: true })
+      void unsavedGuardRef.current.runWithoutGuard(() =>
+        onUpdateUrlSearch(normalized, { replace: true }),
+      )
     }
   }, [urlSearch, onUpdateUrlSearch])
 
@@ -293,6 +608,8 @@ export function AccountsPage({
     urlStateRef.current = { channel, status, page, pageSize }
     sessionEpochRef.current = session.sessionEpoch
     authenticatedRef.current = session.authenticated
+    unsavedGuardRef.current = unsavedGuard
+    detailDirtyRef.current = detailDirty
   })
 
   useEffect(() => {
@@ -353,10 +670,47 @@ export function AccountsPage({
   const [addModalEpoch, setAddModalEpoch] = useState<number | null>(null)
   const [importModalEpoch, setImportModalEpoch] = useState<number | null>(null)
   const [groupsModalEpoch, setGroupsModalEpoch] = useState<number | null>(null)
+  const [busyAccountIds, setBusyAccountIds] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  )
   const [rowActionBusy, setRowActionBusy] = useState(false)
   const [rowConfirmState, setRowConfirmState] = useState<
     (RowConfirmState & { epoch: number }) | null
   >(null)
+
+  // C02 多批次作业抽屉与统一预览/分组/提交弹窗状态（严格按 sessionEpoch 隔离）
+  const [jobsDrawerEpoch, setJobsDrawerEpoch] = useState<number | null>(null)
+  const [selectedJobId, setSelectedJobId] = useState<string | null>(null)
+  const [jobGroupPickerState, setJobGroupPickerState] =
+    useState<JobGroupPickerState | null>(null)
+  const [jobPreviewState, setJobPreviewState] =
+    useState<JobPreviewFlowState | null>(null)
+  const previewAbortRef = useRef<AbortController | null>(null)
+
+  const jobsDrawerOpen =
+    session.authenticated && jobsDrawerEpoch === session.sessionEpoch
+  const jobGroupPicker =
+    session.authenticated && jobGroupPickerState?.epoch === session.sessionEpoch
+      ? jobGroupPickerState
+      : null
+  const jobPreview =
+    session.authenticated && jobPreviewState?.epoch === session.sessionEpoch
+      ? jobPreviewState
+      : null
+
+  const setJobsDrawerOpen = useCallback(
+    (open: boolean) => {
+      setJobsDrawerEpoch(open ? session.sessionEpoch : null)
+    },
+    [session.sessionEpoch],
+  )
+
+  useEffect(() => {
+    return () => {
+      previewAbortRef.current?.abort()
+      previewAbortRef.current = null
+    }
+  }, [])
 
   const rowConfirm =
     session.authenticated && rowConfirmState?.epoch === session.sessionEpoch
@@ -474,13 +828,25 @@ export function AccountsPage({
     [selectionScopeKey],
   )
 
-  const handleOpenEditTab = useCallback(
+  const handleOpenSettingsTab = useCallback(
     (id: string) => {
       setDetailTarget((prev) => ({
         id,
         revision: prev.revision + 1,
         scopeKey: selectionScopeKey,
-        initialTab: 'edit',
+        initialTab: 'settings',
+      }))
+    },
+    [selectionScopeKey],
+  )
+
+  const handleOpenCredentialsTab = useCallback(
+    (id: string) => {
+      setDetailTarget((prev) => ({
+        id,
+        revision: prev.revision + 1,
+        scopeKey: selectionScopeKey,
+        initialTab: 'credentials',
       }))
     },
     [selectionScopeKey],
@@ -564,24 +930,58 @@ export function AccountsPage({
     [onUpdateUrlSearch],
   )
 
-  // 历史回放（浏览器前进/后退 popstate）时复位私有关键词与分组筛选（兼容基线要求）
+  const resetPrivateFiltersAndCloseDetail = useCallback(() => {
+    if (debounceTimerRef.current !== null) {
+      window.clearTimeout(debounceTimerRef.current)
+      debounceTimerRef.current = null
+    }
+    setSearchInput('')
+    committedSearchRef.current = ''
+    setCommittedSearch('')
+    setGroup('all')
+    setFilterRevision((rev) => rev + 1)
+    onDetailDirtyChange(false)
+    handleCloseDetail()
+  }, [handleCloseDetail, onDetailDirtyChange])
+
+  useLayoutEffect(() => {
+    guardCallbacksRef.current = {
+      onDiscard: () => {
+        resetPrivateFiltersAndCloseDetail()
+      },
+      onForcedBypass: () => {
+        onDetailDirtyChange(false)
+        handleCloseDetail()
+      },
+      onPageHide: () => {
+        onDetailDirtyChange(false)
+      },
+    }
+  }, [
+    guardCallbacksRef,
+    handleCloseDetail,
+    onDetailDirtyChange,
+    resetPrivateFiltersAndCloseDetail,
+  ])
+
+  // 历史回放（浏览器前进/后退 popstate）时复位私有关键词与分组筛选；
+  // 存在未保存修改且非强制旁路时绝不无条件关闭详情抽屉，严格尊重离页守卫
   useEffect(() => {
     if (typeof window === 'undefined') return
     const handlePopState = () => {
-      if (debounceTimerRef.current !== null) {
-        window.clearTimeout(debounceTimerRef.current)
-        debounceTimerRef.current = null
+      if (detailDirtyRef.current && !isForcedNavigationBypassActive()) {
+        if (!hasRouterGuard) {
+          unsavedGuardRef.current.requestGuardedAction(
+            resetPrivateFiltersAndCloseDetail,
+          )
+        }
+        return
       }
-      setSearchInput('')
-      committedSearchRef.current = ''
-      setCommittedSearch('')
-      setGroup('all')
-      setFilterRevision((rev) => rev + 1)
-      handleCloseDetail()
+      resetPrivateFiltersAndCloseDetail()
     }
     window.addEventListener('popstate', handlePopState)
     return () => window.removeEventListener('popstate', handlePopState)
-  }, [handleCloseDetail])
+  }, [hasRouterGuard, resetPrivateFiltersAndCloseDetail])
 
   // 6. 可取消异步列表查询（严格不含 search/group 原文，仅以 filterRevision 隔离）
   const accountsQuery = useQuery({
@@ -625,6 +1025,13 @@ export function AccountsPage({
       ? null
       : activeDetailId
 
+  // 详情抽屉关闭或当前记录离页时同步清空脏态，避免残留守卫阻断后续导航
+  useEffect(() => {
+    if (effectiveDetailId === null) {
+      onDetailDirtyChange(false)
+    }
+  }, [effectiveDetailId, onDetailDirtyChange])
+
   // 越界页码自动回落至有效末页：同一筛选作用域内最多自动 replace 回落一次，防后端总数持续变化造成死循环
   const lastFallbackScopeRef = useRef<string | null>(null)
   useEffect(() => {
@@ -650,14 +1057,16 @@ export function AccountsPage({
         data,
       )
     }
-    onUpdateUrlSearch(
-      buildAccountsSearch({
-        channel,
-        status,
-        page: targetPage,
-        pageSize,
-      }),
-      { replace: true },
+    void unsavedGuardRef.current.runWithoutGuard(() =>
+      onUpdateUrlSearch(
+        buildAccountsSearch({
+          channel,
+          status,
+          page: targetPage,
+          pageSize,
+        }),
+        { replace: true },
+      ),
     )
   }, [
     data,
@@ -675,9 +1084,19 @@ export function AccountsPage({
   // 7. 本页受控选择（复用共享 useTableSelection 原语：按作用域隔离、刷新自动取交集剪枝、支持 Shift 连选）
   const listRef = useRef<HTMLDivElement>(null)
   useLayoutEffect(() => {
+    if (
+      hasPendingReturnSnapshot('/accounts', {
+        sessionEpoch: sessionEpochRef.current,
+      })
+    ) {
+      return
+    }
     const list = listRef.current
     if (!list) return
-    const scroller = isMobile ? list.closest('main') : list
+    const scroller = isMobile
+      ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]') ??
+          list.closest('main'))
+      : list
     if (scroller) {
       scroller.scrollTop = 0
       scroller.scrollLeft = 0
@@ -703,17 +1122,25 @@ export function AccountsPage({
     activeId: effectiveDetailId,
     orderedIds: visibleIds,
     onSelect: (nextId) => {
-      setDetailTarget((prev) => ({
-        id: nextId,
-        revision: prev.revision + 1,
-        scopeKey: selectionScopeKey,
-        initialTab: 'overview',
-      }))
+      // 快捷键 Alt+↑/↓ 与分页按钮统一经过同一未保存离页守卫
+      unsavedGuard.requestGuardedAction(() => {
+        onDetailDirtyChange(false)
+        setDetailTarget((prev) => ({
+          id: nextId,
+          revision: prev.revision + 1,
+          scopeKey: selectionScopeKey,
+          initialTab: 'overview',
+        }))
+      })
     },
     shortcutDisabled:
+      unsavedGuard.isBlocked ||
       addModalOpen ||
       importModalOpen ||
       groupsModalOpen ||
+      jobsDrawerOpen ||
+      Boolean(jobGroupPicker) ||
+      Boolean(jobPreview) ||
       Boolean(rowConfirm) ||
       Boolean(probeConfirm) ||
       Boolean(probeOutcome) ||
@@ -783,48 +1210,63 @@ export function AccountsPage({
 
   const handleChannelChange = (nextChannel: AccountChannelFilter) => {
     if (nextChannel === channel) return
-    handleClearSelection()
-    handleCloseDetail()
-    onUpdateUrlSearch(
-      buildAccountsSearch({
-        channel: nextChannel,
-        status,
-        page: 1,
-        pageSize,
-      }),
-    )
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      handleClearSelection()
+      handleCloseDetail()
+      void unsavedGuard.runWithoutGuard(() =>
+        onUpdateUrlSearch(
+          buildAccountsSearch({
+            channel: nextChannel,
+            status,
+            page: 1,
+            pageSize,
+          }),
+        ),
+      )
+    })
   }
 
   const handleStatusChange = (nextStatus: AccountStatusFilter) => {
     if (nextStatus === status) return
-    handleClearSelection()
-    handleCloseDetail()
-    onUpdateUrlSearch(
-      buildAccountsSearch({
-        channel,
-        status: nextStatus,
-        page: 1,
-        pageSize,
-      }),
-    )
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      handleClearSelection()
+      handleCloseDetail()
+      void unsavedGuard.runWithoutGuard(() =>
+        onUpdateUrlSearch(
+          buildAccountsSearch({
+            channel,
+            status: nextStatus,
+            page: 1,
+            pageSize,
+          }),
+        ),
+      )
+    })
   }
 
   const handleGroupChange = (nextGroup: string) => {
     if (nextGroup === group) return
-    setGroup(nextGroup)
-    setFilterRevision((rev) => rev + 1)
-    handleClearSelection()
-    handleCloseDetail()
-    if (page > 1) {
-      runCoordinatedUrlUpdate(
-        buildAccountsSearch({
-          channel,
-          status,
-          page: 1,
-          pageSize,
-        }),
-      )
-    }
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      setGroup(nextGroup)
+      setFilterRevision((rev) => rev + 1)
+      handleClearSelection()
+      handleCloseDetail()
+      if (page > 1) {
+        void unsavedGuard.runWithoutGuard(() =>
+          runCoordinatedUrlUpdate(
+            buildAccountsSearch({
+              channel,
+              status,
+              page: 1,
+              pageSize,
+            }),
+          ),
+        )
+      }
+    })
   }
 
   const handleApplyMobileFilters = (draft: MobileFilterDraft) => {
@@ -833,52 +1275,62 @@ export function AccountsPage({
     const groupChanged = draft.group !== group
     if (!channelChanged && !statusChanged && !groupChanged) return
 
-    handleClearSelection()
-    handleCloseDetail()
-    if (groupChanged) {
-      setGroup(draft.group)
-      setFilterRevision((rev) => rev + 1)
-    }
-    if (channelChanged || statusChanged || page > 1) {
-      runCoordinatedUrlUpdate(
-        buildAccountsSearch({
-          channel: draft.channel,
-          status: draft.status,
-          page: 1,
-          pageSize,
-        }),
-      )
-    }
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      handleClearSelection()
+      handleCloseDetail()
+      if (groupChanged) {
+        setGroup(draft.group)
+        setFilterRevision((rev) => rev + 1)
+      }
+      if (channelChanged || statusChanged || page > 1) {
+        void unsavedGuard.runWithoutGuard(() =>
+          runCoordinatedUrlUpdate(
+            buildAccountsSearch({
+              channel: draft.channel,
+              status: draft.status,
+              page: 1,
+              pageSize,
+            }),
+          ),
+        )
+      }
+    })
   }
 
   const handleClearAllFilters = () => {
-    if (debounceTimerRef.current !== null) {
-      window.clearTimeout(debounceTimerRef.current)
-      debounceTimerRef.current = null
-    }
-    const privateChanged = group !== 'all' || committedSearch !== ''
-    const urlChanged = channel !== 'all' || status !== 'all' || page !== 1
+    unsavedGuard.requestGuardedAction(() => {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
+      const privateChanged = group !== 'all' || committedSearch !== ''
+      const urlChanged = channel !== 'all' || status !== 'all' || page !== 1
 
-    setSearchInput('')
-    committedSearchRef.current = ''
-    setCommittedSearch('')
-    setGroup('all')
-    if (privateChanged) {
-      setFilterRevision((rev) => rev + 1)
-    }
-    handleClearSelection()
-    handleCloseDetail()
+      onDetailDirtyChange(false)
+      setSearchInput('')
+      committedSearchRef.current = ''
+      setCommittedSearch('')
+      setGroup('all')
+      if (privateChanged) {
+        setFilterRevision((rev) => rev + 1)
+      }
+      handleClearSelection()
+      handleCloseDetail()
 
-    if (urlChanged) {
-      runCoordinatedUrlUpdate(
-        buildAccountsSearch({
-          channel: 'all',
-          status: 'all',
-          page: 1,
-          pageSize,
-        }),
-      )
-    }
+      if (urlChanged) {
+        void unsavedGuard.runWithoutGuard(() =>
+          runCoordinatedUrlUpdate(
+            buildAccountsSearch({
+              channel: 'all',
+              status: 'all',
+              page: 1,
+              pageSize,
+            }),
+          ),
+        )
+      }
+    })
   }
 
   const refreshAfterMutation = useCallback(async () => {
@@ -888,6 +1340,391 @@ export function AccountsPage({
     })
     await queryClient.invalidateQueries({ queryKey: ['overview'] })
   }, [queryClient])
+
+  // 409 冲突刷新专用严格重拉：仅当活跃账号查询真实重拉成功时才 resolve，失败显式抛错以保留冲突态
+  const refreshAfterConflict = useCallback(async () => {
+    await queryClient.refetchQueries(
+      { queryKey: accountsQueryKeyRef.current, type: 'active' },
+      { throwOnError: true },
+    )
+    await Promise.allSettled([
+      queryClient.invalidateQueries({ queryKey: ['account-groups-catalog'] }),
+      queryClient.invalidateQueries({ queryKey: ['overview'] }),
+    ])
+  }, [queryClient])
+
+  // C02 共享多批次作业缓存与单一可见性感知轮询器（终态合并静默刷新当前台账）
+  const accountJobs = useAdminAccountJobs({
+    autoLoad: hasAccountJobs,
+    onAnyJobFinished: () => {
+      void refreshAfterMutation()
+    },
+  })
+
+  const handleOpenJobsDrawer = useCallback(
+    (operationId?: string) => {
+      if (operationId) {
+        setSelectedJobId(operationId)
+        accountJobs.markRead(operationId)
+      } else if (!selectedJobId && accountJobs.operations.length > 0) {
+        setSelectedJobId(accountJobs.operations[0]!.operationId)
+      }
+      setJobsDrawerOpen(true)
+    },
+    [accountJobs, selectedJobId, setJobsDrawerOpen],
+  )
+
+  // ---------------------------------------------------------------------------
+  // C02 统一三范围（filter / ids / single）× 六动作（probe / refresh / enable / disable / group / delete）
+  // 预览 → 分组选择 → 确认 → 异步并行提交（零全局忙锁，支持多批次并发提交）
+  // ---------------------------------------------------------------------------
+
+  const runAccountJobPreview = useCallback(
+    async (
+      action: AccountJobAction,
+      scope: AccountJobScope,
+      scopeLabel: string,
+      params?: AccountJobParams,
+      groupDisplayName?: string,
+    ) => {
+      if (typeof dataSource.previewAccountJob !== 'function') return
+      previewAbortRef.current?.abort()
+      const controller = new AbortController()
+      previewAbortRef.current = controller
+
+      const startEpoch = sessionEpochRef.current
+      const freshIdemKey = createClientJobIdempotencyKey(action)
+
+      setJobPreviewState({
+        epoch: startEpoch,
+        action,
+        scope,
+        scopeLabel,
+        params,
+        groupDisplayName,
+        loading: true,
+        preview: null,
+        previewError: null,
+        idempotencyKey: freshIdemKey,
+        submitError: null,
+        scopeChanged: false,
+        idempotencyConflict: false,
+        outcomeUnknown: false,
+        submitting: false,
+      })
+
+      try {
+        const previewRes = await dataSource.previewAccountJob(
+          {
+            action,
+            scope,
+            ...(params ? { params } : {}),
+          },
+          controller.signal,
+        )
+        if (
+          controller.signal.aborted ||
+          !mountedRef.current ||
+          sessionEpochRef.current !== startEpoch
+        ) {
+          return
+        }
+        setJobPreviewState((prev) => {
+          if (
+            !prev ||
+            prev.epoch !== startEpoch ||
+            prev.idempotencyKey !== freshIdemKey
+          ) {
+            return prev
+          }
+          return {
+            ...prev,
+            loading: false,
+            preview: previewRes,
+            previewError: null,
+          }
+        })
+      } catch (err) {
+        if (
+          controller.signal.aborted ||
+          isAbortError(err) ||
+          !mountedRef.current ||
+          sessionEpochRef.current !== startEpoch
+        ) {
+          return
+        }
+        setJobPreviewState((prev) => {
+          if (
+            !prev ||
+            prev.epoch !== startEpoch ||
+            prev.idempotencyKey !== freshIdemKey
+          ) {
+            return prev
+          }
+          return {
+            ...prev,
+            loading: false,
+            preview: null,
+            previewError: resolveSafeMutationErrorMessage(
+              err,
+              '预览作业影响范围失败，请稍后重试。',
+            ),
+          }
+        })
+      } finally {
+        if (previewAbortRef.current === controller) {
+          previewAbortRef.current = null
+        }
+      }
+    },
+    [dataSource],
+  )
+
+  const handleRequestAccountJob = useCallback(
+    (
+      action: AccountJobAction,
+      scope: AccountJobScope,
+      scopeLabel: string,
+    ) => {
+      if (!hasAccountJobs) return
+      if (scope.kind === 'ids' && scope.accountIds.length === 0) {
+        toast.warning('当前页未勾选任何账号，无法提交批量作业。')
+        return
+      }
+      if (action === 'group') {
+        setJobGroupPickerState({
+          epoch: sessionEpochRef.current,
+          scope,
+          scopeLabel,
+        })
+        return
+      }
+      void runAccountJobPreview(action, scope, scopeLabel)
+    },
+    [hasAccountJobs, runAccountJobPreview],
+  )
+
+  // Scope 1 筛选动作触发前：若存在 200ms 防抖窗口内尚未提交的关键词，先取消防抖、校验非凭据并同步对齐
+  const alignPendingSearchBeforeFilterScope = useCallback((): {
+    ok: boolean
+    keyword: string
+  } => {
+    const pendingKeyword = searchInput.trim()
+    if (pendingKeyword !== committedSearchRef.current) {
+      if (debounceTimerRef.current !== null) {
+        window.clearTimeout(debounceTimerRef.current)
+        debounceTimerRef.current = null
+      }
+      if (
+        pendingKeyword.length > 0 &&
+        looksLikeCredentialString(pendingKeyword)
+      ) {
+        toast.error(
+          '不支持使用凭据原文作为筛选关键词，请改用账号邮箱、ID 或分组。',
+        )
+        return { ok: false, keyword: '' }
+      }
+      commitSearchValue(pendingKeyword)
+    } else if (
+      pendingKeyword.length > 0 &&
+      looksLikeCredentialString(pendingKeyword)
+    ) {
+      toast.error(
+        '不支持使用凭据原文作为筛选关键词，请改用账号邮箱、ID 或分组。',
+      )
+      return { ok: false, keyword: '' }
+    }
+    return { ok: true, keyword: pendingKeyword }
+  }, [searchInput, commitSearchValue])
+
+  const handleRequestFilterJob = useCallback(
+    (action: AccountJobAction) => {
+      const aligned = alignPendingSearchBeforeFilterScope()
+      if (!aligned.ok) return
+      const effectiveKeyword = aligned.keyword
+
+      const filterPayload: AccountJobScopeFilter = {
+        statusMode: 'effective',
+      }
+      if (channel !== 'all') filterPayload.channel = channel
+      if (status !== 'all') filterPayload.status = status
+      if (group !== 'all') filterPayload.groupId = group
+      if (effectiveKeyword.length > 0) {
+        filterPayload.keyword = effectiveKeyword
+      }
+
+      const scopeLabel =
+        channel === 'all' &&
+        status === 'all' &&
+        group === 'all' &&
+        effectiveKeyword.length === 0
+          ? '按当前筛选（全池账号）'
+          : '按当前筛选全部账号'
+
+      handleRequestAccountJob(
+        action,
+        { kind: 'filter', filter: filterPayload },
+        scopeLabel,
+      )
+    },
+    [
+      alignPendingSearchBeforeFilterScope,
+      channel,
+      status,
+      group,
+      handleRequestAccountJob,
+    ],
+  )
+
+  const handleRequestIdsJob = useCallback(
+    (action: AccountJobAction, targetItems: readonly AccountRecord[]) => {
+      const accountIds = targetItems.map((item) => item.id)
+      handleRequestAccountJob(
+        action,
+        { kind: 'ids', accountIds },
+        `当前页已选 ${accountIds.length} 个账号`,
+      )
+    },
+    [handleRequestAccountJob],
+  )
+
+  const handleRequestSingleJob = useCallback(
+    (action: AccountJobAction, item: AccountRecord) => {
+      handleRequestAccountJob(
+        action,
+        { kind: 'single', accountId: item.id },
+        `单个账号（${item.identifier}）`,
+      )
+    },
+    [handleRequestAccountJob],
+  )
+
+  const handleConfirmAccountJobSubmit = useCallback(async () => {
+    if (
+      !jobPreview ||
+      jobPreview.loading ||
+      !jobPreview.preview ||
+      jobPreview.submitting ||
+      jobPreview.scopeChanged ||
+      jobPreview.idempotencyConflict ||
+      typeof dataSource.submitAccountJob !== 'function'
+    ) {
+      return
+    }
+    const current = jobPreview
+    const preview = current.preview
+    if (!preview || preview.matchedCount === 0 || preview.eligibleCount === 0) {
+      return
+    }
+
+    const startEpoch = sessionEpochRef.current
+    const requiresPhrase =
+      current.action === 'delete' &&
+      (preview.requiresConfirmPhrase ||
+        (current.scope.kind === 'filter' &&
+          (preview.isUnfilteredAllPool ||
+            isChannelOnlyFilterScope(current.scope.filter))))
+
+    const submitParams: AccountJobParams | undefined =
+      current.action === 'delete'
+        ? {
+            confirmDelete: true,
+            ...(requiresPhrase ? { confirmPhrase: 'DELETE' } : {}),
+          }
+        : current.params
+
+    setJobPreviewState((prev) =>
+      prev && prev.idempotencyKey === current.idempotencyKey
+        ? { ...prev, submitting: true, submitError: null, outcomeUnknown: false }
+        : prev,
+    )
+
+    try {
+      const result = await dataSource.submitAccountJob({
+        action: current.action,
+        scope: current.scope,
+        ...(submitParams ? { params: submitParams } : {}),
+        previewDigest: preview.previewDigest,
+        expectedGeneration: preview.accountsGeneration,
+        idempotencyKey: current.idempotencyKey,
+      })
+
+      if (!mountedRef.current || sessionEpochRef.current !== startEpoch) {
+        return
+      }
+
+      setJobPreviewState(null)
+      accountJobs.trackOperation(result.operation)
+
+      if (current.scope.kind === 'ids' && current.action === 'delete') {
+        handleClearSelection()
+      }
+      if (
+        current.scope.kind === 'single' &&
+        current.action === 'delete' &&
+        effectiveDetailId === current.scope.accountId
+      ) {
+        handleCloseDetail()
+      }
+
+      const actionLabel = formatAdminActionLabel(current.action)
+      toast.success(
+        result.idempotentReplay
+          ? `已复用同意图批次：${actionLabel}`
+          : `已提交批量作业：${actionLabel}`,
+        {
+          action: {
+            label: '查看进度',
+            onClick: () => handleOpenJobsDrawer(result.operation.operationId),
+          },
+        },
+      )
+    } catch (err) {
+      if (!mountedRef.current || sessionEpochRef.current !== startEpoch) {
+        return
+      }
+      const isScopeChanged =
+        err instanceof ConsoleServiceError && err.code === 'scope_changed'
+      const isIdempotencyConflict =
+        err instanceof ConsoleServiceError &&
+        err.code === 'idempotency_conflict'
+      const isUnknown = isUnknownOutcomeError(err)
+      const safeMsg = isScopeChanged
+        ? '目标范围自预览后已发生变化（账号数据已被更新），请重新预览核对最新范围后再提交。'
+        : isIdempotencyConflict
+          ? '幂等键冲突（409）：当前请求键已关联其他载荷，已禁用原键重试；请点击「重新预览」生成新请求键后再提交。'
+          : isUnknown
+            ? '提交请求超时或连接中断，无法确认服务端是否已受理；请先打开作业抽屉刷新核查，切勿重复提交。'
+            : resolveSafeMutationErrorMessage(
+                err,
+                '提交批量作业失败，请核对条件后重试。',
+              )
+
+      setJobPreviewState((prev) =>
+        prev && prev.idempotencyKey === current.idempotencyKey
+          ? {
+              ...prev,
+              submitting: false,
+              scopeChanged: isScopeChanged,
+              idempotencyConflict: isIdempotencyConflict,
+              outcomeUnknown: isUnknown,
+              submitError: safeMsg,
+            }
+          : prev,
+      )
+      if (isUnknown) {
+        void accountJobs.refreshNow()
+      }
+    }
+  }, [
+    jobPreview,
+    dataSource,
+    accountJobs,
+    handleClearSelection,
+    effectiveDetailId,
+    handleCloseDetail,
+    handleOpenJobsDrawer,
+  ])
 
   const handleManualRefresh = async () => {
     if (isFetching) return
@@ -906,18 +1743,28 @@ export function AccountsPage({
     )
   }
 
-  // 行内快捷运维动作（表尾操作列直达启停 / 解除冷却 / 刷新凭据 / 删除）
+  // 行内快捷运维动作（按账号 ID 隔离局部忙态，绝不锁死其他行或并发作业）
   const handleRowToggleStatus = useCallback(
     async (item: AccountRecord) => {
-      if (rowActionBusy || typeof dataSource.updateAccount !== 'function') {
+      if (
+        busyAccountIds.has(item.id) ||
+        typeof dataSource.updateAccount !== 'function'
+      ) {
         return
       }
       const nextDisabled = item.status !== 'disabled'
-      setRowActionBusy(true)
+      setBusyAccountIds((prev) => {
+        const next = new Set(prev)
+        next.add(item.id)
+        return next
+      })
       try {
         await dataSource.updateAccount({
           accountId: item.id,
           status: nextDisabled ? '禁用' : '正常',
+          ...(data?.generation !== undefined
+            ? { expectedGeneration: data.generation }
+            : {}),
         })
         toast.success(nextDisabled ? '已禁用该账号' : '已启用该账号')
         await refreshAfterMutation()
@@ -929,21 +1776,32 @@ export function AccountsPage({
           ),
         )
       } finally {
-        if (mountedRef.current) setRowActionBusy(false)
+        if (mountedRef.current) {
+          setBusyAccountIds((prev) => {
+            if (!prev.has(item.id)) return prev
+            const next = new Set(prev)
+            next.delete(item.id)
+            return next
+          })
+        }
       }
     },
-    [dataSource, refreshAfterMutation, rowActionBusy],
+    [busyAccountIds, data?.generation, dataSource, refreshAfterMutation],
   )
 
   const handleRowClearCooldown = useCallback(
     async (item: AccountRecord) => {
       if (
-        rowActionBusy ||
+        busyAccountIds.has(item.id) ||
         typeof dataSource.clearAccountCooldown !== 'function'
       ) {
         return
       }
-      setRowActionBusy(true)
+      setBusyAccountIds((prev) => {
+        const next = new Set(prev)
+        next.add(item.id)
+        return next
+      })
       try {
         const res = await dataSource.clearAccountCooldown(item.id)
         if (res.cleared) {
@@ -957,10 +1815,17 @@ export function AccountsPage({
           resolveSafeMutationErrorMessage(err, '解除冷却失败，请稍后重试。'),
         )
       } finally {
-        if (mountedRef.current) setRowActionBusy(false)
+        if (mountedRef.current) {
+          setBusyAccountIds((prev) => {
+            if (!prev.has(item.id)) return prev
+            const next = new Set(prev)
+            next.delete(item.id)
+            return next
+          })
+        }
       }
     },
-    [dataSource, refreshAfterMutation, rowActionBusy],
+    [busyAccountIds, dataSource, refreshAfterMutation],
   )
 
   const handleConfirmRowAction = useCallback(async () => {
@@ -1015,17 +1880,22 @@ export function AccountsPage({
   const handlePageSizeChange = (nextSizeNum: number) => {
     const nextSize = parseAccountsPageSize(nextSizeNum) ?? 20
     if (nextSize === pageSize && page === 1) return
-    writeAccountsPageSizePreference(nextSize)
-    handleClearSelection()
-    handleCloseDetail()
-    onUpdateUrlSearch(
-      buildAccountsSearch({
-        channel,
-        status,
-        page: 1,
-        pageSize: nextSize,
-      }),
-    )
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      writeAccountsPageSizePreference(nextSize)
+      handleClearSelection()
+      handleCloseDetail()
+      void unsavedGuard.runWithoutGuard(() =>
+        onUpdateUrlSearch(
+          buildAccountsSearch({
+            channel,
+            status,
+            page: 1,
+            pageSize: nextSize,
+          }),
+        ),
+      )
+    })
   }
 
   const handlePageChange = (nextPage: number) => {
@@ -1035,16 +1905,21 @@ export function AccountsPage({
       Math.max(1, data.totalPages),
     )
     if (safeNext === page) return
-    handleClearSelection()
-    handleCloseDetail()
-    onUpdateUrlSearch(
-      buildAccountsSearch({
-        channel,
-        status,
-        page: safeNext,
-        pageSize,
-      }),
-    )
+    unsavedGuard.requestGuardedAction(() => {
+      onDetailDirtyChange(false)
+      handleClearSelection()
+      handleCloseDetail()
+      void unsavedGuard.runWithoutGuard(() =>
+        onUpdateUrlSearch(
+          buildAccountsSearch({
+            channel,
+            status,
+            page: safeNext,
+            pageSize,
+          }),
+        ),
+      )
+    })
   }
 
   // ---------------------------------------------------------------------------
@@ -1643,12 +2518,19 @@ export function AccountsPage({
       return
     }
 
+    let effectiveSearchForDelete = committedSearch
+    if (scope === 'filter') {
+      const aligned = alignPendingSearchBeforeFilterScope()
+      if (!aligned.ok) return
+      effectiveSearchForDelete = aligned.keyword
+    }
+
     const sigAtFetch = buildDeleteScopeSignature(scope, {
       sessionEpoch: session.sessionEpoch,
       channel,
       status,
       group,
-      committedSearch,
+      committedSearch: effectiveSearchForDelete,
       selectedIds: selection.selectedList,
     })
 
@@ -1660,7 +2542,7 @@ export function AccountsPage({
               channel,
               status,
               group,
-              search: committedSearch,
+              search: effectiveSearchForDelete,
             }
           : scope === 'channel'
             ? { channel }
@@ -1690,13 +2572,18 @@ export function AccountsPage({
         return
       }
 
-      const equivalentToAll = scope === 'filter' && !hasActiveFilters
+      const hasEffectiveFilters =
+        channel !== 'all' ||
+        status !== 'all' ||
+        group !== 'all' ||
+        effectiveSearchForDelete !== ''
+      const equivalentToAll = scope === 'filter' && !hasEffectiveFilters
       const equivalentToChannel =
         scope === 'filter' &&
         channel !== 'all' &&
         status === 'all' &&
         group === 'all' &&
-        committedSearch === ''
+        effectiveSearchForDelete === ''
       const requiresPhrase =
         scope === 'channel' ||
         scope === 'all' ||
@@ -1901,11 +2788,252 @@ export function AccountsPage({
   // 桌面端始终固定渲染数据表格；手机端（≤640px）自动渲染单列卡片流
   const showTable = !isMobile && !isInitialError
   const isEmpty = Boolean(data) && items.length === 0
-  const globalBusy =
-    probeRunning ||
-    fetchingDeleteIds ||
-    rowActionBusy ||
-    Boolean(batchProgress?.running)
+  // C02 启用并行作业流后移除全页 globalBusy 冻结；仅本地串行导入/旧回退流保持局部忙态
+  const legacySyncBusy =
+    !hasAccountJobs && (probeRunning || fetchingDeleteIds || rowActionBusy)
+  const globalBusy = legacySyncBusy || Boolean(batchProgress?.running)
+
+  const jobNamedGroups = useMemo(
+    () => availableGroups.filter((g) => g.id !== UNGROUPED_OPTION_VALUE),
+    [availableGroups],
+  )
+
+  const jobPreviewRequiresPhrase = Boolean(
+    jobPreview &&
+      jobPreview.action === 'delete' &&
+      jobPreview.preview &&
+      (jobPreview.preview.requiresConfirmPhrase ||
+        (jobPreview.scope.kind === 'filter' &&
+          (jobPreview.preview.isUnfilteredAllPool ||
+            isChannelOnlyFilterScope(jobPreview.scope.filter)))),
+  )
+
+  const jobPreviewSummaryItems = useMemo<ConfirmActionSummaryItem[]>(() => {
+    if (!jobPreview) return []
+    const itemsList: ConfirmActionSummaryItem[] = [
+      { label: '作用范围', value: jobPreview.scopeLabel },
+    ]
+    if (jobPreview.action === 'group' && jobPreview.groupDisplayName) {
+      itemsList.push({ label: '目标分组', value: jobPreview.groupDisplayName })
+    }
+    if (jobPreview.preview) {
+      const p = jobPreview.preview
+      itemsList.push(
+        { label: '范围摘要', value: p.scopeSummary },
+        { label: '命中账号数', value: `${p.matchedCount} 个` },
+        {
+          label: '预计执行数',
+          value: `${p.eligibleCount} 个`,
+          tone:
+            jobPreview.action === 'delete' && p.eligibleCount > 0
+              ? 'danger'
+              : 'default',
+        },
+        {
+          label: '预计跳过数',
+          value: `${p.skippedCount} 个`,
+          tone: p.skippedCount > 0 ? 'warning' : 'default',
+        },
+      )
+    }
+    return itemsList
+  }, [jobPreview])
+
+  const jobPreviewConfirmDisabled = Boolean(
+    !jobPreview ||
+      jobPreview.loading ||
+      Boolean(jobPreview.previewError) ||
+      !jobPreview.preview ||
+      jobPreview.preview.matchedCount === 0 ||
+      jobPreview.preview.eligibleCount === 0 ||
+      jobPreview.scopeChanged ||
+      jobPreview.idempotencyConflict ||
+      jobPreview.outcomeUnknown,
+  )
+
+  const [pendingReturnTarget, setPendingReturnTarget] = useState<{
+    epoch: number
+    channel: AccountChannelFilter
+    status: AccountStatusFilter
+    group: string
+    page: number
+    pageSize: AccountsPageSize
+  } | null>(null)
+
+  const handleViewAllTaskLogs = useCallback(
+    (operationId: string) => {
+      if (!onViewOperationInTaskLogs || !canTriggerConsoleHandoff('J05')) {
+        return
+      }
+      const runJump = () => {
+        const scrollContainerSelector = isMobile
+          ? '[data-slot="app-canvas"]'
+          : '[data-slot="table-scroll"]'
+        const scrollTop = isMobile
+          ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+              ?.scrollTop ??
+              listRef.current?.closest('main')?.scrollTop ??
+              0)
+          : (listRef.current?.scrollTop ?? 0)
+        saveConsoleReturnSnapshot(
+          '/accounts',
+          {
+            filters: {
+              channel: urlStateRef.current.channel,
+              status: urlStateRef.current.status,
+              ...(groupRef.current && groupRef.current !== 'all'
+                ? { group: groupRef.current }
+                : {}),
+            },
+            page: urlStateRef.current.page,
+            pageSize: urlStateRef.current.pageSize,
+            scrollTop,
+            scrollContainerSelector,
+          },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        const published = publishConsoleHandoff(
+          { flowId: 'J05', operationId },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        if (!published) return
+        setJobsDrawerOpen(false)
+        void onViewOperationInTaskLogs(operationId)
+      }
+      unsavedGuardRef.current.requestGuardedAction(runJump)
+    },
+    [onViewOperationInTaskLogs, setJobsDrawerOpen, isMobile],
+  )
+
+  const canTriggerJ04 =
+    Boolean(onViewAccountCalls) && canTriggerConsoleHandoff('J04')
+
+  const handleViewAccountCalls = useCallback(
+    (item: AccountRecord) => {
+      if (!onViewAccountCalls || !canTriggerConsoleHandoff('J04')) {
+        return
+      }
+      const runJump = () => {
+        const scrollContainerSelector = isMobile
+          ? '[data-slot="app-canvas"]'
+          : '[data-slot="table-scroll"]'
+        const scrollTop = isMobile
+          ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+              ?.scrollTop ??
+              listRef.current?.closest('main')?.scrollTop ??
+              0)
+          : (listRef.current?.scrollTop ?? 0)
+        saveConsoleReturnSnapshot(
+          '/accounts',
+          {
+            filters: {
+              channel: urlStateRef.current.channel,
+              status: urlStateRef.current.status,
+              ...(groupRef.current && groupRef.current !== 'all'
+                ? { group: groupRef.current }
+                : {}),
+            },
+            page: urlStateRef.current.page,
+            pageSize: urlStateRef.current.pageSize,
+            scrollTop,
+            scrollContainerSelector,
+            focusTargetId: `account-detail-trigger:${item.id}`,
+          },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        // J04 严禁传邮箱或可读标识，仅传递稳定不透明 accountId
+        const published = publishConsoleHandoff(
+          { flowId: 'J04', accountId: item.id },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        if (!published) return
+        handleCloseDetail()
+        void onViewAccountCalls(item.id)
+      }
+      unsavedGuardRef.current.requestGuardedAction(runJump)
+    },
+    [onViewAccountCalls, isMobile, handleCloseDetail],
+  )
+
+  const activeReturnTarget =
+    pendingReturnTarget && pendingReturnTarget.epoch === session.sessionEpoch
+      ? pendingReturnTarget
+      : null
+  const maxAvailablePageForReturn = data ? Math.max(1, data.totalPages) : null
+  const returnPageMatched =
+    !activeReturnTarget ||
+    page === activeReturnTarget.page ||
+    (maxAvailablePageForReturn !== null &&
+      activeReturnTarget.page > maxAvailablePageForReturn &&
+      page === maxAvailablePageForReturn)
+  const returnTargetMatched =
+    !activeReturnTarget ||
+    (channel === activeReturnTarget.channel &&
+      status === activeReturnTarget.status &&
+      group === activeReturnTarget.group &&
+      pageSize === activeReturnTarget.pageSize &&
+      returnPageMatched)
+  const accountsReturnDomReady =
+    Boolean(data) && !isFetching && returnTargetMatched
+
+  useConsoleReturnRestore('/accounts', {
+    sessionEpoch: session.sessionEpoch,
+    ready: session.authenticated,
+    domReady: accountsReturnDomReady,
+    onRestoreSnapshot: (snapshot) => {
+      const nextChannel: AccountChannelFilter =
+        snapshot.filters.channel === 'chatgpt' ||
+        snapshot.filters.channel === 'vivify' ||
+        snapshot.filters.channel === 'igly'
+          ? snapshot.filters.channel
+          : 'all'
+      const nextStatus: AccountStatusFilter =
+        snapshot.filters.status === 'normal' ||
+        snapshot.filters.status === 'limited' ||
+        snapshot.filters.status === 'abnormal' ||
+        snapshot.filters.status === 'disabled'
+          ? snapshot.filters.status
+          : 'all'
+      const nextGroup =
+        typeof snapshot.filters.group === 'string' &&
+        snapshot.filters.group.trim()
+          ? snapshot.filters.group.trim()
+          : 'all'
+      const nextPageSize =
+        parseAccountsPageSize(snapshot.pageSize) ??
+        urlStateRef.current.pageSize
+      const nextPage =
+        typeof snapshot.page === 'number' && snapshot.page >= 1
+          ? snapshot.page
+          : 1
+
+      setPendingReturnTarget({
+        epoch: sessionEpochRef.current,
+        channel: nextChannel,
+        status: nextStatus,
+        group: nextGroup,
+        page: nextPage,
+        pageSize: nextPageSize,
+      })
+
+      if (nextGroup !== groupRef.current) {
+        groupRef.current = nextGroup
+        setGroup(nextGroup)
+        setFilterRevision((rev) => rev + 1)
+      }
+      void unsavedGuardRef.current.runWithoutGuard(() =>
+        onUpdateUrlSearch(
+          buildAccountsSearch({
+            channel: nextChannel,
+            status: nextStatus,
+            page: nextPage,
+            pageSize: nextPageSize,
+          }),
+          { replace: true },
+        ),
+      )
+    },
+  })
 
   return (
     <div
@@ -1941,6 +3069,11 @@ export function AccountsPage({
         canManage={canManage}
         selectedCount={selection.selectedCount}
         globalBusy={globalBusy}
+        hasAccountJobs={hasAccountJobs}
+        activeJobsCount={accountJobs.activeCount}
+        totalJobsCount={accountJobs.operations.length}
+        unreadJobsCount={accountJobs.unreadCount}
+        jobsPollError={accountJobs.lastPollError}
         minimizedProgress={
           batchProgress && batchProgress.minimized ? batchProgress : null
         }
@@ -1962,6 +3095,10 @@ export function AccountsPage({
         onOpenAddModal={() => setAddModalOpen(true)}
         onOpenImportModal={() => setImportModalOpen(true)}
         onOpenGroupsModal={() => setGroupsModalOpen(true)}
+        onRequestFilterJob={hasAccountJobs ? handleRequestFilterJob : undefined}
+        onOpenJobsDrawer={
+          hasAccountJobs ? () => handleOpenJobsDrawer() : undefined
+        }
         onRequestGlobalProbe={handleRequestGlobalProbe}
         onRequestGlobalDelete={(scope) => void handleRequestGlobalDelete(scope)}
         onRestoreMinimizedProgress={() =>
@@ -2014,6 +3151,7 @@ export function AccountsPage({
       >
         <div
           ref={listRef}
+          data-slot="table-scroll"
           role="region"
           aria-label="账号列表内容"
           aria-busy={isInitialLoading}
@@ -2079,12 +3217,16 @@ export function AccountsPage({
               showSkeleton={showInitialSkeleton}
               privacyMasked={privacyMasked}
               canManage={canManage}
-              rowBusy={globalBusy}
+              busyAccountIds={busyAccountIds}
+              rowBusy={legacySyncBusy}
               columnVisibility={columnVisibility.visible}
               onToggleRow={handleToggleRow}
               onToggleAllPage={handleToggleAllPage}
               onOpenDetail={handleOpenDetail}
-              onOpenEdit={canManage ? handleOpenEditTab : undefined}
+              onOpenSettings={canManage ? handleOpenSettingsTab : undefined}
+              onOpenCredentials={
+                canManage ? handleOpenCredentialsTab : undefined
+              }
               onToggleStatus={
                 canManage && typeof dataSource.updateAccount === 'function'
                   ? (item) => void handleRowToggleStatus(item)
@@ -2095,13 +3237,20 @@ export function AccountsPage({
                   ? (item) => void handleRowClearCooldown(item)
                   : undefined
               }
+              onRequestSingleJob={
+                canManage && hasAccountJobs ? handleRequestSingleJob : undefined
+              }
               onRequestRefresh={
-                canManage && typeof dataSource.refreshAccounts === 'function'
+                canManage &&
+                !hasAccountJobs &&
+                typeof dataSource.refreshAccounts === 'function'
                   ? (item) => setRowConfirm({ kind: 'refresh', item })
                   : undefined
               }
               onRequestDelete={
-                canManage && typeof dataSource.deleteAccounts === 'function'
+                canManage &&
+                !hasAccountJobs &&
+                typeof dataSource.deleteAccounts === 'function'
                   ? (item) => setRowConfirm({ kind: 'delete', item })
                   : undefined
               }
@@ -2130,12 +3279,13 @@ export function AccountsPage({
         </div>
       </div>
 
-      {/* DawmUI 居中微磨砂浮岛批量操作栏（0px 挤压表体） */}
+      {/* DawmUI 居中微磨砂浮岛批量操作栏（0px 挤压表体，直露六项无更多） */}
       <BulkActionBar
         selectedItems={selectedItems}
         availableGroups={availableGroups}
         canManage={canManage}
-        busy={globalBusy}
+        busy={legacySyncBusy}
+        onRequestJobAction={hasAccountJobs ? handleRequestIdsJob : undefined}
         onClearSelection={handleClearSelection}
         onMutated={async () => {
           await refreshAfterMutation()
@@ -2166,19 +3316,342 @@ export function AccountsPage({
         onApply={handleApplyMobileFilters}
       />
 
-      {/* 账号详情与管理抽屉（支持本页连续翻阅；默认概览页零额外请求） */}
+      {/* 账号详情与管理抽屉（四页签职责分离；支持本页连续翻阅；默认账号详情页零额外请求） */}
       <AccountDetailDrawer
         accountId={effectiveDetailId}
         openRevision={detailTarget.revision}
         initialTab={detailTarget.initialTab}
         selectedRecord={selectedDetailRecord}
         availableGroups={availableGroups}
+        accountsGeneration={data?.generation}
         canManage={canManage}
         isMobile={isMobile}
         pager={detailPager}
+        unsavedGuard={unsavedGuard}
+        onDirtyChange={onDetailDirtyChange}
         onClose={handleCloseDetail}
         onAccountMutated={refreshAfterMutation}
+        onRefreshConflict={refreshAfterConflict}
+        onRequestSingleAccountJob={
+          canManage && hasAccountJobs ? handleRequestSingleJob : undefined
+        }
+        onViewAccountCalls={canTriggerJ04 ? handleViewAccountCalls : undefined}
       />
+
+      {/* 账号抽屉统一未保存离页守卫确认框（覆盖路由跳转、浏览器后退/前进、Alt+↑/↓ 翻阅、切页签与关抽屉） */}
+      <ConfirmActionDialog {...unsavedGuard.dialogProps} />
+
+      {/* C02 多批次并行作业共享抽屉（关闭绝不取消后台任务） */}
+      {canManage && hasAccountJobs && (
+        <>
+          <AdminOperationDrawer
+            open={jobsDrawerOpen}
+            onOpenChange={setJobsDrawerOpen}
+            operations={accountJobs.operations}
+            selectedOperationId={selectedJobId}
+            onSelectOperation={(opId) => setSelectedJobId(opId)}
+            unreadIds={accountJobs.unreadIds}
+            onMarkRead={accountJobs.markRead}
+            onOperationUpdated={accountJobs.updateOperation}
+            onRefreshOperations={accountJobs.refreshNow}
+            pollError={accountJobs.lastPollError}
+            onViewAllTaskLogs={
+              onViewOperationInTaskLogs ? handleViewAllTaskLogs : undefined
+            }
+            isMobile={isMobile}
+          />
+
+          {/* C02 分组动作前置分组选择弹窗 */}
+          <Dialog
+            open={Boolean(jobGroupPicker)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen) setJobGroupPickerState(null)
+            }}
+          >
+            <DialogContent
+              side="center"
+              className="w-[min(420px,calc(100vw-24px))] space-y-3.5"
+            >
+              <div className="pr-8">
+                <DialogTitle>选择目标账号分组</DialogTitle>
+                <DialogDescription className="mt-1">
+                  {jobGroupPicker?.scopeLabel} · 选择目标分组后将先执行只读预览再确认提交。
+                </DialogDescription>
+              </div>
+
+              <div className="console-scroll max-h-60 space-y-1 overflow-y-auto">
+                {jobNamedGroups.length === 0 ? (
+                  <p className="py-3 text-center text-[12.5px] text-[var(--muted-foreground)]">
+                    暂无自定义分组，可先在「更多 → 分组管理」中创建。
+                  </p>
+                ) : (
+                  jobNamedGroups.map((opt) => (
+                    <button
+                      key={opt.id}
+                      type="button"
+                      onClick={() => {
+                        if (!jobGroupPicker) return
+                        const picker = jobGroupPicker
+                        setJobGroupPickerState(null)
+                        void runAccountJobPreview(
+                          'group',
+                          picker.scope,
+                          picker.scopeLabel,
+                          { groupId: opt.id },
+                          opt.name,
+                        )
+                      }}
+                      className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-transparent px-3 py-2 text-left text-[13px] text-[var(--foreground)] transition-colors hover:border-[var(--border)] hover:bg-[var(--elevated)]"
+                    >
+                      <span className="truncate font-medium">{opt.name}</span>
+                    </button>
+                  ))
+                )}
+
+                <div className="my-1.5 border-t border-[var(--border)]" />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!jobGroupPicker) return
+                    const picker = jobGroupPicker
+                    setJobGroupPickerState(null)
+                    void runAccountJobPreview(
+                      'group',
+                      picker.scope,
+                      picker.scopeLabel,
+                      { clearGroup: true },
+                      '取消分组（未分组）',
+                    )
+                  }}
+                  className="flex w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--status-limited)] transition-colors hover:bg-[var(--elevated)]"
+                >
+                  取消分组（变为未分组）
+                </button>
+              </div>
+
+              <div className="flex justify-end border-t border-[var(--border)] pt-3">
+                <Button
+                  variant="outline"
+                  size="sm"
+                  onClick={() => setJobGroupPickerState(null)}
+                >
+                  取消
+                </Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+
+          {/* C02 统一作业预览与确认对话框 */}
+          <ConfirmActionDialog
+            open={Boolean(jobPreview)}
+            onOpenChange={(nextOpen) => {
+              if (!nextOpen && !jobPreview?.submitting) {
+                previewAbortRef.current?.abort()
+                setJobPreviewState(null)
+              }
+            }}
+            title={
+              jobPreview
+                ? `确认批量作业：${formatAdminActionLabel(jobPreview.action)}`
+                : '确认批量作业'
+            }
+            description={
+              jobPreview?.action === 'delete'
+                ? '删除操作不可撤销，提交后服务端将原子冻结目标集合并异步执行；如范围内有账号不符合资格将被跳过。'
+                : '提交后服务端将原子冻结当前预览目标集合并在后台异步执行，支持多批次并发运行，不阻塞页面继续操作。'
+            }
+            summaryItems={jobPreviewSummaryItems}
+            warningNote={
+              jobPreview?.preview?.isUnfilteredAllPool
+                ? jobPreview.action === 'delete'
+                  ? '高危警告：当前未设置任何筛选条件，本次删除将覆盖全池所有账号！必须输入 DELETE 确认后才可执行。'
+                  : '注意：当前未设置任何筛选条件，本次作业将覆盖全池所有账号，请核对数量后再提交。'
+                : jobPreviewRequiresPhrase
+                  ? '高危警告：当前范围等价于删除整条渠道全部账号，必须输入 DELETE 确认后才可执行。'
+                  : undefined
+            }
+            confirmPhrase={jobPreviewRequiresPhrase ? 'DELETE' : undefined}
+            confirmVariant={
+              jobPreview?.action === 'delete' ? 'destructive' : 'primary'
+            }
+            confirmLabel={
+              jobPreview?.action === 'delete' ? '确认提交删除作业' : '确认提交作业'
+            }
+            submittingLabel="正在提交作业…"
+            submitting={Boolean(jobPreview?.submitting)}
+            confirmDisabled={jobPreviewConfirmDisabled}
+            onConfirm={handleConfirmAccountJobSubmit}
+          >
+            {jobPreview?.loading && (
+              <div className="flex items-center gap-2 rounded-lg border border-[var(--border)] bg-[var(--canvas)] px-3 py-2.5 text-[12.5px] text-[var(--muted-foreground)]">
+                <Loader2
+                  className="size-4 animate-spin text-[var(--primary-text)]"
+                  aria-hidden="true"
+                />
+                <span>正在预览目标范围与执行资格…</span>
+              </div>
+            )}
+
+            {jobPreview?.previewError && (
+              <div
+                role="alert"
+                className="flex items-center justify-between gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
+              >
+                <span>{jobPreview.previewError}</span>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() =>
+                    void runAccountJobPreview(
+                      jobPreview.action,
+                      jobPreview.scope,
+                      jobPreview.scopeLabel,
+                      jobPreview.params,
+                      jobPreview.groupDisplayName,
+                    )
+                  }
+                  className="h-7 shrink-0 px-2 text-[11.5px]"
+                >
+                  重新预览
+                </Button>
+              </div>
+            )}
+
+            {jobPreview?.preview && jobPreview.preview.matchedCount === 0 && (
+              <div
+                role="alert"
+                className="rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
+              >
+                当前范围未匹配任何账号，无法提交作业。
+              </div>
+            )}
+
+            {jobPreview?.preview &&
+              jobPreview.preview.matchedCount > 0 &&
+              jobPreview.preview.eligibleCount === 0 && (
+                <div
+                  role="alert"
+                  className="rounded-lg border border-[var(--status-limited-border)] bg-[var(--status-limited-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
+                >
+                  命中的 {jobPreview.preview.matchedCount} 个账号均不符合本次动作资格，无需提交作业。
+                </div>
+              )}
+
+            {jobPreview?.preview &&
+              jobPreview.preview.skippedCount > 0 &&
+              Object.keys(jobPreview.preview.skipReasons).length > 0 && (
+                <div className="space-y-1 rounded-lg border border-[var(--border)] bg-[var(--canvas)]/70 px-3 py-2 text-[12px]">
+                  <div className="font-medium text-[var(--muted-foreground)]">
+                    跳过原因分布
+                  </div>
+                  <ul className="space-y-0.5 text-[var(--foreground)] num-tabular">
+                    {Object.entries(jobPreview.preview.skipReasons).map(
+                      ([reason, count]) => (
+                        <li
+                          key={reason}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span>{formatAccountJobReasonLabel(reason)}</span>
+                          <span className="font-medium">{count} 个</span>
+                        </li>
+                      ),
+                    )}
+                  </ul>
+                </div>
+              )}
+
+            {jobPreview?.preview &&
+              jobPreview.preview.sampleTargets.length > 0 && (
+                <div className="space-y-1 rounded-lg border border-[var(--border)] bg-[var(--canvas)]/50 px-3 py-2 text-[11.5px]">
+                  <div className="font-medium text-[var(--muted-foreground)]">
+                    目标抽样（前{' '}
+                    {Math.min(5, jobPreview.preview.sampleTargets.length)} 项）
+                  </div>
+                  <ul className="space-y-1">
+                    {jobPreview.preview.sampleTargets
+                      .slice(0, 5)
+                      .map((sample) => (
+                        <li
+                          key={sample.accountId}
+                          className="flex items-center justify-between gap-2"
+                        >
+                          <span className="min-w-0 truncate text-[var(--foreground)]">
+                            {sample.label}
+                          </span>
+                          <span
+                            className={cn(
+                              'shrink-0 text-[11px]',
+                              sample.eligible
+                                ? 'text-[var(--status-normal)]'
+                                : 'text-[var(--muted-foreground)]',
+                            )}
+                          >
+                            {sample.eligible
+                              ? '将执行'
+                              : `跳过：${formatAccountJobReasonLabel(sample.skipReason)}`}
+                          </span>
+                        </li>
+                      ))}
+                  </ul>
+                </div>
+              )}
+
+            {jobPreview?.submitError && (
+              <div
+                role="alert"
+                className="flex flex-col gap-2 rounded-lg border border-[var(--status-abnormal-border)] bg-[var(--status-abnormal-bg)] px-3 py-2 text-[12px] text-[var(--foreground)]"
+              >
+                <div className="flex items-start gap-2">
+                  <AlertTriangle
+                    className="mt-0.5 size-4 shrink-0 text-[var(--status-abnormal)]"
+                    aria-hidden="true"
+                  />
+                  <span>{jobPreview.submitError}</span>
+                </div>
+                {(jobPreview.scopeChanged || jobPreview.idempotencyConflict) && (
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() =>
+                        void runAccountJobPreview(
+                          jobPreview.action,
+                          jobPreview.scope,
+                          jobPreview.scopeLabel,
+                          jobPreview.params,
+                          jobPreview.groupDisplayName,
+                        )
+                      }
+                      className="h-7 gap-1 px-2.5 text-[11.5px]"
+                    >
+                      <RefreshCw className="size-3.5" aria-hidden="true" />
+                      <span>重新预览</span>
+                    </Button>
+                  </div>
+                )}
+                {jobPreview.outcomeUnknown && (
+                  <div className="flex justify-end">
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => {
+                        setJobPreviewState(null)
+                        handleOpenJobsDrawer()
+                      }}
+                      className="h-7 px-2.5 text-[11.5px]"
+                    >
+                      打开作业抽屉核查
+                    </Button>
+                  </div>
+                )}
+              </div>
+            )}
+          </ConfirmActionDialog>
+        </>
+      )}
 
       {/* 行级快捷操作二次确认（刷新授权凭据 / 删除账号） */}
       {canManage && rowConfirm && (
@@ -2478,4 +3951,96 @@ export function AccountsPage({
       )}
     </div>
   )
+}
+
+function AccountsPageWithRouterGuard(props: AccountsPageProps) {
+  const { auth } = useConsoleServices()
+  const session = useAuthSession()
+  const [detailDirty, setDetailDirty] = useState(false)
+  const callbacksRef = useRef<AccountsPageGuardCallbacks>({
+    onDiscard: () => {},
+    onForcedBypass: () => {},
+    onPageHide: () => {},
+  })
+
+  const unsavedGuard = useUnsavedGuard({
+    active: detailDirty,
+    bypass: !session.authenticated,
+    shouldBypass: () => !auth.getSession().authenticated,
+    guardSearchChange: true,
+    onDiscard: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onDiscard()
+    },
+    onForcedBypass: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onForcedBypass()
+    },
+    onPageHide: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onPageHide()
+    },
+    dialog: ACCOUNTS_UNSAVED_DIALOG_COPY,
+  })
+
+  return (
+    <AccountsPageContent
+      {...props}
+      unsavedGuard={unsavedGuard}
+      hasRouterGuard={true}
+      detailDirty={detailDirty}
+      onDetailDirtyChange={setDetailDirty}
+      guardCallbacksRef={callbacksRef}
+    />
+  )
+}
+
+function AccountsPageStandaloneGuard(props: AccountsPageProps) {
+  const { auth } = useConsoleServices()
+  const session = useAuthSession()
+  const [detailDirty, setDetailDirty] = useState(false)
+  const callbacksRef = useRef<AccountsPageGuardCallbacks>({
+    onDiscard: () => {},
+    onForcedBypass: () => {},
+    onPageHide: () => {},
+  })
+
+  const unsavedGuard = useStandaloneUnsavedGuard({
+    active: detailDirty,
+    bypass: !session.authenticated,
+    shouldBypass: () => !auth.getSession().authenticated,
+    guardSearchChange: true,
+    onDiscard: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onDiscard()
+    },
+    onForcedBypass: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onForcedBypass()
+    },
+    onPageHide: () => {
+      setDetailDirty(false)
+      callbacksRef.current.onPageHide()
+    },
+    dialog: ACCOUNTS_UNSAVED_DIALOG_COPY,
+  })
+
+  return (
+    <AccountsPageContent
+      {...props}
+      unsavedGuard={unsavedGuard}
+      hasRouterGuard={false}
+      detailDirty={detailDirty}
+      onDetailDirtyChange={setDetailDirty}
+      guardCallbacksRef={callbacksRef}
+    />
+  )
+}
+
+export function AccountsPage(props: AccountsPageProps) {
+  const router = useRouter({ warn: false })
+  if (router) {
+    return <AccountsPageWithRouterGuard {...props} />
+  }
+  return <AccountsPageStandaloneGuard {...props} />
 }

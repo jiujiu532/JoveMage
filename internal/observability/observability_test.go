@@ -755,3 +755,137 @@ func TestCallRecorderO1RingBuffersMultiWrapOrderAndFind(t *testing.T) {
 		t.Fatalf("newest retained call must be found, ok=%v got=%+v", ok, found)
 	}
 }
+
+func TestC04RedactAuth_ProxyAtPasswordAndQuotedMultiSegmentCookies(t *testing.T) {
+	t.Parallel()
+
+	// 1. 含单个与多个 @ 的代理密码，且不跨路径/查询/引号边界误吞后续内容。
+	proxyCases := []struct {
+		name     string
+		in       string
+		wantLeak []string
+		wantKeep []string
+	}{
+		{
+			name:     "http_multi_at_with_path_at",
+			in:       `proxy failed: http://puser:p@ss@word@127.0.0.1:8888/api/@keep?x=1`,
+			wantLeak: []string{"puser", "p@ss@word", "ss@word"},
+			wantKeep: []string{"http://[REDACTED]@127.0.0.1:8888/api/@keep?x=1"},
+		},
+		{
+			name:     "socks5h_user_at_and_pass_at",
+			in:       `dial socks5h://alice@corp:my@sec@ret@10.0.0.8:1080 failed`,
+			wantLeak: []string{"alice@corp", "my@sec@ret", "sec@ret"},
+			wantKeep: []string{"socks5h://[REDACTED]@10.0.0.8:1080"},
+		},
+		{
+			name:     "quoted_url_does_not_cross_quote_boundary",
+			in:       `{"url":"https://u:p@ss@proxy.local:8443/v1","contact":"ops@example.com"}`,
+			wantLeak: []string{"p@ss"},
+			wantKeep: []string{`"https://[REDACTED]@proxy.local:8443/v1"`, `"contact":"ops@example.com"`},
+		},
+		{
+			name:     "url_without_userinfo_keeps_path_and_query_at",
+			in:       `https://example.com/users/@public?contact=help@example.com`,
+			wantLeak: nil,
+			wantKeep: []string{`https://example.com/users/@public?contact=help@example.com`},
+		},
+	}
+	for _, tc := range proxyCases {
+		got := RedactAuth(tc.in, 2000)
+		for _, leak := range tc.wantLeak {
+			if strings.Contains(got, leak) {
+				t.Fatalf("[%s] leaked %q in %q", tc.name, leak, got)
+			}
+		}
+		for _, keep := range tc.wantKeep {
+			if !strings.Contains(got, keep) {
+				t.Fatalf("[%s] expected %q in %q", tc.name, keep, got)
+			}
+		}
+	}
+
+	// 2. 多段引号包裹 Cookie / Set-Cookie 整段脱敏且保持引号配对与幂等性。
+	cookieCases := []struct {
+		name string
+		in   string
+		want string
+	}{
+		{
+			name: "double_quoted_equals",
+			in:   `Cookie="a=1; __Host-sid=SECRET_VAL_1; theme=dark" ok`,
+			want: `Cookie="[REDACTED]" ok`,
+		},
+		{
+			name: "json_header_cookie",
+			in:   `{"Cookie": "a=1; __Host-sid=SECRET_VAL_2", "status": 502}`,
+			want: `{"Cookie": "[REDACTED]", "status": 502}`,
+		},
+		{
+			name: "single_quoted_set_cookie",
+			in:   `Set-Cookie='a=1; __Secure-sid=SECRET_VAL_3; HttpOnly; Path=/' done`,
+			want: `Set-Cookie='[REDACTED]' done`,
+		},
+		{
+			name: "json_header_set_cookie",
+			in:   `{"Set-Cookie": "sid=SECRET_VAL_4; Path=/; Secure"}`,
+			want: `{"Set-Cookie": "[REDACTED]"}`,
+		},
+		{
+			name: "colon_double_quoted_cookie",
+			in:   `Cookie: "a=1; __Host-sid=SECRET_VAL_5"`,
+			want: `Cookie: "[REDACTED]"`,
+		},
+	}
+	for _, tc := range cookieCases {
+		got := RedactAuth(tc.in, 2000)
+		if got != tc.want {
+			t.Fatalf("[%s] RedactAuth = %q, want %q", tc.name, got, tc.want)
+		}
+		// 再次脱敏必须完全幂等（绝不重复拼接引号）。
+		if got2 := RedactAuth(got, 2000); got2 != tc.want {
+			t.Fatalf("[%s] RedactAuth not idempotent: second=%q want=%q", tc.name, got2, tc.want)
+		}
+	}
+}
+
+func TestRedactAuth_FastPathEquivalence(t *testing.T) {
+	t.Parallel()
+	for _, safe := range []string{
+		"gpt-image-2.6",
+		"req-valid-123",
+		"user-01@example.test",
+		"upstream timeout without secret",
+	} {
+		if mayContainSensitiveAuthText(safe) {
+			t.Fatalf("expected fast path (false) for safe input %q", safe)
+		}
+		if got := RedactAuth(safe, 256); got != safe {
+			t.Fatalf("RedactAuth(%q) = %q, want %q", safe, got, safe)
+		}
+	}
+
+	sensitiveCases := []struct {
+		raw       string
+		forbidden string
+	}{
+		{"Bearer SecretToken123456", "SecretToken123456"},
+		{"bEaReR MixedCase999", "MixedCase999"},
+		{"eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.sig12345", "eyJhbGciOiJIUzI1NiJ9"},
+		{"sk-1234567890abcdef1234", "sk-1234567890abcdef1234"},
+		{"rt_refreshsecret123", "rt_refreshsecret123"},
+		{"jm_live_secret123456", "jm_live_secret123456"},
+		{"http://alice:superpass@127.0.0.1:8080/x", "superpass"},
+		{"password=TopSecret123", "TopSecret123"},
+		{"Cookie: sid=MyCookieVal", "MyCookieVal"},
+	}
+	for _, tc := range sensitiveCases {
+		if !mayContainSensitiveAuthText(tc.raw) {
+			t.Fatalf("expected slow path (true) for sensitive input %q", tc.raw)
+		}
+		got := RedactAuth(tc.raw, 512)
+		if strings.Contains(got, tc.forbidden) {
+			t.Fatalf("RedactAuth(%q) leaked %q in %q", tc.raw, tc.forbidden, got)
+		}
+	}
+}

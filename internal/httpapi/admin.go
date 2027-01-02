@@ -64,6 +64,7 @@ func (s *Server) handleAPIModelCatalog(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleAPIStorageInfo(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r)
 		return

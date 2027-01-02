@@ -45,19 +45,25 @@ func TestMaskProxyURLHidesPassword(t *testing.T) {
 
 func TestMaskProxyCredentialsOnlyMasksWhenPresent(t *testing.T) {
 	cases := map[string]string{
-		"http://user:pass@127.0.0.1:8080":     "http://[REDACTED]@127.0.0.1:8080",
-		"socks5://alice:s3cret@10.0.0.8:1080": "socks5://[REDACTED]@10.0.0.8:1080",
-		"127.0.0.1:8080:alice:s3cret":         "http://[REDACTED]@127.0.0.1:8080",
-		"http://proxy.example:8080":           "http://proxy.example:8080",
-		"127.0.0.1:8080":                      "127.0.0.1:8080",
-		"socks5h://127.0.0.1:1080":            "socks5h://127.0.0.1:1080",
-		"":                                    "",
-		"plain text":                          "plain text",
+		"http://user:pass@127.0.0.1:8080":                             "http://[REDACTED]@127.0.0.1:8080",
+		"http://user:p@ss@w0rd@127.0.0.1:8080":                        "http://[REDACTED]@127.0.0.1:8080",
+		"https://dav:sec@ret@dav.example.com/root?email=a@b.com#x@y":  "https://[REDACTED]@dav.example.com/root?email=a@b.com#x@y",
+		"socks5://alice:s3cr@et@10.0.0.8:1080":                        "socks5://[REDACTED]@10.0.0.8:1080",
+		"127.0.0.1:8080:alice:s3cret":                                 "http://[REDACTED]@127.0.0.1:8080",
+		"http://proxy.example:8080":                                   "http://proxy.example:8080",
+		"https://example.com/path@keep?email=user@example.com":        "https://example.com/path@keep?email=user@example.com",
+		"127.0.0.1:8080":                                              "127.0.0.1:8080",
+		"socks5h://127.0.0.1:1080":                                    "socks5h://127.0.0.1:1080",
+		"":                                                            "",
+		"plain text":                                                  "plain text",
 	}
 	for in, want := range cases {
 		if got := MaskProxyCredentials(in); got != want {
 			t.Fatalf("MaskProxyCredentials(%q)=%q want %q", in, got, want)
 		}
+	}
+	if masked := MaskProxyURL("http://u:p@ss@10.0.0.9:8080"); strings.Contains(masked, "p@ss") || masked != "http://[REDACTED]@10.0.0.9:8080" {
+		t.Fatalf("MaskProxyURL with @ in password = %q", masked)
 	}
 }
 

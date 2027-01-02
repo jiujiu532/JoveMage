@@ -1655,7 +1655,18 @@ func (d *SQLGalleryTagDomain) setTagsLocked(
 				CurrentGeneration:  curGen,
 				PreviousGeneration: curGen,
 			}
-			return nil
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "image",
+				TargetID:    normRel,
+				TargetLabel: normRel,
+				ScopeKind:   "single",
+				Diff: map[string]any{
+					"tags":      map[string]any{"before": existingTags, "after": normTags},
+					"unchanged": true,
+				},
+				Summary:            fmt.Sprintf("设置图片标签 %s（无变化）", normRel),
+				SkipIdempotencyKey: true,
+			})
 		}
 
 		if repErr := replaceRelTagsTx(tx, relHash, normRel, normTags, nowMs); repErr != nil {
@@ -1664,6 +1675,18 @@ func (d *SQLGalleryTagDomain) setTagsLocked(
 		prevGen, nextGen, nextErr := d.store.NextDomainGeneration(tx, storage.DomainGallery, nowMs)
 		if nextErr != nil {
 			return nextErr
+		}
+		if auditErr := storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "image",
+			TargetID:    normRel,
+			TargetLabel: normRel,
+			ScopeKind:   "single",
+			Diff: map[string]any{
+				"tags": map[string]any{"before": existingTags, "after": normTags},
+			},
+			Summary: fmt.Sprintf("设置图片 %s 标签（%d 项）", normRel, len(normTags)),
+		}); auditErr != nil {
+			return auditErr
 		}
 		finalGen = nextGen
 		changed = true
@@ -1702,7 +1725,8 @@ func (d *SQLGalleryTagDomain) setTagsLocked(
 		return GalleryTagResult{}, nil, domainErr
 	}
 	if txErr != nil {
-		if errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded) {
+		if errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded) ||
+			errors.Is(txErr, storage.ErrAuditUnavailable) || errors.Is(txErr, storage.ErrAuditIdempotencyConflict) {
 			return GalleryTagResult{}, nil, txErr
 		}
 		return GalleryTagResult{}, nil, &GalleryUnavailableError{Err: txErr}
@@ -1787,12 +1811,36 @@ func (d *SQLGalleryTagDomain) deleteTagLocked(
 				CurrentGeneration:  curGen,
 				PreviousGeneration: curGen,
 			}
-			return nil
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "image_tag",
+				TargetID:    wanted,
+				TargetLabel: wanted,
+				ScopeKind:   "global",
+				Diff: map[string]any{
+					"tag":          wanted,
+					"removed_from": 0,
+				},
+				Summary:            fmt.Sprintf("全局删除图片标签 %s（未命中图片）", wanted),
+				SkipIdempotencyKey: true,
+			})
 		}
 
 		prevGen, nextGen, nextErr := d.store.NextDomainGeneration(tx, storage.DomainGallery, nowMs)
 		if nextErr != nil {
 			return nextErr
+		}
+		if auditErr := storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "image_tag",
+			TargetID:    wanted,
+			TargetLabel: wanted,
+			ScopeKind:   "global",
+			Diff: map[string]any{
+				"tag":          wanted,
+				"removed_from": removedFrom,
+			},
+			Summary: fmt.Sprintf("全局删除图片标签 %s（影响 %d 张图片）", wanted, removedFrom),
+		}); auditErr != nil {
+			return auditErr
 		}
 		finalGen = nextGen
 		changed = true
@@ -1831,7 +1879,8 @@ func (d *SQLGalleryTagDomain) deleteTagLocked(
 		return GalleryTagResult{}, nil, domainErr
 	}
 	if txErr != nil {
-		if errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded) {
+		if errors.Is(txErr, context.Canceled) || errors.Is(txErr, context.DeadlineExceeded) ||
+			errors.Is(txErr, storage.ErrAuditUnavailable) || errors.Is(txErr, storage.ErrAuditIdempotencyConflict) {
 			return GalleryTagResult{}, nil, txErr
 		}
 		return GalleryTagResult{}, nil, &GalleryUnavailableError{Err: txErr}

@@ -79,8 +79,10 @@ import {
   type DiagnosticResponseFormat,
 } from '@/lib/diagnosticValidation'
 import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
+import { useConsoleReturnRestore } from '@/lib/consoleHandoff'
 import { buildPrivateMediaLogicalPathFromRel } from '@/lib/mediaPaths'
 import { consumeOpsHandoff } from '@/lib/opsHandoff'
+import { parsePendingVerificationsPageSize } from '@/lib/preferences'
 import type { AccountChannel } from '@/lib/routes'
 import { cn } from '@/lib/utils'
 import { DebugViewTabs, type DebugActiveTab } from './DebugViewTabs'
@@ -88,6 +90,7 @@ import { DiagnosticEditDropzone } from './DiagnosticEditDropzone'
 import {
   PendingVerificationsWorkspace,
   type PendingFocusRequest,
+  type PendingRestoreScope,
   type PendingVerificationsWorkspaceHandle,
 } from './PendingVerificationsWorkspace'
 import {
@@ -140,10 +143,12 @@ export interface DebugCenterPageProps {
   hideInlineTabs?: boolean
   /** 对 source === 'image_task' 的待核验行或诊断成功任务打开共享任务详情弹窗 */
   onOpenTaskDetail?: (taskId: string) => void
-  /** 诊断失败且无权威任务号时引导管理员前往 /logs/tasks 人工核对 */
+  /** 诊断失败且无权威任务号时引导管理员前往 /logs 人工核对 */
   onNavigateToImageTasks?: () => void
   /** 诊断成功产物点击在图库定位（写入一次性 gallery_task 交接并跳转 /gallery） */
   onOpenTaskInGallery?: (taskId: string, imageIndex?: number) => void
+  /** C04 J13：待核验人工裁决审计历史跳转至 `/task-logs` */
+  onViewResolutionHistory?: (taskId: string) => void | Promise<unknown>
 }
 
 /** 1200s 单图测试执行期间接入统一离页守卫（仅在存在 TanStack Router 上下文时挂载） */
@@ -188,6 +193,7 @@ function DebugCenterWorkspace({
   onOpenTaskDetail,
   onNavigateToImageTasks,
   onOpenTaskInGallery,
+  onViewResolutionHistory,
 }: DebugCenterPageProps & {
   sessionEpoch: number
   authenticated: boolean
@@ -213,12 +219,19 @@ function DebugCenterWorkspace({
   const [pendingCount, setPendingCount] = React.useState<number | null>(null)
   const [pendingFocusRequest, setPendingFocusRequest] =
     React.useState<PendingFocusRequest | null>(null)
+  const [pendingRestoreScope, setPendingRestoreScope] =
+    React.useState<PendingRestoreScope | null>(null)
+  const [pendingReturnTarget, setPendingReturnTarget] = React.useState<{
+    tab: DebugActiveTab
+  } | null>(null)
+  const [pendingListSettled, setPendingListSettled] = React.useState(false)
   const [prevEffectiveTab, setPrevEffectiveTab] =
     React.useState<DebugActiveTab>(effectiveTab)
   if (prevEffectiveTab !== effectiveTab) {
     setPrevEffectiveTab(effectiveTab)
     if (effectiveTab === 'diagnose') {
       setPendingFocusRequest(null)
+      setPendingRestoreScope(null)
     }
   }
 
@@ -320,6 +333,8 @@ function DebugCenterWorkspace({
     (next: DebugActiveTab) => {
       if (next === effectiveTabRef.current) return
       setPendingFocusRequest(null)
+      setPendingRestoreScope(null)
+      setPendingReturnTarget(null)
       switchTab(next)
     },
     [switchTab],
@@ -356,6 +371,80 @@ function DebugCenterWorkspace({
     React.useState<ConsoleErrorInfo | null>(null)
 
   const catalogLoading = catalogManualLoading || catalogFetchPhase === 'loading'
+
+  // 同会话返回上下文恢复（例如从 J13 /task-logs 返回时切回「待核验」页签，待数据渲染后再恢复滚动与焦点）
+  const debugReturnDomReady = React.useMemo(() => {
+    if (!pendingReturnTarget) return true
+    if (pendingReturnTarget.tab === 'pending') {
+      return effectiveTab === 'pending' && pendingListSettled
+    }
+    return (
+      effectiveTab === 'diagnose' &&
+      (!canFetchCatalogs || catalogFetchPhase !== 'loading')
+    )
+  }, [
+    pendingReturnTarget,
+    effectiveTab,
+    pendingListSettled,
+    canFetchCatalogs,
+    catalogFetchPhase,
+  ])
+
+  useConsoleReturnRestore('/debug', {
+    sessionEpoch,
+    ready: authenticated,
+    domReady: debugReturnDomReady,
+    onRestoreSnapshot: (snapshot) => {
+      const targetTab: DebugActiveTab =
+        snapshot.filters.tab === 'pending' ? 'pending' : 'diagnose'
+      setPendingReturnTarget({ tab: targetTab })
+      if (targetTab === 'pending') {
+        const nextChannel =
+          snapshot.filters.channel === 'chatgpt' ||
+          snapshot.filters.channel === 'vivify' ||
+          snapshot.filters.channel === 'igly'
+            ? snapshot.filters.channel
+            : 'all'
+        const nextPage =
+          typeof snapshot.page === 'number' && snapshot.page >= 1
+            ? snapshot.page
+            : 1
+        const nextPageSize =
+          snapshot.pageSize !== undefined
+            ? (parsePendingVerificationsPageSize(snapshot.pageSize) ??
+              undefined)
+            : undefined
+        const restoreScope: PendingRestoreScope = {
+          channel: nextChannel,
+          page: nextPage,
+          ...(nextPageSize !== undefined ? { pageSize: nextPageSize } : {}),
+        }
+        if (
+          effectiveTabRef.current === 'pending' &&
+          pendingWorkspaceRef.current
+        ) {
+          pendingWorkspaceRef.current.restoreScope(restoreScope)
+        } else {
+          setPendingListSettled(false)
+          setPendingRestoreScope(restoreScope)
+          switchTab('pending')
+        }
+      } else if (effectiveTabRef.current !== 'diagnose') {
+        switchTab('diagnose')
+      }
+    },
+  })
+
+  React.useEffect(() => {
+    if (!pendingReturnTarget || !debugReturnDomReady) return
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) setPendingReturnTarget(null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [pendingReturnTarget, debugReturnDomReady])
 
   // -------------------------------------------------------------------------
   // 2. 单图测试请求参数（纯内存驻留，严禁写入 URL / history / Storage）
@@ -685,6 +774,8 @@ function DebugCenterWorkspace({
       setCatalogFetchPhase((prev) => (prev === 'loading' ? 'aborted' : prev))
       setParamsPopoverOpen(false)
       setPendingFocusRequest(null)
+      setPendingRestoreScope(null)
+      setPendingReturnTarget(null)
       setConfirmQuotaConsumption(false)
       setUnknownOutcomeLocked(false)
       setUnknownOutcomeAck(false)
@@ -1361,10 +1452,13 @@ function DebugCenterWorkspace({
           sessionEpoch={sessionEpoch}
           authenticated={authenticated}
           initialFocusRequest={pendingFocusRequest}
+          initialRestoreScope={pendingRestoreScope}
           onInitialFocusConsumed={handleConsumePendingFocus}
+          onListSettledChange={setPendingListSettled}
           onOpenTaskDetail={onOpenTaskDetail}
           onUnfilteredTotalChange={syncPendingCount}
           onResolvedMutate={() => void fetchPendingCountSummary()}
+          onViewResolutionHistory={onViewResolutionHistory}
         />
       ) : (
         /* ================================================================= */

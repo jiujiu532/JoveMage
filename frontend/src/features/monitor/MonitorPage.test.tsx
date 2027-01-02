@@ -19,6 +19,10 @@ import {
   ConsoleServicesProvider,
   type ConsoleServices,
 } from '@/contracts/context'
+import {
+  clearConsoleHandoff,
+  consumeConsoleHandoff,
+} from '@/lib/consoleHandoff'
 import { MonitorPage, type MonitorPageProps } from './MonitorPage'
 import { MonitorTrendChart } from './MonitorTrendChart'
 import { formatDurationMs } from './monitorFormat'
@@ -2349,5 +2353,40 @@ describe('MonitorPage (实时监控中心重构与全链路请求追踪)', () =>
     const eventRows = screen.getAllByRole('row').slice(1)
     expect(eventRows[0]?.textContent).toContain('14:00:05')
     expect(eventRows[1]?.textContent).toContain('14:00:02')
+  })
+
+  it('C04 · J03：已结束请求可在抽屉中经 J03 前往调用日志查看完整调用记录（带 allowBoundedRecheck），在途请求不暴露该入口', async () => {
+    clearConsoleHandoff()
+    const onNavigateToCalls = vi.fn()
+    renderMonitorPage({
+      pageProps: { onNavigateToCalls },
+      dataSource: createMockDataSource(),
+    })
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    // 点击已结束请求详情 -> 呈现「查看完整调用记录」并发布 J03（allowBoundedRecheck: true）
+    const finishedTrigger = screen.getByRole('button', {
+      name: '查看调用 rec11111 详情',
+    })
+    fireEvent.click(finishedTrigger)
+    await act(async () => {
+      await flushMicrotasks()
+    })
+
+    const dialog = screen.getByRole('dialog')
+    const fullRecordBtn = within(dialog).getByRole('button', {
+      name: /查看完整调用记录/,
+    })
+    fireEvent.click(fullRecordBtn)
+
+    expect(onNavigateToCalls).toHaveBeenCalledWith('rec11111web001')
+    const handoff = consumeConsoleHandoff(['J03'], { sessionEpoch: 1 })
+    expect(handoff?.payload).toEqual({
+      flowId: 'J03',
+      callId: 'rec11111web001',
+      allowBoundedRecheck: true,
+    })
   })
 })

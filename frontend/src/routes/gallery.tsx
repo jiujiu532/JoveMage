@@ -17,8 +17,12 @@ import {
 } from '@/components/layout/ConsoleShell'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
+import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
-import { setOpsHandoff } from '@/lib/opsHandoff'
+import {
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import {
   parseGalleryUrlSearch,
   sanitizeRedirectTarget,
@@ -37,6 +41,7 @@ function GalleryRouteComponent() {
   const queryClient = useQueryClient()
   const { auth } = useConsoleServices()
   const session = useAuthSession()
+  const isMobile = useIsMobileViewport()
   const basePath = (router.basepath || '/').replace(/\/+$/, '') || '/'
 
   if (!session.authenticated) {
@@ -92,13 +97,45 @@ function GalleryRouteComponent() {
             })
           }}
           onOpenTaskInPending={(taskId) => {
-            const ok = setOpsHandoff(
-              { kind: 'pending_task', taskId },
+            const scrollContainerSelector = isMobile
+              ? '[data-slot="app-canvas"]'
+              : '[data-slot="table-scroll"]'
+            const scrollEl = document.querySelector<HTMLElement>(
+              scrollContainerSelector,
+            )
+            saveConsoleReturnSnapshot(
+              '/gallery',
+              {
+                filters: {
+                  ...(search.channel ? { channel: search.channel } : {}),
+                  ...(search.start_date
+                    ? { start_date: search.start_date }
+                    : {}),
+                  ...(search.end_date ? { end_date: search.end_date } : {}),
+                },
+                page: search.page,
+                pageSize: search.page_size,
+                scrollTop: scrollEl?.scrollTop ?? 0,
+                scrollContainerSelector,
+              },
               { sessionEpoch: session.sessionEpoch },
             )
-            if (ok) {
+            const published = publishConsoleHandoff(
+              { flowId: 'J12', taskId },
+              { sessionEpoch: session.sessionEpoch },
+            )
+            if (published) {
               void navigate({ to: '/debug' })
             }
+          }}
+          onViewImageSource={() => {
+            void navigate({ to: '/logs', search: {} })
+          }}
+          onOpenStorage={() => {
+            void navigate({ to: '/storage' })
+          }}
+          onInspectStorageSync={() => {
+            void navigate({ to: '/storage/sync', search: {} })
           }}
         />
       </React.Suspense>

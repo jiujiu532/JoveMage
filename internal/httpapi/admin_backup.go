@@ -15,6 +15,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/backup"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -68,6 +69,7 @@ func (s *Server) logicBackup() LogicBackupController {
 
 // handleAPIBackups 路由 GET|HEAD|POST /api/backups。
 func (s *Server) handleAPIBackups(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	switch r.Method {
 	case http.MethodGet, http.MethodHead:
 		s.handleAPIBackupsList(w, r)
@@ -129,59 +131,107 @@ func (s *Server) handleAPIBackupsList(w http.ResponseWriter, r *http.Request) {
 
 // handleAPIBackupCreate 处理 POST /api/backups。
 func (s *Server) handleAPIBackupCreate(w http.ResponseWriter, r *http.Request) {
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	raw, parseErr := readOptionalBackupJSONObject(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "invalid_request", "创建备份请求格式错误")
 		s.writeBackupParseError(w, r, parseErr)
 		return
 	}
 	if ctrl := s.logicBackup(); ctrl != nil {
 		includeImages, err := strictBoolField(raw, "include_images", false)
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "invalid_request", "创建备份参数类型无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		encrypt, err := strictBoolField(raw, "encrypt", false)
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "invalid_request", "创建备份参数类型无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		passphrase, err := strictRawPasswordField(raw, "passphrase")
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "invalid_request", "创建备份密码字段类型无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		confirmPass, hasConfirm, err := strictOptionalRawPasswordField(raw, "confirm_passphrase")
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "invalid_request", "创建备份确认密码字段类型无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		if !encrypt && passphrase != "" {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "validation_error", "未开启加密开关时不可提交备份密码")
 			s.writeBackupError(w, r, http.StatusBadRequest, "validation_error", "未开启加密开关时不可提交备份密码")
 			return
 		}
 		if encrypt {
 			if strings.TrimSpace(passphrase) == "" {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "validation_error", "开启加密备份缺少非空密码")
 				s.writeBackupError(w, r, http.StatusBadRequest, "validation_error", "开启加密备份时必须填写非空备份密码")
 				return
 			}
 			if hasConfirm && passphrase != confirmPass {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_create", "backup", "", "创建备份", "validation_error", "两次输入的备份密码不一致")
 				s.writeBackupError(w, r, http.StatusBadRequest, "validation_error", "两次输入的备份密码不一致")
 				return
 			}
 		}
+		auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "backups",
+			Action:      "backup_create",
+			TargetType:  "backup",
+			TargetLabel: "创建逻辑备份",
+			ScopeKind:   ops.ScopeKindGlobal,
+			Scope: map[string]any{
+				"include_images": includeImages,
+				"encrypted":      encrypt,
+				"mode":           "logic",
+			},
+			Summary: "正在创建 jovemage-v3 逻辑备份",
+		})
+		if !auditOK {
+			return
+		}
 		summary, createErr := ctrl.Create(r.Context(), includeImages, passphrase)
 		if createErr != nil {
+			st, code := classifyBackupDomainErr("backup_create_failed", createErr)
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:     st,
+				ReasonCode: code,
+				Summary:    "创建逻辑备份未完成",
+			})
 			s.writeBackupDomainError(w, r, "backup_create_failed", "逻辑备份创建失败，请稍后重试", createErr)
 			return
 		}
-		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    summary.ID,
+			TargetLabel: firstNonEmptyAuditStr(summary.FileName, summary.ID),
+			Diff: map[string]any{
+				"file_name":      summary.FileName,
+				"size_bytes":     summary.SizeBytes,
+				"include_images": summary.IncludeImages,
+				"encrypted":      summary.Encrypted,
+				"format_version": summary.FormatVersion,
+			},
+			Summary: fmt.Sprintf("创建逻辑备份 %s（encrypted=%v, include_images=%v）", summary.FileName, summary.Encrypted, summary.IncludeImages),
+		})
+		resp := map[string]any{
 			"ok":             true,
 			"format_version": backup.LogicFormatVersion,
 			"item":           summary,
-		})
+		}
+		if opID := auditSess.OperationID(); opID != "" {
+			resp["operation_id"] = opID
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 		return
 	}
 
@@ -200,6 +250,17 @@ func (s *Server) handleAPIBackupCreate(w http.ResponseWriter, r *http.Request) {
 		s.writeBackupError(w, r, http.StatusServiceUnavailable, "backup_not_configured", "备份源数据目录与配置路径未配置")
 		return
 	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "backups",
+		Action:      "backup_create",
+		TargetType:  "backup",
+		TargetLabel: "创建实例备份",
+		ScopeKind:   ops.ScopeKindGlobal,
+		Summary:     "正在创建同版本备份归档",
+	})
+	if !auditOK {
+		return
+	}
 	summary, err := backup.Create(r.Context(), backup.CreateOptions{
 		BackupDir:   backupDir,
 		DataDir:     dataDir,
@@ -208,23 +269,46 @@ func (s *Server) handleAPIBackupCreate(w http.ResponseWriter, r *http.Request) {
 		Coordinator: s.SnapshotCoordinator,
 	})
 	if err != nil {
+		st, code := classifyBackupDomainErr("backup_create_failed", err)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: code,
+			Summary:    "创建备份未完成",
+		})
 		s.writeBackupDomainError(w, r, "backup_create_failed", "备份创建失败，请稍后重试", err)
 		return
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    summary.ID,
+		TargetLabel: firstNonEmptyAuditStr(summary.FileName, summary.ID),
+		Diff: map[string]any{
+			"file_name":  summary.FileName,
+			"size_bytes": summary.SizeBytes,
+		},
+		Summary: "已创建备份归档 " + firstNonEmptyAuditStr(summary.FileName, summary.ID),
+	})
+	resp := map[string]any{
 		"ok":   true,
 		"item": summary,
-	})
+	}
+	if opID := auditSess.OperationID(); opID != "" {
+		resp["operation_id"] = opID
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 }
 
 // handleAPIBackupDownload 处理 GET|HEAD /api/backups/:id/download：
 // 严格校验管理员会话 Cookie，禁止从静态目录直接暴露敏感归档，流式下载并附加 no-store 安全头。
+// 仅对 GET 实际数据传输记 backups.backup_download 审计（不含 HEAD），且严格只证实服务端传输结果。
 func (s *Server) handleAPIBackupDownload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodGet && r.Method != http.MethodHead {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	ctrl := s.logicBackup()
@@ -239,6 +323,18 @@ func (s *Server) handleAPIBackupDownload(w http.ResponseWriter, r *http.Request)
 	id := strings.TrimSpace(r.PathValue("id"))
 	fullPath, fileName, err := ctrl.ResolveDownloadPath(id)
 	if err != nil {
+		if r.Method == http.MethodGet {
+			if errors.Is(err, os.ErrNotExist) {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_download", "backup", id, id, "backup_not_found", "下载备份归档不存在")
+			} else {
+				st, code := classifyBackupDomainErr("backup_download_failed", err)
+				summary := "下载备份归档失败"
+				if st == ops.OpStatusRejected {
+					summary = "下载备份归档参数无效"
+				}
+				s.recordSyncOutcomeAudit(r, identity, "backups", "backup_download", "backup", id, id, st, code, summary)
+			}
+		}
 		if errors.Is(err, os.ErrNotExist) {
 			s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份文件不存在")
 			return
@@ -249,18 +345,63 @@ func (s *Server) handleAPIBackupDownload(w http.ResponseWriter, r *http.Request)
 	f, err := os.Open(fullPath)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
+			if r.Method == http.MethodGet {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_download", "backup", id, fileName, "backup_not_found", "指定的备份归档不存在")
+			}
 			s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份文件不存在")
 			return
+		}
+		if r.Method == http.MethodGet {
+			s.recordSyncOutcomeAudit(r, identity, "backups", "backup_download", "backup", id, fileName, ops.OpStatusFailed, "backup_download_failed", "打开备份归档发生 I/O 错误")
 		}
 		s.writeBackupError(w, r, http.StatusInternalServerError, "backup_download_failed", "打开备份文件失败")
 		return
 	}
 	defer f.Close()
 	info, err := f.Stat()
-	if err != nil || !info.Mode().IsRegular() {
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			if r.Method == http.MethodGet {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_download", "backup", id, fileName, "backup_not_found", "指定的备份归档不存在")
+			}
+			s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份文件不存在")
+			return
+		}
+		if r.Method == http.MethodGet {
+			s.recordSyncOutcomeAudit(r, identity, "backups", "backup_download", "backup", id, fileName, ops.OpStatusFailed, "backup_download_failed", "读取备份归档元信息发生 I/O 错误")
+		}
+		s.writeBackupError(w, r, http.StatusInternalServerError, "backup_download_failed", "打开备份文件失败")
+		return
+	}
+	if !info.Mode().IsRegular() {
+		if r.Method == http.MethodGet {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_download", "backup", id, fileName, "backup_not_found", "指定的备份归档不是常规文件")
+		}
 		s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份文件不存在")
 		return
 	}
+
+	var auditSess *syncAuditSession
+	if r.Method == http.MethodGet {
+		var auditOK bool
+		auditSess, auditOK = s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "backups",
+			Action:      "backup_download",
+			TargetType:  "backup",
+			TargetID:    id,
+			TargetLabel: fileName,
+			ScopeKind:   ops.ScopeKindSingle,
+			Scope: map[string]any{
+				"file_name":       fileName,
+				"file_size_bytes": info.Size(),
+			},
+			Summary: "开始传输备份归档 " + fileName,
+		})
+		if !auditOK {
+			return
+		}
+	}
+
 	contentType := "application/octet-stream"
 	if strings.HasSuffix(strings.ToLower(fileName), ".zip") {
 		contentType = "application/zip"
@@ -269,17 +410,65 @@ func (s *Server) handleAPIBackupDownload(w http.ResponseWriter, r *http.Request)
 	w.Header().Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": fileName}))
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	http.ServeContent(w, r, fileName, info.ModTime(), f)
+
+	if r.Method == http.MethodHead {
+		http.ServeContent(w, r, fileName, info.ModTime(), f)
+		return
+	}
+
+	cw := &auditCountingResponseWriter{ResponseWriter: w}
+	http.ServeContent(cw, r, fileName, info.ModTime(), f)
+
+	httpStatus := cw.statusCode
+	if httpStatus == 0 {
+		httpStatus = http.StatusOK
+	}
+	complete := cw.writeErr == nil && ((httpStatus == http.StatusOK && cw.bytesSent == info.Size()) || httpStatus == http.StatusNotModified)
+	finStatus := ops.OpStatusSucceeded
+	finReason := ""
+	switch {
+	case cw.writeErr != nil:
+		if cw.bytesSent > 0 {
+			finStatus = ops.OpStatusPartial
+		} else {
+			finStatus = ops.OpStatusFailed
+		}
+		finReason = "transfer_interrupted"
+	case httpStatus >= 400:
+		finStatus = ops.OpStatusRejected
+		finReason = fmt.Sprintf("http_%d", httpStatus)
+	case httpStatus == http.StatusPartialContent:
+		finStatus = ops.OpStatusSucceeded
+		finReason = "range_transfer"
+	case httpStatus == http.StatusOK && cw.bytesSent != info.Size():
+		finStatus = ops.OpStatusPartial
+		finReason = "transfer_incomplete"
+	}
+	auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+		Status:     finStatus,
+		ReasonCode: finReason,
+		Diff: map[string]any{
+			"file_name":                fileName,
+			"file_size_bytes":          info.Size(),
+			"bytes_sent":               cw.bytesSent,
+			"http_status":              httpStatus,
+			"server_transfer_complete": complete,
+			"verification_scope":       "server_transfer_only",
+		},
+		Summary: fmt.Sprintf("备份归档服务端传输结束 %s（发送 %d / %d 字节，HTTP %d）", fileName, cw.bytesSent, info.Size(), httpStatus),
+	})
 }
 
 // handleAPIBackupUpload 处理 POST /api/backups/upload：
 // 独立有界流式接收 multipart/form-data 中的 file 字段并保存至私有备份目录（0600），绝不整包缓冲到内存。
 func (s *Server) handleAPIBackupUpload(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	ctrl := s.logicBackup()
@@ -294,6 +483,7 @@ func (s *Server) handleAPIBackupUpload(w http.ResponseWriter, r *http.Request) {
 	r.Body = http.MaxBytesReader(w, r.Body, maxLogicBackupUploadBytes+1<<20)
 	mr, err := r.MultipartReader()
 	if err != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_upload", "backup", "", "上传备份", "invalid_request", "上传备份表单格式错误")
 		s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", "请使用 multipart/form-data 上传备份归档文件（字段名 file）")
 		return
 	}
@@ -305,9 +495,11 @@ func (s *Server) handleAPIBackupUpload(w http.ResponseWriter, r *http.Request) {
 		if nextErr != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(nextErr, &maxBytesErr) {
+				s.recordRejectedSyncAudit(r, identity, "backups", "backup_upload", "backup", "", "上传备份", "request_too_large", "上传备份超过允许大小上限")
 				s.writeBackupError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "上传备份文件超过允许大小上限")
 				return
 			}
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_upload", "backup", "", "上传备份", "invalid_request", "解析上传备份表单失败")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", "解析上传表单失败")
 			return
 		}
@@ -316,38 +508,81 @@ func (s *Server) handleAPIBackupUpload(w http.ResponseWriter, r *http.Request) {
 			continue
 		}
 		origName := strings.TrimSpace(part.FileName())
+		auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "backups",
+			Action:      "backup_upload",
+			TargetType:  "backup",
+			TargetLabel: firstNonEmptyAuditStr(origName, "上传备份归档"),
+			ScopeKind:   ops.ScopeKindSingle,
+			Summary:     "正在上传逻辑备份归档 " + firstNonEmptyAuditStr(origName, "backup"),
+		})
+		if !auditOK {
+			_ = part.Close()
+			return
+		}
 		summary, saveErr := ctrl.SaveUploaded(r.Context(), part, origName, maxLogicBackupUploadBytes)
 		_ = part.Close()
 		if saveErr != nil {
 			var maxBytesErr *http.MaxBytesError
 			if errors.As(saveErr, &maxBytesErr) {
+				auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+					Status:     ops.OpStatusRejected,
+					ReasonCode: "request_too_large",
+					Summary:    "上传备份文件超过允许大小上限",
+				})
 				s.writeBackupError(w, r, http.StatusRequestEntityTooLarge, "request_too_large", "上传备份文件超过允许大小上限")
 				return
 			}
+			st, code := classifyBackupDomainErr("backup_upload_failed", saveErr)
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:     st,
+				ReasonCode: code,
+				Summary:    "上传备份保存未完成",
+			})
 			s.writeBackupDomainError(w, r, "backup_upload_failed", "上传备份保存失败，请确认文件为合法的 jovemage-v3 归档", saveErr)
 			return
 		}
-		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    summary.ID,
+			TargetLabel: firstNonEmptyAuditStr(summary.FileName, summary.ID),
+			Diff: map[string]any{
+				"file_name":  summary.FileName,
+				"size_bytes": summary.SizeBytes,
+				"encrypted":  summary.Encrypted,
+				"sha256":     summary.SHA256,
+			},
+			Summary: "已上传逻辑备份归档 " + firstNonEmptyAuditStr(summary.FileName, summary.ID),
+		})
+		resp := map[string]any{
 			"ok":   true,
 			"item": summary,
-		})
+		}
+		if opID := auditSess.OperationID(); opID != "" {
+			resp["operation_id"] = opID
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 		return
 	}
+	s.recordRejectedSyncAudit(r, identity, "backups", "backup_upload", "backup", "", "上传备份", "invalid_request", "上传备份缺少 file 字段")
 	s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", "缺少备份文件字段 file")
 }
 
 // handleAPIBackupInspect 处理 POST /api/backups/inspect：
 // 在隔离暂存区执行解密（若加密）、格式/版本/SHA-256 与配置白名单校验，返回脱敏预检摘要与风险提示。
 func (s *Server) handleAPIBackupInspect(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	raw, parseErr := readOptionalBackupJSONObject(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_inspect", "backup", "", "备份预检", "invalid_request", "备份预检请求格式错误")
 		s.writeBackupParseError(w, r, parseErr)
 		return
 	}
@@ -362,19 +597,53 @@ func (s *Server) handleAPIBackupInspect(w http.ResponseWriter, r *http.Request) 
 	}
 	idOrFile, passphrase, err := extractLogicBackupIdentifierAndPassphrase(raw)
 	if err != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_inspect", "backup", "", "备份预检", "invalid_request", "备份预检参数无效")
 		s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
+		return
+	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "backups",
+		Action:      "backup_inspect",
+		TargetType:  "backup",
+		TargetID:    idOrFile,
+		TargetLabel: idOrFile,
+		ScopeKind:   ops.ScopeKindSingle,
+		Summary:     "正在预检备份归档 " + idOrFile,
+	})
+	if !auditOK {
 		return
 	}
 	preview, inspectErr := ctrl.Inspect(r.Context(), idOrFile, passphrase)
 	if inspectErr != nil {
 		if errors.Is(inspectErr, os.ErrNotExist) {
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:     ops.OpStatusRejected,
+				ReasonCode: "backup_not_found",
+				Summary:    "备份预检未找到指定归档 " + idOrFile,
+			})
 			s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份不存在")
 			return
 		}
+		st, code := classifyBackupDomainErr("backup_inspect_failed", inspectErr)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: code,
+			Summary:    "备份预检未通过 " + idOrFile,
+		})
 		s.writeBackupDomainError(w, r, "backup_inspect_failed", "备份预检失败，请确认归档完整性或密码", inspectErr)
 		return
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status: ops.OpStatusSucceeded,
+		Diff: map[string]any{
+			"archive_sha256":  preview.ArchiveSHA256,
+			"target_is_blank": preview.TargetIsBlank,
+			"encrypted":       preview.Encrypted,
+			"warning_count":   len(preview.Warnings),
+		},
+		Summary: "备份预检完成 " + idOrFile,
+	})
+	resp := map[string]any{
 		"ok":                 true,
 		"archive_sha256":     preview.ArchiveSHA256,
 		"target_instance_id": preview.TargetInstanceID,
@@ -384,7 +653,11 @@ func (s *Server) handleAPIBackupInspect(w http.ResponseWriter, r *http.Request) 
 		"warnings":           preview.Warnings,
 		"impact_summary":     preview.ImpactSummary,
 		"preview":            preview,
-	})
+	}
+	if opID := auditSess.OperationID(); opID != "" {
+		resp["operation_id"] = opID
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 }
 
 type parsedBackupRestoreInput struct {
@@ -396,40 +669,65 @@ type parsedBackupRestoreInput struct {
 
 // handleAPIBackupRestore 处理 POST /api/backups/restore。
 func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
 	if r.Method != http.MethodPost {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	raw, parseErr := readOptionalBackupJSONObject(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", "", "备份恢复", "invalid_request", "备份恢复请求格式错误")
 		s.writeBackupParseError(w, r, parseErr)
 		return
 	}
 	if ctrl := s.logicBackup(); ctrl != nil {
 		idOrFile, passphrase, fieldErr := extractLogicBackupIdentifierAndPassphrase(raw)
 		if fieldErr != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", "", "备份恢复", "invalid_request", "备份恢复参数无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", fieldErr.Error())
 			return
 		}
 		confirmOverwrite, err := strictBoolField(raw, "confirm_overwrite", false)
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", idOrFile, idOrFile, "invalid_request", "备份恢复参数无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		expectedSHA, err := strictStringField(raw, "expected_archive_sha256")
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", idOrFile, idOrFile, "invalid_request", "备份恢复参数无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
 		expectedInstanceID, err := strictStringField(raw, "expected_instance_id")
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", idOrFile, idOrFile, "invalid_request", "备份恢复参数无效")
 			s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", err.Error())
 			return
 		}
-		res, restoreErr := ctrl.Restore(r.Context(), LogicRestoreRequest{
+		auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "backups",
+			Action:      "backup_restore",
+			TargetType:  "backup",
+			TargetID:    idOrFile,
+			TargetLabel: idOrFile,
+			ScopeKind:   ops.ScopeKindGlobal,
+			Scope: map[string]any{
+				"confirm_overwrite":       confirmOverwrite,
+				"expected_archive_sha256": expectedSHA,
+				"expected_instance_id":    expectedInstanceID,
+			},
+			Summary: "正在执行逻辑备份恢复 " + idOrFile,
+		})
+		if !auditOK {
+			return
+		}
+		restoreCtx := ops.WithExcludeInterruptOpID(r.Context(), auditSess.OperationID())
+		res, restoreErr := ctrl.Restore(restoreCtx, LogicRestoreRequest{
 			IDOrFileName:          idOrFile,
 			Passphrase:            passphrase,
 			ConfirmOverwrite:      confirmOverwrite,
@@ -438,13 +736,42 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 		})
 		if restoreErr != nil {
 			if errors.Is(restoreErr, os.ErrNotExist) {
+				auditSess.FinalizeAndLinkOnGenerationChange(w, r, ops.FinalizeSyncInput{
+					Status:     ops.OpStatusRejected,
+					ReasonCode: "backup_not_found",
+					Summary:    "备份恢复未找到指定归档 " + idOrFile,
+				})
 				s.writeBackupError(w, r, http.StatusNotFound, "backup_not_found", "指定的备份不存在")
 				return
 			}
+			st, code := classifyBackupDomainErr("backup_restore_failed", restoreErr)
+			auditSess.FinalizeAndLinkOnGenerationChange(w, r, ops.FinalizeSyncInput{
+				Status:     st,
+				ReasonCode: code,
+				Summary:    "逻辑备份恢复未成功完成 " + idOrFile,
+			})
 			s.writeBackupDomainError(w, r, "backup_restore_failed", "备份恢复失败，请检查状态后重试", restoreErr)
 			return
 		}
-		protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+		linkedOpID := auditSess.FinalizeAndLinkOnGenerationChange(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    firstNonEmptyAuditStr(res.BackupID, idOrFile),
+			TargetLabel: idOrFile,
+			Diff: map[string]any{
+				"mode":                   res.Mode,
+				"include_images":         res.IncludeImages,
+				"encrypted":              res.Encrypted,
+				"source_backend":         res.SourceBackend,
+				"target_backend":         res.TargetBackend,
+				"was_blank_target":       res.WasBlankTarget,
+				"archive_sha256":         res.ArchiveSHA256,
+				"safety_snapshot_id":     res.SafetySnapshotID,
+				"local_images_available": res.LocalImagesAvailable,
+				"local_images_missing":   res.LocalImagesMissing,
+			},
+			Summary: fmt.Sprintf("逻辑备份恢复完成 %s（mode=%s）", firstNonEmptyAuditStr(res.BackupID, idOrFile), res.Mode),
+		})
+		resp := map[string]any{
 			"ok":                     true,
 			"backup_id":              res.BackupID,
 			"format_version":         res.FormatVersion,
@@ -464,7 +791,11 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 			"local_images_available": res.LocalImagesAvailable,
 			"local_images_missing":   res.LocalImagesMissing,
 			"result":                 res,
-		})
+		}
+		if linkedOpID != "" {
+			resp["operation_id"] = linkedOpID
+		}
+		protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 		return
 	}
 
@@ -479,11 +810,13 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 	}
 	input, fieldErr := extractBackupRestoreFields(raw)
 	if fieldErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", "", "备份恢复", "invalid_request", "备份恢复参数无效")
 		s.writeBackupError(w, r, http.StatusBadRequest, "invalid_request", fieldErr.Error())
 		return
 	}
 	archivePath, status, code, msg := resolveBackupArchiveInDir(backupDir, input.ID, input.FileName)
 	if status != 0 {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", firstNonEmptyAuditStr(input.ID, input.FileName), firstNonEmptyAuditStr(input.FileName, input.ID), code, msg)
 		s.writeBackupError(w, r, status, code, msg)
 		return
 	}
@@ -494,7 +827,21 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 		targetConfigPath = filepath.Join(targetDataDir, "config.json")
 	}
 	if conflictMsg := s.checkRestoreTargetProtection(backupDir, targetDataDir, targetConfigPath); conflictMsg != "" {
+		s.recordRejectedSyncAudit(r, identity, "backups", "backup_restore", "backup", firstNonEmptyAuditStr(input.ID, input.FileName), firstNonEmptyAuditStr(input.FileName, input.ID), "target_in_use", conflictMsg)
 		s.writeBackupError(w, r, http.StatusConflict, "target_in_use", conflictMsg)
+		return
+	}
+
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "backups",
+		Action:      "backup_restore",
+		TargetType:  "backup",
+		TargetID:    firstNonEmptyAuditStr(input.ID, input.FileName),
+		TargetLabel: firstNonEmptyAuditStr(input.FileName, input.ID),
+		ScopeKind:   ops.ScopeKindGlobal,
+		Summary:     "正在执行备份恢复 " + firstNonEmptyAuditStr(input.FileName, input.ID),
+	})
+	if !auditOK {
 		return
 	}
 
@@ -504,10 +851,26 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 		TargetConfigPath: targetConfigPath,
 	})
 	if err != nil {
+		st, errCode := classifyBackupDomainErr("backup_restore_failed", err)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: errCode,
+			Summary:    "备份恢复未完成",
+		})
 		s.writeBackupDomainError(w, r, "backup_restore_failed", "备份恢复失败，请稍后重试", err)
 		return
 	}
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    res.BackupID,
+		TargetLabel: firstNonEmptyAuditStr(input.FileName, res.BackupID),
+		Diff: map[string]any{
+			"format_version": res.FormatVersion,
+			"domains":        res.Domains,
+		},
+		Summary: "备份恢复完成 " + res.BackupID,
+	})
+	resp := map[string]any{
 		"ok":             true,
 		"backup_id":      res.BackupID,
 		"format_version": res.FormatVersion,
@@ -516,7 +879,44 @@ func (s *Server) handleAPIBackupRestore(w http.ResponseWriter, r *http.Request) 
 		"restored_files": res.RestoredFiles,
 		"domains":        res.Domains,
 		"result":         res,
-	})
+	}
+	if opID := auditSess.OperationID(); opID != "" {
+		resp["operation_id"] = opID
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
+}
+
+func classifyBackupDomainErr(fallbackCode string, err error) (status, code string) {
+	switch {
+	case errors.Is(err, backup.ErrPasswordRequired):
+		return ops.OpStatusRejected, "password_required"
+	case errors.Is(err, backup.ErrInvalidPassword):
+		return ops.OpStatusRejected, "invalid_password"
+	case errors.Is(err, backup.ErrConfirmationMismatch):
+		return ops.OpStatusRejected, "confirmation_mismatch"
+	case errors.Is(err, backup.ErrRestoreInProgress):
+		return ops.OpStatusRejected, "restore_in_progress"
+	case errors.Is(err, backup.ErrDrainTimeout):
+		return ops.OpStatusFailed, "drain_timeout"
+	case errors.Is(err, backup.ErrSafetySnapshotFailed):
+		return ops.OpStatusFailed, "safety_snapshot_failed"
+	case errors.Is(err, backup.ErrRollbackFailed):
+		return ops.OpStatusFailed, "rollback_failed"
+	case errors.Is(err, backup.ErrIncompatibleFormat):
+		return ops.OpStatusRejected, "incompatible_format"
+	case errors.Is(err, backup.ErrIntegrityCheck):
+		return ops.OpStatusRejected, "integrity_check_failed"
+	case errors.Is(err, backup.ErrArchiveSecurity):
+		return ops.OpStatusRejected, "archive_security_violation"
+	case errors.Is(err, backup.ErrTargetNotEmpty):
+		return ops.OpStatusRejected, "target_not_empty"
+	case errors.Is(err, backup.ErrLegacySource):
+		return ops.OpStatusRejected, "legacy_source_rejected"
+	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
+		return ops.OpStatusFailed, "cancelled"
+	default:
+		return ops.OpStatusFailed, fallbackCode
+	}
 }
 
 func extractLogicBackupIdentifierAndPassphrase(raw map[string]any) (idOrFile string, passphrase string, err error) {

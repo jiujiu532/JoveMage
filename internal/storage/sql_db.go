@@ -327,7 +327,7 @@ func OpenSQL(ctx context.Context, opts SQLOpenOptions) (*SQLStore, error) {
 			return cleanupOnErr(err)
 		}
 		if existing.SchemaVersion < CurrentSchemaVersion {
-			// P2（schema_version=1）、P3（schema_version=2）、P4（schema_version=3）或 P6（schema_version=4）同实例平滑升级至当前 v5：仅允许已知受管表存在。
+			// P2（schema_version=1）、P3（v2）、P4（v3）、P6（v4）或 F2（v5）同实例平滑升级至当前 v6：仅允许已知受管表存在。
 			migCtx, cancelMig := withMigrationTimeout(ctx, connectTimeout)
 			upgraded, upErr := upgradeSchemaToCurrent(migCtx, gormDB, backend, opts.InstanceID, opts.AppVersion, existing.SchemaVersion, secrets...)
 			cancelMig()
@@ -841,7 +841,7 @@ func (s *SQLStore) ReadRestoreState(ctx context.Context) (RestoreStateRow, error
 	var row RestoreStateRow
 	err := s.db.WithContext(ctx).Where("id = ?", restoreStateRowID).First(&row).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
-		return RestoreStateRow{ID: restoreStateRowID, State: RestoreStateIdle}, nil
+		return RestoreStateRow{ID: restoreStateRowID, State: RestoreStateIdle, ConsoleGeneration: 1}, nil
 	}
 	if err != nil {
 		return RestoreStateRow{}, fmt.Errorf("%w: %s", ErrDatabaseUnavailable, SanitizeDBError(err, s.secrets...))
@@ -849,7 +849,89 @@ func (s *SQLStore) ReadRestoreState(ctx context.Context) (RestoreStateRow, error
 	return row, nil
 }
 
-// SaveRestoreState 在短事务中更新持久化恢复状态机（id=1）。
+// CurrentConsoleGeneration 读取持久化实例控制台代次（jm_restore_state.console_generation），
+// 当记录不存在或代次为 0 时安全返回 1，供实例本地管理操作与请求读模型做恢复代次隔离。
+func (s *SQLStore) CurrentConsoleGeneration(ctx context.Context) (uint64, error) {
+	if s == nil || s.db == nil || s.closed.Load() {
+		return 0, fmt.Errorf("%w: database store is closed", ErrDatabaseUnavailable)
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	var row RestoreStateRow
+	err := s.db.WithContext(ctx).Select("console_generation").Where("id = ?", restoreStateRowID).First(&row).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return 1, nil
+	}
+	if err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: %s", ErrDatabaseUnavailable, SanitizeDBError(err, s.secrets...))
+	}
+	if row.ConsoleGeneration == 0 {
+		return 1, nil
+	}
+	return row.ConsoleGeneration, nil
+}
+
+// BumpConsoleGenerationTx 在给定事务内原子递增 jm_restore_state(id=1).console_generation，
+// 并使用当前存储实例的 secrets 脱敏数据库错误。
+func (s *SQLStore) BumpConsoleGenerationTx(tx *gorm.DB, nowMs int64) (uint64, error) {
+	if s == nil {
+		return BumpConsoleGenerationTx(tx, nowMs)
+	}
+	return BumpConsoleGenerationTx(tx, nowMs, s.secrets...)
+}
+
+// BumpConsoleGenerationTx 在给定事务内原子递增 jm_restore_state(id=1).console_generation：
+// 缺失行时使用 clause.OnConflict DoNothing 安全播种以免疫 PostgreSQL 25P02 事务中止，
+// 再执行原子更新（<1 时置 2，否则 +1）并回读返回最新代次。
+func BumpConsoleGenerationTx(tx *gorm.DB, nowMs int64, secrets ...string) (uint64, error) {
+	if tx == nil {
+		return 0, fmt.Errorf("%w: nil transaction", ErrDatabaseUnavailable)
+	}
+	if nowMs <= 0 {
+		nowMs = time.Now().UTC().UnixMilli()
+	}
+	seed := RestoreStateRow{
+		ID:                restoreStateRowID,
+		State:             RestoreStateIdle,
+		ConsoleGeneration: 1,
+		UpdatedAtMs:       nowMs,
+	}
+	if err := tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "id"}},
+		DoNothing: true,
+	}).Create(&seed).Error; err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: 播种恢复状态控制台代次失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
+	}
+	res := tx.Model(&RestoreStateRow{}).
+		Where("id = ?", restoreStateRowID).
+		Updates(map[string]any{
+			"console_generation": gorm.Expr("CASE WHEN console_generation < 1 THEN 2 ELSE console_generation + 1 END"),
+			"updated_at_ms":      nowMs,
+		})
+	if res.Error != nil {
+		if errors.Is(res.Error, context.Canceled) || errors.Is(res.Error, context.DeadlineExceeded) {
+			return 0, res.Error
+		}
+		return 0, fmt.Errorf("%w: 推进实例控制台代次失败: %s", ErrDatabaseUnavailable, SanitizeDBError(res.Error, secrets...))
+	}
+	var updated RestoreStateRow
+	if err := tx.Select("console_generation").Where("id = ?", restoreStateRowID).First(&updated).Error; err != nil {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return 0, err
+		}
+		return 0, fmt.Errorf("%w: 回读实例控制台代次失败: %s", ErrDatabaseUnavailable, SanitizeDBError(err, secrets...))
+	}
+	return updated.ConsoleGeneration, nil
+}
+
+// SaveRestoreState 在短事务中更新持久化恢复状态机（id=1），绝不覆写已推进的 console_generation。
 func (s *SQLStore) SaveRestoreState(ctx context.Context, row RestoreStateRow) error {
 	row.ID = restoreStateRowID
 	if row.UpdatedAtMs <= 0 {
@@ -859,6 +941,9 @@ func (s *SQLStore) SaveRestoreState(ctx context.Context, row RestoreStateRow) er
 		var existing RestoreStateRow
 		err := tx.Where("id = ?", restoreStateRowID).First(&existing).Error
 		if errors.Is(err, gorm.ErrRecordNotFound) {
+			if row.ConsoleGeneration < 1 {
+				row.ConsoleGeneration = 1
+			}
 			return tx.Create(&row).Error
 		}
 		if err != nil {

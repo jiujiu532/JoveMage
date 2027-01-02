@@ -374,11 +374,29 @@ export function resolveSafeMutationErrorMessage(
   fallback: string,
 ): string {
   if (error instanceof ConsoleServiceError) {
-    if (error.kind === 'conflict' || error.status === 409) {
-      return '账号池状态已变更（版本冲突 409），请先刷新列表核对最新状态后再操作。'
-    }
     if (error.outcomeUnknown || error.kind === 'network_unknown') {
       return '请求超时或网络中断，服务端执行结果未知；请先刷新列表核验实际结果，切勿自动重放。'
+    }
+    if (error.kind === 'conflict' || error.status === 409) {
+      const code = (error.code ?? '').trim().toLowerCase()
+      const msg = error.message.trim()
+      // 仅对通用版本冲突使用版本冲突兜底文案；放行 idempotency_conflict / not_cancellable / scope_changed 等专有目录文案
+      if (!code || code === 'generation_conflict' || code === 'conflict') {
+        return '账号池状态已变更（版本冲突 409），请先刷新列表核对最新状态后再操作。'
+      }
+      if (msg && !looksLikeCredentialString(msg)) {
+        return maskEmbeddedCredentials(msg)
+      }
+      if (code === 'idempotency_conflict') {
+        return '幂等键冲突（409）：该请求键已用于其他参数的作业，请重新预览生成新请求后再提交。'
+      }
+      if (code === 'not_cancellable') {
+        return '当前作业已处于终态或不可取消，请刷新查看最新状态。'
+      }
+      if (code === 'scope_changed') {
+        return '目标范围自预览后已发生变化，请重新预览核对最新范围后再提交。'
+      }
+      return fallback
     }
     const msg = error.message.trim()
     if (msg && !looksLikeCredentialString(msg)) {

@@ -6,15 +6,24 @@ import {
   useReactTable,
 } from '@tanstack/react-table'
 import {
+  Activity,
+  Ban,
+  CheckCircle2,
   Eye,
+  FolderInput,
   KeyRound,
   MoreHorizontal,
   Power,
   RefreshCw,
+  Settings2,
   Snowflake,
   Trash2,
 } from 'lucide-react'
-import type { AccountQuota, AccountRecord } from '@/contracts/console'
+import type {
+  AccountJobAction,
+  AccountQuota,
+  AccountRecord,
+} from '@/contracts/console'
 import {
   formatChannelLabel,
   formatRouteLineLabel,
@@ -44,15 +53,22 @@ export interface AccountsTableProps {
   showSkeleton: boolean
   privacyMasked?: boolean
   canManage?: boolean
+  /** 仅标记当前正在执行同步单行操作的账号 ID 集合，绝不锁死整页或其它账号 */
+  busyAccountIds?: ReadonlySet<string>
+  /** 兼容旧全局忙锁回退（如旧同步批处理运行中） */
   rowBusy?: boolean
   /** 宽表可选列显隐（quota / group / lastCheckedAt），默认全显 */
   columnVisibility?: Readonly<Record<string, boolean>>
   onToggleRow: (id: string, checked: boolean, shiftKey: boolean) => void
   onToggleAllPage: (checked: boolean) => void
   onOpenDetail: (id: string) => void
-  onOpenEdit?: (id: string) => void
+  onOpenSettings?: (id: string) => void
+  onOpenCredentials?: (id: string) => void
   onToggleStatus?: (item: AccountRecord) => void
   onClearCooldown?: (item: AccountRecord) => void
+  /** C02 Scope 3 统一单账号六动作入口（更新额度 / 刷新凭据 / 启用 / 禁用 / 分组 / 删除） */
+  onRequestSingleJob?: (action: AccountJobAction, item: AccountRecord) => void
+  /** 旧同步回退回调（当数据源未装配 C02 作业接口时使用） */
   onRequestRefresh?: (item: AccountRecord) => void
   onRequestDelete?: (item: AccountRecord) => void
 }
@@ -64,13 +80,16 @@ interface AccountsTableMeta {
   privacyMasked: boolean
   canManage: boolean
   rowBusy: boolean
+  busyAccountIds?: ReadonlySet<string>
   shiftKeyRef: MutableRefObject<boolean>
   onToggleRow: (id: string, checked: boolean, shiftKey: boolean) => void
   onToggleAllPage: (checked: boolean) => void
   onOpenDetail: (id: string) => void
-  onOpenEdit?: (id: string) => void
+  onOpenSettings?: (id: string) => void
+  onOpenCredentials?: (id: string) => void
   onToggleStatus?: (item: AccountRecord) => void
   onClearCooldown?: (item: AccountRecord) => void
+  onRequestSingleJob?: (action: AccountJobAction, item: AccountRecord) => void
   onRequestRefresh?: (item: AccountRecord) => void
   onRequestDelete?: (item: AccountRecord) => void
 }
@@ -118,16 +137,20 @@ function AccountRowMoreMenu({
   item,
   disabled,
   privacyMasked,
-  onOpenEdit,
+  onOpenSettings,
+  onOpenCredentials,
   onClearCooldown,
+  onRequestSingleJob,
   onRequestRefresh,
   onRequestDelete,
 }: {
   item: AccountRecord
   disabled: boolean
   privacyMasked: boolean
-  onOpenEdit?: (id: string) => void
+  onOpenSettings?: (id: string) => void
+  onOpenCredentials?: (id: string) => void
   onClearCooldown?: (item: AccountRecord) => void
+  onRequestSingleJob?: (action: AccountJobAction, item: AccountRecord) => void
   onRequestRefresh?: (item: AccountRecord) => void
   onRequestDelete?: (item: AccountRecord) => void
 }) {
@@ -162,11 +185,15 @@ function AccountRowMoreMenu({
           size="icon-sm"
           disabled={disabled}
           data-account-more-trigger={item.id}
-          title="更多操作"
+          title="单账号操作"
           aria-label={`更多操作 ${targetLabel}`}
           className="size-8 hover:text-[var(--foreground)]"
         >
-          <MoreHorizontal className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+          <MoreHorizontal
+            className="size-3.5"
+            strokeWidth={1.75}
+            aria-hidden="true"
+          />
         </Button>
       </PopoverTrigger>
       <PopoverContent
@@ -181,20 +208,107 @@ function AccountRowMoreMenu({
           }
         }}
       >
-        {onOpenEdit && (
-          <button
-            type="button"
-            disabled={disabled}
-            onClick={() => runOverlayAction(() => onOpenEdit(item.id))}
-            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
-          >
-            <KeyRound
-              className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-            <span>编辑与凭据</span>
-          </button>
+        {/* C02 Scope 3：单账号菜单直达全部六项作业（更新额度 / 刷新凭据 / 启用 / 禁用 / 分组 / 删除） */}
+        {onRequestSingleJob ? (
+          <>
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                runOverlayAction(() => onRequestSingleJob('probe', item))
+              }
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Activity
+                className="size-3.5 shrink-0 text-[var(--primary-text)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>更新额度</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                runOverlayAction(() => onRequestSingleJob('refresh', item))
+              }
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>刷新凭据</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                runOverlayAction(() => onRequestSingleJob('enable', item))
+              }
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <CheckCircle2
+                className="size-3.5 shrink-0 text-[var(--status-normal)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>启用</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                runOverlayAction(() => onRequestSingleJob('disable', item))
+              }
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <Ban
+                className="size-3.5 shrink-0 text-[var(--status-limited)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>禁用</span>
+            </button>
+
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() =>
+                runOverlayAction(() => onRequestSingleJob('group', item))
+              }
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <FolderInput
+                className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>分组</span>
+            </button>
+
+            <div className="my-1 border-t border-[var(--border)]" />
+          </>
+        ) : (
+          onRequestRefresh && (
+            <button
+              type="button"
+              disabled={disabled}
+              onClick={() => runOverlayAction(() => onRequestRefresh(item))}
+              className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              <RefreshCw
+                className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>刷新凭据</span>
+            </button>
+          )
         )}
 
         {onClearCooldown && (
@@ -216,33 +330,61 @@ function AccountRowMoreMenu({
           </button>
         )}
 
-        {onRequestRefresh && (
+        {onOpenSettings && (
           <button
             type="button"
             disabled={disabled}
-            onClick={() => runOverlayAction(() => onRequestRefresh(item))}
+            onClick={() => runOverlayAction(() => onOpenSettings(item.id))}
             className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
           >
-            <RefreshCw
+            <Settings2
               className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
               strokeWidth={1.75}
               aria-hidden="true"
             />
-            <span>刷新授权凭据</span>
+            <span>账号设置</span>
           </button>
         )}
 
-        {onRequestDelete && (
+        {onOpenCredentials && (
+          <button
+            type="button"
+            disabled={disabled}
+            onClick={() => runOverlayAction(() => onOpenCredentials(item.id))}
+            className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)] disabled:cursor-not-allowed disabled:opacity-50"
+          >
+            <KeyRound
+              className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>凭据管理</span>
+          </button>
+        )}
+
+        {(onRequestSingleJob || onRequestDelete) && (
           <>
             <div className="my-1 border-t border-[var(--border)]" />
             <button
               type="button"
               disabled={disabled}
-              onClick={() => runOverlayAction(() => onRequestDelete(item))}
+              onClick={() =>
+                runOverlayAction(() => {
+                  if (onRequestSingleJob) {
+                    onRequestSingleJob('delete', item)
+                  } else {
+                    onRequestDelete?.(item)
+                  }
+                })
+              }
               className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--status-abnormal)] transition-colors hover:bg-[var(--status-abnormal-bg)] disabled:cursor-not-allowed disabled:opacity-50"
             >
-              <Trash2 className="size-3.5 shrink-0" strokeWidth={1.75} aria-hidden="true" />
-              <span>删除账号</span>
+              <Trash2
+                className="size-3.5 shrink-0"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              <span>删除</span>
             </button>
           </>
         )}
@@ -297,26 +439,29 @@ const ACCOUNT_COLUMNS = [
     },
   }),
   columnHelper.accessor('identifier', {
-    header: '账号标识',
+    header: '账号',
     cell: ({ row, table }) => {
       const meta = table.options.meta as AccountsTableMeta
       const item = row.original
+      // A06：固定宽度容器 + 常驻 MicroCopyButton，切换打码不抖动列宽、行高稳守 52px，打码态点击仍复制完整邮箱/账号
       return (
-        <div className="dk-copyable max-w-[195px] lg:max-w-[230px] xl:max-w-[280px]">
+        <div className="dk-copyable w-[195px] lg:w-[230px] xl:w-[280px]">
           <span
             data-sensitive=""
-            className="min-w-0 truncate text-[13px] font-medium text-[var(--foreground)]"
+            className="min-w-0 flex-1 truncate text-[13px] font-medium text-[var(--foreground)]"
             title={meta.privacyMasked ? undefined : item.identifier}
           >
             {item.identifier}
           </span>
-          {!meta.privacyMasked && (
-            <MicroCopyButton
-              value={item.identifier}
-              label={`复制账号标识 ${item.identifier}`}
-              copiedText="已复制账号标识"
-            />
-          )}
+          <MicroCopyButton
+            value={item.identifier}
+            label={
+              meta.privacyMasked
+                ? `复制账号 ${item.id}`
+                : `复制账号 ${item.identifier}`
+            }
+            copiedText="已复制账号"
+          />
         </div>
       )
     },
@@ -353,7 +498,7 @@ const ACCOUNT_COLUMNS = [
     ),
   }),
   columnHelper.accessor('lastCheckedAt', {
-    header: '最近核检',
+    header: '上次检测',
     cell: ({ row }) => {
       const value = row.original.lastCheckedAt
       const display = value ? formatUtc8DateTime(value) : '不可用'
@@ -375,6 +520,8 @@ const ACCOUNT_COLUMNS = [
       const item = row.original
       const labelTarget = meta.privacyMasked ? item.id : item.identifier
       const isDisabledStatus = item.status === 'disabled'
+      const isThisRowBusy =
+        meta.rowBusy || Boolean(meta.busyAccountIds?.has(item.id))
 
       if (!meta.canManage) {
         return (
@@ -416,7 +563,7 @@ const ACCOUNT_COLUMNS = [
                 <Button
                   variant="ghost"
                   size="icon-sm"
-                  disabled={meta.rowBusy}
+                  disabled={isThisRowBusy}
                   aria-label={
                     isDisabledStatus
                       ? `启用账号 ${labelTarget}`
@@ -430,7 +577,11 @@ const ACCOUNT_COLUMNS = [
                       : 'hover:text-[var(--status-limited)]',
                   )}
                 >
-                  <Power className="size-4" strokeWidth={1.75} aria-hidden="true" />
+                  <Power
+                    className="size-4"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
                 </Button>
               </TooltipTrigger>
               <TooltipContent side="bottom">
@@ -441,10 +592,12 @@ const ACCOUNT_COLUMNS = [
 
           <AccountRowMoreMenu
             item={item}
-            disabled={meta.rowBusy}
+            disabled={isThisRowBusy}
             privacyMasked={meta.privacyMasked}
-            onOpenEdit={meta.onOpenEdit}
+            onOpenSettings={meta.onOpenSettings}
+            onOpenCredentials={meta.onOpenCredentials}
             onClearCooldown={meta.onClearCooldown}
+            onRequestSingleJob={meta.onRequestSingleJob}
             onRequestRefresh={meta.onRequestRefresh}
             onRequestDelete={meta.onRequestDelete}
           />
@@ -462,14 +615,17 @@ export function AccountsTable({
   showSkeleton,
   privacyMasked = false,
   canManage = false,
+  busyAccountIds,
   rowBusy = false,
   columnVisibility: userColumnVisibility,
   onToggleRow,
   onToggleAllPage,
   onOpenDetail,
-  onOpenEdit,
+  onOpenSettings,
+  onOpenCredentials,
   onToggleStatus,
   onClearCooldown,
+  onRequestSingleJob,
   onRequestRefresh,
   onRequestDelete,
 }: AccountsTableProps) {
@@ -502,13 +658,16 @@ export function AccountsTable({
     privacyMasked,
     canManage,
     rowBusy,
+    busyAccountIds,
     shiftKeyRef,
     onToggleRow,
     onToggleAllPage,
     onOpenDetail,
-    onOpenEdit,
+    onOpenSettings,
+    onOpenCredentials,
     onToggleStatus,
     onClearCooldown,
+    onRequestSingleJob,
     onRequestRefresh,
     onRequestDelete,
   }

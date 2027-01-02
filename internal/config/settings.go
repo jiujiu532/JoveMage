@@ -120,6 +120,12 @@ var settingsUpdateKeys = map[string]struct{}{
 	"vivify_credits_ttl_minutes": {},
 }
 
+// ValidateSettingsPatchChannels 导出给 HTTP 层前置校验已删四渠道与非法 channels 命名空间，
+// 避免复合写（如仅含已删渠道键 + IP 策略键）绕过渠道拒绝校验。
+func ValidateSettingsPatchChannels(patch map[string]any) error {
+	return validateSettingsPatchChannels(patch)
+}
+
 // validateSettingsPatchChannels 显式拒绝向已删除的四个渠道（firefly/gptimage2/elss/tokshub）
 // 或未知渠道写入配置，仅允许保留渠道 chatgpt、vivify、igly。
 func validateSettingsPatchChannels(patch map[string]any) error {

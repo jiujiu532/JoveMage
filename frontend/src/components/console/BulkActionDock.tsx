@@ -94,7 +94,7 @@ export function BulkActionDock({
       className={cn('dk-bulk-dock', className)}
     >
       {/* ① 实色小数字块 + 轻字「项已选」（内含 sr-only 完整可读计数） */}
-      <span aria-live="polite" className="inline-flex items-center">
+      <span aria-live="polite" className="inline-flex shrink-0 items-center">
         <span className="sr-only">{resolvedCountLabel}</span>
         <span aria-hidden="true" className="dk-bulk-num">
           {count}
@@ -107,7 +107,7 @@ export function BulkActionDock({
       <span aria-hidden="true" className="dk-bulk-sep" />
 
       {/* ② 正向动词 │ ③ 竖线隔离高危动词 */}
-      <div className="flex flex-wrap items-center justify-center gap-0.5">
+      <div className="flex flex-wrap items-center justify-center gap-0.5 md:flex-nowrap">
         {normalActions.map(renderAction)}
         {normalActions.length > 0 && dangerActions.length > 0 ? (
           <span aria-hidden="true" className="dk-bulk-sep" />
@@ -123,7 +123,7 @@ export function BulkActionDock({
         onClick={onClear}
         aria-label={clearLabel}
         title={`${clearLabel} (Esc)`}
-        className="inline-flex h-[30px] cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2 text-[var(--muted-foreground)] transition-colors outline-none hover:border-[var(--border)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
+        className="inline-flex h-[30px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-transparent px-2 text-[var(--muted-foreground)] transition-colors outline-none hover:border-[var(--border)] hover:bg-[var(--elevated)] hover:text-[var(--foreground)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)]"
       >
         <X className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
         <kbd aria-hidden="true" className="dk-bulk-kbd">

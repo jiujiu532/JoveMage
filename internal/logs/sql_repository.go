@@ -1021,26 +1021,38 @@ func (d *SQLLogsDomain) Delete(ctx context.Context, ids []string, meta WriteMeta
 			removed += int(res.RowsAffected)
 		}
 
-		if removed == 0 {
-			return nil
-		}
-
-		if forceInvalidate {
-			if _, invErr := d.store.InvalidateCallStatsTx(tx, nowMs); invErr != nil {
-				return invErr
+		if removed > 0 {
+			if forceInvalidate {
+				if _, invErr := d.store.InvalidateCallStatsTx(tx, nowMs); invErr != nil {
+					return invErr
+				}
+			} else if len(deletedCallRows) > 0 {
+				if statsErr := reconcileCallStatsOnDeleteTx(d.store, tx, deletedCallRows, nowMs); statsErr != nil {
+					return statsErr
+				}
 			}
-		} else if len(deletedCallRows) > 0 {
-			if statsErr := reconcileCallStatsOnDeleteTx(d.store, tx, deletedCallRows, nowMs); statsErr != nil {
-				return statsErr
-			}
-		}
 
-		p, n, genErr := d.store.NextDomainGeneration(tx, storage.DomainLogs, nowMs)
-		if genErr != nil {
-			return genErr
+			p, n, genErr := d.store.NextDomainGeneration(tx, storage.DomainLogs, nowMs)
+			if genErr != nil {
+				return genErr
+			}
+			prevGen, nextGen = p, n
 		}
-		prevGen, nextGen = p, n
-		return nil
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "call_logs",
+			TargetLabel: fmt.Sprintf("清理调用日志 %d 条", removed),
+			ScopeKind:   "ids",
+			Scope: map[string]any{
+				"requested_count":       len(sortedIDs),
+				"removed_count":         removed,
+				"deleted_call_affected": deletedCallAffected,
+			},
+			Diff: map[string]any{
+				"removed": removed,
+			},
+			Summary:            fmt.Sprintf("主动清理日志：请求 %d 条，实际删除 %d 条", len(sortedIDs), removed),
+			SkipIdempotencyKey: removed == 0,
+		})
 	})
 	if conflictErr != nil {
 		d.metaMu.Lock()

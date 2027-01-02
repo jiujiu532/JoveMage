@@ -81,6 +81,7 @@ describe('mediaReplica 逐图副本状态语义与防御性脱敏', () => {
     expect(res.hasReadableRemote).toBe(false)
     expect(res.hasReadableStaging).toBe(false)
     expect(res.tooltip).toContain('dav-backup')
+    expect(res.tooltip).toContain('存储管理 → 节点配置')
 
     // 节点停用但本地仍可读时保持 local_only，不误判为不可用
     const localStillReadable = resolveReplicaState({
@@ -205,6 +206,6 @@ describe('mediaReplica 逐图副本状态语义与防御性脱敏', () => {
       replicaStatus: 'missing_local',
     })
     expect(missingLocal.state).toBe('unavailable')
-    expect(missingLocal.tooltip).toContain('核验副本')
+    expect(missingLocal.tooltip).toContain('存储管理 → 清理与核验')
   })
 })

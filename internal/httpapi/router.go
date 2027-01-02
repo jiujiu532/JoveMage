@@ -82,27 +82,27 @@ func (s *Server) buildEngine() *gin.Engine {
 		{Path: "/logout", Methods: []string{http.MethodPost}, Handler: s.handleAuthLogout},
 	})
 
-	// 3. 业务 API 组（唯一三条 /v1 业务接口，允许无 Cookie 跨域，宽容单个可选尾斜杠无跳转）
+	// 3. 业务 API 组（唯一三条 /v1 业务接口，允许无 Cookie 跨域，宽容单个可选尾斜杠无跳转，最早边界接入 C04 请求捕获）
 	v1Group := engine.Group("/v1")
 	s.registerRouteSpecs(v1Group, []routeSpec{
 		{
 			Path:               "/models",
 			Methods:            []string{http.MethodGet, http.MethodHead},
-			Handler:            s.handleV1Models,
+			Handler:            s.withV1CallCapture("/v1/models", "models", s.handleV1Models),
 			CORS:               corsBusinessAPI,
 			AllowTrailingSlash: true,
 		},
 		{
 			Path:               "/images/generations",
 			Methods:            []string{http.MethodPost},
-			Handler:            s.handleV1ImagesGenerations,
+			Handler:            s.withV1CallCapture("/v1/images/generations", "generate", s.handleV1ImagesGenerations),
 			CORS:               corsBusinessAPI,
 			AllowTrailingSlash: true,
 		},
 		{
 			Path:               "/images/edits",
 			Methods:            []string{http.MethodPost},
-			Handler:            s.handleV1ImagesEdits,
+			Handler:            s.withV1CallCapture("/v1/images/edits", "edit", s.handleV1ImagesEdits),
 			CORS:               corsBusinessAPI,
 			AllowTrailingSlash: true,
 		},
@@ -145,6 +145,13 @@ func (s *Server) registerAdminRoutes(api *gin.RouterGroup) {
 		{Path: "/accounts/:id/clear-cooldown", Methods: []string{http.MethodPost}, Handler: s.handleAPIAccountClearCooldown, AllowTrailingSlash: true},
 		{Path: "/account-groups", Methods: []string{http.MethodGet, http.MethodHead, http.MethodPost}, Handler: s.handleAPIAccountGroups, AllowTrailingSlash: true},
 		{Path: "/account-groups/:group_id", Methods: []string{http.MethodDelete}, Handler: s.handleAPIAccountGroupDelete, AllowTrailingSlash: true},
+		// 账号并行作业与统一管理操作（C02 / D2）
+		{Path: "/account-jobs/preview", Methods: []string{http.MethodPost}, Handler: s.handleAPIAccountJobsPreview, AllowTrailingSlash: true},
+		{Path: "/account-jobs", Methods: []string{http.MethodPost}, Handler: s.handleAPIAccountJobsSubmit, AllowTrailingSlash: true},
+		{Path: "/admin-operations", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIAdminOperationsList, AllowTrailingSlash: true},
+		{Path: "/admin-operations/:id", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIAdminOperationDetail, AllowTrailingSlash: true},
+		{Path: "/admin-operations/:id/items", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIAdminOperationItems, AllowTrailingSlash: true},
+		{Path: "/admin-operations/:id/cancel", Methods: []string{http.MethodPost}, Handler: s.handleAPIAdminOperationCancel, AllowTrailingSlash: true},
 		// 应用 API Key
 		{Path: "/keys", Methods: []string{http.MethodGet, http.MethodHead, http.MethodPost}, Handler: s.handleAPIKeys, AllowTrailingSlash: true},
 		{Path: "/keys/:id", Methods: []string{http.MethodPatch, http.MethodPost, http.MethodDelete}, Handler: s.handleAPIKeyByID, AllowTrailingSlash: true},
@@ -171,14 +178,18 @@ func (s *Server) registerAdminRoutes(api *gin.RouterGroup) {
 		{Path: "/images/storage", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleMediaImageStorage, AllowTrailingSlash: true},
 		{Path: "/images/reconcile", Methods: []string{http.MethodPost}, Handler: s.handleMediaReconcile, AllowTrailingSlash: true},
 		{Path: "/images/sync/status", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIMediaSyncStatus, AllowTrailingSlash: true},
+		{Path: "/images/sync/jobs", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIMediaSyncJobs, AllowTrailingSlash: true},
 		{Path: "/images/sync/history", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaSyncHistory, AllowTrailingSlash: true},
 		{Path: "/images/sync/retry", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaSyncRetry, AllowTrailingSlash: true},
 		{Path: "/images/retention/run", Methods: []string{http.MethodPost}, Handler: s.handleAPIMediaRetentionRun, AllowTrailingSlash: true},
-		// 日志、概览统计、实时监控与用量
+		// 日志、外部调用记录（C04）、概览统计、实时监控与用量
 		{Path: "/overview/stats", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIOverviewStats, AllowTrailingSlash: true},
 		{Path: "/runtime-logs", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIRuntimeLogs, AllowTrailingSlash: true},
 		{Path: "/logs", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPILogs, AllowTrailingSlash: true},
 		{Path: "/logs/delete", Methods: []string{http.MethodPost}, Handler: s.handleAPILogsDelete, AllowTrailingSlash: true},
+		{Path: "/calls", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPICallsList, AllowTrailingSlash: true},
+		{Path: "/calls/:id", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPICallDetail, AllowTrailingSlash: true},
+		{Path: "/calls/delete", Methods: []string{http.MethodPost}, Handler: s.handleAPICallsDelete, AllowTrailingSlash: true},
 		{Path: "/monitor/realtime", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIMonitorRealtime, AllowTrailingSlash: true},
 		{Path: "/monitor/realtime/:call_id", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIMonitorRealtimeDetail, AllowTrailingSlash: true},
 		{Path: "/usage", Methods: []string{http.MethodGet, http.MethodHead}, Handler: s.handleAPIUsage, AllowTrailingSlash: true},

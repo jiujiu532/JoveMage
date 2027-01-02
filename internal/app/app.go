@@ -25,6 +25,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -186,6 +187,10 @@ type App struct {
 	TokenRefresher *accounts.TokenRefresher
 	// ProbeRefresher 是组合根装配的三渠道远端额度探活写端口。
 	ProbeRefresher *accounts.ProbeRefresher
+	// OpsStore 是组合根装配的 C02 统一管理操作持久化仓库。
+	OpsStore *ops.Store
+	// AccountJobs 是组合根装配的 C02 账号并行作业引擎，停机时须先于传输层与 SQLStore 关闭。
+	AccountJobs *ops.AccountJobEngine
 	// Lifecycle 是组合根装配/注入的后台生命周期 runtime；默认空 runtime 不启动任何
 	// goroutine。App.Run 在 ctx 取消时对其实施 bounded shutdown。
 	Lifecycle *lifecycle.Runtime
@@ -198,6 +203,8 @@ type App struct {
 	SQLStore *storage.SQLStore
 	// sqlLogs 是 Q6 异步批量日志域，停机时须先于 SQLStore.Close 排空关闭。
 	sqlLogs *logs.SQLLogsDomain
+	// CallRecords 是 C04 有界非阻塞外部调用记录仓库，停机时须先于 SQLStore.Close 排空关闭。
+	CallRecords *logs.SQLCallRecordsDomain
 	// CallStats 是 F2 派生调用统计增量聚合与查询引擎，停机时须在 sqlLogs 排空后、SQLStore 关闭前停止。
 	CallStats *logs.CallStatsEngine
 	// ipPolicyStore 是 P1-Q4 双层 IP/CIDR 策略与可信代理 SQL 仓储。
@@ -519,6 +526,8 @@ func newWithSQLBootstrap(
 		effectiveWired   = opts.WiredChannels
 		effectiveRefresh = opts.TokenRefresher
 		effectiveProbe   = opts.ProbeRefresher
+		effectiveOps     *ops.Store
+		effectiveAccJobs *ops.AccountJobEngine
 		effectivePolicy  = opts.IPAccessPolicy
 		effectiveProxies = opts.TrustedProxies
 		effectiveBackup  = ""
@@ -532,6 +541,7 @@ func newWithSQLBootstrap(
 		retentionRunner  *media.RetentionRunner
 		recoveryWorker   *media.ImageRecoveryWorker
 		sqlLogsDomain    *logs.SQLLogsDomain
+		sqlCallRecords   *logs.SQLCallRecordsDomain
 		callStatsEngine  *logs.CallStatsEngine
 		sqlIPPolicyStore *auth.SQLIPPolicyStore
 		sqlLogicCtrl     *sqlLogicBackupController
@@ -576,6 +586,8 @@ func newWithSQLBootstrap(
 		effectiveWired = sqlBundle.wiredChannels
 		effectiveRefresh = sqlBundle.tokenRefresher
 		effectiveProbe = sqlBundle.probeRefresher
+		effectiveOps = sqlBundle.opsStore
+		effectiveAccJobs = sqlBundle.accountJobs
 		effectivePolicy = sqlBundle.ipAccessProvider
 		effectiveProxies = sqlBundle.trustedProxies
 		effectiveBackup = sqlBundle.backupDir
@@ -589,6 +601,7 @@ func newWithSQLBootstrap(
 		retentionRunner = sqlBundle.retentionRunner
 		recoveryWorker = sqlBundle.recoveryWorker
 		sqlLogsDomain = sqlBundle.logsDomain
+		sqlCallRecords = sqlBundle.callRecords
 		callStatsEngine = sqlBundle.callStats
 		sqlIPPolicyStore = sqlBundle.ipPolicyStore
 		sqlLogicCtrl = sqlBundle.logicBackup
@@ -626,6 +639,7 @@ func newWithSQLBootstrap(
 		AccountsRepo:        effectiveAccRepo,
 		GalleryTags:         effectiveTags,
 		LogsRepo:            effectiveLogs,
+		CallRecords:         sqlCallRecords,
 		OverviewStats:       callStatsEngine,
 		LogsPath:            "",
 		UsageRepo:           effectiveUsage,
@@ -636,6 +650,8 @@ func newWithSQLBootstrap(
 		WiredChannels:       effectiveWired,
 		TokenRefresher:      effectiveRefresh,
 		ProbeRefresher:      effectiveProbe,
+		OpsStore:            effectiveOps,
+		AccountJobs:         effectiveAccJobs,
 		SnapshotCoordinator: snapshotCoord,
 		LogicBackup:         logicBackupCtrl,
 		MediaSync:           mediaSyncCtrl,
@@ -694,11 +710,14 @@ func newWithSQLBootstrap(
 		Transport:           transportLayer,
 		TokenRefresher:      effectiveRefresh,
 		ProbeRefresher:      effectiveProbe,
+		OpsStore:            effectiveOps,
+		AccountJobs:         effectiveAccJobs,
 		Lifecycle:           lifecycleRuntime,
 		apiServer:           apiServer,
 		ownedTransport:      ownedTransport,
 		SQLStore:            sqlStore,
 		sqlLogs:             sqlLogsDomain,
+		CallRecords:         sqlCallRecords,
 		CallStats:           callStatsEngine,
 		ipPolicyStore:       sqlIPPolicyStore,
 		logicBackup:         sqlLogicCtrl,
@@ -806,7 +825,10 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 	a.WiredChannels = bundle.wiredChannels
 	a.TokenRefresher = bundle.tokenRefresher
 	a.ProbeRefresher = bundle.probeRefresher
+	a.OpsStore = bundle.opsStore
+	a.AccountJobs = bundle.accountJobs
 	a.sqlLogs = bundle.logsDomain
+	a.CallRecords = bundle.callRecords
 	a.CallStats = bundle.callStats
 	a.ipPolicyStore = bundle.ipPolicyStore
 	a.logicBackup = bundle.logicBackup
@@ -838,6 +860,7 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 			AccountsRepo:   bundle.accountsRepo,
 			UsageRepo:      bundle.usageRepo,
 			LogsRepo:         bundle.logsRepo,
+			CallRecords:      bundle.callRecords,
 			OverviewStats:    bundle.callStats,
 			ImageService:     bundle.imageService,
 			ImageTasks:       bundle.imageTasks,
@@ -846,6 +869,8 @@ func (a *App) activateInstalledRuntime(store *config.Store, sqlStore *storage.SQ
 			WiredChannels:    bundle.wiredChannels,
 			TokenRefresher: bundle.tokenRefresher,
 			ProbeRefresher: bundle.probeRefresher,
+			OpsStore:       bundle.opsStore,
+			AccountJobs:    bundle.accountJobs,
 			IPPolicyStore:  bundle.ipPolicyStore,
 			IPAccessPolicy: bundle.ipAccessProvider,
 			TrustedProxies: bundle.trustedProxies,
@@ -1465,17 +1490,22 @@ func (a *App) Close() error {
 	a.closeOnce.Do(func() {
 		a.runtimeMu.Lock()
 		a.closed = true
+		accountJobs := a.AccountJobs
 		recoveryWorker := a.ImageRecovery
 		syncWorker := a.MediaSync
 		retentionRunner := a.MediaRetention
 		remoteStorage := a.RemoteStorage
 		sqlLogs := a.sqlLogs
+		callRecords := a.CallRecords
 		callStats := a.CallStats
 		sqlStore := a.SQLStore
 		ownedTr := a.ownedTransport
 		budget := a.Budget
 		a.runtimeMu.Unlock()
 
+		if accountJobs != nil {
+			_ = accountJobs.Close()
+		}
 		if recoveryWorker != nil {
 			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = recoveryWorker.Stop(drainCtx)
@@ -1497,6 +1527,11 @@ func (a *App) Close() error {
 		if sqlLogs != nil {
 			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			_ = sqlLogs.Close(drainCtx)
+			cancel()
+		}
+		if callRecords != nil {
+			drainCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+			_ = callRecords.Close(drainCtx)
 			cancel()
 		}
 		if callStats != nil {

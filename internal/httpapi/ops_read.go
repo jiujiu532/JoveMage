@@ -1318,9 +1318,13 @@ type sqlUsageQueryRepo interface {
 	Query(ctx context.Context, q storage.UsageQuery) ([]map[string]any, error)
 }
 
+type sqlUsagePageQueryRepo interface {
+	QueryPage(ctx context.Context, q storage.UsageQuery, limit, offset int) ([]map[string]any, int64, error)
+}
+
 // handleAPIChannelUsage 读取渠道用量记录：
-//   - SQL 模式下若 UsageRepo 实现 Query，直接走索引查询 jm_channel_usage 并脱敏投影，出错返回 503；
-//   - JSON 模式下读取 storage reader 快照。
+//   - SQL 模式下优先走 QueryPage 执行索引 COUNT(*) + OFFSET/LIMIT 真实分页，返回完整历史总量与当前页脱敏记录；
+//   - 兼容仅实现 Query 的仓储以及 JSON 模式下的 storage reader 快照。
 func (s *Server) handleAPIChannelUsage(w http.ResponseWriter, r *http.Request) {
 	if !s.adminReadOnly(w, r) {
 		return
@@ -1346,6 +1350,20 @@ func (s *Server) handleAPIChannelUsage(w http.ResponseWriter, r *http.Request) {
 		s.runtimeMu.RLock()
 		usageRepo := s.UsageRepo
 		s.runtimeMu.RUnlock()
+		if sqlPageUsage, ok := usageRepo.(sqlUsagePageQueryRepo); ok && sqlPageUsage != nil {
+			pageRecords, total, err := sqlPageUsage.QueryPage(r.Context(), usageQuery, limit, offset)
+			if err != nil {
+				s.writeUsageError(w, r, http.StatusServiceUnavailable, "usage_read_failed", "渠道用量查询失败，请检查数据库连接后重试", nil)
+				return
+			}
+			protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
+				"items":  storage.ProjectRecords(pageRecords),
+				"total":  total,
+				"limit":  limit,
+				"offset": offset,
+			})
+			return
+		}
 		if sqlUsage, ok := usageRepo.(sqlUsageQueryRepo); ok && sqlUsage != nil {
 			var err error
 			records, err = sqlUsage.Query(r.Context(), usageQuery)

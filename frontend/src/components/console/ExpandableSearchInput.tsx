@@ -35,6 +35,7 @@ export interface ExpandableSearchInputProps {
   readonly ariaLabel: string
   readonly clearLabel?: string
   readonly disabled?: boolean
+  readonly maxLength?: number
   readonly inputRef?: RefObject<HTMLInputElement | null>
   /** 可选覆盖空间检测结果（主要用于单测或固定窄容器场景）。 */
   readonly canExpand?: boolean
@@ -123,6 +124,7 @@ export function ExpandableSearchInput({
   ariaLabel,
   clearLabel = '清空搜索',
   disabled = false,
+  maxLength,
   inputRef,
   canExpand: canExpandProp,
   onCompositionStart,
@@ -286,6 +288,7 @@ export function ExpandableSearchInput({
         ref={setMergedInputRef}
         value={value}
         disabled={disabled}
+        maxLength={maxLength}
         onFocus={handleFocus}
         onBlur={handleBlur}
         onCompositionStart={handleCompositionStart}

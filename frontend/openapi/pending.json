@@ -1,9 +1,9 @@
 {
   "schema_version": 1,
-  "baseline_admin_paths": 64,
-  "baseline_admin_operations": 112,
-  "covered_operations_count": 98,
-  "pending_operations_count": 14,
+  "baseline_admin_paths": 74,
+  "baseline_admin_operations": 128,
+  "covered_operations_count": 128,
+  "pending_operations_count": 0,
   "covered_phases": {
     "F1": [
       { "method": "GET", "path": "/auth/setup" },
@@ -110,22 +110,47 @@
       { "method": "GET", "path": "/api/diagnostics/pending-verifications" },
       { "method": "HEAD", "path": "/api/diagnostics/pending-verifications" },
       { "method": "POST", "path": "/api/diagnostics/pending-verifications/{id}/resolve" }
+    ],
+    "C02": [
+      { "method": "POST", "path": "/api/account-jobs/preview" },
+      { "method": "POST", "path": "/api/account-jobs" },
+      { "method": "GET", "path": "/api/admin-operations" },
+      { "method": "HEAD", "path": "/api/admin-operations" },
+      { "method": "GET", "path": "/api/admin-operations/{id}" },
+      { "method": "HEAD", "path": "/api/admin-operations/{id}" },
+      { "method": "GET", "path": "/api/admin-operations/{id}/items" },
+      { "method": "HEAD", "path": "/api/admin-operations/{id}/items" },
+      { "method": "POST", "path": "/api/admin-operations/{id}/cancel" }
+    ],
+    "C04": [
+      { "method": "GET", "path": "/api/calls" },
+      { "method": "HEAD", "path": "/api/calls" },
+      { "method": "GET", "path": "/api/calls/{id}" },
+      { "method": "HEAD", "path": "/api/calls/{id}" },
+      { "method": "POST", "path": "/api/calls/delete" }
+    ],
+    "C05": [
+      { "method": "GET", "path": "/api/storage/info" },
+      { "method": "HEAD", "path": "/api/storage/info" },
+      { "method": "POST", "path": "/api/storage/webdav/test" },
+      { "method": "GET", "path": "/api/images/sync/jobs" },
+      { "method": "HEAD", "path": "/api/images/sync/jobs" }
+    ],
+    "C06": [
+      { "method": "GET", "path": "/api/security/ip-policy" },
+      { "method": "HEAD", "path": "/api/security/ip-policy" },
+      { "method": "POST", "path": "/api/security/ip-policy" }
+    ],
+    "C07": [
+      { "method": "GET", "path": "/api/backups" },
+      { "method": "HEAD", "path": "/api/backups" },
+      { "method": "POST", "path": "/api/backups" },
+      { "method": "POST", "path": "/api/backups/upload" },
+      { "method": "POST", "path": "/api/backups/inspect" },
+      { "method": "POST", "path": "/api/backups/restore" },
+      { "method": "GET", "path": "/api/backups/{id}/download" },
+      { "method": "HEAD", "path": "/api/backups/{id}/download" }
     ]
   },
-  "pending": [
-    { "method": "GET", "path": "/api/security/ip-policy", "phase": "F5" },
-    { "method": "HEAD", "path": "/api/security/ip-policy", "phase": "F5" },
-    { "method": "POST", "path": "/api/security/ip-policy", "phase": "F5" },
-    { "method": "GET", "path": "/api/storage/info", "phase": "F5" },
-    { "method": "HEAD", "path": "/api/storage/info", "phase": "F5" },
-    { "method": "POST", "path": "/api/storage/webdav/test", "phase": "F5" },
-    { "method": "GET", "path": "/api/backups", "phase": "F5" },
-    { "method": "HEAD", "path": "/api/backups", "phase": "F5" },
-    { "method": "POST", "path": "/api/backups", "phase": "F5" },
-    { "method": "POST", "path": "/api/backups/upload", "phase": "F5" },
-    { "method": "POST", "path": "/api/backups/inspect", "phase": "F5" },
-    { "method": "POST", "path": "/api/backups/restore", "phase": "F5" },
-    { "method": "GET", "path": "/api/backups/{id}/download", "phase": "F5" },
-    { "method": "HEAD", "path": "/api/backups/{id}/download", "phase": "F5" }
-  ]
+  "pending": []
 }

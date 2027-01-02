@@ -25,7 +25,10 @@ import {
 import { DEBUG_TAB_PAGE_TITLES } from '@/features/diagnostics/diagnosticsHelpers'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
-import { setOpsHandoff } from '@/lib/opsHandoff'
+import {
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { sanitizeRedirectTarget } from '@/lib/routes'
 
 const LazyDebugCenterPage = React.lazy(() =>
@@ -96,13 +99,25 @@ function DebugRouteComponent() {
   }
 
   const handleHandoffToGallery = (taskId: string, imageIndex?: number) => {
-    const ok = setOpsHandoff(
-      imageIndex !== undefined
-        ? { kind: 'gallery_task', taskId, imageIndex }
-        : { kind: 'gallery_task', taskId },
+    const canvas = document.querySelector<HTMLElement>(
+      '[data-slot="app-canvas"]',
+    )
+    saveConsoleReturnSnapshot(
+      '/debug',
+      {
+        filters: { tab: activeTab },
+        scrollTop: canvas?.scrollTop ?? 0,
+        scrollContainerSelector: '[data-slot="app-canvas"]',
+      },
       { sessionEpoch: session.sessionEpoch },
     )
-    if (ok) {
+    const published = publishConsoleHandoff(
+      imageIndex !== undefined
+        ? { flowId: 'J11', taskId, imageIndex }
+        : { flowId: 'J11', taskId },
+      { sessionEpoch: session.sessionEpoch },
+    )
+    if (published) {
       setInspecting(null)
       void navigate({ to: '/gallery', search: {} })
     }
@@ -166,9 +181,12 @@ function DebugRouteComponent() {
             setInspecting({ taskId, sessionEpoch: session.sessionEpoch })
           }
           onNavigateToImageTasks={() => {
-            void navigate({ to: '/logs/tasks', search: {} })
+            void navigate({ to: '/logs', search: { operation: 'image' } })
           }}
           onOpenTaskInGallery={handleHandoffToGallery}
+          onViewResolutionHistory={() => {
+            void navigate({ to: '/task-logs', search: {} })
+          }}
         />
       </React.Suspense>
 

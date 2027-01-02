@@ -38,10 +38,13 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -63,21 +66,57 @@ func (s *Server) handleAPIAccountCreate(w http.ResponseWriter, r *http.Request) 
 	}
 	input, meta, parseErr := parseAccountCreateBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_import", "account", "", "导入账号", "invalid_request", "导入账号请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if err := s.validateAccountCreateItems(r.Context(), input.Accounts); err != nil {
+		st, code := classifyAccountWriteErr(err)
+		if st == ops.OpStatusRejected {
+			s.recordRejectedSyncAudit(r, identity, "accounts", "account_import", "account", "", "导入账号", code, "导入账号参数校验未通过")
+		}
 		s.writeAccountsUpdateError(w, r, err)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	result, createErr := s.AccountsRepo.Create(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountsRepo.(*accounts.SQLAccountsRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:      "accounts",
+		Action:      "account_import",
+		TargetType:  "account",
+		TargetLabel: "导入账号",
+		ScopeKind:   ops.ScopeKindIDs,
+		Scope:       map[string]any{"requested_count": len(input.Tokens) + len(input.Accounts)},
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_import", map[string]any{
+			"tokens":       input.Tokens,
+			"accounts":     input.Accounts,
+			"refresh":      input.Refresh,
+			"return_items": input.ReturnItems,
+		}),
+		Summary: fmt.Sprintf("导入账号（提交 %d 项）", len(input.Tokens)+len(input.Accounts)),
+	})
+	if !auditOK {
+		return
+	}
+	result, createErr := s.AccountsRepo.Create(auditCtx, input, meta, actor)
 	if createErr != nil {
+		st, code := classifyAccountWriteErr(createErr)
+		txAudit.RecordFailure(r, createErr, st, code, "导入账号未完成")
 		s.writeAccountsUpdateError(w, r, createErr)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status: ops.OpStatusSucceeded,
+		Diff: map[string]any{
+			"added":   result.Added,
+			"skipped": result.Skipped,
+		},
+		Summary:               fmt.Sprintf("导入账号：新增 %d，跳过 %d", result.Added, result.Skipped),
+		ReleaseIdempotencyKey: result.Added == 0,
+	})
 	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload := map[string]any{
 		"added":     result.Added,
@@ -109,21 +148,52 @@ func (s *Server) handleAPIAccountUpdate(w http.ResponseWriter, r *http.Request) 
 	}
 	input, meta, parseErr := parseAccountUpdateBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_update", "account", "", "更新账号", "invalid_request", "更新账号请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
+	safeTargetID := safeAccountUpdateAuditTarget(input)
+	safeTargetLabel := firstNonEmptyAuditStr(safeTargetID, "更新账号")
 	if err := s.validateAccountUpdateInput(r.Context(), input); err != nil {
+		st, code := classifyAccountWriteErr(err)
+		if st == ops.OpStatusRejected {
+			s.recordRejectedSyncAudit(r, identity, "accounts", "account_update", "account", safeTargetID, safeTargetLabel, code, "更新账号参数校验未通过")
+		}
 		s.writeAccountsUpdateError(w, r, err)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	result, updateErr := s.AccountsRepo.Update(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountsRepo.(*accounts.SQLAccountsRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "accounts",
+		Action:             "account_update",
+		TargetType:         "account",
+		TargetID:           safeTargetID,
+		TargetLabel:        safeTargetLabel,
+		ScopeKind:          ops.ScopeKindSingle,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_update", input),
+		Summary:            "更新账号信息",
+	})
+	if !auditOK {
+		return
+	}
+	result, updateErr := s.AccountsRepo.Update(auditCtx, input, meta, actor)
 	if updateErr != nil {
+		st, code := classifyAccountWriteErr(updateErr)
+		txAudit.RecordFailure(r, updateErr, st, code, "更新账号未完成")
 		s.writeAccountsUpdateError(w, r, updateErr)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                ops.OpStatusSucceeded,
+		TargetID:              cleanString(result.Item["id"]),
+		TargetLabel:           firstNonEmptyAccountAuditLabel(result.Item, safeTargetLabel),
+		Summary:               "已更新账号信息",
+		ReleaseIdempotencyKey: result.Updated == 0,
+	})
 	if result.Item != nil {
 		s.enrichAdminAccountRuntime([]map[string]any{result.Item}, nil)
 	}
@@ -149,6 +219,7 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 	}
 	accountID := strings.TrimSpace(r.PathValue("id"))
 	if accountID == "" {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_clear_cooldown", "account", "", "", "invalid_request", "解除账号冷却缺少账号 ID")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", "账号 ID 不能为空", nil)
 		return
 	}
@@ -160,15 +231,37 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 		clearedDisk bool
 		clearedPool bool
 		updatedItem map[string]any
+		txAudit     *txAuditHandle
+		memAudit    *syncAuditSession
 	)
 
 	if s.AccountsRepo != nil {
+		_, isSQL := s.AccountsRepo.(*accounts.SQLAccountsRepository)
+		var (
+			auditCtx context.Context
+			auditOK  bool
+		)
+		auditCtx, txAudit, auditOK = s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+			Module:             "accounts",
+			Action:             "account_clear_cooldown",
+			TargetType:         "account",
+			TargetID:           accountID,
+			TargetLabel:        accountID,
+			ScopeKind:          ops.ScopeKindSingle,
+			RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_clear_cooldown", map[string]any{"account_id": accountID}),
+			Summary:            "解除账号冷却/限流状态 " + accountID,
+		})
+		if !auditOK {
+			return
+		}
 		actor := accounts.Actor{}
 		if identity != nil {
 			actor.ID = identity.ID
 		}
-		res, clearErr := s.AccountsRepo.ClearCooldown(r.Context(), accountID, actor)
+		res, clearErr := s.AccountsRepo.ClearCooldown(auditCtx, accountID, actor)
 		if clearErr != nil {
+			st, code := classifyAccountWriteErr(clearErr)
+			txAudit.RecordFailure(r, clearErr, st, code, "解除账号冷却未完成")
 			s.writeAccountsUpdateError(w, r, clearErr)
 			return
 		}
@@ -189,7 +282,21 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 		}
 		snap, found := s.Accounts.GetAccountByStrictID(accountID)
 		if !found {
+			s.recordRejectedSyncAudit(r, identity, "accounts", "account_clear_cooldown", "account", accountID, accountID, "not_found", "解除账号冷却未找到指定账号")
 			s.writeAccountsError(w, r, http.StatusNotFound, "not_found", "未找到指定账号", nil)
+			return
+		}
+		var auditOK bool
+		memAudit, auditOK = s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "accounts",
+			Action:      "account_clear_cooldown",
+			TargetType:  "account",
+			TargetID:    snap.Identity(),
+			TargetLabel: firstNonEmptyAccountAuditLabel(snap.Fields, snap.Identity()),
+			ScopeKind:   ops.ScopeKindSingle,
+			Summary:     "解除账号冷却/限流状态 " + snap.Identity(),
+		})
+		if !auditOK {
 			return
 		}
 		canonicalID = snap.Identity()
@@ -210,6 +317,31 @@ func (s *Server) handleAPIAccountClearCooldown(w http.ResponseWriter, r *http.Re
 			channelID = latestSnap.ChannelID
 			isCodex = latestSnap.IsCodex
 		}
+	}
+
+	if txAudit != nil {
+		txAudit.FinalizeFallback(w, r, false, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    canonicalID,
+			TargetLabel: firstNonEmptyAccountAuditLabel(item, canonicalID),
+			Diff: map[string]any{
+				"cleared_disk":    clearedDisk,
+				"cleared_pool":    clearedPool,
+				"cleared_tracker": clearedTracker,
+			},
+			Summary: "已解除账号冷却/限流状态 " + canonicalID,
+		})
+	} else if memAudit != nil {
+		memAudit.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    canonicalID,
+			TargetLabel: firstNonEmptyAccountAuditLabel(item, canonicalID),
+			Diff: map[string]any{
+				"cleared_pool":    clearedPool,
+				"cleared_tracker": clearedTracker,
+			},
+			Summary: "已解除账号冷却/限流状态 " + canonicalID,
+		})
 	}
 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
@@ -308,26 +440,69 @@ func (s *Server) handleAPIAccountBatchUpdate(w http.ResponseWriter, r *http.Requ
 	}
 	input, meta, asTask, parseErr := parseAccountBatchUpdateBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_batch_update", "account", "", "批量更新账号", "invalid_request", "批量更新账号请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if asTask {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_batch_update", "account", "", "批量更新账号", "task_owner_python", "异步任务路径未启用")
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
 			"异步任务路径未启用", nil)
 		return
 	}
-	if _, _, valErr := input.ValidateBatchUpdateTargets(); valErr != nil {
+	targets, _, valErr := input.ValidateBatchUpdateTargets()
+	if valErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_batch_update", "account", "", "批量更新账号", "validation_error", "批量更新账号参数校验未通过")
 		s.writeAccountsUpdateError(w, r, valErr)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	result, batchErr := s.AccountsRepo.BatchUpdate(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountsRepo.(*accounts.SQLAccountsRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "accounts",
+		Action:         "account_batch_update",
+		TargetType:     "account",
+		TargetLabel:    fmt.Sprintf("批量更新账号（%d 项）", len(targets)),
+		ScopeKind:      ops.ScopeKindIDs,
+		Scope:          map[string]any{"requested_count": len(targets), "action": input.Action, "status": input.Status},
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_batch_update", map[string]any{
+			"account_ids":     input.AccountIDs,
+			"access_tokens":   input.AccessTokens,
+			"has_account_ids": input.HasAccountIDs,
+			"action":          input.Action,
+			"status":          input.Status,
+		}),
+		Summary: fmt.Sprintf("批量更新账号状态（%d 项）", len(targets)),
+	})
+	if !auditOK {
+		return
+	}
+	result, batchErr := s.AccountsRepo.BatchUpdate(auditCtx, input, meta, actor)
 	if batchErr != nil {
+		st, code := classifyAccountWriteErr(batchErr)
+		txAudit.RecordFailure(r, batchErr, st, code, "批量更新账号未完成")
 		s.writeAccountsUpdateError(w, r, batchErr)
 		return
 	}
+	fbStatus := ops.OpStatusSucceeded
+	fbReason := ""
+	if result.Updated > 0 && len(result.Errors) > 0 {
+		fbStatus = ops.OpStatusPartial
+		fbReason = "partial_not_found"
+	} else if result.Updated == 0 && len(result.Errors) > 0 {
+		fbStatus = ops.OpStatusFailed
+		fbReason = "targets_not_found"
+	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                fbStatus,
+		ReasonCode:            fbReason,
+		Diff:                  map[string]any{"updated": result.Updated, "error_count": len(result.Errors)},
+		Summary:               fmt.Sprintf("批量更新账号：更新 %d，未命中 %d", result.Updated, len(result.Errors)),
+		ReleaseIdempotencyKey: result.Updated == 0,
+	})
 	s.enrichAdminAccountRuntime(result.Items, nil)
 	payload := map[string]any{
 		"updated": result.Updated,
@@ -355,26 +530,57 @@ func (s *Server) handleAPIAccountDelete(w http.ResponseWriter, r *http.Request) 
 	}
 	input, meta, asTask, parseErr := parseAccountDeleteBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_delete", "account", "", "删除账号", "invalid_request", "删除账号请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if asTask {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_delete", "account", "", "删除账号", "task_owner_python", "异步任务路径未启用")
 		s.writeAccountsError(w, r, http.StatusNotImplemented, "task_owner_python",
 			"异步任务路径未启用", nil)
 		return
 	}
-	if _, _, valErr := input.ValidateDeleteTargets(); valErr != nil {
+	targets, _, valErr := input.ValidateDeleteTargets()
+	if valErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_delete", "account", "", "删除账号", "validation_error", "删除账号参数校验未通过")
 		s.writeAccountsUpdateError(w, r, valErr)
 		return
 	}
 	if !s.accountsWriteReady(w, r) {
 		return
 	}
-	result, deleteErr := s.AccountsRepo.Delete(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountsRepo.(*accounts.SQLAccountsRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "accounts",
+		Action:         "account_delete",
+		TargetType:     "account",
+		TargetLabel:    fmt.Sprintf("删除账号（%d 项）", len(targets)),
+		ScopeKind:      ops.ScopeKindIDs,
+		Scope:          map[string]any{"requested_count": len(targets)},
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_delete", map[string]any{
+			"account_ids":     input.AccountIDs,
+			"tokens":          input.Tokens,
+			"has_account_ids": input.HasAccountIDs,
+		}),
+		Summary: fmt.Sprintf("删除账号（请求 %d 项）", len(targets)),
+	})
+	if !auditOK {
+		return
+	}
+	result, deleteErr := s.AccountsRepo.Delete(auditCtx, input, meta, actor)
 	if deleteErr != nil {
+		st, code := classifyAccountWriteErr(deleteErr)
+		txAudit.RecordFailure(r, deleteErr, st, code, "删除账号未完成")
 		s.writeAccountsUpdateError(w, r, deleteErr)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                ops.OpStatusSucceeded,
+		Diff:                  map[string]any{"removed": result.Removed},
+		Summary:               fmt.Sprintf("删除账号：移除 %d 个", result.Removed),
+		ReleaseIdempotencyKey: result.Removed == 0,
+	})
 	payload := map[string]any{
 		"removed": result.Removed,
 		"items":   result.Items,
@@ -673,6 +879,14 @@ func (s *Server) proxyGroupExists(id string) bool {
 
 // writeAccountsUpdateError 把 AccountRepository 写返回的错误映射为 HTTP 语义。
 func (s *Server) writeAccountsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeAccountsError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var generation *accounts.GenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeAccountsError(w, r, http.StatusConflict, "generation_conflict", generation.Error(), &generation.Current)
@@ -733,6 +947,78 @@ func addAccountsMeta(payload map[string]any, result accounts.AccountResult) {
 	payload["previous_generation"] = result.PreviousGeneration
 	payload["idempotent"] = result.Idempotent
 	payload["degraded"] = result.Degraded
+}
+
+func classifyAccountWriteErr(err error) (status, code string) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var generation *accounts.GenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idemConflict *accounts.IdempotencyConflictError
+	if errors.As(err, &idemConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var notFound *accounts.NotFoundError
+	if errors.As(err, &notFound) {
+		return ops.OpStatusRejected, "not_found"
+	}
+	var validation *accounts.ValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *accounts.UnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "accounts_unavailable"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "accounts_write_failed"
+}
+
+var reOpaqueAccountTokenAuditID = regexp.MustCompile(`^token:[0-9a-f]{10}$`)
+
+// safeAccountUpdateAuditTarget 在非严格 ID 模式下过滤旧版 input.ID 中可能混入的原始凭据或超长令牌，
+// 仅保留合法稳定 ID 或 token:<10位十六进制> 摘要，杜绝凭据原样落库至 TargetID/TargetLabel。
+func safeAccountUpdateAuditTarget(input accounts.AccountUpdateInput) string {
+	if input.StrictIDMode() {
+		return strings.TrimSpace(input.AccountID)
+	}
+	rawID := strings.TrimSpace(input.ID)
+	if rawID == "" {
+		return ""
+	}
+	if reOpaqueAccountTokenAuditID.MatchString(rawID) {
+		return rawID
+	}
+	if utf8.RuneCountInString(rawID) > 64 {
+		return ""
+	}
+	if strings.TrimSpace(input.AccessToken) != "" && rawID == strings.TrimSpace(input.AccessToken) {
+		return ""
+	}
+	if strings.ContainsAny(rawID, " \t\r\n") || (strings.Contains(rawID, "=") && strings.Contains(rawID, ";")) {
+		return ""
+	}
+	if ops.SanitizeText(rawID, 256) != rawID {
+		return ""
+	}
+	return rawID
+}
+
+func firstNonEmptyAccountAuditLabel(item map[string]any, fallback string) string {
+	if item != nil {
+		if email := cleanString(item["email"]); email != "" {
+			return ops.SanitizeText(email, 200)
+		}
+		if id := cleanString(item["id"]); id != "" {
+			return ops.SanitizeText(id, 128)
+		}
+	}
+	return ops.SanitizeText(fallback, 128)
 }
 
 // readAccountDomainWriteBody 读取并解析 DomainAccounts 写请求体（jsonio.Unmarshal

@@ -61,6 +61,14 @@ export interface UseUnsavedGuardOptions {
    */
   guardSearchChange?: boolean
   /**
+   * 可选放行判断（例如同一配置域内切换子页 `/settings/basic` ↔ `/settings/channels/chatgpt`）：
+   * 返回 `true` 时直接放行本次导航且绝不丢弃未保存草稿。
+   */
+  allowNavigation?: (args: {
+    currentPathname: string
+    nextPathname: string
+  }) => boolean
+  /**
    * 路由离开经用户确认且目标路由真正切换完成（`onResolved`）后触发，用于销毁旧草稿。
    * 取消离开或导航仍停留在原位置时绝不触发。
    */
@@ -95,6 +103,11 @@ export interface UseUnsavedGuardResult {
   readonly hasPendingAction: boolean
   /** 确认放行当前阻断的路由导航，或执行挂起的站内动作 */
   readonly confirmProceed: () => void
+  /**
+   * 在「保存并离开」成功落盘且未产生新草稿后放行当前阻断的路由导航：
+   * 放行原导航且不触发 `onDiscard`，重定向链路同样复用本次确认不二次弹窗。
+   */
+  readonly proceedAfterSave?: () => void
   /** 取消当前阻断，保留原路由与未保存草稿 */
   readonly cancelBlock: () => void
   /**
@@ -285,6 +298,7 @@ export function useUnsavedGuard(
     bypass = false,
     shouldBypass,
     guardSearchChange = true,
+    allowNavigation,
     onDiscard,
     onForcedBypass,
     onPageHide,
@@ -308,6 +322,7 @@ export function useUnsavedGuard(
   const bypassRef = useRef(bypass)
   const shouldBypassRef = useRef(shouldBypass)
   const guardSearchChangeRef = useRef(guardSearchChange)
+  const allowNavigationRef = useRef(allowNavigation)
   const onDiscardRef = useRef(onDiscard)
   const onForcedBypassRef = useRef(onForcedBypass)
   const onPageHideRef = useRef(onPageHide)
@@ -357,6 +372,13 @@ export function useUnsavedGuard(
       if (samePath) {
         if (!guardSearchChangeRef.current) return false
         if (areValuesDeepEqual(current.search, next.search)) return false
+      } else if (
+        allowNavigationRef.current?.({
+          currentPathname: current.pathname,
+          nextPathname: next.pathname,
+        })
+      ) {
+        return false
       }
 
       // 路由级离页接管同一确认态，清空此前未决的站内挂起动作防止双态残留
@@ -378,6 +400,7 @@ export function useUnsavedGuard(
     bypassRef.current = bypass
     shouldBypassRef.current = shouldBypass
     guardSearchChangeRef.current = guardSearchChange
+    allowNavigationRef.current = allowNavigation
     onDiscardRef.current = onDiscard
     onForcedBypassRef.current = onForcedBypass
     onPageHideRef.current = onPageHide
@@ -392,6 +415,7 @@ export function useUnsavedGuard(
     bypass,
     shouldBypass,
     guardSearchChange,
+    allowNavigation,
     onDiscard,
     onForcedBypass,
     onPageHide,
@@ -409,7 +433,7 @@ export function useUnsavedGuard(
       if (bypass) {
         disarmApprovedNavigation()
       }
-      if (blocker.status === 'blocked') {
+      if (blocker.status === 'blocked' && !approvedNavigationRef.current) {
         blocker.reset()
       }
       if (bypassActivated) {
@@ -539,6 +563,38 @@ export function useUnsavedGuard(
     }
   }, [router, pendingStore, disarmApprovedNavigation])
 
+  const proceedAfterSave = useCallback(() => {
+    if (blockerStatusRef.current === 'blocked' && blockerProceedRef.current) {
+      pendingStore.clear()
+      disarmApprovedNavigation()
+      approvedNavigationRef.current = true
+
+      const unsubscribe = router.subscribe('onResolved', () => {
+        if (unsubscribeResolvedRef.current === unsubscribe) {
+          unsubscribeResolvedRef.current = null
+        }
+        unsubscribe()
+        approvedNavigationRef.current = false
+      })
+      unsubscribeResolvedRef.current = unsubscribe
+
+      blockerProceedRef.current()
+      return
+    }
+    const pending = pendingStore.getSnapshot()
+    if (!pending) return
+    pendingStore.clear()
+    internalBypassDepthRef.current += 1
+    try {
+      pending.action()
+    } finally {
+      internalBypassDepthRef.current = Math.max(
+        0,
+        internalBypassDepthRef.current - 1,
+      )
+    }
+  }, [router, pendingStore, disarmApprovedNavigation])
+
   const requestGuardedAction = useCallback(
     (action: () => void, dialogOverride?: UnsavedGuardDialogCopy): boolean => {
       // 非激活态、强制旁路态或已有已确认放行中的路由切换：直接执行，避免二次确认
@@ -633,6 +689,7 @@ export function useUnsavedGuard(
     blockSource,
     hasPendingAction,
     confirmProceed,
+    proceedAfterSave,
     cancelBlock,
     requestGuardedAction,
     runWithoutGuard,

@@ -1888,7 +1888,7 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
     expect(await screen.findByText('文生图成功')).toBeInTheDocument()
   })
 
-  it('/logs 路由在未认证渲染期不破坏性消费 pendingLogsSubTab，认证后才安全切换运行日志；非 /logs 路由导航自动清空', async () => {
+  it('/logs 路由已切至统一调用日志：未认证不渲染，认证后自动丢弃失效 pendingLogsSubTab 且绝不呈现旧运行日志页签，/logs/tasks 重定向至 /logs?operation=image', async () => {
     const { auth, setSession } = createTestAuth(3)
     // 初始模拟 session_uncertain（未认证），/logs beforeLoad 不跳转且组件返回 null
     setSession({
@@ -1896,7 +1896,38 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
       authenticated: false,
       uncertainReason: '网络波动',
     })
-    const dataSource = createMockDataSource()
+    const listCallsMock = vi.fn(async () => ({
+      items: [],
+      total: 0,
+      page: 1,
+      pageSize: 50,
+      summary: {
+        total: 0,
+        succeeded: 0,
+        partial: 0,
+        pendingVerification: 0,
+        rateLimited: 0,
+        failed: 0,
+        cancelled: 0,
+        unknown: 0,
+      },
+      captureHealth: {
+        enqueued: 0,
+        flushed: 0,
+        droppedFull: 0,
+        droppedWriteFailed: 0,
+        droppedPaused: 0,
+        queueDepth: 0,
+        queueCapacity: 512,
+        degraded: false,
+      },
+      consoleGeneration: 1,
+      asOf: 1735600000000,
+    }))
+    const dataSource: ConsoleDataSource = {
+      ...createMockDataSource(),
+      listCalls: listCallsMock,
+    }
     const queryClient = createConsoleQueryClient()
     const history = createMemoryHistory({ initialEntries: ['/logs'] })
     const router = createConsoleRouter(
@@ -1918,13 +1949,13 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
       </QueryClientProvider>,
     )
 
-    // 未认证阶段 LogsRouteComponent 绝不提前消费 pendingLogsSubTab
+    // 未认证阶段 LogsRouteComponent 不渲染调用日志页
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/logs')
     })
-    expect(screen.queryByTestId('logs-page')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('calls-page')).not.toBeInTheDocument()
 
-    // 会话恢复已认证（同 epoch=3）后，useEffect 安全消费并直接打开运行日志
+    // 会话恢复已认证（同 epoch=3）后，安全渲染统一调用日志并丢弃失效的 runtime 偏好，绝不展示旧页签或拉取运行日志
     act(() => {
       setSession({
         phase: 'authenticated',
@@ -1934,52 +1965,31 @@ describe('F4 审查闭环回归（Logs / Runtime / pendingLogsSubTab）', () => 
       })
     })
 
+    expect(await screen.findByTestId('calls-page')).toBeInTheDocument()
     expect(
-      await screen.findByText('upstream timeout on chatgpt web'),
+      screen.getByRole('heading', { level: 1, name: '调用日志' }),
     ).toBeInTheDocument()
-    expect(screen.getByTestId('logs-page')).toHaveAttribute(
-      'data-active-tab',
-      'runtime',
-    )
-    // 验证页签仅挂载在 ConsoleShell 页头 .dk-seg-page，正文 logs-page 无重复内联页签
-    const pageHeader = document.querySelector(
-      '.dk-page-header',
-    ) as HTMLElement | null
-    expect(pageHeader).not.toBeNull()
-    const headerSeg = within(pageHeader!).getByRole('group', {
-      name: '日志管理视图切换',
-    })
-    expect(headerSeg).toHaveClass('dk-seg-page')
     expect(
-      within(screen.getByTestId('logs-page')).queryByRole('group', {
-        name: '日志管理视图切换',
-      }),
+      screen.queryByRole('group', { name: '日志管理视图切换' }),
     ).not.toBeInTheDocument()
-    // 校验 /logs 运行日志下三级面包屑与标题，点击面包屑「日志管理」切回系统日志
-    expect(
-      screen.getByRole('heading', { level: 1, name: '运行日志' }),
-    ).toBeInTheDocument()
+    expect(dataSource.listRuntimeLogs).not.toHaveBeenCalled()
+    expect(listCallsMock).toHaveBeenCalled()
+
     const breadcrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(breadcrumb).getByText('运维')).toBeInTheDocument()
-    expect(within(breadcrumb).getByText('运行日志')).toHaveAttribute(
+    expect(within(breadcrumb).getByText('调用日志')).toHaveAttribute(
       'aria-current',
       'page',
     )
-    fireEvent.click(within(breadcrumb).getByRole('link', { name: '日志管理' }))
-    expect(
-      await screen.findByRole('heading', { level: 1, name: '系统日志' }),
-    ).toBeInTheDocument()
-    expect(screen.getByTestId('logs-page')).toHaveAttribute(
-      'data-active-tab',
-      'system',
-    )
-    // 已一次性消费清空
     expect(consumePendingLogsSubTab(3)).toBeUndefined()
 
-    // 导航至非 /logs 路径（/logs/tasks）立即通过 router 钩子清空挂起的 pendingLogsSubTab
+    // 访问旧路径 /logs/tasks 时自动 replace 重定向至 /logs?operation=image（绝不映射 /task-logs）
     setPendingLogsSubTab('runtime', 3)
     await act(async () => {
       await router.navigate({ to: '/logs/tasks', search: {} })
+    })
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/logs')
+      expect(router.state.location.search.operation).toBe('image')
     })
     expect(consumePendingLogsSubTab(3)).toBeUndefined()
     unmount()

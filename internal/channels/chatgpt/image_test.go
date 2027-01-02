@@ -22,6 +22,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/testkit"
 	"github.com/jiujiu532/jovemage/internal/transport"
@@ -1795,4 +1796,97 @@ func TestPersonalJWTWorkspaceHeaderGuardAndCustomModelRouting(t *testing.T) {
 	if err != nil || codexLine != LineCodex || codexModel != "codex-custom-studio" {
 		t.Fatalf("custom codex-* model with codex account expected LineCodex, got line=%q model=%q err=%v", codexLine, codexModel, err)
 	}
+}
+
+func TestC04_NIT1_PrematureSSEEOFEmitsStreamFailedReason(t *testing.T) {
+	t.Parallel()
+
+	type subStageCall struct {
+		subStage string
+		status   string
+		reason   string
+	}
+
+	t.Run("web_premature_eof", func(t *testing.T) {
+		t.Parallel()
+		// 返回一段非终态 SSE 后立即 EOF（缺少 [DONE]）。
+		sse := "data: " + mustJSON(map[string]any{
+			"conversation_id": "conv-web-eof",
+			"message": map[string]any{
+				"author":  map[string]any{"role": "assistant"},
+				"content": map[string]any{"content_type": "text", "parts": []any{"generating..."}},
+			},
+		}) + "\n\n"
+		fakeTr := transport.RoundTripFunc(func(_ context.Context, _ transport.Request) (transport.Response, error) {
+			return transport.Response{Status: http.StatusOK, Body: []byte(sse)}, nil
+		})
+		var recorded []subStageCall
+		plugin := Plugin{Transport: fakeTr, Requirements: StaticRequirements{}, BaseURL: "https://chatgpt.test"}
+		_, err := plugin.Generate(context.Background(), channels.ImageRequest{
+			AccessToken: "tok-web-eof",
+			LineID:      LineWeb,
+			Model:       DefaultImageModelName,
+			Prompt:      "draw a star",
+			N:           1,
+			OnSubStage: func(subStage, status, reason string) {
+				recorded = append(recorded, subStageCall{subStage: subStage, status: status, reason: reason})
+			},
+		})
+		var pe *media.ProviderError
+		if !errors.As(err, &pe) || pe.Code != media.ErrCodeVerificationPending || !pe.UncertainAcceptance {
+			t.Fatalf("web premature EOF expected verification_pending, got %v", err)
+		}
+		foundFailed := false
+		for _, ev := range recorded {
+			if ev.subStage == observability.SubStageStream && ev.status == observability.StageStatusOK {
+				t.Fatalf("web premature EOF must NOT emit stream=ok: %+v", recorded)
+			}
+			if ev.subStage == observability.SubStageStream && ev.status == observability.StageStatusFailed && ev.reason == "premature_eof" {
+				foundFailed = true
+			}
+		}
+		if !foundFailed {
+			t.Fatalf("web premature EOF missing stream=failed(premature_eof): %+v", recorded)
+		}
+	})
+
+	t.Run("codex_premature_eof", func(t *testing.T) {
+		t.Parallel()
+		// 返回 response.created 后立即 EOF（缺少 response.completed / [DONE]）。
+		sse := "data: " + mustJSON(map[string]any{
+			"type":     "response.created",
+			"response": map[string]any{"id": "resp-codex-eof"},
+		}) + "\n\n"
+		fakeTr := transport.RoundTripFunc(func(_ context.Context, _ transport.Request) (transport.Response, error) {
+			return transport.Response{Status: http.StatusOK, Body: []byte(sse)}, nil
+		})
+		var recorded []subStageCall
+		plugin := Plugin{Transport: fakeTr, BaseURL: "https://chatgpt.test"}
+		_, err := plugin.Generate(context.Background(), channels.ImageRequest{
+			AccessToken: "tok-codex-eof",
+			LineID:      LineCodex,
+			Model:       DefaultImageModelName,
+			Prompt:      "draw a star",
+			N:           1,
+			OnSubStage: func(subStage, status, reason string) {
+				recorded = append(recorded, subStageCall{subStage: subStage, status: status, reason: reason})
+			},
+		})
+		var pe *media.ProviderError
+		if !errors.As(err, &pe) || pe.Code != media.ErrCodeVerificationPending || !pe.UncertainAcceptance {
+			t.Fatalf("codex premature EOF expected verification_pending, got %v", err)
+		}
+		foundFailed := false
+		for _, ev := range recorded {
+			if ev.subStage == observability.SubStageStream && ev.status == observability.StageStatusOK {
+				t.Fatalf("codex premature EOF must NOT emit stream=ok: %+v", recorded)
+			}
+			if ev.subStage == observability.SubStageStream && ev.status == observability.StageStatusFailed && ev.reason == "premature_eof" {
+				foundFailed = true
+			}
+		}
+		if !foundFailed {
+			t.Fatalf("codex premature EOF missing stream=failed(premature_eof): %+v", recorded)
+		}
+	})
 }

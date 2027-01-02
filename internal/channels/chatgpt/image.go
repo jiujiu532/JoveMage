@@ -18,9 +18,16 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
+
+func emitImageSubStage(fn channels.SubStageSink, subStage, status, reason string) {
+	if fn != nil {
+		fn(subStage, status, reason)
+	}
+}
 
 const imageMaxN = 4
 
@@ -146,6 +153,7 @@ func (c Client) DownloadRecoveredAssets(
 		now:            time.Now().UTC(),
 		secrets:        collectSecrets(token, proxyURL, req.Account),
 		n:              max(1, authErr.ExpectedTotal),
+		onSubStage:     req.OnSubStage,
 	}
 
 	outputs := append([]channels.GeneratedImage(nil), authErr.PartialOutputs...)
@@ -165,8 +173,10 @@ func (c Client) DownloadRecoveredAssets(
 			}, PromoteAcceptedDownloadFailure(authErr, fmt.Errorf("recovered codex assets count mismatch: got %d, expected %d", len(outputs)+len(pending), ec.n))
 		}
 		for _, asset := range pending {
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 			rawBytes, dlErr := c.downloadCodexAssetURL(ctx, ec, asset.DownloadURL, primaryUpstreamID)
 			if dlErr != nil {
+				emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 				return channels.MediaResult{
 					UpstreamID: primaryUpstreamID,
 					Model:      authErr.CanonicalModel,
@@ -175,6 +185,7 @@ func (c Client) DownloadRecoveredAssets(
 					LineID:     authErr.LineID,
 				}, PromoteAcceptedDownloadFailure(authErr, dlErr)
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 			valid, valErr := media.ValidateImageBytes(
 				rawBytes,
 				media.DefaultMaxOutputSingleImageBytes,
@@ -206,8 +217,10 @@ func (c Client) DownloadRecoveredAssets(
 			for _, id := range authErr.ExcludedAssetIDs {
 				excluded[id] = true
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusStarted, "")
 			fetchedIDs, fetchErr := c.fetchConversationGeneratedAssetIDs(ctx, ec, authErr.ConversationID, excluded)
 			if fetchErr != nil {
+				emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusFailed, "")
 				return channels.MediaResult{
 					UpstreamID: primaryUpstreamID,
 					Model:      authErr.CanonicalModel,
@@ -216,6 +229,7 @@ func (c Client) DownloadRecoveredAssets(
 					LineID:     authErr.LineID,
 				}, PromoteAcceptedDownloadFailure(authErr, fetchErr)
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusOK, "")
 			for _, id := range fetchedIDs {
 				pending = append(pending, RecoverableAsset{AssetID: id})
 			}
@@ -230,8 +244,10 @@ func (c Client) DownloadRecoveredAssets(
 			}, PromoteAcceptedDownloadFailure(authErr, fmt.Errorf("recovered web assets count mismatch: got %d, expected %d", len(outputs)+len(pending), ec.n))
 		}
 		for _, asset := range pending {
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 			rawBytes, mimeType, ext, dlErr := c.downloadWebGeneratedAsset(ctx, ec, authErr.ConversationID, asset.AssetID)
 			if dlErr != nil {
+				emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 				return channels.MediaResult{
 					UpstreamID: primaryUpstreamID,
 					Model:      authErr.CanonicalModel,
@@ -240,6 +256,7 @@ func (c Client) DownloadRecoveredAssets(
 					LineID:     authErr.LineID,
 				}, PromoteAcceptedDownloadFailure(authErr, dlErr)
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 			if firstExt == "" {
 				firstExt = ext
 			}
@@ -295,6 +312,7 @@ type imageExecutionContext struct {
 	size           string
 	quality        string
 	images         []preparedInputImage
+	onSubStage     channels.SubStageSink
 }
 
 func (c Client) executeImage(
@@ -391,6 +409,7 @@ func (c Client) executeImage(
 		size:           strings.TrimSpace(req.Size),
 		quality:        strings.TrimSpace(req.Quality),
 		images:         images,
+		onSubStage:     req.OnSubStage,
 	}
 
 	var (
@@ -604,10 +623,13 @@ func (c Client) executeWebImage(
 	uploaded := make([]uploadedWebAttachment, 0, len(ec.images))
 	uploadedIDSet := make(map[string]bool, len(ec.images))
 	for _, img := range ec.images {
+		emitImageSubStage(ec.onSubStage, observability.SubStageUpload, observability.StageStatusStarted, "")
 		att, upErr := c.uploadWebReferenceImage(ctx, ec, img)
 		if upErr != nil {
+			emitImageSubStage(ec.onSubStage, observability.SubStageUpload, observability.StageStatusFailed, "")
 			return nil, "", "", upErr
 		}
+		emitImageSubStage(ec.onSubStage, observability.SubStageUpload, observability.StageStatusOK, "")
 		uploaded = append(uploaded, att)
 		uploadedIDSet[att.FileID] = true
 	}
@@ -620,13 +642,20 @@ func (c Client) executeWebImage(
 	for len(outputs) < ec.n {
 		requirements := Requirements{}
 		if c.Requirements != nil {
+			emitImageSubStage(ec.onSubStage, observability.SubStageRequirements, observability.StageStatusStarted, "")
 			resolved, reqErr := c.Requirements.Resolve(ctx, ec.account, ec.fp)
 			if reqErr != nil && !errorsIsUnimplemented(reqErr) {
+				emitImageSubStage(ec.onSubStage, observability.SubStageRequirements, observability.StageStatusFailed, "")
 				classified := classifyRequirementsError(ctx, reqErr, ec.now, ec.secrets...)
 				if len(outputs) > 0 || primaryUpstreamID != "" {
 					classified = promoteAcceptedExecutionError(classified, primaryUpstreamID)
 				}
 				return nil, primaryUpstreamID, "", classified
+			}
+			if errorsIsUnimplemented(reqErr) {
+				emitImageSubStage(ec.onSubStage, observability.SubStageRequirements, observability.StageStatusSkipped, "")
+			} else {
+				emitImageSubStage(ec.onSubStage, observability.SubStageRequirements, observability.StageStatusOK, "")
 			}
 			requirements = resolved
 		}
@@ -671,8 +700,10 @@ func (c Client) executeWebImage(
 		}
 
 		for idx, assetID := range assetIDs {
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 			rawBytes, mimeType, ext, dlErr := c.downloadWebGeneratedAsset(ctx, ec, convID, assetID)
 			if dlErr != nil {
+				emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 				effID := firstNonEmpty(primaryUpstreamID, convID, assetID)
 				if isHTTPUnauthorizedError(dlErr) {
 					pending := make([]RecoverableAsset, 0, len(assetIDs)-idx)
@@ -695,6 +726,7 @@ func (c Client) executeWebImage(
 				}
 				return nil, effID, "", promoteAcceptedExecutionError(dlErr, effID)
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 			if firstExt == "" {
 				firstExt = ext
 			}
@@ -865,6 +897,7 @@ func (c Client) runWebImageConversationTurn(
 	}
 	headers := ConversationHeaders(requirements, extraHeaders)
 
+	emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusStarted, "")
 	stream, err := c.Transport.Stream(ctx, transport.Request{
 		Method:        http.MethodPost,
 		URL:           base + ImageConversationPath,
@@ -877,20 +910,24 @@ func (c Client) runWebImageConversationTurn(
 		Stream:        true,
 	})
 	if err != nil {
+		emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusFailed, "")
 		return nil, "", classifyTransportError(ctx, media.StageSubmit, err, "", true, ec.now, ec.secrets...)
 	}
+	emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusOK, "")
 	defer stream.Close()
 
 	parser := newConversationParser("", nil)
 	var events []channels.ChatEvent
 	var inlineStreamErr string
 
+	emitImageSubStage(ec.onSubStage, observability.SubStageStream, observability.StageStatusStarted, "")
 	for {
 		chunk, recvErr := stream.Recv(ctx)
 		if recvErr != nil {
 			if errorsIsEOF(recvErr) {
 				break
 			}
+			emitImageSubStage(ec.onSubStage, observability.SubStageStream, observability.StageStatusFailed, "")
 			state := currentConversationState(parser, events)
 			return nil, state.ConversationID, classifyTransportError(ctx, media.StageSubmit, recvErr, state.ConversationID, true, ec.now, ec.secrets...)
 		}
@@ -903,13 +940,14 @@ func (c Client) runWebImageConversationTurn(
 			break
 		}
 	}
-
 	state := currentConversationState(parser, events)
 	assetIDs := collectGeneratedWebAssetIDs(state.FileIDs, state.SedimentIDs, uploadedIDSet)
 
 	// 若 SSE 流在收到 [DONE] 终态帧前异常提前 EOF，且尚未凑齐本轮请求的全部图片（含 0 张或部分出图），
-	// 必须立即返回 UncertainAcceptance: true 进入 pending_verification，严禁外层循环自动发起第二轮重提（R7 / AC7）。
+	// 必须先将 stream 子事件标为 failed（premature_eof），再返回 UncertainAcceptance: true 进入 pending_verification，
+	// 严禁外层循环自动发起第二轮重提（R7 / AC7）。
 	if !state.Terminal && len(assetIDs) < imageCount && !state.Blocked && inlineStreamErr == "" {
+		emitImageSubStage(ec.onSubStage, observability.SubStageStream, observability.StageStatusFailed, "premature_eof")
 		return nil, state.ConversationID, &media.ProviderError{
 			FeedbackKind:        policy.FeedbackNetworkTemporary,
 			Stage:               media.StageSubmit,
@@ -922,6 +960,7 @@ func (c Client) runWebImageConversationTurn(
 			Err:                 media.ErrUncertainUpstreamAcceptance,
 		}
 	}
+	emitImageSubStage(ec.onSubStage, observability.SubStageStream, observability.StageStatusOK, "")
 
 	if len(assetIDs) == 0 && state.Blocked {
 		return nil, state.ConversationID, classifyAssistantNoImage(state.Text, true, inlineStreamErr, state.ConversationID, ec.now, ec.secrets...)
@@ -932,8 +971,10 @@ func (c Client) runWebImageConversationTurn(
 
 	// 若 SSE 流已正常 [DONE] 但异步图片写在会话详情中，且当前文本不是明确的违规/限流拒答，查询一次会话详情提取资产 ID。
 	if len(assetIDs) == 0 && state.ConversationID != "" {
+		emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusStarted, "")
 		fetchedIDs, fetchErr := c.fetchConversationGeneratedAssetIDs(ctx, ec, state.ConversationID, uploadedIDSet)
 		if fetchErr != nil {
+			emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusFailed, "")
 			// 会话已受理并产生 conversation_id，若查询会话详情遇到 401，必须包装为 AssetDownloadAuthError，
 			// 允许刷新后仅恢复拉取会话详情与下载图片，绝不重提生成 POST。
 			if isHTTPUnauthorizedError(fetchErr) {
@@ -960,8 +1001,11 @@ func (c Client) runWebImageConversationTurn(
 			if errors.As(fetchErr, &pe) && pe.StatusCode != http.StatusNotFound {
 				return nil, state.ConversationID, promoteAcceptedExecutionError(fetchErr, state.ConversationID)
 			}
-		} else if len(fetchedIDs) > 0 {
-			assetIDs = fetchedIDs
+		} else {
+			emitImageSubStage(ec.onSubStage, observability.SubStagePoll, observability.StageStatusOK, "")
+			if len(fetchedIDs) > 0 {
+				assetIDs = fetchedIDs
+			}
 		}
 	}
 
@@ -1558,6 +1602,7 @@ func (c Client) runCodexImageResponseTurn(
 		headers["ChatGPT-Account-ID"] = ec.workspaceID
 	}
 
+	emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusStarted, "")
 	stream, err := c.Transport.Stream(ctx, transport.Request{
 		Method:        http.MethodPost,
 		URL:           base + CodexResponsesPath,
@@ -1570,8 +1615,10 @@ func (c Client) runCodexImageResponseTurn(
 		Stream:        true,
 	})
 	if err != nil {
+		emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusFailed, "")
 		return nil, "", "", classifyTransportError(ctx, media.StageSubmit, err, "", true, ec.now, ec.secrets...)
 	}
+	emitImageSubStage(ec.onSubStage, observability.SubStageSubmit, observability.StageStatusOK, "")
 	defer stream.Close()
 
 	var (
@@ -1668,6 +1715,20 @@ func (c Client) runCodexImageResponseTurn(
 		return nil
 	}
 
+	streamClosed := false
+	finishStream := func(status, reason string) {
+		if !streamClosed {
+			streamClosed = true
+			emitImageSubStage(ec.onSubStage, observability.SubStageStream, status, reason)
+		}
+	}
+	emitImageSubStage(ec.onSubStage, observability.SubStageStream, observability.StageStatusStarted, "")
+	defer func() {
+		if !streamClosed {
+			finishStream(observability.StageStatusFailed, "")
+		}
+	}()
+
 	for {
 		chunk, recvErr := stream.Recv(ctx)
 		if recvErr != nil {
@@ -1677,6 +1738,7 @@ func (c Client) runCodexImageResponseTurn(
 			if len(collected) > 0 && terminal {
 				break
 			}
+			finishStream(observability.StageStatusFailed, "")
 			return nil, responseID, "", classifyTransportError(ctx, media.StageSubmit, recvErr, responseID, true, ec.now, ec.secrets...)
 		}
 		trimmed := strings.TrimSpace(chunk)
@@ -1709,16 +1771,19 @@ func (c Client) runCodexImageResponseTurn(
 			return err
 		}
 		if errObj, ok := event["error"].(map[string]any); ok && len(errObj) > 0 {
+			finishStream(observability.StageStatusFailed, "")
 			code, msg, resetsAt, resetsIn := extractCodexErrorFields(errObj)
 			return nil, responseID, "", promoteIfAccepted(classifyCodexStreamError(code, msg, resetsAt, resetsIn, responseID, ec.now, ec.secrets...))
 		}
 		if strings.Contains(strings.ToLower(eventType), "error") {
+			finishStream(observability.StageStatusFailed, "")
 			code, msg, resetsAt, resetsIn := extractCodexErrorFields(event)
 			return nil, responseID, "", promoteIfAccepted(classifyCodexStreamError(code, msg, resetsAt, resetsIn, responseID, ec.now, ec.secrets...))
 		}
 
 		switch eventType {
 		case "response.failed", "response.incomplete":
+			finishStream(observability.StageStatusFailed, "")
 			target := event
 			if respObj, ok := event["response"].(map[string]any); ok {
 				if errObj, ok := respObj["error"].(map[string]any); ok && len(errObj) > 0 {
@@ -1736,6 +1801,7 @@ func (c Client) runCodexImageResponseTurn(
 		case "response.output_item.done":
 			if item, ok := event["item"].(map[string]any); ok {
 				if err := collectItem(item, &doneUnnamedImgIdx); err != nil {
+					finishStream(observability.StageStatusFailed, "")
 					return nil, responseID, "", err
 				}
 			}
@@ -1754,6 +1820,7 @@ func (c Client) runCodexImageResponseTurn(
 							extractCodexMessageText(item, &assistantText)
 						}
 						if err := collectItem(item, &completedUnnamedImgIdx); err != nil {
+							finishStream(observability.StageStatusFailed, "")
 							return nil, responseID, "", err
 						}
 					}
@@ -1763,6 +1830,7 @@ func (c Client) runCodexImageResponseTurn(
 	}
 
 	if !terminal && len(collected) < maxNeeded {
+		finishStream(observability.StageStatusFailed, "premature_eof")
 		return nil, responseID, "", &media.ProviderError{
 			FeedbackKind:        policy.FeedbackNetworkTemporary,
 			Stage:               media.StageSubmit,
@@ -1775,6 +1843,7 @@ func (c Client) runCodexImageResponseTurn(
 			Err:                 media.ErrUncertainUpstreamAcceptance,
 		}
 	}
+	finishStream(observability.StageStatusOK, "")
 	if len(collected) == 0 {
 		return nil, responseID, "", classifyAssistantNoImage(assistantText.String(), false, "", responseID, ec.now, ec.secrets...)
 	}
@@ -1813,7 +1882,13 @@ func (c Client) extractOrDownloadCodexItemBytes(
 		return nil, "", nil
 	}
 	resolvedURL := c.resolveRelativeURL(dlURL)
+	emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 	body, err := c.downloadCodexAssetURL(ctx, ec, resolvedURL, responseID)
+	if err != nil {
+		emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
+	} else {
+		emitImageSubStage(ec.onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
+	}
 	return body, resolvedURL, err
 }
 

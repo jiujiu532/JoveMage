@@ -16,6 +16,9 @@ export type RuntimeLogsLimit = 100 | 300 | 500 | 1000 | 2000
 export type ImageTasksPageSize = 20 | 50 | 100 | 200 | 500
 export type GalleryPageSize = 24 | 48 | 96
 export type PendingVerificationsPageSize = 20 | 50 | 100 | 200 | 500
+export type TaskLogsPageSize = 50 | 200 | 500
+export type CallsPageSize = 50 | 200 | 500
+export type StorageSyncJobsPageSize = 50 | 100 | 200
 
 export interface ResolvedAccountsViewPref {
   view: AccountsViewMode
@@ -339,4 +342,108 @@ export function writePendingVerificationsPageSizePreference(
   size: PendingVerificationsPageSize,
 ): void {
   writePreviewPref('pending-verifications-page-size', String(size))
+}
+
+// ---------------------------------------------------------------------------
+// C03 任务日志独立页长偏好（严格遵循 DawmUI v4.4 50 / 200 / 500 页长规范）
+// ---------------------------------------------------------------------------
+
+export const ALLOWED_TASK_LOGS_PAGE_SIZES: readonly TaskLogsPageSize[] = [
+  50, 200, 500,
+] as const
+export const DEFAULT_TASK_LOGS_PAGE_SIZE: TaskLogsPageSize = 50
+
+export function parseTaskLogsPageSize(
+  raw: string | number | null | undefined,
+): TaskLogsPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_TASK_LOGS_PAGE_SIZES)
+}
+
+export function readTaskLogsPageSizePreference(): TaskLogsPageSize {
+  return (
+    parseTaskLogsPageSize(readCompatPref('task-logs-page-size')) ??
+    DEFAULT_TASK_LOGS_PAGE_SIZE
+  )
+}
+
+export function writeTaskLogsPageSizePreference(size: TaskLogsPageSize): void {
+  writePreviewPref('task-logs-page-size', String(size))
+}
+
+// ---------------------------------------------------------------------------
+// C04 调用日志独立页长偏好（严格遵循 DawmUI v4.4 50 / 200 / 500 页长规范，
+// 只读兼容旧 system-log-limit 并把 20 -> 50、100 -> 200 温和归一）
+// ---------------------------------------------------------------------------
+
+export const ALLOWED_CALLS_PAGE_SIZES: readonly CallsPageSize[] = [
+  50, 200, 500,
+] as const
+export const DEFAULT_CALLS_PAGE_SIZE: CallsPageSize = 50
+
+export function parseCallsPageSize(
+  raw: string | number | null | undefined,
+): CallsPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_CALLS_PAGE_SIZES)
+}
+
+/**
+ * 兼容旧系统日志/图片任务合法页长（20 / 50 / 100 / 200 / 500）并归一至 50 / 200 / 500。
+ */
+export function normalizeLegacyCallsPageSize(
+  raw: string | number | null | undefined,
+): { value: CallsPageSize; normalized: boolean } | null {
+  const direct = parseCallsPageSize(raw)
+  if (direct !== null) {
+    return { value: direct, normalized: false }
+  }
+  const num =
+    typeof raw === 'number'
+      ? Number.isSafeInteger(raw)
+        ? raw
+        : NaN
+      : typeof raw === 'string' && /^[1-9]\d*$/.test(raw)
+        ? Number(raw)
+        : NaN
+  if (num === 20) return { value: 50, normalized: true }
+  if (num === 100) return { value: 200, normalized: true }
+  return null
+}
+
+export function readCallsPageSizePreference(): CallsPageSize {
+  const direct = parseCallsPageSize(readCompatPref('calls-page-size'))
+  if (direct !== null) return direct
+  const legacy = normalizeLegacyCallsPageSize(readCompatPref('system-log-limit'))
+  if (legacy !== null) return legacy.value
+  return DEFAULT_CALLS_PAGE_SIZE
+}
+
+export function writeCallsPageSizePreference(size: CallsPageSize): void {
+  writePreviewPref('calls-page-size', String(size))
+}
+
+// ---------------------------------------------------------------------------
+// C05 存储同步队列独立页长偏好（50 / 100 / 200，突破旧 50 条截断）
+// ---------------------------------------------------------------------------
+
+export const ALLOWED_STORAGE_SYNC_JOBS_PAGE_SIZES: readonly StorageSyncJobsPageSize[] =
+  [50, 100, 200] as const
+export const DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE: StorageSyncJobsPageSize = 50
+
+export function parseStorageSyncJobsPageSize(
+  raw: string | number | null | undefined,
+): StorageSyncJobsPageSize | null {
+  return parseStrictAllowedNumber(raw, ALLOWED_STORAGE_SYNC_JOBS_PAGE_SIZES)
+}
+
+export function readStorageSyncJobsPageSizePreference(): StorageSyncJobsPageSize {
+  return (
+    parseStorageSyncJobsPageSize(readCompatPref('storage-sync-jobs-page-size')) ??
+    DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+  )
+}
+
+export function writeStorageSyncJobsPageSizePreference(
+  size: StorageSyncJobsPageSize,
+): void {
+  writePreviewPref('storage-sync-jobs-page-size', String(size))
 }

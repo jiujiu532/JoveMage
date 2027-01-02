@@ -11,6 +11,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -149,7 +150,8 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	var req struct {
@@ -159,6 +161,7 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 	if r.Body != nil {
 		rawBytes, err := io.ReadAll(io.LimitReader(r.Body, 64<<10))
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "storage", "storage_reconcile", "storage", "", "原图副本核验", "invalid_request", "存储核验请求读取失败")
 			protocol.WriteJSONFor(w, r.Method, http.StatusBadRequest, map[string]any{
 				"detail": map[string]any{"error": "读取请求体失败", "code": "invalid_request"},
 			})
@@ -166,6 +169,7 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		}
 		if len(strings.TrimSpace(string(rawBytes))) > 0 {
 			if err := jsonio.Unmarshal(rawBytes, &req); err != nil {
+				s.recordRejectedSyncAudit(r, identity, "storage", "storage_reconcile", "storage", "", "原图副本核验", "invalid_request", "存储核验请求 JSON 非法")
 				protocol.WriteJSONFor(w, r.Method, http.StatusBadRequest, map[string]any{
 					"detail": map[string]any{"error": "请求体必须是合法 JSON 对象", "code": "invalid_request"},
 				})
@@ -189,11 +193,34 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	targetNodeID := strings.TrimSpace(req.NodeID)
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "storage",
+		Action:      "storage_reconcile",
+		TargetType:  "storage",
+		TargetID:    firstNonEmptyAuditStr(targetNodeID, "local"),
+		TargetLabel: "图片存储副本核验",
+		ScopeKind:   ops.ScopeKindGlobal,
+		Scope: map[string]any{
+			"verify_remote": req.VerifyRemote,
+			"node_id":       targetNodeID,
+		},
+		Summary: "执行图片存储本地/暂存/远端完整性核验",
+	})
+	if !auditOK {
+		return
+	}
+
 	var available, missing int
 	if reconciler, ok := gallery.Catalog.(localBlobReconciler); ok {
 		var err error
 		available, missing, err = reconciler.ReconcileLocalBlobs(r.Context(), gallery.Blobs)
 		if err != nil {
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:     ops.OpStatusFailed,
+				ReasonCode: "reconcile_failed",
+				Summary:    "本地原图核验失败",
+			})
 			protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
 				"detail": map[string]any{
 					"error": "本地原图核验失败，请稍后重试",
@@ -214,6 +241,12 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		if stgRec, ok := gallery.Catalog.(stagingBlobReconciler); ok {
 			stgAvail, stgMiss, err := stgRec.ReconcileStagingBlobs(r.Context(), gallery.Replicas.Staging())
 			if err != nil {
+				auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+					Status:     ops.OpStatusPartial,
+					ReasonCode: "reconcile_staging_failed",
+					Diff:       map[string]any{"available": available, "missing": missing},
+					Summary:    "本地原图核验完成，但私有暂存原图核验失败",
+				})
 				protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
 					"detail": map[string]any{
 						"error": "私有暂存原图核验失败，请稍后重试",
@@ -227,10 +260,18 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	finStatus := ops.OpStatusSucceeded
+	finReason := ""
 	if req.VerifyRemote {
 		if syncCtrl := s.mediaSync(); syncCtrl != nil {
-			remRes, err := syncCtrl.ReconcileRemoteReplicas(r.Context(), strings.TrimSpace(req.NodeID))
+			remRes, err := syncCtrl.ReconcileRemoteReplicas(r.Context(), targetNodeID)
 			if err != nil {
+				auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+					Status:     ops.OpStatusPartial,
+					ReasonCode: "reconcile_remote_failed",
+					Diff:       map[string]any{"available": available, "missing": missing},
+					Summary:    "本地原图核验完成，但远端 WebDAV 核验失败",
+				})
 				protocol.WriteJSONFor(w, r.Method, http.StatusServiceUnavailable, map[string]any{
 					"detail": map[string]any{
 						"error": "远端 WebDAV 副本核验失败，请稍后重试",
@@ -245,8 +286,29 @@ func (s *Server) handleMediaReconcile(w http.ResponseWriter, r *http.Request) {
 			resp["remote_mismatch"] = remRes.Mismatch
 			resp["remote_skipped_disabled"] = remRes.SkippedDisabled
 			resp["remote_errors"] = remRes.Errors
+			if remRes.Errors > 0 || remRes.Mismatch > 0 {
+				finStatus = ops.OpStatusPartial
+				finReason = "remote_anomalies"
+			}
 		}
 	}
+
+	auditDiff := map[string]any{
+		"available":     available,
+		"missing":       missing,
+		"verify_remote": req.VerifyRemote,
+	}
+	for _, k := range []string{"staging_available", "staging_missing", "remote_scanned", "remote_verified", "remote_missing", "remote_mismatch", "remote_skipped_disabled", "remote_errors"} {
+		if v, exists := resp[k]; exists {
+			auditDiff[k] = v
+		}
+	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:     finStatus,
+		ReasonCode: finReason,
+		Diff:       auditDiff,
+		Summary:    "完成图片存储完整性核验",
+	})
 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, resp)
 }

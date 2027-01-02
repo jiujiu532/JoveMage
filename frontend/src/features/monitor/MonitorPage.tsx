@@ -25,6 +25,12 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import {
+  canTriggerConsoleHandoff,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+  useConsoleReturnRestore,
+} from '@/lib/consoleHandoff'
+import {
   readMonitorRefreshIntervalPreference,
   writeMonitorRefreshIntervalPreference,
 } from '@/lib/preferences'
@@ -47,6 +53,8 @@ export interface MonitorPageProps {
   headerSlotElement?: HTMLElement | null
   /** 为 true 时仅向 headerSlotElement 传送页头控制簇，不在正文重复渲染 */
   useHeaderPortal?: boolean
+  /** J03：已结束请求前往调用日志查看完整记录 */
+  onNavigateToCalls?: (callId: string) => void | Promise<unknown>
 }
 
 type FetchTrigger =
@@ -132,6 +140,7 @@ function MonitorInitialSkeleton() {
 export function MonitorPage({
   headerSlotElement,
   useHeaderPortal = false,
+  onNavigateToCalls,
 }: MonitorPageProps = {}) {
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
@@ -804,6 +813,74 @@ export function MonitorPage({
     })
   }, [])
 
+  const canTriggerJ03 =
+    Boolean(onNavigateToCalls) && canTriggerConsoleHandoff('J03')
+
+  const handleViewFullCallRecord = useCallback(
+    (callId: string) => {
+      if (!onNavigateToCalls || !canTriggerConsoleHandoff('J03')) return
+      const canvas = document.querySelector<HTMLElement>(
+        '[data-slot="app-canvas"]',
+      )
+      saveConsoleReturnSnapshot(
+        '/monitor',
+        {
+          filters: {
+            mode: workspaceMode,
+            line: lineFilter,
+            status: statusFilter,
+          },
+          scrollTop: canvas?.scrollTop ?? 0,
+          scrollContainerSelector: '[data-slot="app-canvas"]',
+          focusTargetId: `monitor-full-call:${callId}`,
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      const published = publishConsoleHandoff(
+        { flowId: 'J03', callId, allowBoundedRecheck: true },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      if (!published) return
+      handleCloseDetail()
+      void onNavigateToCalls(callId)
+    },
+    [
+      onNavigateToCalls,
+      workspaceMode,
+      lineFilter,
+      statusFilter,
+      handleCloseDetail,
+    ],
+  )
+
+  useConsoleReturnRestore('/monitor', {
+    sessionEpoch: session.sessionEpoch,
+    ready: session.authenticated,
+    domReady: Boolean(snapshot),
+    onRestoreSnapshot: (returnSnap) => {
+      const nextPatch: Partial<{
+        mode: MonitorWorkspaceMode
+        lineFilter: MonitorLineFilterValue
+        statusFilter: MonitorQuickStatusFilterValue
+      }> = {}
+      const m = returnSnap.filters.mode
+      if (m === 'realtime' || m === 'exceptions' || m === 'events') {
+        nextPatch.mode = m
+      }
+      const l = returnSnap.filters.line
+      if (typeof l === 'string' && l) {
+        nextPatch.lineFilter = l as MonitorLineFilterValue
+      }
+      const s = returnSnap.filters.status
+      if (typeof s === 'string' && s) {
+        nextPatch.statusFilter = s as MonitorQuickStatusFilterValue
+      }
+      if (Object.keys(nextPatch).length > 0) {
+        updateWorkspace(nextPatch)
+      }
+    },
+  })
+
   const showInitialSkeleton = useDelayedLoading(
     session.authenticated && hasMonitorApi && !snapshot && !loadError && isFetching,
     150,
@@ -1024,6 +1101,9 @@ export function MonitorPage({
               }
               onResetFilters={handleResetFilters}
               onOpenDetail={handleOpenDetail}
+              onViewFullCallRecord={
+                canTriggerJ03 ? handleViewFullCallRecord : undefined
+              }
             />
           )}
         </>
@@ -1040,6 +1120,9 @@ export function MonitorPage({
         triggerElementRef={triggerElementRef}
         fallbackAnchorRef={fallbackAnchorRef}
         onClose={handleCloseDetail}
+        onViewFullCallRecord={
+          canTriggerJ03 ? handleViewFullCallRecord : undefined
+        }
       />
     </div>
   )

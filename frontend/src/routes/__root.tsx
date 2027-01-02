@@ -22,9 +22,13 @@ import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
   clearConsoleSessionEphemeralState,
   navigateToTrustedDestination,
+  setLegacyTasksRedirectNotice,
+  throwTrustedRedirect,
 } from '@/components/layout/consoleRouteNav'
+import { resolveRegistryPath } from '@/lib/navRegistry'
 import {
   resolveTrustedRouterTarget,
+  safeTarget,
   sanitizeRedirectTarget,
 } from '@/lib/routes'
 
@@ -33,20 +37,6 @@ export interface ConsoleRouterContext {
   queryClient: QueryClient
   basepath?: string
 }
-
-const KNOWN_CONSOLE_PATHS = new Set([
-  '/',
-  '/monitor',
-  '/accounts',
-  '/keys',
-  '/proxy',
-  '/logs',
-  '/logs/tasks',
-  '/gallery',
-  '/debug',
-  '/login',
-  '/setup',
-])
 
 function RootLayout() {
   const { auth } = useConsoleServices()
@@ -234,12 +224,45 @@ export const Route = createRootRouteWithContext<ConsoleRouterContext>()({
       return
     }
 
-    // TanStack Router 已剥离一次 basepath，此处不再重复裁剪
-    if (!KNOWN_CONSOLE_PATHS.has(pathname)) {
+    // TanStack Router 已剥离一次 basepath，此处依据单一静态注册表校验已开放路径与别名重定向
+    const resolved = resolveRegistryPath(pathname)
+    if (resolved.status !== 'available') {
       if (session.authenticated) {
         throw redirect({ to: '/', replace: true })
       }
       throw redirect({ to: '/login', search: {}, replace: true })
+    }
+    if (resolved.redirectedFromAlias) {
+      if (!session.authenticated) {
+        const rawTarget = `${pathname}${location.searchStr || ''}`
+        const safe = sanitizeRedirectTarget(rawTarget, context.basepath)
+        throw redirect({
+          to: '/login',
+          search: safe === '/' ? {} : { redirect: safe },
+          replace: true,
+        })
+      }
+      const mapped = safeTarget(`${pathname}${location.searchStr || ''}`, {
+        allowPublicRoutes: false,
+        basePath: null,
+      })
+      if (
+        mapped.aliasedFrom === '/logs/tasks' &&
+        ((mapped.unmappedParams?.length ?? 0) > 0 ||
+          (mapped.normalizedNotes?.length ?? 0) > 0 ||
+          (mapped.strippedSensitiveCount ?? 0) > 0)
+      ) {
+        setLegacyTasksRedirectNotice(
+          {
+            unmappedParams: mapped.unmappedParams ?? [],
+            normalizedNotes: mapped.normalizedNotes ?? [],
+            strippedSensitiveCount: mapped.strippedSensitiveCount ?? 0,
+          },
+          session.sessionEpoch,
+        )
+      }
+      const dest = resolveTrustedRouterTarget(mapped.fullPath, context.basepath)
+      throwTrustedRedirect(dest)
     }
   },
 })

@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { BACKUP_INCLUDE_KEYS } from '@/contracts/console'
 import type {
   AccountBatchUpdateResult,
   AccountClearCooldownResult,
@@ -9,18 +10,68 @@ import type {
   AccountGroupDetail,
   AccountGroupsCatalog,
   AccountGroupSaveResult,
+  AccountJobAction,
+  AccountJobPreviewResult,
+  AccountJobSampleTarget,
+  AccountJobScopeKind,
+  AccountJobSubmitResult,
   AccountProbeResult,
   AccountRecord,
   AccountRefreshResult,
   AccountUpdateResult,
   AccountUsageEntry,
   AccountUsageSnapshot,
+  AdminOperationActorType,
+  AdminOperationCancelResult,
+  AdminOperationCounts,
+  AdminOperationDetailResult,
+  AdminOperationEvent,
+  AdminOperationHeader,
+  AdminOperationItem,
+  AdminOperationItemsResult,
+  AdminOperationItemStatus,
+  AdminOperationKind,
+  AdminOperationListResult,
+  AdminOperationsSummary,
+  AdminOperationStatus,
   ApiKeyDeleteResult,
   ApiKeyListSnapshot,
   ApiKeyMutationResult,
   ApiKeyRecord,
   ApiKeyRouteId,
   ApiKeyUsageSummary,
+  BackupCreateResult,
+  BackupIncludeKey,
+  BackupIncludeMap,
+  BackupInspectImpactSummary,
+  BackupInspectPreview,
+  BackupListSnapshot,
+  BackupManifestSummary,
+  BackupRestoreResult,
+  BackupSettingsConfig,
+  BackupSettingsSnapshot,
+  BackupSettingsUpdateResult,
+  BackupSummaryItem,
+  BackupUploadResult,
+  CallCallerKind,
+  CallCaptureHealth,
+  CallFinalStatus,
+  CallIdempotencyOutcome,
+  CallLinkedTaskImage,
+  CallLinkedTaskRecoveryEvent,
+  CallLinkedTaskSummary,
+  CallRecordDetail,
+  CallRecordSummary,
+  CallRecordsDeleteResult,
+  CallRecordsListResult,
+  CallRecordsSummary,
+  CallRequestParamsSnapshot,
+  CallRequestSnapshot,
+  CallResponseSnapshot,
+  CallTaskCorrelationStatus,
+  CallTraceSnapshot,
+  CallTraceStageSpan,
+  CallTraceSubEvent,
   ConsoleTaskCancelResult,
   ConsoleTaskSnapshot,
   DiagnosticImageOutputItem,
@@ -33,9 +84,18 @@ import type {
   GalleryMediaType,
   GalleryTagsResponse,
   GalleryUpdateTagsResult,
+  ChatGPTChannelSettings,
+  ImageErrorMessageKey,
+  ImageErrorMessagesMap,
+  ImageStorageMode,
+  ImageUpscaleEngine,
+  ManagedChannelSettings,
   ImageStorageNodeItem,
   ImageStorageNodesSnapshot,
+  ImageStorageSettingsSnapshot,
+  ImageStorageSettingsUpdateResult,
   ImageStorageSummary,
+  ImageStorageWebdavNodeConfig,
   ImageTaskArtifactItem,
   ImageTaskDetailItem,
   ImageTaskDetailResponse,
@@ -48,6 +108,12 @@ import type {
   ImageTaskStorageSummary,
   ImageTaskSummaryItem,
   LocalRetentionReport,
+  MediaSyncBatchSummary,
+  MediaSyncJobItem,
+  MediaSyncJobSourceKind,
+  MediaSyncJobsListResult,
+  MediaSyncJobsSummary,
+  MediaSyncJobStatus,
   ModelCatalogLineItem,
   ModelCatalogLineStatus,
   ModelCatalogSnapshot,
@@ -107,7 +173,12 @@ import type {
   ResolvePendingVerificationResult,
   RuntimeLogItem,
   RuntimeLogsResponse,
+  SecurityIpPolicySnapshot,
+  SecurityIpPolicyUpdateResult,
   SettingsApplyMode,
+  SettingsLogLevel,
+  StorageInfoPoolStats,
+  StorageInfoSnapshot,
   StorageReconcileResult,
   StorageRetentionRunResult,
   StorageSyncErrorItem,
@@ -119,9 +190,13 @@ import type {
   SystemLogsDeleteResult,
   SystemLogsResponse,
   SystemLogsScope,
+  SystemSettingsSnapshot,
+  SystemSettingsUpdateResult,
   ThumbnailCleanupResult,
+  WebdavNodeTestResult,
 } from '@/contracts/console'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import { composePrivateMediaUrl } from '@/lib/mediaPaths'
 import { sanitizeSyncError } from '@/lib/mediaReplica'
 import { isValidOpsTaskId } from '@/lib/opsHandoff'
 import type { AccountChannel } from '@/lib/routes'
@@ -206,6 +281,19 @@ export type WireAdminSettingsUpdateResponse =
   components['schemas']['AdminSettingsUpdateResponse']
 export type WireAdminSettingsImageStorageSummary =
   components['schemas']['AdminSettingsImageStorageSummary']
+export type WireAdminSettingsImageStorageNodeSummary =
+  components['schemas']['AdminSettingsImageStorageNodeSummary']
+export type WireStorageInfoResponse =
+  components['schemas']['StorageInfoResponse']
+export type WireWebDAVTestRequest = components['schemas']['WebDAVTestRequest']
+export type WireWebDAVTestResponse = components['schemas']['WebDAVTestResponse']
+export type WireMediaSyncJobItem = components['schemas']['MediaSyncJobItem']
+export type WireMediaSyncBatchSummary =
+  components['schemas']['MediaSyncBatchSummary']
+export type WireMediaSyncJobsSummary =
+  components['schemas']['MediaSyncJobsSummary']
+export type WireMediaSyncJobsListResponse =
+  components['schemas']['MediaSyncJobsListResponse']
 export type WireSystemLogItem = components['schemas']['SystemLogItem']
 export type WireSystemLogDetail = components['schemas']['SystemLogDetail']
 export type WireLogsDeleteResponse = components['schemas']['LogsDeleteResponse']
@@ -231,6 +319,28 @@ export type WireMediaSyncHistoryResponse =
   components['schemas']['MediaSyncHistoryResponse']
 export type WireMediaSyncRetryResponse =
   components['schemas']['MediaSyncRetryResponse']
+export type WireAccountJobPreviewRequest =
+  components['schemas']['AccountJobPreviewRequest']
+export type WireAccountJobPreviewResponse =
+  components['schemas']['AccountJobPreviewResponse']
+export type WireAccountJobSubmitRequest =
+  components['schemas']['AccountJobSubmitRequest']
+export type WireAccountJobSubmitResponse =
+  components['schemas']['AccountJobSubmitResponse']
+export type WireAdminOperationsListResponse =
+  components['schemas']['AdminOperationsListResponse']
+export type WireAdminOperationDetailResponse =
+  components['schemas']['AdminOperationDetailResponse']
+export type WireAdminOperationItemsResponse =
+  components['schemas']['AdminOperationItemsResponse']
+export type WireAdminOperationCancelResponse =
+  components['schemas']['AdminOperationCancelResponse']
+export type WireAdminOperationHeader =
+  components['schemas']['AdminOperationHeader']
+export type WireAdminOperationItem =
+  components['schemas']['AdminOperationItem']
+export type WireAdminOperationEvent =
+  components['schemas']['AdminOperationEvent']
 export type WireMediaReconcileResponse =
   components['schemas']['MediaReconcileResponse']
 export type WireMediaRetentionRunResponse =
@@ -243,6 +353,49 @@ export type WirePendingVerificationListResponse =
   components['schemas']['PendingVerificationListResponse']
 export type WireResolvePendingVerificationResponse =
   components['schemas']['ResolvePendingVerificationResponse']
+export type WireCallCaptureHealth =
+  components['schemas']['CallCaptureHealth']
+export type WireCallFinalStatus = components['schemas']['CallFinalStatus']
+export type WireCallIdempotencyOutcome =
+  components['schemas']['CallIdempotencyOutcome']
+export type WireCallRecordSummary =
+  components['schemas']['CallRecordSummary']
+export type WireCallRecordsSummary =
+  components['schemas']['CallRecordsSummary']
+export type WireCallRecordsListResponse =
+  components['schemas']['CallRecordsListResponse']
+export type WireCallTraceStageSpan =
+  components['schemas']['CallTraceStageSpan']
+export type WireCallTraceSubEvent =
+  components['schemas']['CallTraceSubEvent']
+export type WireCallTraceSnapshot =
+  components['schemas']['CallTraceSnapshot']
+export type WireCallRequestSnapshot =
+  components['schemas']['CallRequestSnapshot']
+export type WireCallResponseSnapshot =
+  components['schemas']['CallResponseSnapshot']
+export type WireCallLinkedTaskImage =
+  components['schemas']['CallLinkedTaskImage']
+export type WireCallLinkedTaskRecoveryEvent =
+  components['schemas']['CallLinkedTaskRecoveryEvent']
+export type WireCallLinkedTaskSummary =
+  components['schemas']['CallLinkedTaskSummary']
+export type WireCallRecordDetailResponse =
+  components['schemas']['CallRecordDetailResponse']
+export type WireCallRecordsDeleteRequest =
+  components['schemas']['CallRecordsDeleteRequest']
+export type WireCallRecordsDeleteResponse =
+  components['schemas']['CallRecordsDeleteResponse']
+export type WireBackupsListResponse =
+  components['schemas']['BackupsListResponse']
+export type WireBackupCreateResponse =
+  components['schemas']['BackupCreateResponse']
+export type WireBackupUploadResponse =
+  components['schemas']['BackupUploadResponse']
+export type WireBackupInspectResponse =
+  components['schemas']['BackupInspectResponse']
+export type WireBackupRestoreResponse =
+  components['schemas']['BackupRestoreResponse']
 
 export const DATABASE_BACKENDS = ['sqlite', 'mysql', 'postgres'] as const
 export type SetupDatabaseBackend = (typeof DATABASE_BACKENDS)[number]
@@ -958,21 +1111,33 @@ export function looksLikeCredentialString(value: string): boolean {
     return true
   }
   if (
-    /^(?:__Secure-[A-Za-z0-9_.-]+|__Host-[A-Za-z0-9_.-]+|cf_clearance|session_token|access_token|refresh_token|jovemage_session)=/i.test(
+    /^(?:__Secure-[A-Za-z0-9_.-]+|__Host-[A-Za-z0-9_.-]+|cf_clearance|session_token|access_token|refresh_token|id_token|auth_token|resolution_token|jovemage_session|csrf_token)\s*=/i.test(
       trimmed,
     )
   ) {
     return true
   }
   if (
-    /^(?:sk-[A-Za-z0-9_-]{8,}|sess[_-][A-Za-z0-9_-]{6,}|rt_[A-Za-z0-9_-]{6,}|at_[A-Za-z0-9_-]{6,})/i.test(
+    /^(?:jm_live_[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9_-]{8,}|sess[_-][A-Za-z0-9._-]{6,}|rt_[A-Za-z0-9._-]{6,}|rtok_[A-Za-z0-9._-]{3,}|at_[A-Za-z0-9_-]{6,})/i.test(
       trimmed,
     )
   ) {
     return true
   }
-  if (/^[a-z][a-z0-9+.-]*:\/\/[^/\s@]+:[^/\s@]+@/i.test(trimmed)) {
+  if (/^[a-z][a-z0-9+.-]*:\/\/(?!\[REDACTED\]@)[^/\s?#]+:[^/\s?#]+@/i.test(trimmed)) {
     return true
+  }
+  const colonProxyMatch = /^[^/\s:]+:(\d{1,5}):[^/\s:]+:([^/\s:]+)$/.exec(trimmed)
+  if (colonProxyMatch) {
+    const port = Number(colonProxyMatch[1])
+    if (
+      Number.isInteger(port) &&
+      port >= 1 &&
+      port <= 65535 &&
+      colonProxyMatch[2] !== '[REDACTED]'
+    ) {
+      return true
+    }
   }
   return false
 }
@@ -1480,25 +1645,46 @@ function resolveProjectedQuota(
 const COLON_PROXY_WITH_CREDS_RE = /^[^/\s:]+:\d{1,5}:[^/\s:]+:([^/\s]+)$/
 
 // 非行首锚定的句子级内嵌敏感片段正则，用于防止服务端错误/备注携带凭据穿透缓存或界面
-const EMBEDDED_PROXY_CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/)[^/\s@]+:[^/\s@]+@/gi
+const EMBEDDED_DATA_IMAGE_URL_RE =
+  /data:image\/[^;\s"'`<>]+;base64,[A-Za-z0-9+/=]+/gi
+const EMBEDDED_JSON_B64_RE = /("b64_json"\s*:\s*")([A-Za-z0-9+/=]+)(")/gi
+const EMBEDDED_PROXY_CREDS_RE = /([a-z][a-z0-9+.-]*:\/\/)([^/\s?#]+)@/gi
+const EMBEDDED_COLON_PROXY_CREDS_RE =
+  /(?<![A-Za-z0-9_.:/-])([a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]*[a-zA-Z0-9])?)*):(\d{1,5}):([^/\s:@,;'"`<>]+):([^/\s:,;'"`<>]+)(?=$|[\s,;'"`<>)\]}])/g
 const EMBEDDED_AUTH_HEADER_RE =
   /\bauthorization\s*:\s*(?:(?:bearer|basic)\s+)?[^\s,;'"`<>]+/gi
 const EMBEDDED_BEARER_BASIC_RE = /\b(?:bearer|basic)\s+[^\s,;'"`<>]+/gi
 const EMBEDDED_COOKIE_KV_RE =
-  /(?<![A-Za-z0-9_.-])(?:__Secure-[A-Za-z0-9_.-]+|__Host-[A-Za-z0-9_.-]+|cf_clearance|session_token|access_token|refresh_token|jovemage_session)=[^\s,;'"`<>]+/gi
+  /(?<![A-Za-z0-9_.-])(?:__Secure-[A-Za-z0-9_.-]+|__Host-[A-Za-z0-9_.-]+|cf_clearance|session_token|access_token|refresh_token|id_token|auth_token|resolution_token|jovemage_session|csrf_token)\s*=\s*[^\s,;'"`<>]+/gi
 const EMBEDDED_JWT_RE =
   /(?<![A-Za-z0-9_-])eyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]{4,})?/g
 const EMBEDDED_SECRET_PREFIX_RE =
-  /(?<![A-Za-z0-9_-])(?:sk-[A-Za-z0-9_-]{8,}|sess[_-][A-Za-z0-9_-]{6,}|rt_[A-Za-z0-9_-]{6,}|at_[A-Za-z0-9_-]{6,})/gi
+  /(?<![A-Za-z0-9_-])(?:jm_live_[A-Za-z0-9_-]{6,}|sk-[A-Za-z0-9_-]{8,}|sess[_-][A-Za-z0-9._-]{6,}|rt_[A-Za-z0-9._-]{6,}|rtok_[A-Za-z0-9._-]{3,}|at_[A-Za-z0-9_-]{6,})/gi
 
 /**
- * 扫描并掩码替换句子中内嵌的 JWT、Bearer/Basic 令牌、常见密钥前缀、常见 Cookie 键值与含口令代理 URL。
+ * 扫描并掩码替换句子中内嵌的 JWT、Bearer/Basic 令牌、常见密钥前缀（含 rtok_）、
+ * 常见 Cookie 键值、含口令代理 URL、四段式代理凭据与 data:image base64 负载。
  * 保留非敏感诊断上下文，杜绝服务端句子级错误携带凭据穿透进 Query 缓存或界面。
  */
 export function maskEmbeddedCredentials(value: string): string {
   if (!value) return value
   return value
+    .replace(EMBEDDED_DATA_IMAGE_URL_RE, '[REDACTED_BINARY]')
+    .replace(EMBEDDED_JSON_B64_RE, '$1[REDACTED_BINARY]$3')
     .replace(EMBEDDED_PROXY_CREDS_RE, '$1[REDACTED]@')
+    .replace(
+      EMBEDDED_COLON_PROXY_CREDS_RE,
+      (match, host: string, portStr: string, _user: string, pass: string) => {
+        const port = Number(portStr)
+        if (!Number.isInteger(port) || port < 1 || port > 65535) {
+          return match
+        }
+        if (pass === '[REDACTED]') {
+          return match
+        }
+        return `${host}:${portStr}:[REDACTED]`
+      },
+    )
     .replace(EMBEDDED_AUTH_HEADER_RE, '[REDACTED]')
     .replace(EMBEDDED_BEARER_BASIC_RE, '[REDACTED]')
     .replace(EMBEDDED_COOKIE_KV_RE, '[REDACTED]')
@@ -1577,13 +1763,14 @@ function resolveDisplayIdentifier(
   item: Record<string, unknown>,
   safeId: string,
 ): string {
+  // 已认证管理员账号台账展示完整非凭据邮箱/标识；任何疑似凭据字符一律拒绝并回退安全不透明 ID
   for (const field of ['email', 'user_id', 'account_id'] as const) {
     const candidate = asOptionalTrimmedString(item[field])
     if (candidate && !looksLikeCredentialString(candidate)) {
-      return maskDisplayIdentifier(candidate)
+      return candidate
     }
   }
-  return maskDisplayIdentifier(safeId)
+  return safeId
 }
 
 function projectSingleAccount(
@@ -2007,6 +2194,10 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
     kind: 'unavailable',
     message: '访问控制策略存储暂不可用，请检查数据库连接后重试',
   },
+  audit_unavailable: {
+    kind: 'unavailable',
+    message: '管理审计记录存储暂不可用，为保证操作可追溯本次写入已拒绝，请检查数据库后重试',
+  },
   node_in_use: {
     kind: 'conflict',
     message: '目标存储节点仍被现有记录引用，请先解除引用后再修改',
@@ -2058,6 +2249,43 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
   task_not_found: {
     kind: 'validation',
     message: '任务不存在或已结束',
+  },
+  // --- C02 账号并行作业与通用管理操作底座 ---
+  scope_changed: {
+    kind: 'conflict',
+    message: '目标范围自预览后已发生变化，请重新预览确认后再提交',
+  },
+  confirmation_required: {
+    kind: 'validation',
+    message: '删除操作缺少必需的显式确认条件，请核对后重试',
+  },
+  empty_target: {
+    kind: 'validation',
+    message: '当前范围未匹配任何目标账号，无需提交作业',
+  },
+  queue_saturated: {
+    kind: 'rate_limited',
+    message: '并发管理作业队列已满，请等待已有批次结束后再试',
+  },
+  account_jobs_unavailable: {
+    kind: 'unavailable',
+    message: '账号并行作业引擎尚未启用或暂不可用，请稍后重试',
+  },
+  admin_operations_unavailable: {
+    kind: 'unavailable',
+    message: '管理操作仓库暂不可用，请稍后重试',
+  },
+  operation_not_found: {
+    kind: 'validation',
+    message: '未找到指定的管理操作记录，可能已过期或不存在',
+  },
+  not_cancellable: {
+    kind: 'conflict',
+    message: '该管理操作当前不可取消或已进入终态',
+  },
+  admin_operation_failed: {
+    kind: 'server_error',
+    message: '管理操作处理失败，请稍后重试',
   },
   // --- F4 日志删除、图片任务、图库标签、副本存储与单图诊断/待核验 ---
   request_too_large: {
@@ -2167,6 +2395,10 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
   media_sync_status_failed: {
     kind: 'unavailable',
     message: '同步队列状态读取失败，请稍后重试',
+  },
+  media_sync_jobs_failed: {
+    kind: 'unavailable',
+    message: '同步作业列表读取失败，请稍后重试',
   },
   media_sync_not_ready: {
     kind: 'unavailable',
@@ -2311,6 +2543,91 @@ const SAFE_ERROR_CATALOG: Readonly<Record<string, ErrorCatalogEntry>> = {
   resolution_conflict: {
     kind: 'conflict',
     message: '任务核验状态冲突，本次裁决已拒绝，请刷新待核验列表核对最新状态',
+  },
+  // --- C07 备份归档、上传下载、预检与恢复状态机 ---
+  backup_not_configured: {
+    kind: 'unavailable',
+    message: '备份目录或逻辑备份服务尚未配置，请检查实例启动参数',
+  },
+  backup_not_found: {
+    kind: 'validation',
+    message: '指定的备份归档不存在或已被移除，请刷新备份列表核实',
+  },
+  backup_list_failed: {
+    kind: 'server_error',
+    message: '读取备份归档列表失败，请稍后重试',
+  },
+  backup_create_failed: {
+    kind: 'server_error',
+    message: '创建备份归档失败，请检查存储空间与数据库状态后重试',
+  },
+  backup_upload_failed: {
+    kind: 'server_error',
+    message: '上传备份归档保存失败，请确认文件为合法的 jovemage-v3 归档',
+  },
+  backup_download_failed: {
+    kind: 'server_error',
+    message: '读取备份归档下载流失败，请稍后重试',
+  },
+  backup_inspect_failed: {
+    kind: 'validation',
+    message: '备份预检失败，请确认归档完整性或备份解密密码',
+  },
+  backup_restore_failed: {
+    kind: 'server_error',
+    message: '备份恢复失败，请先刷新核查系统维护状态后再决定下一步，切勿盲目重试',
+  },
+  password_required: {
+    kind: 'validation',
+    message: '该备份归档已加密，请输入创建时设置的独立备份密码',
+  },
+  invalid_password: {
+    kind: 'validation',
+    message: '备份解密密码错误，无法解密该加密归档',
+  },
+  confirmation_mismatch: {
+    kind: 'conflict',
+    message: '归档摘要、目标实例或覆盖确认已失效，请重新执行预检并核对确认',
+  },
+  restore_in_progress: {
+    kind: 'conflict',
+    message: '当前已有另一项备份恢复任务正在执行中，请勿并发发起恢复',
+  },
+  drain_timeout: {
+    kind: 'unavailable',
+    message: '等待在途生图任务或异步日志排空超时，已安全中止恢复且未修改任何原数据',
+  },
+  safety_snapshot_failed: {
+    kind: 'server_error',
+    message: '恢复前安全快照创建或校验失败，已安全中止恢复且未修改任何原数据',
+  },
+  rollback_failed: {
+    kind: 'maintenance',
+    message: '恢复失败且自动回滚未能确认完整，系统已锁定维护模式，禁止自动解锁，请核对安全快照或人工介入',
+  },
+  incompatible_format: {
+    kind: 'validation',
+    message: '备份归档格式或应用版本与当前实例不兼容，已拒绝执行',
+  },
+  integrity_check_failed: {
+    kind: 'validation',
+    message: '备份归档完整性、清单或 SHA-256 校验未通过，文件可能已损坏或被篡改',
+  },
+  archive_security_violation: {
+    kind: 'validation',
+    message: '备份文件名或归档内部条目违反安全约束，已拒绝处理',
+  },
+  target_not_empty: {
+    kind: 'conflict',
+    message: '恢复目标实例或目录非空，需完成预检与显式覆盖确认',
+  },
+  legacy_source_rejected: {
+    kind: 'conflict',
+    message: '源数据目录包含旧版遗留文件，拒绝导出备份',
+  },
+  target_in_use: {
+    kind: 'conflict',
+    message: '恢复目标路径与当前运行目录冲突，已拒绝执行',
   },
 }
 
@@ -6134,12 +6451,27 @@ const mediaSyncHistoryResponseWireSchema = z.object({
   skipped_unowned: nonNegIntSchema,
   skipped_expired: nonNegIntSchema,
   skipped_other_node: nonNegIntSchema,
+  operation_id: z.string().optional(),
 })
+
+function sanitizeOptionalOperationId(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined
+  const trimmed = raw.trim()
+  if (!trimmed || trimmed.length > 128) return undefined
+  if (looksLikeCredentialString(trimmed) || containsEmbeddedCredential(trimmed)) {
+    return undefined
+  }
+  if (!/^[A-Za-z0-9_.:-]+$/.test(trimmed) || trimmed.includes('..')) {
+    return undefined
+  }
+  return trimmed
+}
 
 export function parseStorageSyncHistoryResponse(
   raw: unknown,
 ): StorageSyncHistoryResult {
   const parsed = mediaSyncHistoryResponseWireSchema.parse(raw)
+  const operationId = sanitizeOptionalOperationId(parsed.operation_id)
   return {
     ok: true,
     batchId: parsed.batch_id.trim(),
@@ -6152,21 +6484,375 @@ export function parseStorageSyncHistoryResponse(
     skippedUnowned: parsed.skipped_unowned,
     skippedExpired: parsed.skipped_expired,
     skippedOtherNode: parsed.skipped_other_node,
+    ...(operationId ? { operationId } : {}),
   }
 }
 
 const mediaSyncRetryResponseWireSchema = z.object({
   ok: z.literal(true),
   retried: nonNegIntSchema,
+  operation_id: z.string().optional(),
 })
 
 export function parseStorageSyncRetryResponse(
   raw: unknown,
 ): StorageSyncRetryResult {
   const parsed = mediaSyncRetryResponseWireSchema.parse(raw)
+  const operationId = sanitizeOptionalOperationId(parsed.operation_id)
   return {
     ok: true,
     retried: parsed.retried,
+    ...(operationId ? { operationId } : {}),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// C05 独立存储管理：后端信息、WebDAV 探测、同步作业分页、完整 image_storage 配置切片
+// ---------------------------------------------------------------------------
+
+const storageInfoResponseWireSchema = z.object({
+  backend: z.object({
+    type: z.string(),
+  }),
+  health: z.object({
+    ok: z.boolean(),
+    status: z.string(),
+    reason: z.string().nullable().optional(),
+    schema_version: nonNegIntSchema.nullable().optional(),
+    server_version: z.string().nullable().optional(),
+    business_storage_ready: z.boolean().nullable().optional(),
+    maintenance: z.boolean().nullable().optional(),
+    maintenance_reason: z.string().nullable().optional(),
+    unready_domains: z.array(z.string()).nullable().optional(),
+    pool: z.record(z.string(), z.unknown()).nullable().optional(),
+  }),
+})
+
+function extractSafePoolInt(
+  pool: Record<string, unknown>,
+  keys: readonly string[],
+): number | null {
+  for (const key of keys) {
+    const val = pool[key]
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      return Math.trunc(val)
+    }
+  }
+  return null
+}
+
+export function parseStorageInfoResponse(raw: unknown): StorageInfoSnapshot {
+  const parsed = storageInfoResponseWireSchema.parse(raw)
+  const h = parsed.health
+  let pool: StorageInfoPoolStats | null = null
+  if (h.pool && typeof h.pool === 'object' && !Array.isArray(h.pool)) {
+    const openConnections = extractSafePoolInt(h.pool, [
+      'open_connections',
+      'OpenConnections',
+    ])
+    const inUse = extractSafePoolInt(h.pool, ['in_use', 'InUse'])
+    const idle = extractSafePoolInt(h.pool, ['idle', 'Idle'])
+    const maxOpenConnections = extractSafePoolInt(h.pool, [
+      'max_open_connections',
+      'MaxOpenConnections',
+    ])
+    const waitCount = extractSafePoolInt(h.pool, ['wait_count', 'WaitCount'])
+    const waitDurationMs = extractSafePoolInt(h.pool, [
+      'wait_duration_ms',
+      'WaitDurationMs',
+    ])
+    if (
+      openConnections !== null ||
+      inUse !== null ||
+      idle !== null ||
+      maxOpenConnections !== null ||
+      waitCount !== null ||
+      waitDurationMs !== null
+    ) {
+      pool = {
+        openConnections,
+        inUse,
+        idle,
+        maxOpenConnections,
+        waitCount,
+        waitDurationMs,
+      }
+    }
+  }
+
+  const rawReason = typeof h.reason === 'string' ? sanitizeSyncError(h.reason) : ''
+  const rawMaintReason =
+    typeof h.maintenance_reason === 'string'
+      ? sanitizeSyncError(h.maintenance_reason)
+      : ''
+  const rawServerVersion =
+    typeof h.server_version === 'string'
+      ? sanitizeSafeOptionalText(h.server_version)
+      : null
+
+  return {
+    backendType: parsed.backend.type.trim() || 'unknown',
+    ok: h.ok,
+    status: h.status.trim() || (h.ok ? 'healthy' : 'unhealthy'),
+    reason: rawReason || null,
+    schemaVersion:
+      typeof h.schema_version === 'number' ? h.schema_version : null,
+    serverVersion: rawServerVersion ?? null,
+    businessStorageReady:
+      typeof h.business_storage_ready === 'boolean'
+        ? h.business_storage_ready
+        : null,
+    maintenance: h.maintenance === true,
+    maintenanceReason: rawMaintReason || null,
+    unreadyDomains: Array.isArray(h.unready_domains)
+      ? h.unready_domains
+          .map((d) => d.trim())
+          .filter((d) => d.length > 0 && !looksLikeCredentialString(d))
+      : [],
+    pool,
+  }
+}
+
+const webdavTestResponseWireSchema = z.object({
+  ok: z.boolean(),
+  status_code: nonNegIntSchema.optional().default(0),
+  root_exists: z.boolean().optional().default(false),
+  latency_ms: nonNegIntSchema.optional().default(0),
+  message: z.string().optional().default(''),
+})
+
+export function parseWebdavTestResponse(raw: unknown): WebdavNodeTestResult {
+  const parsed = webdavTestResponseWireSchema.parse(raw)
+  return {
+    ok: parsed.ok,
+    statusCode: parsed.status_code,
+    rootExists: parsed.root_exists,
+    latencyMs: parsed.latency_ms,
+    message: sanitizeSyncError(parsed.message),
+  }
+}
+
+const MEDIA_SYNC_JOB_STATUS_ENUM = z.enum([
+  'pending',
+  'running',
+  'cleanup_staging',
+  'succeeded',
+  'failed',
+  'paused_node_disabled',
+])
+
+const MEDIA_SYNC_SOURCE_KIND_ENUM = z.enum(['local', 'staging'])
+
+const mediaSyncJobItemWireSchema = z.object({
+  job_id: z.string(),
+  rel: z.string(),
+  node_id: z.string(),
+  source_kind: MEDIA_SYNC_SOURCE_KIND_ENUM,
+  batch_id: z.string(),
+  status: MEDIA_SYNC_JOB_STATUS_ENUM,
+  attempts: nonNegIntSchema,
+  max_attempts: nonNegIntSchema,
+  last_error: z.string(),
+  created_at: nonNegIntSchema,
+  updated_at: nonNegIntSchema,
+})
+
+const mediaSyncBatchSummaryWireSchema = z.object({
+  batch_id: z.string(),
+  node_id: z.string(),
+  total: nonNegIntSchema,
+  pending: nonNegIntSchema,
+  succeeded: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  paused_node_disabled: nonNegIntSchema,
+  latest_updated_at: nonNegIntSchema,
+})
+
+const mediaSyncJobsSummaryWireSchema = z.object({
+  total: nonNegIntSchema,
+  pending: nonNegIntSchema,
+  running: nonNegIntSchema,
+  cleanup_staging: nonNegIntSchema,
+  succeeded: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  paused_node_disabled: nonNegIntSchema,
+})
+
+const mediaSyncJobsListResponseWireSchema = z.object({
+  items: z.array(mediaSyncJobItemWireSchema),
+  total: nonNegIntSchema,
+  page: z.number().int().min(1),
+  page_size: z.number().int().min(1),
+  has_more: z.boolean(),
+  summary: mediaSyncJobsSummaryWireSchema,
+  batches: z.array(mediaSyncBatchSummaryWireSchema),
+})
+
+export function parseMediaSyncJobsResponse(
+  raw: unknown,
+): MediaSyncJobsListResult {
+  const parsed = mediaSyncJobsListResponseWireSchema.parse(raw)
+  const items: MediaSyncJobItem[] = parsed.items.map((item) => ({
+    jobId: item.job_id.trim(),
+    rel: item.rel.trim(),
+    nodeId: item.node_id.trim(),
+    sourceKind: item.source_kind as MediaSyncJobSourceKind,
+    batchId: item.batch_id.trim(),
+    status: item.status as MediaSyncJobStatus,
+    attempts: item.attempts,
+    maxAttempts: item.max_attempts,
+    lastError: sanitizeSyncError(item.last_error),
+    createdAt: item.created_at,
+    updatedAt: item.updated_at,
+  }))
+  const batches: MediaSyncBatchSummary[] = parsed.batches.map((b) => ({
+    batchId: b.batch_id.trim(),
+    nodeId: b.node_id.trim(),
+    total: b.total,
+    pending: b.pending,
+    succeeded: b.succeeded,
+    failed: b.failed,
+    pausedNodeDisabled: b.paused_node_disabled,
+    latestUpdatedAt: b.latest_updated_at,
+  }))
+  const summary: MediaSyncJobsSummary = {
+    total: parsed.summary.total,
+    pending: parsed.summary.pending,
+    running: parsed.summary.running,
+    cleanupStaging: parsed.summary.cleanup_staging,
+    succeeded: parsed.summary.succeeded,
+    failed: parsed.summary.failed,
+    pausedNodeDisabled: parsed.summary.paused_node_disabled,
+  }
+  return {
+    items,
+    total: parsed.total,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    hasMore: parsed.has_more,
+    summary,
+    batches,
+  }
+}
+
+const fullImageStorageNodeWireSchema = z.object({
+  id: z.string(),
+  name: z.string().optional(),
+  url: z.string().optional(),
+  root_path: z.string().optional(),
+  username: z.string().optional(),
+  has_password: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+})
+
+const fullImageStorageConfigWireSchema = z.object({
+  mode: z.enum(['local', 'both', 'webdav']).optional(),
+  enabled: z.boolean().optional(),
+  default_node_id: z.string().optional(),
+  public_base_url: z.string().optional(),
+  local_retention_days: nonNegIntSchema.optional(),
+  webdav_retention_days: nonNegIntSchema.optional(),
+  thumbnail_retention_days: nonNegIntSchema.optional(),
+  webdav_auto_cleanup: z.boolean().optional(),
+  nodes: z.array(fullImageStorageNodeWireSchema).nullable().optional(),
+})
+
+const fullImageStorageSettingsGetResponseWireSchema = z.object({
+  config: z.object({
+    image_storage: fullImageStorageConfigWireSchema.nullable().optional(),
+  }),
+  generation: nonNegIntSchema.optional(),
+})
+
+const fullImageStorageSettingsUpdateResponseWireSchema = z.object({
+  config: z.object({
+    image_storage: fullImageStorageConfigWireSchema.nullable().optional(),
+  }),
+  generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  apply_mode: settingsApplyModeSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+})
+
+function stripUrlUserInfoForDisplay(raw: string | undefined): string {
+  const trimmed = String(raw ?? '').trim()
+  if (!trimmed) return ''
+  return trimmed.replace(/^([a-z][a-z0-9+.-]*:\/\/)[^@\s/]+@/i, '$1')
+}
+
+function projectImageStorageSettingsSlice(
+  slice: z.infer<typeof fullImageStorageConfigWireSchema> | null | undefined,
+): Omit<ImageStorageSettingsSnapshot, 'generation'> {
+  const rawMode = slice?.mode ?? 'local'
+  const mode: ImageStorageMode =
+    rawMode === 'both' || rawMode === 'webdav' ? rawMode : 'local'
+  const enabled =
+    mode === 'local' ? false : slice?.enabled !== undefined ? slice.enabled : true
+  const defaultNodeId = (slice?.default_node_id ?? '').trim()
+  const publicBaseUrl = stripUrlUserInfoForDisplay(slice?.public_base_url)
+
+  const seen = new Set<string>()
+  const nodes: ImageStorageWebdavNodeConfig[] = []
+  for (const rawNode of slice?.nodes ?? []) {
+    const id = rawNode.id.trim()
+    if (!id || seen.has(id) || looksLikeCredentialString(id)) continue
+    seen.add(id)
+    const cleanName = sanitizeSafeOptionalText(rawNode.name) ?? id
+    const cleanUrl = stripUrlUserInfoForDisplay(rawNode.url)
+    const cleanRootPath =
+      (rawNode.root_path ?? '').trim().replace(/^\/+|\/+$/g, '') ||
+      'jovemage/images'
+    const cleanUsername = (rawNode.username ?? '').trim()
+    nodes.push({
+      id,
+      name: cleanName,
+      url: cleanUrl,
+      rootPath: cleanRootPath,
+      username: cleanUsername,
+      // 严禁把服务端可能误传的明文 password 落入快照，仅保留布尔标记
+      hasPassword: rawNode.has_password === true,
+      enabled: rawNode.enabled === true,
+    })
+  }
+
+  return {
+    mode,
+    enabled,
+    defaultNodeId,
+    publicBaseUrl,
+    localRetentionDays: slice?.local_retention_days ?? 15,
+    webdavRetentionDays: slice?.webdav_retention_days ?? 0,
+    thumbnailRetentionDays: slice?.thumbnail_retention_days ?? 15,
+    webdavAutoCleanup: slice?.webdav_auto_cleanup === true,
+    nodes,
+  }
+}
+
+export function parseImageStorageSettingsResponse(
+  raw: unknown,
+): ImageStorageSettingsSnapshot {
+  const parsed = fullImageStorageSettingsGetResponseWireSchema.parse(raw)
+  return {
+    ...projectImageStorageSettingsSlice(parsed.config.image_storage),
+    generation:
+      parsed.generation !== undefined && isValidGeneration(parsed.generation)
+        ? parsed.generation
+        : null,
+  }
+}
+
+export function parseImageStorageSettingsUpdateResponse(
+  raw: unknown,
+): ImageStorageSettingsUpdateResult {
+  const parsed = fullImageStorageSettingsUpdateResponseWireSchema.parse(raw)
+  return {
+    ...projectImageStorageSettingsSlice(parsed.config.image_storage),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    applyMode: parsed.apply_mode as SettingsApplyMode,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
   }
 }
 
@@ -6550,4 +7236,2211 @@ export function parseResolvePendingVerificationResponse(
     elapsedMs: src.elapsed_ms,
   }
   return { item }
+}
+
+// ---------------------------------------------------------------------------
+// 19. C02 账号并行批次作业与通用管理操作底座解析（/api/account-jobs* & /api/admin-operations*）
+// ---------------------------------------------------------------------------
+
+const accountJobActionWireSchema = z.enum([
+  'probe',
+  'refresh',
+  'enable',
+  'disable',
+  'group',
+  'delete',
+])
+
+const accountJobScopeKindWireSchema = z.enum(['filter', 'ids', 'single'])
+
+const adminOperationKindWireSchema = z.enum([
+  'sync',
+  'batch_job',
+  'security_event',
+])
+
+const adminOperationActorTypeWireSchema = z.enum([
+  'admin',
+  'unauthenticated_security',
+])
+
+const adminOperationStatusWireSchema = z.enum([
+  'queued',
+  'running',
+  'cancel_requested',
+  'succeeded',
+  'partial',
+  'failed',
+  'cancelled',
+  'interrupted',
+  'rejected',
+  'uncertain',
+])
+
+const adminOperationItemStatusWireSchema = z.enum([
+  'queued',
+  'running',
+  'succeeded',
+  'skipped',
+  'failed',
+  'cancelled',
+  'unknown',
+])
+
+const adminOperationCountsWireSchema = z.object({
+  total: nonNegIntSchema,
+  queued: nonNegIntSchema,
+  running: nonNegIntSchema,
+  succeeded: nonNegIntSchema,
+  skipped: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  cancelled: nonNegIntSchema,
+  unknown: nonNegIntSchema,
+})
+
+const accountJobSampleTargetWireSchema = z.object({
+  account_id: nonEmptyTrimmedStringSchema,
+  channel_id: z.string().optional(),
+  eligible: z.boolean(),
+  group_id: z.string().optional(),
+  label: z.string(),
+  skip_reason: z.string().optional(),
+})
+
+const accountJobPreviewResponseWireSchema = z.object({
+  accounts_generation: nonNegIntSchema,
+  action: accountJobActionWireSchema,
+  eligible_count: nonNegIntSchema,
+  is_unfiltered_all_pool: z.boolean(),
+  matched_count: nonNegIntSchema,
+  preview_digest: nonEmptyTrimmedStringSchema,
+  requires_confirm_delete: z.boolean(),
+  requires_confirm_phrase: z.boolean(),
+  sample_targets: z.array(accountJobSampleTargetWireSchema),
+  scope_kind: accountJobScopeKindWireSchema,
+  scope_summary: z.string(),
+  skip_reasons: z.record(z.string(), nonNegIntSchema).optional(),
+  skipped_count: nonNegIntSchema,
+})
+
+const adminOperationHeaderWireSchema = z.object({
+  operation_id: nonEmptyTrimmedStringSchema,
+  seq_id: nonNegIntSchema,
+  kind: adminOperationKindWireSchema,
+  module: z.string(),
+  action: z.string(),
+  scope_kind: z.string(),
+  scope_digest: z.string(),
+  scope: z.record(z.string(), z.unknown()).optional(),
+  target_type: z.string(),
+  target_id: z.string(),
+  target_label: z.string(),
+  actor_type: adminOperationActorTypeWireSchema,
+  actor_id: z.string(),
+  source_ip: z.string(),
+  status: adminOperationStatusWireSchema,
+  reason_code: z.string().optional(),
+  summary: z.string(),
+  can_cancel: z.boolean(),
+  cancel_requested: z.boolean(),
+  counts: adminOperationCountsWireSchema,
+  revision: nonNegIntSchema,
+  instance_generation: nonNegIntSchema,
+  diff: z.record(z.string(), z.unknown()).optional(),
+  created_at_ms: nonNegIntSchema,
+  started_at_ms: nonNegIntSchema.optional(),
+  updated_at_ms: nonNegIntSchema,
+  finished_at_ms: nonNegIntSchema.optional(),
+})
+
+const accountJobSubmitResponseWireSchema = z.object({
+  idempotent_replay: z.boolean(),
+  operation: adminOperationHeaderWireSchema,
+})
+
+const adminOperationEventWireSchema = z.object({
+  seq_id: nonNegIntSchema,
+  operation_id: nonEmptyTrimmedStringSchema,
+  event_type: z.string(),
+  level: z.string(),
+  message: z.string(),
+  meta: z.record(z.string(), z.unknown()).optional(),
+  created_at_ms: nonNegIntSchema,
+})
+
+const adminOperationDetailResponseWireSchema = z.object({
+  operation: adminOperationHeaderWireSchema,
+  events: z.array(adminOperationEventWireSchema),
+})
+
+const adminOperationItemWireSchema = z.object({
+  seq_id: nonNegIntSchema,
+  operation_id: nonEmptyTrimmedStringSchema,
+  target_index: nonNegIntSchema,
+  target_type: z.string(),
+  target_id: z.string(),
+  target_label: z.string(),
+  status: adminOperationItemStatusWireSchema,
+  attempt_count: nonNegIntSchema,
+  reason_code: z.string().optional(),
+  error_message: z.string().optional(),
+  result: z.record(z.string(), z.unknown()).optional(),
+  started_at_ms: nonNegIntSchema.optional(),
+  updated_at_ms: nonNegIntSchema,
+  finished_at_ms: nonNegIntSchema.optional(),
+})
+
+const adminOperationItemsResponseWireSchema = z.object({
+  operation_id: nonEmptyTrimmedStringSchema,
+  revision: nonNegIntSchema,
+  counts: adminOperationCountsWireSchema,
+  items: z.array(adminOperationItemWireSchema),
+  total: nonNegIntSchema,
+  page: posIntSchema,
+  page_size: posIntSchema,
+})
+
+const adminOperationsSummaryWireSchema = z.object({
+  total: nonNegIntSchema,
+  active: nonNegIntSchema,
+  queued: nonNegIntSchema,
+  running: nonNegIntSchema,
+  cancel_requested: nonNegIntSchema,
+  succeeded: nonNegIntSchema,
+  partial: nonNegIntSchema,
+  failed: nonNegIntSchema,
+  cancelled: nonNegIntSchema,
+  interrupted: nonNegIntSchema,
+  rejected: nonNegIntSchema,
+  uncertain: nonNegIntSchema,
+})
+
+const adminOperationsListResponseWireSchema = z.object({
+  as_of: nonNegIntSchema,
+  console_generation: nonNegIntSchema,
+  global_active: nonNegIntSchema.optional(),
+  items: z.array(adminOperationHeaderWireSchema),
+  page: posIntSchema,
+  page_size: posIntSchema,
+  total: nonNegIntSchema,
+  summary: adminOperationsSummaryWireSchema,
+})
+
+const adminOperationCancelResponseWireSchema = z.object({
+  operation: adminOperationHeaderWireSchema,
+})
+
+function sanitizeOperationText(raw: string | undefined): string {
+  if (!raw) return ''
+  const trimmed = raw.trim()
+  if (!trimmed) return ''
+  const masked = maskEmbeddedCredentials(trimmed)
+  if (looksLikeCredentialString(masked)) return '[REDACTED]'
+  return masked
+}
+
+const OPERATION_PROTOTYPE_POLLUTION_KEYS = new Set([
+  '__proto__',
+  'constructor',
+  'prototype',
+])
+
+// 与后端 internal/ops/redact.go 对齐的归一化敏感键全集（放行纯存在性布尔 has_* 及 key_prefix / idempotency_key / scope_kind 等安全键）
+const SENSITIVE_OPERATION_EXACT_KEYS = new Set([
+  'token',
+  'access_token',
+  'refresh_token',
+  'session_token',
+  'sessiontoken',
+  'id_token',
+  'csrf_token',
+  'auth_token',
+  'resolution_token',
+  'csrf',
+  'cookie',
+  'cookies',
+  'authorization',
+  'bearer',
+  'password',
+  'passwd',
+  'passphrase',
+  'confirm_passphrase',
+  'secret',
+  'secret_access_key',
+  'access_key',
+  'access_key_id',
+  'api_key',
+  'apikey',
+  'client_secret',
+  'cf_clearance',
+  'clearance',
+  'private_key',
+  'credentials',
+  'credential',
+  'dx',
+  'oai_sc',
+  'raw_key',
+  'key_plaintext',
+  'prompt',
+  'prompts',
+  'key_hash',
+  'x_forwarded_for',
+  'x_real_ip',
+  'forwarded',
+  'raw_headers',
+])
+
+const SENSITIVE_OPERATION_SUBSTRINGS = [
+  'access_token',
+  'refresh_token',
+  'session_token',
+  'sessiontoken',
+  'id_token',
+  'csrf_token',
+  'auth_token',
+  'resolution_token',
+  'password',
+  'passwd',
+  'passphrase',
+  'secret',
+  'cookie',
+  'authorization',
+  'api_key',
+  'apikey',
+  'access_key',
+  'raw_key',
+  'key_plaintext',
+  'key_hash',
+  'clearance',
+  'private_key',
+  'bearer',
+  'credential',
+  'x_forwarded_for',
+  'x_real_ip',
+  'raw_headers',
+] as const
+
+function isSensitiveOperationFieldKey(key: string, value: unknown): boolean {
+  const norm = key.trim().toLowerCase().replace(/-/g, '_')
+  if (!norm) return false
+  // 仅报告存在性的布尔字段（如 has_passphrase / has_secret_access_key / has_refresh_token）本身非秘密
+  if (norm.startsWith('has_') && typeof value === 'boolean') {
+    return false
+  }
+  if (SENSITIVE_OPERATION_EXACT_KEYS.has(norm)) {
+    return true
+  }
+  for (const sub of SENSITIVE_OPERATION_SUBSTRINGS) {
+    if (norm.includes(sub)) return true
+  }
+  return norm.endsWith('_token') || norm.endsWith('_prompt')
+}
+
+function isBinaryOperationFieldKey(key: string): boolean {
+  const norm = key.trim().toLowerCase().replace(/-/g, '_')
+  return norm === 'b64_json' || norm.includes('base64')
+}
+
+/**
+ * 严格判定服务端脱敏变更标记：仅允许纯对象、键集 ⊆ { changed, redacted }、
+ * `changed === true` 且无任何额外字段，杜绝伪造 `{ changed: true, plaintext: "..." }` 留存或误显。
+ */
+export function isRedactedChangedMarker(value: unknown): boolean {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const proto = Object.getPrototypeOf(value)
+  if (proto !== Object.prototype && proto !== null) return false
+  const entries = Object.entries(value as Record<string, unknown>)
+  if (entries.length === 0) return false
+  let hasChangedTrue = false
+  for (const [k, v] of entries) {
+    if (k === 'changed' && v === true) {
+      hasChangedTrue = true
+      continue
+    }
+    if (k === 'redacted' && typeof v === 'boolean') {
+      continue
+    }
+    // 禁止任何额外字符串或前后原值穿透
+    return false
+  }
+  return hasChangedTrue
+}
+
+function sanitizeOperationPayloadValue(value: unknown, depth = 0): unknown {
+  if (depth > 4) return '[TRUNCATED]'
+  if (value === null || value === undefined) return value
+  if (typeof value === 'string') {
+    return sanitizeOperationText(value)
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return value
+  }
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, 50)
+      .map((entry) => sanitizeOperationPayloadValue(entry, depth + 1))
+  }
+  if (typeof value === 'object') {
+    const out: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(value as Record<string, unknown>)) {
+      if (OPERATION_PROTOTYPE_POLLUTION_KEYS.has(k)) {
+        continue
+      }
+      const norm = k.trim().toLowerCase().replace(/-/g, '_')
+      if (OPERATION_PROTOTYPE_POLLUTION_KEYS.has(norm)) {
+        continue
+      }
+      if (
+        isSensitiveOperationFieldKey(k, v) ||
+        isBinaryOperationFieldKey(k)
+      ) {
+        // 仅在严格满足纯布尔脱敏标记 `{ changed: true }` 时保留标记供差异视图展示「已更改（脱敏保护）」，其余一律剔除
+        if (isRedactedChangedMarker(v)) {
+          out[k] = { changed: true }
+        }
+        continue
+      }
+      out[k] = sanitizeOperationPayloadValue(v, depth + 1)
+    }
+    return out
+  }
+  return undefined
+}
+
+function sanitizeOperationRecord(
+  raw: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (!raw) return undefined
+  const sanitized = sanitizeOperationPayloadValue(raw, 0)
+  return sanitized && typeof sanitized === 'object' && !Array.isArray(sanitized)
+    ? (sanitized as Record<string, unknown>)
+    : undefined
+}
+
+function mapAdminOperationCounts(
+  raw: z.infer<typeof adminOperationCountsWireSchema>,
+): AdminOperationCounts {
+  return {
+    total: raw.total,
+    queued: raw.queued,
+    running: raw.running,
+    succeeded: raw.succeeded,
+    skipped: raw.skipped,
+    failed: raw.failed,
+    cancelled: raw.cancelled,
+    unknown: raw.unknown,
+  }
+}
+
+function mapAdminOperationHeader(
+  raw: z.infer<typeof adminOperationHeaderWireSchema>,
+): AdminOperationHeader {
+  const safeTargetId = raw.target_id.trim()
+  const rawLabel = sanitizeOperationText(raw.target_label)
+  const targetLabel =
+    rawLabel && rawLabel !== '[REDACTED]' ? rawLabel : safeTargetId
+  const safeScope = sanitizeOperationRecord(raw.scope)
+  const safeDiff = sanitizeOperationRecord(raw.diff)
+
+  return {
+    operationId: raw.operation_id.trim(),
+    seqId: raw.seq_id,
+    kind: raw.kind as AdminOperationKind,
+    module: raw.module.trim(),
+    action: raw.action.trim(),
+    scopeKind: raw.scope_kind.trim(),
+    scopeDigest: raw.scope_digest.trim(),
+    ...(safeScope !== undefined ? { scope: safeScope } : {}),
+    targetType: raw.target_type.trim(),
+    targetId: safeTargetId,
+    targetLabel,
+    actorType: raw.actor_type as AdminOperationActorType,
+    actorId: raw.actor_id.trim(),
+    sourceIp: raw.source_ip.trim(),
+    status: raw.status as AdminOperationStatus,
+    ...(raw.reason_code ? { reasonCode: raw.reason_code.trim() } : {}),
+    summary: sanitizeOperationText(raw.summary),
+    canCancel: raw.can_cancel,
+    cancelRequested: raw.cancel_requested,
+    counts: mapAdminOperationCounts(raw.counts),
+    revision: raw.revision,
+    instanceGeneration: raw.instance_generation,
+    ...(safeDiff !== undefined ? { diff: safeDiff } : {}),
+    createdAtMs: raw.created_at_ms,
+    ...(raw.started_at_ms !== undefined && raw.started_at_ms > 0
+      ? { startedAtMs: raw.started_at_ms }
+      : {}),
+    updatedAtMs: raw.updated_at_ms,
+    ...(raw.finished_at_ms !== undefined && raw.finished_at_ms > 0
+      ? { finishedAtMs: raw.finished_at_ms }
+      : {}),
+  }
+}
+
+export function parseAccountJobPreviewResponse(
+  raw: unknown,
+): AccountJobPreviewResult {
+  const parsed = accountJobPreviewResponseWireSchema.parse(raw)
+  const sampleTargets: AccountJobSampleTarget[] = parsed.sample_targets.map(
+    (target) => {
+      const safeId = target.account_id.trim()
+      const cleanLabel = sanitizeOperationText(target.label)
+      return {
+        accountId: safeId,
+        ...(target.channel_id ? { channelId: target.channel_id.trim() } : {}),
+        eligible: target.eligible,
+        ...(target.group_id ? { groupId: target.group_id.trim() } : {}),
+        label: cleanLabel && cleanLabel !== '[REDACTED]' ? cleanLabel : safeId,
+        ...(target.skip_reason
+          ? { skipReason: target.skip_reason.trim() }
+          : {}),
+      }
+    },
+  )
+
+  const skipReasons: Record<string, number> = {}
+  if (parsed.skip_reasons) {
+    for (const [k, v] of Object.entries(parsed.skip_reasons)) {
+      const key = k.trim()
+      if (key) skipReasons[key] = v
+    }
+  }
+
+  return {
+    accountsGeneration: parsed.accounts_generation,
+    action: parsed.action as AccountJobAction,
+    eligibleCount: parsed.eligible_count,
+    isUnfilteredAllPool: parsed.is_unfiltered_all_pool,
+    matchedCount: parsed.matched_count,
+    previewDigest: parsed.preview_digest.trim(),
+    requiresConfirmDelete: parsed.requires_confirm_delete,
+    requiresConfirmPhrase: parsed.requires_confirm_phrase,
+    sampleTargets,
+    scopeKind: parsed.scope_kind as AccountJobScopeKind,
+    scopeSummary: sanitizeOperationText(parsed.scope_summary),
+    skipReasons,
+    skippedCount: parsed.skipped_count,
+  }
+}
+
+export function parseAccountJobSubmitResponse(
+  raw: unknown,
+): AccountJobSubmitResult {
+  const parsed = accountJobSubmitResponseWireSchema.parse(raw)
+  return {
+    idempotentReplay: parsed.idempotent_replay,
+    operation: mapAdminOperationHeader(parsed.operation),
+  }
+}
+
+export function parseAdminOperationsListResponse(
+  raw: unknown,
+): AdminOperationListResult {
+  const parsed = adminOperationsListResponseWireSchema.parse(raw)
+  const summary: AdminOperationsSummary = {
+    total: parsed.summary.total,
+    active: parsed.summary.active,
+    queued: parsed.summary.queued,
+    running: parsed.summary.running,
+    cancelRequested: parsed.summary.cancel_requested,
+    succeeded: parsed.summary.succeeded,
+    partial: parsed.summary.partial,
+    failed: parsed.summary.failed,
+    cancelled: parsed.summary.cancelled,
+    interrupted: parsed.summary.interrupted,
+    rejected: parsed.summary.rejected,
+    uncertain: parsed.summary.uncertain,
+  }
+  return {
+    asOf: parsed.as_of,
+    consoleGeneration: parsed.console_generation,
+    ...(parsed.global_active !== undefined
+      ? { globalActive: parsed.global_active }
+      : {}),
+    items: parsed.items.map(mapAdminOperationHeader),
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    total: parsed.total,
+    summary,
+  }
+}
+
+export function parseAdminOperationDetailResponse(
+  raw: unknown,
+): AdminOperationDetailResult {
+  const parsed = adminOperationDetailResponseWireSchema.parse(raw)
+  const events: AdminOperationEvent[] = parsed.events.map((ev) => {
+    const safeMeta = sanitizeOperationRecord(ev.meta)
+    return {
+      seqId: ev.seq_id,
+      operationId: ev.operation_id.trim(),
+      eventType: ev.event_type.trim(),
+      level: ev.level.trim(),
+      message: sanitizeOperationText(ev.message),
+      ...(safeMeta !== undefined ? { meta: safeMeta } : {}),
+      createdAtMs: ev.created_at_ms,
+    }
+  })
+  return {
+    operation: mapAdminOperationHeader(parsed.operation),
+    events,
+  }
+}
+
+export function parseAdminOperationItemsResponse(
+  raw: unknown,
+): AdminOperationItemsResult {
+  const parsed = adminOperationItemsResponseWireSchema.parse(raw)
+  const items: AdminOperationItem[] = parsed.items.map((item) => {
+    const safeId = item.target_id.trim()
+    const cleanLabel = sanitizeOperationText(item.target_label)
+    const safeError = sanitizeOperationText(item.error_message)
+    const safeResult = sanitizeOperationRecord(item.result)
+    return {
+      seqId: item.seq_id,
+      operationId: item.operation_id.trim(),
+      targetIndex: item.target_index,
+      targetType: item.target_type.trim(),
+      targetId: safeId,
+      targetLabel:
+        cleanLabel && cleanLabel !== '[REDACTED]' ? cleanLabel : safeId,
+      status: item.status as AdminOperationItemStatus,
+      attemptCount: item.attempt_count,
+      ...(item.reason_code ? { reasonCode: item.reason_code.trim() } : {}),
+      ...(safeError ? { errorMessage: safeError } : {}),
+      ...(safeResult !== undefined ? { result: safeResult } : {}),
+      ...(item.started_at_ms !== undefined && item.started_at_ms > 0
+        ? { startedAtMs: item.started_at_ms }
+        : {}),
+      updatedAtMs: item.updated_at_ms,
+      ...(item.finished_at_ms !== undefined && item.finished_at_ms > 0
+        ? { finishedAtMs: item.finished_at_ms }
+        : {}),
+    }
+  })
+
+  return {
+    operationId: parsed.operation_id.trim(),
+    revision: parsed.revision,
+    counts: mapAdminOperationCounts(parsed.counts),
+    items,
+    total: parsed.total,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+  }
+}
+
+export function parseAdminOperationCancelResponse(
+  raw: unknown,
+): AdminOperationCancelResult {
+  const parsed = adminOperationCancelResponseWireSchema.parse(raw)
+  return {
+    operation: mapAdminOperationHeader(parsed.operation),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// C04 调用日志与历史请求链路响应解析与强脱敏（/api/calls* · A17）
+// ---------------------------------------------------------------------------
+
+const CALL_FINAL_STATUS_VALUES = [
+  'succeeded',
+  'partial',
+  'pending_verification',
+  'rate_limited',
+  'failed',
+  'cancelled',
+  'unknown',
+] as const
+
+const CALL_IDEMPOTENCY_OUTCOME_VALUES = [
+  'none',
+  'created',
+  'replayed',
+  'conflict',
+  'in_progress',
+  'pending_verification',
+] as const
+
+const CALL_TASK_CORRELATION_STATUS_VALUES = [
+  'none',
+  'linked',
+  'not_found',
+  'conflict_rejected',
+] as const
+
+const callFinalStatusWireSchema: z.ZodType<WireCallFinalStatus> = z.enum(
+  CALL_FINAL_STATUS_VALUES,
+)
+const callIdempotencyOutcomeWireSchema: z.ZodType<WireCallIdempotencyOutcome> =
+  z.enum(CALL_IDEMPOTENCY_OUTCOME_VALUES)
+
+const callCaptureHealthWireSchema: z.ZodType<WireCallCaptureHealth> = z
+  .object({
+    enqueued: nonNegIntSchema,
+    flushed: nonNegIntSchema,
+    dropped_full: nonNegIntSchema,
+    dropped_write_failed: nonNegIntSchema,
+    dropped_paused: nonNegIntSchema,
+    queue_depth: nonNegIntSchema,
+    queue_capacity: nonNegIntSchema,
+    degraded: z.boolean(),
+    first_degraded_at_ms: nonNegIntSchema.optional(),
+    last_degraded_at_ms: nonNegIntSchema.optional(),
+  })
+  .strict()
+
+const callRecordSummaryWireSchema: z.ZodType<WireCallRecordSummary> = z
+  .object({
+    seq_id: nonNegIntSchema,
+    call_id: z.string(),
+    instance_generation: nonNegIntSchema,
+    request_id: z.string(),
+    trace_id: z.string(),
+    endpoint: z.string(),
+    method: z.string(),
+    operation: z.string(),
+    caller_kind: z.enum(['api_key', 'anonymous']),
+    api_key_id: z.string(),
+    api_key_name: z.string(),
+    channel_id: z.string(),
+    line_id: z.string(),
+    model: z.string(),
+    account_id: z.string(),
+    account_label: z.string(),
+    task_id: z.string(),
+    idempotency_outcome: callIdempotencyOutcomeWireSchema,
+    http_status: nonNegIntSchema,
+    final_status: callFinalStatusWireSchema,
+    task_final_status: z.string().optional(),
+    error_code: z.string(),
+    error_stage: z.string(),
+    summary: z.string(),
+    started_at_ms: nonNegIntSchema,
+    ended_at_ms: nonNegIntSchema,
+    duration_ms: nonNegIntSchema,
+    requested_count: nonNegIntSchema,
+    succeeded_count: nonNegIntSchema,
+    outbound_attempts: nonNegIntSchema,
+    has_images: z.boolean(),
+    stages_truncated: z.boolean(),
+    snapshot_truncated: z.boolean(),
+  })
+  .strict()
+
+const callRecordsSummaryWireSchema: z.ZodType<WireCallRecordsSummary> = z
+  .object({
+    total: nonNegIntSchema,
+    succeeded: nonNegIntSchema,
+    partial: nonNegIntSchema,
+    pending_verification: nonNegIntSchema,
+    rate_limited: nonNegIntSchema,
+    failed: nonNegIntSchema,
+    cancelled: nonNegIntSchema,
+    unknown: nonNegIntSchema,
+  })
+  .strict()
+
+const callRecordsListResponseWireSchema: z.ZodType<WireCallRecordsListResponse> =
+  z
+    .object({
+      items: z.array(callRecordSummaryWireSchema),
+      total: nonNegIntSchema,
+      page: posIntSchema,
+      page_size: posIntSchema,
+      summary: callRecordsSummaryWireSchema,
+      capture_health: callCaptureHealthWireSchema,
+      console_generation: nonNegIntSchema,
+      as_of: nonNegIntSchema,
+    })
+    .strict()
+
+const callNullableNonNegIntSchema = nonNegIntSchema.nullable().optional()
+
+const callTraceStageSpanWireSchema: z.ZodType<WireCallTraceStageSpan> = z
+  .object({
+    stage: z.string(),
+    status: z.string(),
+    start_offset_ms: callNullableNonNegIntSchema,
+    end_offset_ms: callNullableNonNegIntSchema,
+    duration_ms: callNullableNonNegIntSchema,
+    reason: z.string().optional(),
+    incomplete: z.boolean().optional(),
+    in_progress: z.boolean().optional(),
+  })
+  .strict()
+
+const callTraceSubEventWireSchema: z.ZodType<WireCallTraceSubEvent> = z
+  .object({
+    parent_stage: z.string(),
+    sub_stage: z.string(),
+    status: z.string(),
+    count: posIntSchema,
+    start_offset_ms: callNullableNonNegIntSchema,
+    end_offset_ms: callNullableNonNegIntSchema,
+    duration_ms: callNullableNonNegIntSchema,
+    first_duration_ms: callNullableNonNegIntSchema,
+    last_duration_ms: callNullableNonNegIntSchema,
+    reason: z.string().optional(),
+  })
+  .strict()
+
+const callRequestSnapshotWireSchema: z.ZodType<WireCallRequestSnapshot> = z
+  .object({
+    headers: z.record(z.string(), z.string()),
+    client_category: z.string(),
+    idempotency_key_present: z.boolean(),
+    params: z
+      .object({
+        model: z.string().optional(),
+        operation: z.string().optional(),
+        size: z.string().optional(),
+        quality: z.string().optional(),
+        response_format: z.string().optional(),
+        n: nonNegIntSchema.optional(),
+        input_image_count: nonNegIntSchema.optional(),
+        has_mask: z.boolean().optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+const callResponseSnapshotWireSchema: z.ZodType<WireCallResponseSnapshot> = z
+  .object({
+    http_status: nonNegIntSchema,
+    headers: z.record(z.string(), z.string()),
+    error_code: z.string().optional(),
+    error_type: z.string().optional(),
+    error_message: z.string().optional(),
+  })
+  .strict()
+
+const callTraceSnapshotWireSchema: z.ZodType<WireCallTraceSnapshot> = z
+  .object({
+    spans: z.array(callTraceStageSpanWireSchema),
+    sub_events: z.array(callTraceSubEventWireSchema),
+    stages_truncated: z.boolean(),
+  })
+  .strict()
+
+const callLinkedTaskImageWireSchema: z.ZodType<WireCallLinkedTaskImage> = z
+  .object({
+    rel: z.string(),
+    url: z.string(),
+    thumbnail_url: z.string(),
+    width: nonNegIntSchema.optional(),
+    height: nonNegIntSchema.optional(),
+    size_bytes: nonNegIntSchema.optional(),
+    mime_type: z.string().optional(),
+    replica_status: z.string().optional(),
+    local_available: z.boolean().optional(),
+    remote_synced: z.boolean().optional(),
+  })
+  .strict()
+
+const callLinkedTaskRecoveryEventWireSchema: z.ZodType<WireCallLinkedTaskRecoveryEvent> =
+  z
+    .object({
+      ts: z.string(),
+      source: z.string(),
+      outcome: z.string(),
+      detail: z.string().optional(),
+    })
+    .strict()
+
+const callLinkedTaskSummaryWireSchema: z.ZodType<WireCallLinkedTaskSummary> = z
+  .object({
+    task_id: z.string(),
+    status: z.string(),
+    channel_id: z.string(),
+    line_id: z.string(),
+    operation: z.string(),
+    model: z.string(),
+    execution_duration_ms: callNullableNonNegIntSchema,
+    requested_count: nonNegIntSchema,
+    succeeded_count: nonNegIntSchema,
+    created_at: z.string().optional(),
+    finished_at: z.string().optional(),
+    error_code: z.string().optional(),
+    error_message: z.string().optional(),
+    recovery_source: z.string().optional(),
+    settlement_status: z.string().optional(),
+    pending_verification: z.boolean(),
+    images: z.array(callLinkedTaskImageWireSchema),
+    recovery_events: z.array(callLinkedTaskRecoveryEventWireSchema),
+  })
+  .strict()
+
+const callRecordDetailResponseWireSchema: z.ZodType<WireCallRecordDetailResponse> =
+  z
+    .object({
+      call: callRecordSummaryWireSchema,
+      request: callRequestSnapshotWireSchema,
+      response: callResponseSnapshotWireSchema,
+      trace: callTraceSnapshotWireSchema,
+      meta: z
+        .object({
+          proxy_source: z.string().optional(),
+          source: z.string(),
+          snapshot_truncated: z.boolean(),
+          stages_truncated: z.boolean(),
+        })
+        .strict(),
+      task_correlation_status: z.enum(CALL_TASK_CORRELATION_STATUS_VALUES),
+      related_call_ids: z.array(z.string()),
+      task: callLinkedTaskSummaryWireSchema.nullable().optional(),
+    })
+    .strict()
+
+const callRecordsDeleteResponseWireSchema: z.ZodType<WireCallRecordsDeleteResponse> =
+  z
+    .object({
+      removed: nonNegIntSchema,
+      scope: z.string(),
+      untouched_domains: z.array(z.string()),
+    })
+    .strict()
+
+function stripCallControlChars(raw: string, replacement: string): string {
+  let out = ''
+  for (let i = 0; i < raw.length; i += 1) {
+    const code = raw.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      out += replacement
+    } else {
+      out += raw[i]
+    }
+  }
+  return out
+}
+
+const CALL_DATA_IMAGE_URI_RE =
+  /data:image\/[a-z0-9.+-]+;base64,[A-Za-z0-9+/=\s]{8,}/gi
+// 覆盖 `/` 开头、Base64URL 与 `key=<base64>` 紧邻 `=` 后的长编码串（lookbehind 不排斥 `=`，lookahead 防截断尾部字符）
+const CALL_LONG_BASE64_RE =
+  /(?<![A-Za-z0-9+/_-])[A-Za-z0-9+/_-]{64,}={0,2}(?![A-Za-z0-9+/_=-])/g
+const CALL_SIGNED_URL_RE =
+  /https?:\/\/[^\s"'<>]*\?(?:[^\s"'<>]*?(?:x-amz-signature|x-amz-credential|x-amz-security-token|signature|sig|token|access_token|auth|key|se|sp|st|expires)=[^\s"'<>]+)/gi
+const CALL_PROMPT_KEYVAL_RE =
+  /(?:["']?prompt["']?\s*[:=]\s*)(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[^\r\n,;&}\]]+)/gi
+const CALL_COOKIE_TEXT_RE =
+  /\b(?:set-cookie|cookie)\s*[:=]\s*[^\r\n;]+(?:;\s*[A-Za-z0-9_.-]+\s*=\s*[^\r\n;\s]+)*/gi
+const CALL_AUTH_TEXT_RE =
+  /(?:\b(?:authorization|proxy-authorization|x-api-key)\s*[:=]\s*(?:bearer\s+|basic\s+)?(?:["'][^"'\s,;<>]+["']|[^\s,;'"<>]+)|["']?\b(?:(?:access|refresh|session|id|csrf|auth|resolution)_)?token["']?\s*[:=]\s*(?:["'][^"'\s,;<>]+["']|[^\s,;'"<>]+))/gi
+/** C04 诊断 Header 严格白名单（彻底拦截 idempotency-key 与一切未知自定义头） */
+const CALL_ALLOWED_DIAGNOSTIC_HEADER_KEYS: ReadonlySet<string> = new Set([
+  'content-type',
+  'accept',
+  'content-length',
+  'retry-after',
+  'x-request-id',
+  'x-trace-id',
+])
+
+/**
+ * C04 诊断文本强脱敏：
+ * 剥离控制字符、内嵌凭据（Cookie/Authorization/JWT/代理口令/token）、提示词片段、签名 URL 与图片 Base64 正文。
+ */
+export function sanitizeCallDiagnosticText(
+  raw: string | undefined | null,
+  maxLength = 512,
+): string {
+  if (!raw) return ''
+  let text = stripCallControlChars(raw, ' ').trim()
+  if (!text) return ''
+  text = text.replace(CALL_DATA_IMAGE_URI_RE, '[IMAGE_DATA_REDACTED]')
+  text = text.replace(CALL_SIGNED_URL_RE, '[SIGNED_URL_REDACTED]')
+  text = text.replace(CALL_PROMPT_KEYVAL_RE, 'prompt=[REDACTED]')
+  text = text.replace(CALL_COOKIE_TEXT_RE, '[COOKIE_REDACTED]')
+  text = text.replace(CALL_AUTH_TEXT_RE, '[AUTH_REDACTED]')
+  text = maskEmbeddedCredentials(text)
+  if (looksLikeCredentialString(text)) {
+    return '[REDACTED]'
+  }
+  text = text.replace(CALL_LONG_BASE64_RE, '[BASE64_REDACTED]')
+  if (text.length > maxLength) {
+    return `${text.slice(0, maxLength)}…`
+  }
+  return text
+}
+
+/**
+ * C04 诊断 Header 严格白名单清洗：
+ * 仅保留 6 项无害诊断头（content-type / accept / content-length / retry-after / x-request-id / x-trace-id），
+ * 彻底丢弃 idempotency-key、敏感头及任意未知自定义头，并对保留值执行诊断文本脱敏。
+ */
+export function sanitizeCallDiagnosticHeaders(
+  headers: Record<string, string>,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  const entries = Object.entries(headers)
+  for (const [rawKey, rawValue] of entries) {
+    const key = stripCallControlChars(rawKey, '').trim()
+    if (!key) continue
+    const normalizedKey = key.toLowerCase()
+    if (OPERATION_PROTOTYPE_POLLUTION_KEYS.has(normalizedKey)) continue
+    if (!CALL_ALLOWED_DIAGNOSTIC_HEADER_KEYS.has(normalizedKey)) continue
+    let preparedValue = rawValue
+    if (normalizedKey === 'content-type') {
+      // 先剥离 multipart boundary 再执行诊断文本脱敏，避免 boundary 触发误伤整条 Content-Type
+      preparedValue = preparedValue.replace(/;\s*boundary=[^;\s]+/i, '').trim()
+    }
+    const val = sanitizeCallDiagnosticText(preparedValue, 256)
+    if (!val) continue
+    out[normalizedKey] = val
+  }
+  return out
+}
+
+function sanitizeCallSafeIdentifier(raw: string | undefined | null): string {
+  if (!raw) return ''
+  const clean = stripCallControlChars(raw, '').trim()
+  if (!clean) return ''
+  if (looksLikeCredentialString(clean) || containsEmbeddedCredential(clean)) {
+    return '[REDACTED]'
+  }
+  return clean.length > 128 ? `${clean.slice(0, 128)}…` : clean
+}
+
+function mapCallRecordSummary(raw: WireCallRecordSummary): CallRecordSummary {
+  const safeApiKeyName = sanitizeCallDiagnosticText(raw.api_key_name, 128)
+  const safeAccountLabel = sanitizeCallDiagnosticText(raw.account_label, 128)
+  return {
+    seqId: raw.seq_id,
+    callId: sanitizeCallSafeIdentifier(raw.call_id),
+    instanceGeneration: raw.instance_generation,
+    requestId: sanitizeCallSafeIdentifier(raw.request_id),
+    traceId: sanitizeCallSafeIdentifier(raw.trace_id),
+    endpoint: sanitizeCallDiagnosticText(raw.endpoint, 128),
+    method: sanitizeCallSafeIdentifier(raw.method),
+    operation: sanitizeCallSafeIdentifier(raw.operation),
+    callerKind: raw.caller_kind as CallCallerKind,
+    apiKeyId: sanitizeCallSafeIdentifier(raw.api_key_id),
+    apiKeyName: safeApiKeyName,
+    channelId: sanitizeCallSafeIdentifier(raw.channel_id),
+    lineId: sanitizeCallSafeIdentifier(raw.line_id),
+    model: sanitizeCallDiagnosticText(raw.model, 128),
+    accountId: sanitizeCallSafeIdentifier(raw.account_id),
+    accountLabel: safeAccountLabel,
+    taskId: sanitizeCallSafeIdentifier(raw.task_id),
+    idempotencyOutcome: raw.idempotency_outcome as CallIdempotencyOutcome,
+    httpStatus: raw.http_status,
+    finalStatus: raw.final_status as CallFinalStatus,
+    ...(raw.task_final_status
+      ? { taskFinalStatus: sanitizeCallSafeIdentifier(raw.task_final_status) }
+      : {}),
+    errorCode: sanitizeCallSafeIdentifier(raw.error_code),
+    errorStage: sanitizeCallSafeIdentifier(raw.error_stage),
+    summary: sanitizeCallDiagnosticText(raw.summary, 256),
+    startedAtMs: raw.started_at_ms,
+    endedAtMs: raw.ended_at_ms,
+    durationMs: raw.duration_ms,
+    requestedCount: raw.requested_count,
+    succeededCount: raw.succeeded_count,
+    outboundAttempts: raw.outbound_attempts,
+    hasImages: raw.has_images,
+    stagesTruncated: raw.stages_truncated,
+    snapshotTruncated: raw.snapshot_truncated,
+  }
+}
+
+function mapCallCaptureHealth(raw: WireCallCaptureHealth): CallCaptureHealth {
+  return {
+    enqueued: raw.enqueued,
+    flushed: raw.flushed,
+    droppedFull: raw.dropped_full,
+    droppedWriteFailed: raw.dropped_write_failed,
+    droppedPaused: raw.dropped_paused,
+    queueDepth: raw.queue_depth,
+    queueCapacity: raw.queue_capacity,
+    degraded: raw.degraded,
+    ...(raw.first_degraded_at_ms !== undefined && raw.first_degraded_at_ms > 0
+      ? { firstDegradedAtMs: raw.first_degraded_at_ms }
+      : {}),
+    ...(raw.last_degraded_at_ms !== undefined && raw.last_degraded_at_ms > 0
+      ? { lastDegradedAtMs: raw.last_degraded_at_ms }
+      : {}),
+  }
+}
+
+function mapCallLinkedTaskSummary(
+  raw: WireCallLinkedTaskSummary,
+): CallLinkedTaskSummary {
+  const images: CallLinkedTaskImage[] = raw.images.map((img) => {
+    const cleanRel = stripCallControlChars(img.rel, '').trim()
+    const safeRel =
+      cleanRel && !cleanRel.includes('..') && !cleanRel.includes('\\')
+        ? cleanRel
+        : ''
+    // 严格通过同源私有媒体白名单校验，杜绝签名外链或凭据参数落入前端状态
+    const safeUrl = composePrivateMediaUrl(img.url)
+    const safeThumbUrl = composePrivateMediaUrl(img.thumbnail_url)
+    return {
+      rel: safeRel,
+      url: safeUrl,
+      thumbnailUrl: safeThumbUrl,
+      ...(img.width !== undefined ? { width: img.width } : {}),
+      ...(img.height !== undefined ? { height: img.height } : {}),
+      ...(img.size_bytes !== undefined ? { sizeBytes: img.size_bytes } : {}),
+      ...(img.mime_type
+        ? { mimeType: sanitizeCallDiagnosticText(img.mime_type, 64) }
+        : {}),
+      ...(img.replica_status
+        ? { replicaStatus: sanitizeCallSafeIdentifier(img.replica_status) }
+        : {}),
+      ...(img.local_available !== undefined
+        ? { localAvailable: img.local_available }
+        : {}),
+      ...(img.remote_synced !== undefined
+        ? { remoteSynced: img.remote_synced }
+        : {}),
+    }
+  })
+
+  const recoveryEvents: CallLinkedTaskRecoveryEvent[] = raw.recovery_events.map(
+    (ev) => ({
+      ts: sanitizeCallDiagnosticText(ev.ts, 64),
+      source: sanitizeCallDiagnosticText(ev.source, 64),
+      outcome: sanitizeCallDiagnosticText(ev.outcome, 64),
+      ...(ev.detail
+        ? { detail: sanitizeCallDiagnosticText(ev.detail, 256) }
+        : {}),
+    }),
+  )
+
+  return {
+    taskId: sanitizeCallSafeIdentifier(raw.task_id),
+    status: sanitizeCallSafeIdentifier(raw.status),
+    channelId: sanitizeCallSafeIdentifier(raw.channel_id),
+    lineId: sanitizeCallSafeIdentifier(raw.line_id),
+    operation: sanitizeCallSafeIdentifier(raw.operation),
+    model: sanitizeCallDiagnosticText(raw.model, 128),
+    executionDurationMs: raw.execution_duration_ms ?? null,
+    requestedCount: raw.requested_count,
+    succeededCount: raw.succeeded_count,
+    ...(raw.created_at
+      ? { createdAt: sanitizeCallDiagnosticText(raw.created_at, 64) }
+      : {}),
+    ...(raw.finished_at
+      ? { finishedAt: sanitizeCallDiagnosticText(raw.finished_at, 64) }
+      : {}),
+    ...(raw.error_code
+      ? { errorCode: sanitizeCallSafeIdentifier(raw.error_code) }
+      : {}),
+    ...(raw.error_message
+      ? { errorMessage: sanitizeCallDiagnosticText(raw.error_message, 320) }
+      : {}),
+    ...(raw.recovery_source
+      ? { recoverySource: sanitizeCallDiagnosticText(raw.recovery_source, 64) }
+      : {}),
+    ...(raw.settlement_status
+      ? {
+          settlementStatus: sanitizeCallSafeIdentifier(raw.settlement_status),
+        }
+      : {}),
+    pendingVerification: raw.pending_verification,
+    images,
+    recoveryEvents,
+  }
+}
+
+export function parseCallRecordsListResponse(
+  raw: unknown,
+): CallRecordsListResult {
+  const parsed = callRecordsListResponseWireSchema.parse(raw)
+  const summary: CallRecordsSummary = {
+    total: parsed.summary.total,
+    succeeded: parsed.summary.succeeded,
+    partial: parsed.summary.partial,
+    pendingVerification: parsed.summary.pending_verification,
+    rateLimited: parsed.summary.rate_limited,
+    failed: parsed.summary.failed,
+    cancelled: parsed.summary.cancelled,
+    unknown: parsed.summary.unknown,
+  }
+  return {
+    items: parsed.items.map(mapCallRecordSummary),
+    total: parsed.total,
+    page: parsed.page,
+    pageSize: parsed.page_size,
+    summary,
+    captureHealth: mapCallCaptureHealth(parsed.capture_health),
+    consoleGeneration: parsed.console_generation,
+    asOf: parsed.as_of,
+  }
+}
+
+export function parseCallRecordDetailResponse(raw: unknown): CallRecordDetail {
+  const parsed = callRecordDetailResponseWireSchema.parse(raw)
+  const requestParams: CallRequestParamsSnapshot = {
+    ...(parsed.request.params.model
+      ? { model: sanitizeCallDiagnosticText(parsed.request.params.model, 128) }
+      : {}),
+    ...(parsed.request.params.operation
+      ? {
+          operation: sanitizeCallSafeIdentifier(
+            parsed.request.params.operation,
+          ),
+        }
+      : {}),
+    ...(parsed.request.params.size
+      ? { size: sanitizeCallSafeIdentifier(parsed.request.params.size) }
+      : {}),
+    ...(parsed.request.params.quality
+      ? { quality: sanitizeCallSafeIdentifier(parsed.request.params.quality) }
+      : {}),
+    ...(parsed.request.params.response_format
+      ? {
+          responseFormat: sanitizeCallSafeIdentifier(
+            parsed.request.params.response_format,
+          ),
+        }
+      : {}),
+    ...(parsed.request.params.n !== undefined
+      ? { n: parsed.request.params.n }
+      : {}),
+    ...(parsed.request.params.input_image_count !== undefined
+      ? { inputImageCount: parsed.request.params.input_image_count }
+      : {}),
+    ...(parsed.request.params.has_mask !== undefined
+      ? { hasMask: parsed.request.params.has_mask }
+      : {}),
+  }
+
+  const request: CallRequestSnapshot = {
+    headers: sanitizeCallDiagnosticHeaders(parsed.request.headers),
+    clientCategory: sanitizeCallDiagnosticText(
+      parsed.request.client_category,
+      64,
+    ),
+    idempotencyKeyPresent: parsed.request.idempotency_key_present,
+    params: requestParams,
+  }
+
+  const response: CallResponseSnapshot = {
+    httpStatus: parsed.response.http_status,
+    headers: sanitizeCallDiagnosticHeaders(parsed.response.headers),
+    ...(parsed.response.error_code
+      ? { errorCode: sanitizeCallSafeIdentifier(parsed.response.error_code) }
+      : {}),
+    ...(parsed.response.error_type
+      ? { errorType: sanitizeCallSafeIdentifier(parsed.response.error_type) }
+      : {}),
+    ...(parsed.response.error_message
+      ? {
+          errorMessage: sanitizeCallDiagnosticText(
+            parsed.response.error_message,
+            320,
+          ),
+        }
+      : {}),
+  }
+
+  const spans: CallTraceStageSpan[] = parsed.trace.spans.map((span) => ({
+    stage: sanitizeCallSafeIdentifier(span.stage),
+    status: sanitizeCallSafeIdentifier(span.status),
+    startOffsetMs: span.start_offset_ms ?? null,
+    endOffsetMs: span.end_offset_ms ?? null,
+    durationMs: span.duration_ms ?? null,
+    ...(span.reason
+      ? { reason: sanitizeCallDiagnosticText(span.reason, 200) }
+      : {}),
+    incomplete: Boolean(span.incomplete),
+    inProgress: Boolean(span.in_progress),
+  }))
+
+  const subEvents: CallTraceSubEvent[] = parsed.trace.sub_events.map((ev) => ({
+    parentStage: sanitizeCallSafeIdentifier(ev.parent_stage),
+    subStage: sanitizeCallSafeIdentifier(ev.sub_stage),
+    status: sanitizeCallSafeIdentifier(ev.status),
+    count: ev.count,
+    startOffsetMs: ev.start_offset_ms ?? null,
+    endOffsetMs: ev.end_offset_ms ?? null,
+    durationMs: ev.duration_ms ?? null,
+    firstDurationMs: ev.first_duration_ms ?? null,
+    lastDurationMs: ev.last_duration_ms ?? null,
+    ...(ev.reason
+      ? { reason: sanitizeCallDiagnosticText(ev.reason, 200) }
+      : {}),
+  }))
+
+  const trace: CallTraceSnapshot = {
+    spans,
+    subEvents,
+    stagesTruncated: parsed.trace.stages_truncated,
+  }
+
+  const correlationStatus =
+    parsed.task_correlation_status as CallTaskCorrelationStatus
+  // 关联冲突时 fail-closed 强制置空任务与产物，杜绝疑似结果进入 UI 状态
+  const safeTask =
+    correlationStatus === 'linked' && parsed.task
+      ? mapCallLinkedTaskSummary(parsed.task)
+      : null
+
+  const relatedCallIds = parsed.related_call_ids
+    .map((id) => sanitizeCallSafeIdentifier(id))
+    .filter((id) => id.length > 0 && id !== '[REDACTED]')
+
+  return {
+    call: mapCallRecordSummary(parsed.call),
+    request,
+    response,
+    trace,
+    meta: {
+      ...(parsed.meta.proxy_source
+        ? {
+            proxySource: sanitizeCallDiagnosticText(
+              parsed.meta.proxy_source,
+              128,
+            ),
+          }
+        : {}),
+      source: sanitizeCallSafeIdentifier(parsed.meta.source),
+      snapshotTruncated: parsed.meta.snapshot_truncated,
+      stagesTruncated: parsed.meta.stages_truncated,
+    },
+    taskCorrelationStatus: correlationStatus,
+    relatedCallIds,
+    task: safeTask,
+  }
+}
+
+export function parseCallRecordsDeleteResponse(
+  raw: unknown,
+): CallRecordsDeleteResult {
+  const parsed = callRecordsDeleteResponseWireSchema.parse(raw)
+  return {
+    removed: parsed.removed,
+    scope: sanitizeCallDiagnosticText(parsed.scope, 64),
+    untouchedDomains: parsed.untouched_domains
+      .map((item) => sanitizeCallDiagnosticText(item, 64))
+      .filter(Boolean),
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 15. C06 系统设置（基础 / 三渠道 / 图片错误）与独立全局访问控制解析
+// ---------------------------------------------------------------------------
+
+export const DEFAULT_C06_IMAGE_ERROR_MESSAGES: Readonly<ImageErrorMessagesMap> =
+  {
+    fallback: '图片生成请求失败，请稍后重试。',
+    quota: '图片账号额度已用完，请稍后再试或联系管理员。',
+    no_account:
+      '当前图片账号暂不可用，可能是账号池、并发或上游波动，请稍后重试。',
+    local_busy: '当前没有可用的图片账号或账号并发已满，请稍后重试。',
+    unsupported_model: '当前模型不支持图片生成，请检查 model 参数。',
+    poll_timeout:
+      '图片任务暂未返回结果，可能仍在排队或上游处理较慢，请重试。',
+    stream_interrupted:
+      '图片生成连接中断，可能是上游服务繁忙或网络波动，请重试。',
+    connection_failed: '连接上游图片服务失败，可能是网络或代理波动，请重试。',
+    connection_timeout: '连接上游图片服务超时，请稍后重试。',
+    token_invalid: '图片生成账号状态异常，请稍后重试。',
+    text_reply: '上游返回了文本说明，未生成图片。请调整提示词或重试。',
+  }
+
+const SETTINGS_LOG_LEVEL_SET: ReadonlySet<string> = new Set([
+  'debug',
+  'info',
+  'warning',
+  'error',
+])
+
+const IMAGE_ERROR_MESSAGE_KEYS: readonly ImageErrorMessageKey[] = [
+  'fallback',
+  'quota',
+  'no_account',
+  'local_busy',
+  'unsupported_model',
+  'poll_timeout',
+  'stream_interrupted',
+  'connection_failed',
+  'connection_timeout',
+  'token_invalid',
+  'text_reply',
+]
+
+function asPlainRecord(value: unknown): Record<string, unknown> | null {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return null
+  }
+  return value as Record<string, unknown>
+}
+
+function readSettingsInt(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max?: number,
+): number {
+  if (typeof value === 'boolean' || value === null || value === undefined) {
+    return fallback
+  }
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value.trim())
+        : Number.NaN
+  if (!Number.isFinite(num)) return fallback
+  let next = Math.trunc(num)
+  if (next < min) next = min
+  if (typeof max === 'number' && next > max) next = max
+  return next
+}
+
+function readSettingsNumber(
+  value: unknown,
+  fallback: number,
+  min: number,
+  max?: number,
+): number {
+  if (typeof value === 'boolean' || value === null || value === undefined) {
+    return fallback
+  }
+  const num =
+    typeof value === 'number'
+      ? value
+      : typeof value === 'string' && value.trim() !== ''
+        ? Number(value.trim())
+        : Number.NaN
+  if (!Number.isFinite(num)) return fallback
+  let next = num
+  if (next < min) next = min
+  if (typeof max === 'number' && next > max) next = max
+  return next
+}
+
+function readSettingsBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value
+  return fallback
+}
+
+function readSettingsTriBool(value: unknown): boolean | null {
+  if (value === true) return true
+  if (value === false) return false
+  return null
+}
+
+function readSettingsString(value: unknown, fallback = ''): string {
+  if (typeof value !== 'string') return fallback
+  const trimmed = value.trim()
+  return trimmed || fallback
+}
+
+function readRawString(value: unknown): string {
+  return typeof value === 'string' ? value : ''
+}
+
+function readStringArray(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item === 'string') {
+      out.push(item)
+    }
+  }
+  return out
+}
+
+function readLogLevels(value: unknown): SettingsLogLevel[] {
+  if (!Array.isArray(value)) return ['info', 'warning', 'error']
+  const out: SettingsLogLevel[] = []
+  const seen = new Set<string>()
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const lower = item.trim().toLowerCase()
+    if (SETTINGS_LOG_LEVEL_SET.has(lower) && !seen.has(lower)) {
+      seen.add(lower)
+      out.push(lower as SettingsLogLevel)
+    }
+  }
+  return out
+}
+
+function readSensitiveWords(value: unknown): string[] {
+  if (!Array.isArray(value)) return []
+  const out: string[] = []
+  for (const item of value) {
+    if (typeof item !== 'string') continue
+    const trimmed = item.trim()
+    if (trimmed) out.push(trimmed)
+  }
+  return out
+}
+
+function projectSystemSettingsConfig(
+  rawConfig: Record<string, unknown>,
+  generation: number | null,
+): SystemSettingsSnapshot {
+  const basicObj = asPlainRecord(rawConfig.basic)
+  const channelsObj = asPlainRecord(rawConfig.channels)
+  const chatgptCh = asPlainRecord(channelsObj?.chatgpt)
+  const vivifyCh = asPlainRecord(channelsObj?.vivify)
+  const iglyCh = asPlainRecord(channelsObj?.igly)
+  const imgStorageObj = asPlainRecord(rawConfig.image_storage)
+  const ipAccessObj = asPlainRecord(rawConfig.ip_access)
+  const errMsgsObj = asPlainRecord(rawConfig.image_error_messages)
+
+  const baseUrlRaw =
+    typeof rawConfig.base_url === 'string'
+      ? rawConfig.base_url
+      : typeof basicObj?.base_url === 'string'
+        ? basicObj.base_url
+        : ''
+  const baseUrl = stripUrlUserInfoForDisplay(baseUrlRaw).replace(/\/+$/, '')
+
+  const rawUpscaleEngine =
+    typeof rawConfig.image_upscale_engine === 'string'
+      ? rawConfig.image_upscale_engine.trim().toLowerCase()
+      : ''
+  const imageUpscaleEngine: ImageUpscaleEngine =
+    rawUpscaleEngine === 'pillow_lanczos' ? 'pillow_lanczos' : 'sharp_lanczos3'
+
+  const chatgptProbeRaw =
+    chatgptCh && chatgptCh.probe_interval_minutes !== undefined
+      ? chatgptCh.probe_interval_minutes
+      : rawConfig.refresh_account_interval_minute
+  const chatgptProbeInterval = readSettingsInt(chatgptProbeRaw, 5, 1)
+
+  const chatgptSettings: ChatGPTChannelSettings = {
+    autoRemoveInvalid: readSettingsTriBool(chatgptCh?.auto_remove_invalid),
+    autoRemoveExhausted: readSettingsTriBool(chatgptCh?.auto_remove_exhausted),
+    probeIntervalMinutes: chatgptProbeInterval,
+  }
+
+  // Vivify 读取优先 channels.vivify.*，缺省时兼容读取服务端投影的 vivify_* 字段
+  const vivifySettings: ManagedChannelSettings = {
+    enabled: readSettingsBool(
+      vivifyCh?.enabled !== undefined
+        ? vivifyCh.enabled
+        : rawConfig.vivify_enabled,
+      false,
+    ),
+    genTimeoutSec: readSettingsInt(
+      vivifyCh?.gen_timeout_sec !== undefined
+        ? vivifyCh.gen_timeout_sec
+        : rawConfig.vivify_gen_timeout_sec,
+      180,
+      1,
+    ),
+    pollIntervalSec: readSettingsInt(
+      vivifyCh?.poll_interval_sec !== undefined
+        ? vivifyCh.poll_interval_sec
+        : rawConfig.vivify_poll_interval_sec,
+      2,
+      1,
+    ),
+    retryMaxAttempts: readSettingsInt(
+      vivifyCh?.retry_max_attempts !== undefined
+        ? vivifyCh.retry_max_attempts
+        : rawConfig.vivify_retry_max_attempts,
+      3,
+      1,
+    ),
+    defaultModel: readSettingsString(
+      vivifyCh?.default_model !== undefined
+        ? vivifyCh.default_model
+        : rawConfig.vivify_default_model,
+      'vivify-gpt-image-2',
+    ),
+    baseUrl: stripUrlUserInfoForDisplay(
+      readSettingsString(
+        vivifyCh?.base_url !== undefined
+          ? vivifyCh.base_url
+          : rawConfig.vivify_base_url,
+        'https://vivify.video',
+      ),
+    ).replace(/\/+$/, ''),
+    creditsTtlMinutes: readSettingsInt(
+      vivifyCh?.credits_ttl_minutes !== undefined
+        ? vivifyCh.credits_ttl_minutes
+        : rawConfig.vivify_credits_ttl_minutes,
+      30,
+      1,
+    ),
+    autoRemoveInvalid: readSettingsTriBool(vivifyCh?.auto_remove_invalid),
+    autoRemoveExhausted: readSettingsTriBool(vivifyCh?.auto_remove_exhausted),
+    probeIntervalMinutes: readSettingsInt(
+      vivifyCh?.probe_interval_minutes,
+      30,
+      1,
+    ),
+  }
+
+  // igly 严格读取 channels.igly.*（无平铺旧键）
+  const iglySettings: ManagedChannelSettings = {
+    enabled: readSettingsBool(iglyCh?.enabled, false),
+    genTimeoutSec: readSettingsInt(iglyCh?.gen_timeout_sec, 180, 1),
+    pollIntervalSec: readSettingsInt(iglyCh?.poll_interval_sec, 2, 1),
+    retryMaxAttempts: readSettingsInt(iglyCh?.retry_max_attempts, 3, 1),
+    defaultModel: readSettingsString(
+      iglyCh?.default_model,
+      'igly-nano-banana-2',
+    ),
+    baseUrl: stripUrlUserInfoForDisplay(
+      readSettingsString(iglyCh?.base_url, 'https://igly.ai'),
+    ).replace(/\/+$/, ''),
+    creditsTtlMinutes: readSettingsInt(iglyCh?.credits_ttl_minutes, 30, 1),
+    autoRemoveInvalid: readSettingsTriBool(iglyCh?.auto_remove_invalid),
+    autoRemoveExhausted: readSettingsTriBool(iglyCh?.auto_remove_exhausted),
+    probeIntervalMinutes: readSettingsInt(
+      iglyCh?.probe_interval_minutes,
+      30,
+      1,
+    ),
+  }
+
+  const imageErrorMessages = {} as ImageErrorMessagesMap
+  for (const key of IMAGE_ERROR_MESSAGE_KEYS) {
+    const custom = errMsgsObj ? readRawString(errMsgsObj[key]).trim() : ''
+    imageErrorMessages[key] = custom || DEFAULT_C06_IMAGE_ERROR_MESSAGES[key]
+  }
+
+  const rawStorageMode =
+    typeof imgStorageObj?.mode === 'string'
+      ? imgStorageObj.mode.trim().toLowerCase()
+      : 'local'
+  const imageStorageMode: ImageStorageMode =
+    rawStorageMode === 'both' || rawStorageMode === 'webdav'
+      ? rawStorageMode
+      : 'local'
+
+  const proxyDisplay = sanitizeDisplayProxy(
+    typeof rawConfig.proxy === 'string' ? rawConfig.proxy : undefined,
+  ) ?? ''
+  const fallbackProxyDisplay = sanitizeDisplayProxy(
+    typeof rawConfig.fallback_proxy === 'string'
+      ? rawConfig.fallback_proxy
+      : undefined,
+  ) ?? ''
+
+  return {
+    generation,
+    baseUrl,
+    logRetentionDays: readSettingsInt(rawConfig.log_retention_days, 30, 1),
+    imageAccountConcurrency: readSettingsInt(
+      rawConfig.image_account_concurrency,
+      3,
+      1,
+    ),
+    imageUpscaleEnabled: readSettingsBool(
+      rawConfig.image_upscale_enabled,
+      false,
+    ),
+    imageUpscaleEngine,
+    autoRemoveInvalidAccounts: readSettingsBool(
+      rawConfig.auto_remove_invalid_accounts,
+      false,
+    ),
+    autoRemoveRateLimitedAccounts: readSettingsBool(
+      rawConfig.auto_remove_rate_limited_accounts,
+      false,
+    ),
+    logLevels: readLogLevels(rawConfig.log_levels),
+    globalSystemPrompt: readRawString(rawConfig.global_system_prompt).trim(),
+    sensitiveWords: readSensitiveWords(rawConfig.sensitive_words),
+    imageModelName: readSettingsString(
+      rawConfig.image_model_name !== undefined
+        ? rawConfig.image_model_name
+        : chatgptCh?.image_model_name,
+      'gpt-image-2.6',
+    ),
+    defaultUpstreamModelName: readSettingsString(
+      rawConfig.default_upstream_model_name !== undefined
+        ? rawConfig.default_upstream_model_name
+        : chatgptCh?.default_upstream_model_name,
+      'auto',
+    ),
+    imageCodexModel: readSettingsString(
+      rawConfig.image_codex_model !== undefined
+        ? rawConfig.image_codex_model
+        : chatgptCh?.codex_model,
+      'gpt-6-luna',
+    ),
+    imageCodexImageModel: readSettingsString(
+      rawConfig.image_codex_image_model !== undefined
+        ? rawConfig.image_codex_image_model
+        : chatgptCh?.codex_image_model,
+      'gpt-image-2.6',
+    ),
+    imageCodexTimeoutSecs: readSettingsInt(
+      rawConfig.image_codex_timeout_secs !== undefined
+        ? rawConfig.image_codex_timeout_secs
+        : chatgptCh?.codex_timeout_secs,
+      1200,
+      30,
+      3600,
+    ),
+    imageAccountDailyLimit: readSettingsInt(
+      rawConfig.image_account_daily_limit !== undefined
+        ? rawConfig.image_account_daily_limit
+        : chatgptCh?.account_daily_limit,
+      0,
+      0,
+    ),
+    refreshAccountIntervalMinute: chatgptProbeInterval,
+    imagePollInitialWaitSecs: readSettingsInt(
+      rawConfig.image_poll_initial_wait_secs,
+      10,
+      0,
+    ),
+    imagePollIntervalSecs: readSettingsInt(
+      rawConfig.image_poll_interval_secs,
+      5,
+      1,
+    ),
+    imagePollTimeoutSecs: readSettingsInt(
+      rawConfig.image_poll_timeout_secs,
+      300,
+      1,
+    ),
+    imageStreamTimeoutSecs: readSettingsInt(
+      rawConfig.image_stream_timeout_secs,
+      300,
+      1,
+    ),
+    imageTimeoutRetrySecs: readSettingsInt(
+      rawConfig.image_timeout_retry_secs,
+      30,
+      1,
+    ),
+    imageSettleEnabled: readSettingsBool(rawConfig.image_settle_enabled, true),
+    imageSettleSecs: readSettingsNumber(rawConfig.image_settle_secs, 5, 0.5),
+    imageRemoveConversationAfterResult: readSettingsBool(
+      rawConfig.image_remove_conversation_after_result,
+      false,
+    ),
+    channels: {
+      chatgpt: chatgptSettings,
+      vivify: vivifySettings,
+      igly: iglySettings,
+    },
+    imageErrorFriendlyEnabled: readSettingsBool(
+      rawConfig.image_error_friendly_enabled,
+      false,
+    ),
+    imageErrorMessages,
+    summaries: {
+      proxyDisplay,
+      hasProxy: readSettingsBool(rawConfig.has_proxy, proxyDisplay.length > 0),
+      fallbackProxyDisplay,
+      hasFallbackProxy: readSettingsBool(
+        rawConfig.has_fallback_proxy,
+        fallbackProxyDisplay.length > 0,
+      ),
+      imageStorageMode,
+      localRetentionDays: readSettingsInt(
+        imgStorageObj?.local_retention_days !== undefined
+          ? imgStorageObj.local_retention_days
+          : rawConfig.image_retention_days,
+        15,
+        0,
+      ),
+      webdavRetentionDays: readSettingsInt(
+        imgStorageObj?.webdav_retention_days,
+        0,
+        0,
+      ),
+      thumbnailRetentionDays: readSettingsInt(
+        imgStorageObj?.thumbnail_retention_days,
+        15,
+        0,
+      ),
+      ipAllowCount: readStringArray(ipAccessObj?.allow).length,
+      ipDenyCount: readStringArray(ipAccessObj?.deny).length,
+      trustedProxiesCount: readStringArray(rawConfig.trusted_proxies).length,
+    },
+  }
+}
+
+const systemSettingsGetWireSchema = z.object({
+  config: z.record(z.string(), z.unknown()),
+  generation: z.unknown().optional(),
+})
+
+const systemSettingsUpdateWireSchema = z.object({
+  config: z.record(z.string(), z.unknown()),
+  generation: nonNegIntSchema,
+  previous_generation: nonNegIntSchema,
+  apply_mode: settingsApplyModeSchema,
+  idempotent: z.boolean(),
+  degraded: z.boolean(),
+})
+
+export function parseSystemSettingsResponse(
+  raw: unknown,
+): SystemSettingsSnapshot {
+  const parsed = systemSettingsGetWireSchema.parse(raw)
+  const generation = isValidGeneration(parsed.generation)
+    ? parsed.generation
+    : null
+  return projectSystemSettingsConfig(parsed.config, generation)
+}
+
+export function parseSystemSettingsUpdateResponse(
+  raw: unknown,
+): SystemSettingsUpdateResult {
+  const parsed = systemSettingsUpdateWireSchema.parse(raw)
+  return {
+    config: projectSystemSettingsConfig(parsed.config, parsed.generation),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    applyMode: parsed.apply_mode as SettingsApplyMode,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
+}
+
+const securityIpAccessWireSchema = z.object({
+  allow: z.array(z.string()),
+  deny: z.array(z.string()),
+})
+
+const securityIpPolicyGetWireSchema = z.object({
+  ip_access: securityIpAccessWireSchema.optional(),
+  ip_allow: z.array(z.string()).optional(),
+  ip_deny: z.array(z.string()).optional(),
+  trusted_proxies: z.array(z.string()),
+  global_generation: z.unknown().optional(),
+  trusted_proxies_generation: z.unknown().optional(),
+})
+
+const securityIpPolicyUpdateWireSchema = z.object({
+  ok: z.literal(true),
+  ip_access: securityIpAccessWireSchema.optional(),
+  ip_allow: z.array(z.string()).optional(),
+  ip_deny: z.array(z.string()).optional(),
+  trusted_proxies: z.array(z.string()),
+  global_generation: nonNegIntSchema,
+  trusted_proxies_generation: nonNegIntSchema,
+})
+
+function extractSecurityIpAccess(parsed: {
+  ip_access?: { allow: string[]; deny: string[] }
+  ip_allow?: string[]
+  ip_deny?: string[]
+}): { allow: string[]; deny: string[] } {
+  if (parsed.ip_access) {
+    return {
+      allow: [...parsed.ip_access.allow],
+      deny: [...parsed.ip_access.deny],
+    }
+  }
+  if (parsed.ip_allow !== undefined && parsed.ip_deny !== undefined) {
+    return {
+      allow: [...parsed.ip_allow],
+      deny: [...parsed.ip_deny],
+    }
+  }
+  throw new Error('missing ip_access list in security ip policy payload')
+}
+
+export function parseSecurityIpPolicyResponse(
+  raw: unknown,
+): SecurityIpPolicySnapshot {
+  const parsed = securityIpPolicyGetWireSchema.parse(raw)
+  const ipAccess = extractSecurityIpAccess(parsed)
+  // 严格校验非负安全整数版本：缺失或非法时保持 null，绝不伪造为 0
+  const globalGeneration = isValidGeneration(parsed.global_generation)
+    ? parsed.global_generation
+    : null
+  const trustedProxiesGeneration = isValidGeneration(
+    parsed.trusted_proxies_generation,
+  )
+    ? parsed.trusted_proxies_generation
+    : null
+
+  return {
+    ipAccess,
+    trustedProxies: [...parsed.trusted_proxies],
+    globalGeneration,
+    trustedProxiesGeneration,
+  }
+}
+
+export function parseSecurityIpPolicyUpdateResponse(
+  raw: unknown,
+): SecurityIpPolicyUpdateResult {
+  const parsed = securityIpPolicyUpdateWireSchema.parse(raw)
+  const ipAccess = extractSecurityIpAccess(parsed)
+  if (
+    !isValidGeneration(parsed.global_generation) ||
+    !isValidGeneration(parsed.trusted_proxies_generation)
+  ) {
+    throw new Error('invalid security ip policy generations')
+  }
+  return {
+    ok: true,
+    ipAccess,
+    trustedProxies: [...parsed.trusted_proxies],
+    globalGeneration: parsed.global_generation,
+    trustedProxiesGeneration: parsed.trusted_proxies_generation,
+  }
+}
+
+// ---------------------------------------------------------------------------
+// 17. C07 备份恢复工作区解析（/api/backups* & /api/settings backup 段）
+// ---------------------------------------------------------------------------
+
+function readNonNegIntRecord(
+  value: unknown,
+): Record<string, number> | null {
+  const rec = asPlainRecord(value)
+  if (!rec) return null
+  const out: Record<string, number> = {}
+  for (const [k, v] of Object.entries(rec)) {
+    if (
+      typeof v === 'number' &&
+      Number.isSafeInteger(v) &&
+      v >= 0
+    ) {
+      out[k] = v
+    }
+  }
+  return out
+}
+
+function projectBackupSummaryItem(
+  raw: Record<string, unknown>,
+): BackupSummaryItem {
+  const id = readSettingsString(raw.id)
+  const fileName = readSettingsString(raw.file_name)
+  const resolvedId = id || fileName
+  if (!resolvedId) {
+    throw new Error('backup summary item missing id and file_name')
+  }
+  const sizeBytes =
+    typeof raw.size_bytes === 'number' &&
+    Number.isFinite(raw.size_bytes) &&
+    raw.size_bytes >= 0
+      ? Math.trunc(raw.size_bytes)
+      : 0
+  const fileCount =
+    typeof raw.file_count === 'number' &&
+    Number.isSafeInteger(raw.file_count) &&
+    raw.file_count >= 0
+      ? raw.file_count
+      : null
+  const schemaVersion =
+    typeof raw.schema_version === 'number' &&
+    Number.isSafeInteger(raw.schema_version) &&
+    raw.schema_version >= 0
+      ? raw.schema_version
+      : null
+  const mode = readSettingsString(raw.mode) || null
+  const includeImages =
+    typeof raw.include_images === 'boolean'
+      ? raw.include_images
+      : mode === 'full'
+
+  return {
+    id: resolvedId,
+    fileName,
+    formatVersion: readSettingsString(raw.format_version),
+    createdAt: readSettingsString(raw.created_at),
+    appVersion: readSettingsString(raw.app_version) || null,
+    schemaVersion,
+    sourceBackend: readSettingsString(raw.source_backend) || null,
+    mode,
+    includeImages,
+    encrypted: raw.encrypted === true,
+    sizeBytes,
+    fileCount,
+    domainCounts: readNonNegIntRecord(raw.domain_counts),
+    domains: readStringArray(raw.domains),
+    sha256: readSettingsString(raw.sha256) || null,
+    isSafetySnapshot: raw.is_safety_snapshot === true,
+  }
+}
+
+const backupListResponseWireSchema = z.object({
+  items: z.array(z.record(z.string(), z.unknown())),
+  total: nonNegIntSchema.optional(),
+  format_version: z.string().optional(),
+  mode: z.string().optional(),
+})
+
+export function parseBackupListResponse(raw: unknown): BackupListSnapshot {
+  const parsed = backupListResponseWireSchema.parse(raw)
+  const items = parsed.items.map(projectBackupSummaryItem)
+  const formatVersion = readSettingsString(parsed.format_version, 'jovemage-v3')
+  const mode =
+    readSettingsString(parsed.mode) ||
+    (formatVersion === 'jovemage-v3' ? 'logic' : 'legacy')
+  return {
+    items,
+    total: parsed.total ?? items.length,
+    formatVersion,
+    mode,
+  }
+}
+
+const backupItemWriteResponseWireSchema = z.object({
+  ok: z.literal(true),
+  format_version: z.string().optional(),
+  item: z.record(z.string(), z.unknown()),
+  operation_id: z.string().optional(),
+})
+
+export function parseBackupCreateResponse(raw: unknown): BackupCreateResult {
+  const parsed = backupItemWriteResponseWireSchema.parse(raw)
+  const item = projectBackupSummaryItem(parsed.item)
+  return {
+    ok: true,
+    formatVersion: readSettingsString(parsed.format_version, item.formatVersion),
+    item,
+    operationId: readSettingsString(parsed.operation_id) || null,
+  }
+}
+
+export function parseBackupUploadResponse(raw: unknown): BackupUploadResult {
+  const parsed = backupItemWriteResponseWireSchema.parse(raw)
+  const item = projectBackupSummaryItem(parsed.item)
+  return {
+    ok: true,
+    item,
+    operationId: readSettingsString(parsed.operation_id) || null,
+  }
+}
+
+function projectBackupManifest(raw: Record<string, unknown>): BackupManifestSummary {
+  const schemaVersion =
+    typeof raw.schema_version === 'number' &&
+    Number.isSafeInteger(raw.schema_version) &&
+    raw.schema_version >= 0
+      ? raw.schema_version
+      : null
+  const imageCount =
+    typeof raw.image_count === 'number' &&
+    Number.isSafeInteger(raw.image_count) &&
+    raw.image_count >= 0
+      ? raw.image_count
+      : null
+  const imageBytes =
+    typeof raw.image_bytes === 'number' &&
+    Number.isFinite(raw.image_bytes) &&
+    raw.image_bytes >= 0
+      ? Math.trunc(raw.image_bytes)
+      : null
+
+  return {
+    formatVersion: readSettingsString(raw.format_version, 'jovemage-v3'),
+    backupId: readSettingsString(raw.backup_id),
+    createdAt: readSettingsString(raw.created_at),
+    appVersion: readSettingsString(raw.app_version),
+    schemaVersion,
+    sourceBackend: readSettingsString(raw.source_backend),
+    mode: readSettingsString(raw.mode),
+    includeImages: raw.include_images === true,
+    isSafetySnapshot: raw.is_safety_snapshot === true,
+    domainCounts: readNonNegIntRecord(raw.domain_counts) ?? {},
+    imageCount,
+    imageBytes,
+  }
+}
+
+function projectBackupImpactSummary(
+  rawImpact: unknown,
+): BackupInspectImpactSummary {
+  const rec = asPlainRecord(rawImpact) ?? {}
+  const sanitizedRaw = sanitizeLogUnknownValue(rec) as Record<string, unknown>
+  return {
+    targetBackend: readSettingsString(rec.target_backend) || null,
+    sourceBackend: readSettingsString(rec.source_backend) || null,
+    targetIsBlank:
+      typeof rec.target_is_blank === 'boolean' ? rec.target_is_blank : null,
+    overwriteRequired:
+      typeof rec.overwrite_required === 'boolean'
+        ? rec.overwrite_required
+        : null,
+    preservesIdentity:
+      typeof rec.preserves_identity === 'boolean'
+        ? rec.preserves_identity
+        : null,
+    preservesAdminPassword:
+      typeof rec.preserves_admin_password === 'boolean'
+        ? rec.preserves_admin_password
+        : null,
+    preservesDatabaseConfig:
+      typeof rec.preserves_database_config === 'boolean'
+        ? rec.preserves_database_config
+        : null,
+    willCreateSafetySnapshot:
+      typeof rec.will_create_safety_snapshot === 'boolean'
+        ? rec.will_create_safety_snapshot
+        : null,
+    targetExistingCounts: readNonNegIntRecord(
+      rec.target_existing_counts ?? rec.target_domain_counts,
+    ),
+    sourceDomainCounts: readNonNegIntRecord(
+      rec.source_domain_counts ?? rec.domain_counts,
+    ),
+    missingImagesHint:
+      asCleanLogString(rec.missing_images_hint ?? rec.images_note) ?? null,
+    raw: sanitizedRaw,
+  }
+}
+
+const backupInspectResponseWireSchema = z.object({
+  ok: z.literal(true),
+  archive_sha256: nonEmptyTrimmedStringSchema,
+  target_instance_id: nonEmptyTrimmedStringSchema,
+  target_is_blank: z.boolean(),
+  encrypted: z.boolean(),
+  manifest: z.record(z.string(), z.unknown()),
+  warnings: z.array(z.string()).nullable().optional(),
+  impact_summary: z.record(z.string(), z.unknown()).nullable().optional(),
+  operation_id: z.string().optional(),
+})
+
+export function parseBackupInspectResponse(
+  raw: unknown,
+): BackupInspectPreview {
+  const parsed = backupInspectResponseWireSchema.parse(raw)
+  const warnings = (parsed.warnings ?? [])
+    .map((w) => maskEmbeddedCredentials(w.trim()))
+    .filter((w) => w.length > 0)
+  return {
+    ok: true,
+    archiveSha256: parsed.archive_sha256.trim(),
+    targetInstanceId: parsed.target_instance_id.trim(),
+    targetIsBlank: parsed.target_is_blank,
+    encrypted: parsed.encrypted,
+    manifest: projectBackupManifest(parsed.manifest),
+    warnings,
+    impactSummary: projectBackupImpactSummary(parsed.impact_summary),
+    operationId: readSettingsString(parsed.operation_id) || null,
+  }
+}
+
+const backupRestoreResponseWireSchema = z.object({
+  ok: z.literal(true),
+  backup_id: nonEmptyTrimmedStringSchema,
+  format_version: z.string().optional(),
+  created_at: z.string().optional(),
+  app_version: z.string().optional(),
+  mode: z.string().optional(),
+  include_images: z.boolean().optional(),
+  encrypted: z.boolean().optional(),
+  source_backend: z.string().optional(),
+  target_backend: z.string().optional(),
+  target_instance_id: z.string().optional(),
+  was_blank_target: z.boolean().optional(),
+  archive_sha256: z.string().optional(),
+  safety_snapshot_id: z.string().optional(),
+  safety_snapshot_file: z.string().optional(),
+  restored_counts: z.record(z.string(), z.unknown()).nullable().optional(),
+  local_images_available: nonNegIntSchema.optional(),
+  local_images_missing: nonNegIntSchema.optional(),
+  operation_id: z.string().optional(),
+})
+
+export function parseBackupRestoreResponse(raw: unknown): BackupRestoreResult {
+  const parsed = backupRestoreResponseWireSchema.parse(raw)
+  return {
+    ok: true,
+    backupId: parsed.backup_id.trim(),
+    formatVersion: readSettingsString(parsed.format_version, 'jovemage-v3'),
+    createdAt: readSettingsString(parsed.created_at),
+    appVersion: readSettingsString(parsed.app_version),
+    mode: readSettingsString(parsed.mode),
+    includeImages: parsed.include_images === true,
+    encrypted: parsed.encrypted === true,
+    sourceBackend: readSettingsString(parsed.source_backend),
+    targetBackend: readSettingsString(parsed.target_backend),
+    targetInstanceId: readSettingsString(parsed.target_instance_id),
+    wasBlankTarget: parsed.was_blank_target === true,
+    archiveSha256: readSettingsString(parsed.archive_sha256),
+    safetySnapshotId: readSettingsString(parsed.safety_snapshot_id) || null,
+    safetySnapshotFile: readSettingsString(parsed.safety_snapshot_file) || null,
+    restoredCounts: readNonNegIntRecord(parsed.restored_counts) ?? {},
+    localImagesAvailable:
+      parsed.local_images_available !== undefined
+        ? parsed.local_images_available
+        : null,
+    localImagesMissing:
+      parsed.local_images_missing !== undefined
+        ? parsed.local_images_missing
+        : null,
+    operationId: readSettingsString(parsed.operation_id) || null,
+  }
+}
+
+const DEFAULT_BACKUP_INCLUDE_MAP: BackupIncludeMap = {
+  config: true,
+  logs: true,
+  dashboard_metrics: true,
+  image_tasks: true,
+  accounts_snapshot: true,
+  auth_keys_snapshot: true,
+  images: false,
+}
+
+function projectBackupSettingsConfig(
+  rawConfig: Record<string, unknown>,
+): BackupSettingsConfig {
+  const rawBackup = asPlainRecord(rawConfig.backup) ?? {}
+  const rawInclude = asPlainRecord(rawBackup.include) ?? {}
+  const include = {} as BackupIncludeMap
+  for (const key of BACKUP_INCLUDE_KEYS) {
+    include[key as BackupIncludeKey] = readSettingsBool(
+      rawInclude[key],
+      DEFAULT_BACKUP_INCLUDE_MAP[key],
+    )
+  }
+
+  const rawAccessKey = readSettingsString(rawBackup.access_key_id)
+  const accessKeyIsMasked =
+    rawAccessKey === '[REDACTED]' || rawAccessKey === '********'
+  const hasAccessKeyId =
+    readSettingsBool(rawBackup.has_access_key_id, false) ||
+    accessKeyIsMasked ||
+    rawAccessKey.length > 0
+
+  return {
+    enabled: readSettingsBool(rawBackup.enabled, false),
+    provider: 'cloudflare_r2',
+    accountId: readSettingsString(rawBackup.account_id),
+    // 脱敏字段按 hasAccessKeyId 建模，绝不将 [REDACTED] 或旧明文直接回填进表单输入框
+    accessKeyId: '',
+    hasAccessKeyId,
+    hasSecretAccessKey: readSettingsBool(rawBackup.has_secret_access_key, false),
+    bucket: readSettingsString(rawBackup.bucket),
+    prefix: readSettingsString(rawBackup.prefix, 'backups'),
+    intervalMinutes: readSettingsInt(rawBackup.interval_minutes, 360, 1),
+    rotationKeep: readSettingsInt(rawBackup.rotation_keep, 10, 0),
+    encrypt: readSettingsBool(rawBackup.encrypt, false),
+    hasPassphrase: readSettingsBool(rawBackup.has_passphrase, false),
+    include,
+  }
+}
+
+export function parseBackupSettingsResponse(
+  raw: unknown,
+): BackupSettingsSnapshot {
+  const parsed = systemSettingsGetWireSchema.parse(raw)
+  const generation = isValidGeneration(parsed.generation)
+    ? parsed.generation
+    : null
+  return {
+    config: projectBackupSettingsConfig(parsed.config),
+    generation,
+  }
+}
+
+export function parseBackupSettingsUpdateResponse(
+  raw: unknown,
+): BackupSettingsUpdateResult {
+  const parsed = systemSettingsUpdateWireSchema.parse(raw)
+  return {
+    config: projectBackupSettingsConfig(parsed.config),
+    generation: parsed.generation,
+    previousGeneration: parsed.previous_generation,
+    applyMode: parsed.apply_mode as SettingsApplyMode,
+    idempotent: parsed.idempotent,
+    degraded: parsed.degraded,
+  }
 }

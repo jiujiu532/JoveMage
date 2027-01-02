@@ -13,6 +13,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -41,6 +42,7 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if r.Body == nil {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", "管理员单图检测", media.ErrCodeInvalidRequest, "管理员单图检测请求体为空")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 			"请求体不能为空", 0, 0)
 		return
@@ -60,16 +62,20 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	case lowerType == "" || lowerType == "application/json" || strings.HasSuffix(lowerType, "+json"):
 		fields, svcErr = parseJSONImageEditFields(r)
 	default:
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", "管理员单图检测", media.ErrCodeInvalidRequest, "管理员单图检测 Content-Type 不支持")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 			"Content-Type 必须是 application/json 或 multipart/form-data", 0, 0)
 		return
 	}
 	if svcErr != nil {
+		code := firstNonEmptyAuditStr(svcErr.Code, media.ErrCodeInvalidRequest)
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", "管理员单图检测", code, "管理员单图检测请求参数解析未通过")
 		s.writeDiagnosticError(w, r, svcErr.HTTPStatus, svcErr.Code, svcErr.Type, svcErr.Message, 0, svcErr.RetryAfterSecs)
 		return
 	}
 
 	if !fields.ConfirmQuota {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", fields.Model, "quota_confirmation_required", "管理员单图检测被拒绝：未确认额度消耗")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, "quota_confirmation_required", media.ErrTypeInvalidRequest,
 			"管理员单图检测可能消耗真实上游额度，请先确认额度消耗提示（confirm_quota_consumption=true）", 0, 0)
 		return
@@ -79,6 +85,7 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	selectedChannel := strings.ToLower(strings.TrimSpace(fields.ChannelID))
 	if selectedChannel != "" && strings.TrimSpace(fields.Model) != "" {
 		if spec, found := s.registry().ResolveImageModelWithConfig(s.config(), fields.Model); found && spec.ChannelID != selectedChannel {
+			s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", fields.Model, media.ErrCodeInvalidRequest, "管理员单图检测渠道与模型不匹配")
 			s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 				fmt.Sprintf("模型 %q 属于渠道 %q，与所选检测渠道 %q 不匹配", spec.ID, spec.ChannelID, selectedChannel), 0, 0)
 			return
@@ -90,6 +97,7 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	case "", "generate", "image":
 		op = media.OpGenerate
 		if fields.HasReferenceField {
+			s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", fields.Model, media.ErrCodeUnsupportedOperation, "文生图检测模式不接受参考图或蒙版")
 			s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeUnsupportedOperation, media.ErrTypeInvalidRequest,
 				"文生图检测模式不接受参考图或蒙版；如需测试参考图编辑，请切换到 edit 模式", 0, 0)
 			return
@@ -97,6 +105,7 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	case "edit":
 		op = media.OpEdit
 	default:
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "diagnostic_image_run", "diagnostic_image", "", fields.Model, media.ErrCodeUnsupportedOperation, "管理员单图检测 operation 参数不支持")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeUnsupportedOperation, media.ErrTypeInvalidRequest,
 			"operation 仅支持 generate 或 edit", 0, 0)
 		return
@@ -109,6 +118,29 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	if idemKey == "" {
 		// 调试中心单次手动提交未指定标识时自动生成独立幂等标识（design.md）。
 		idemKey = "diag-" + observability.NewID()
+	}
+
+	// 严格禁记 prompt 与图片二进制，仅留痕安全元数据（model/operation/size/quality/response_format）。
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "diagnostics",
+		Action:      "diagnostic_image_run",
+		TargetType:  "diagnostic_image",
+		TargetLabel: firstNonEmptyAuditStr(fields.Model, string(op)),
+		ScopeKind:   ops.ScopeKindSingle,
+		Scope: map[string]any{
+			"channel_id":      selectedChannel,
+			"model":           fields.Model,
+			"operation":       string(op),
+			"size":            fields.Size,
+			"quality":         fields.Quality,
+			"response_format": fields.ResponseFormat,
+			"reference_count": len(fields.Images),
+			"has_mask":        fields.Mask != nil,
+		},
+		Summary: fmt.Sprintf("执行管理员单图检测（%s / %s）", fields.Model, string(op)),
+	})
+	if !auditOK {
+		return
 	}
 
 	callerID := "admin"
@@ -174,6 +206,21 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 		mapped := asMediaServiceError(err)
 		completed = true
 		callRec.Complete(mapped.HTTPStatus, mapped)
+		finStatus := ops.OpStatusFailed
+		if mapped.HTTPStatus >= 400 && mapped.HTTPStatus < 500 && mapped.HTTPStatus != http.StatusTooManyRequests {
+			finStatus = ops.OpStatusRejected
+		}
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     finStatus,
+			ReasonCode: mapped.Code,
+			Diff: map[string]any{
+				"http_status": mapped.HTTPStatus,
+				"elapsed_ms":  elapsedMS,
+				"operation":   string(op),
+				"model":       fields.Model,
+			},
+			Summary: fmt.Sprintf("管理员单图检测未成功（code=%s, HTTP %d）", mapped.Code, mapped.HTTPStatus),
+		})
 		s.writeDiagnosticError(w, r, mapped.HTTPStatus, mapped.Code, mapped.Type, mapped.Message, elapsedMS, mapped.RetryAfterSecs)
 		return
 	}
@@ -185,6 +232,22 @@ func (s *Server) handleAPIDiagnosticsImages(w http.ResponseWriter, r *http.Reque
 	if reportedElapsed <= 0 {
 		reportedElapsed = elapsedMS
 	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    res.TaskID,
+		TargetLabel: firstNonEmptyAuditStr(res.Model, fields.Model),
+		Diff: map[string]any{
+			"task_id":     res.TaskID,
+			"channel_id":  res.ChannelID,
+			"line_id":     res.LineID,
+			"model":       res.Model,
+			"operation":   string(op),
+			"elapsed_ms":  reportedElapsed,
+			"replayed":    res.Replayed,
+			"saved_count": len(res.SavedRels),
+		},
+		Summary: fmt.Sprintf("管理员单图检测成功（%s / %s，耗时 %dms）", res.ChannelID, res.Model, reportedElapsed),
+	})
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"task_id":      res.TaskID,
 		"created":      res.Created,
@@ -318,7 +381,8 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	if s.domainNotReady(storage.DomainImageTasks) {
@@ -333,6 +397,7 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 	}
 	taskID, idErr := validateImageTaskIDParam(r.PathValue("id"), true)
 	if idErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", "", "待核验人工裁决", media.ErrCodeInvalidRequest, "待核验裁决 task_id 参数无效")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 			"无效的 task_id 参数", 0, 0)
 		return
@@ -348,12 +413,14 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 	if r.Body != nil {
 		raw, err := io.ReadAll(io.LimitReader(r.Body, maxImageEditBodyBytes))
 		if err != nil {
+			s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeInvalidRequest, "待核验裁决请求读取失败")
 			s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 				"读取请求体失败", 0, 0)
 			return
 		}
 		if len(strings.TrimSpace(string(raw))) > 0 {
 			if err := jsonio.Unmarshal(raw, &body); err != nil {
+				s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeInvalidRequest, "待核验裁决请求 JSON 非法")
 				s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 					"请求体必须是合法 JSON 对象", 0, 0)
 				return
@@ -365,6 +432,7 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 	switch action {
 	case media.ResolutionConfirmFailed, media.ResolutionAllowRetry, media.ResolutionConfirmSucceeded:
 	default:
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeInvalidRequest, "待核验裁决 action 非法")
 		s.writeDiagnosticError(w, r, http.StatusBadRequest, media.ErrCodeInvalidRequest, media.ErrTypeInvalidRequest,
 			"action 必须显式指定为 confirm_failed、allow_retry 或 confirm_succeeded", 0, 0)
 		return
@@ -372,22 +440,26 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 
 	rawToken := strings.TrimSpace(body.ResolutionToken)
 	if rawToken == "" {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeStaleResolutionToken, "待核验裁决缺少有效条件令牌")
 		s.writeDiagnosticError(w, r, http.StatusConflict, media.ErrCodeStaleResolutionToken, media.ErrTypeInvalidRequest,
 			"缺少有效核验条件令牌（resolution_token），请刷新待核验列表后重试", 0, 0)
 		return
 	}
 	cond, verifyErr := s.resolutionTokenSigner().Verify(rawToken)
 	if verifyErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeStaleResolutionToken, "待核验裁决条件令牌无效或已失效")
 		s.writeDiagnosticError(w, r, http.StatusConflict, media.ErrCodeStaleResolutionToken, media.ErrTypeInvalidRequest,
 			"核验条件令牌无效或已失效，请刷新待核验列表后重试", 0, 0)
 		return
 	}
 	if cond.TaskID != taskID {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeStaleResolutionToken, "待核验裁决条件令牌与任务不匹配")
 		s.writeDiagnosticError(w, r, http.StatusConflict, media.ErrCodeStaleResolutionToken, media.ErrTypeInvalidRequest,
 			"核验条件令牌与目标任务不匹配，请刷新待核验列表后重试", 0, 0)
 		return
 	}
 	if cond.MaintenanceEpoch != s.currentMaintenanceEpoch() {
+		s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, media.ErrCodeStaleResolutionToken, "待核验裁决条件令牌因维护世代变更失效")
 		s.writeDiagnosticError(w, r, http.StatusConflict, media.ErrCodeStaleResolutionToken, media.ErrTypeInvalidRequest,
 			"系统已发生维护、恢复或重启，核验条件令牌已失效，请刷新待核验列表后重试", 0, 0)
 		return
@@ -397,6 +469,7 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 	for idx, rawImg := range body.Images {
 		decoded, decErr := decodeInlineImageString(rawImg, fmt.Sprintf("images[%d]", idx))
 		if decErr != nil {
+			s.recordRejectedSyncAudit(r, identity, "diagnostics", "pending_verification_resolve", "image_task", taskID, taskID, decErr.Code, "待核验裁决补充图片解码失败")
 			s.writeDiagnosticError(w, r, decErr.HTTPStatus, decErr.Code, decErr.Type, decErr.Message, 0, 0)
 			return
 		}
@@ -404,6 +477,24 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 			Bytes:       decoded.Bytes,
 			ContentType: decoded.ContentType,
 		})
+	}
+
+	// 严格禁记 resolution_token 与图片二进制，仅留痕任务 ID、裁决动作与补充图张数。
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "diagnostics",
+		Action:      "pending_verification_resolve",
+		TargetType:  "image_task",
+		TargetID:    taskID,
+		TargetLabel: taskID,
+		ScopeKind:   ops.ScopeKindSingle,
+		Scope: map[string]any{
+			"resolution_action":     string(action),
+			"recovered_image_count": len(recovered),
+		},
+		Summary: fmt.Sprintf("对待核验任务 %s 执行人工裁决 %s", taskID, string(action)),
+	})
+	if !auditOK {
+		return
 	}
 
 	rec, err := svc.ResolvePendingVerification(r.Context(), media.ResolvePendingInput{
@@ -416,9 +507,27 @@ func (s *Server) handleAPIDiagnosticsResolvePending(w http.ResponseWriter, r *ht
 	})
 	if err != nil {
 		mapped := asMediaServiceError(err)
+		finStatus := ops.OpStatusFailed
+		if mapped.HTTPStatus >= 400 && mapped.HTTPStatus < 500 {
+			finStatus = ops.OpStatusRejected
+		}
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     finStatus,
+			ReasonCode: mapped.Code,
+			Summary:    fmt.Sprintf("待核验任务 %s 人工裁决未完成（%s）", taskID, mapped.Code),
+		})
 		s.writeDiagnosticError(w, r, mapped.HTTPStatus, mapped.Code, mapped.Type, mapped.Message, 0, mapped.RetryAfterSecs)
 		return
 	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status: ops.OpStatusSucceeded,
+		Diff: map[string]any{
+			"resolution_action":     string(action),
+			"resulting_status":      string(rec.Status),
+			"recovered_image_count": len(recovered),
+		},
+		Summary: fmt.Sprintf("待核验任务 %s 人工裁决完成：%s -> %s", taskID, string(action), string(rec.Status)),
+	})
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"item": media.SanitizeResolvedPendingTask(rec),
 	})

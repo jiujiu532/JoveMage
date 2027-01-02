@@ -589,7 +589,7 @@ func TestF2App_SetupHotActivationStatsAndMonitorEndToEnd(t *testing.T) {
 
 	sess := loginAppAdmin(t, application, adminPass)
 
-	// 核验 GET /api/storage/info 为 SQLite schema_version=5 且业务存储全就绪。
+	// 核验 GET /api/storage/info 为 SQLite 当前 schema_version 且业务存储全就绪。
 	infoRec := httptest.NewRecorder()
 	h.ServeHTTP(infoRec, sess.newRequest(http.MethodGet, "/api/storage/info", ""))
 	if infoRec.Code != http.StatusOK {
@@ -604,8 +604,8 @@ func TestF2App_SetupHotActivationStatsAndMonitorEndToEnd(t *testing.T) {
 	if backendObj["type"] != storage.BackendSQLite ||
 		healthObj["ok"] != true ||
 		healthObj["business_storage_ready"] != true ||
-		healthObj["schema_version"] != float64(5) {
-		t.Fatalf("unexpected /api/storage/info after v5 setup: %#v", storageInfo)
+		healthObj["schema_version"] != float64(storage.CurrentSchemaVersion) {
+		t.Fatalf("unexpected /api/storage/info after setup: %#v", storageInfo)
 	}
 
 	// 2. 空库态 GET /api/overview/stats?range=24h 立即 200，后台初始化完成后 coverage.status=="ready"、total==0、null 率/均值。
@@ -912,7 +912,7 @@ func TestF2App_SetupHotActivationStatsAndMonitorEndToEnd(t *testing.T) {
 		t.Fatalf("today overview totals = %d, want 1", statsToday.Totals.Total)
 	}
 
-	// 5. 触发 POST /api/backups 导出 jovemage-v3 归档并校验 manifest schema_version==5 且不含派生统计表。
+	// 5. 触发 POST /api/backups 导出 jovemage-v3 归档并校验 manifest schema_version 且不含派生统计表与控制台旁表。
 	bkRec := httptest.NewRecorder()
 	h.ServeHTTP(bkRec, sess.newRequest(http.MethodPost, "/api/backups", `{"include_images":false,"encrypt":false}`))
 	if bkRec.Code != http.StatusOK {
@@ -924,7 +924,7 @@ func TestF2App_SetupHotActivationStatsAndMonitorEndToEnd(t *testing.T) {
 	if err := json.Unmarshal(bkRec.Body.Bytes(), &bkOut); err != nil {
 		t.Fatalf("decode backup create: %v body=%s", err, bkRec.Body.String())
 	}
-	if bkOut.Item.FormatVersion != backup.LogicFormatVersion || bkOut.Item.SchemaVersion != 5 || bkOut.Item.FileName == "" {
+	if bkOut.Item.FormatVersion != backup.LogicFormatVersion || bkOut.Item.SchemaVersion != storage.CurrentSchemaVersion || bkOut.Item.FileName == "" {
 		t.Fatalf("unexpected backup summary: %+v", bkOut.Item)
 	}
 
@@ -965,7 +965,7 @@ func TestF2App_SetupHotActivationStatsAndMonitorEndToEnd(t *testing.T) {
 			}
 		}
 	}
-	if !foundManifest || manifest.FormatVersion != backup.LogicFormatVersion || manifest.SchemaVersion != 5 {
+	if !foundManifest || manifest.FormatVersion != backup.LogicFormatVersion || manifest.SchemaVersion != storage.CurrentSchemaVersion {
 		t.Fatalf("unexpected backup manifest: found=%v manifest=%+v", foundManifest, manifest)
 	}
 	if tableFiles != 12 || len(manifest.DomainCounts) != 12 {

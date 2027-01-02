@@ -9,6 +9,7 @@ import {
   revokeAllActivePrivateMediaUrls,
 } from '@/api/mediaBinary'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { consumeLegacyTasksRedirectNotice } from '@/components/layout/consoleRouteNav'
 import { ConsoleServicesProvider } from '@/contracts/context'
 import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import {
@@ -1342,6 +1343,356 @@ function createRealBackendMock(initial: {
       }
       return jsonResponse(detail)
     }
+    if (pathname === '/api/calls' && method === 'GET') {
+      const filterOp = (parsed.searchParams.get('operation') || '').trim().toLowerCase()
+      const filterChannel = (parsed.searchParams.get('channel') || '').trim().toLowerCase()
+      const filterLine = (parsed.searchParams.get('line') || '').trim().toLowerCase()
+      const filterStatus = (parsed.searchParams.get('status') || '').trim().toLowerCase()
+      const page = Math.max(1, Number(parsed.searchParams.get('page') || 1))
+      const rawPageSize = Number(parsed.searchParams.get('page_size') || 50)
+      const pageSize = rawPageSize === 200 || rawPageSize === 500 ? rawPageSize : 50
+
+      const allCalls: Array<Record<string, unknown>> = [
+        {
+          seq_id: 101,
+          call_id: 'call-f4-int-001',
+          instance_generation: 1,
+          request_id: 'req-f4-int-001',
+          trace_id: 'trace-f4-int-001',
+          caller_kind: 'api_key',
+          api_key_id: 'key-prod',
+          api_key_name: '生产应用密钥',
+          endpoint: '/v1/images/generations',
+          method: 'POST',
+          operation: 'generate',
+          channel_id: 'chatgpt',
+          line_id: 'web',
+          model: 'gpt-image-2.6',
+          account_id: 'acct-chatgpt-web-01',
+          account_label: 'acct-chatgpt-web-01',
+          task_id: 'task-f4-succeeded-001',
+          idempotency_outcome: 'created',
+          http_status: 200,
+          final_status: 'succeeded',
+          task_final_status: 'succeeded',
+          error_code: '',
+          error_stage: '',
+          summary: '生成图片成功（gpt-image-2.6）',
+          started_at_ms: 1798610400000,
+          ended_at_ms: 1798610402400,
+          duration_ms: 2400,
+          requested_count: 2,
+          succeeded_count: 2,
+          outbound_attempts: 1,
+          has_images: true,
+          stages_truncated: false,
+          snapshot_truncated: false,
+        },
+        {
+          seq_id: 102,
+          call_id: 'call-f4-pending-002',
+          instance_generation: 1,
+          request_id: 'req-f4-pending-002',
+          trace_id: 'trace-f4-pending-002',
+          caller_kind: 'api_key',
+          api_key_id: 'key-prod',
+          api_key_name: '生产应用密钥',
+          endpoint: '/v1/images/edits',
+          method: 'POST',
+          operation: 'edit',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          model: 'gpt-image-2.6',
+          account_id: 'acct-chatgpt-codex-02',
+          account_label: 'acct-chatgpt-codex-02',
+          task_id: 'task-f4-pending-002',
+          idempotency_outcome: 'created',
+          http_status: 504,
+          final_status: 'pending_verification',
+          task_final_status: 'pending_verification',
+          error_code: 'verification_pending',
+          error_stage: 'upstream_execute',
+          summary: '受理后断连，等待人工核验',
+          started_at_ms: 1798610100000,
+          ended_at_ms: 1798610115200,
+          duration_ms: 15200,
+          requested_count: 1,
+          succeeded_count: 0,
+          outbound_attempts: 1,
+          has_images: false,
+          stages_truncated: false,
+          snapshot_truncated: false,
+        },
+      ]
+
+      const matched = allCalls.filter((c) => {
+        if (filterOp === 'image') {
+          if (c.operation !== 'generate' && c.operation !== 'edit') return false
+        } else if (filterOp && filterOp !== 'all' && c.operation !== filterOp) {
+          return false
+        }
+        if (filterChannel && filterChannel !== 'all' && c.channel_id !== filterChannel) {
+          return false
+        }
+        if (filterLine && filterLine !== 'all' && c.line_id !== filterLine) {
+          return false
+        }
+        if (filterStatus && filterStatus !== 'all' && c.final_status !== filterStatus) {
+          return false
+        }
+        return true
+      })
+
+      const start = (page - 1) * pageSize
+      return jsonResponse({
+        items: matched.slice(start, start + pageSize),
+        total: matched.length,
+        page,
+        page_size: pageSize,
+        summary: {
+          total: matched.length,
+          succeeded: matched.filter((c) => c.final_status === 'succeeded').length,
+          partial: matched.filter((c) => c.final_status === 'partial').length,
+          pending_verification: matched.filter((c) => c.final_status === 'pending_verification').length,
+          rate_limited: matched.filter((c) => c.final_status === 'rate_limited').length,
+          failed: matched.filter((c) => c.final_status === 'failed').length,
+          cancelled: matched.filter((c) => c.final_status === 'cancelled').length,
+          unknown: matched.filter((c) => c.final_status === 'unknown').length,
+        },
+        capture_health: {
+          enqueued: 2,
+          flushed: 2,
+          dropped_full: 0,
+          dropped_write_failed: 0,
+          dropped_paused: 0,
+          queue_depth: 0,
+          queue_capacity: 512,
+          degraded: false,
+        },
+        console_generation: 1,
+        as_of: 1798610700000,
+      })
+    }
+    const callDetailMatch = pathname.match(/^\/api\/calls\/([^/]+)$/)
+    if (callDetailMatch && method === 'GET') {
+      const decodedCallId = decodeURIComponent(callDetailMatch[1]!)
+      if (decodedCallId === 'call-f4-int-001') {
+        return jsonResponse({
+          call: {
+            seq_id: 101,
+            call_id: 'call-f4-int-001',
+            instance_generation: 1,
+            request_id: 'req-f4-int-001',
+            trace_id: 'trace-f4-int-001',
+            caller_kind: 'api_key',
+            api_key_id: 'key-prod',
+            api_key_name: '生产应用密钥',
+            endpoint: '/v1/images/generations',
+            method: 'POST',
+            operation: 'generate',
+            channel_id: 'chatgpt',
+            line_id: 'web',
+            model: 'gpt-image-2.6',
+            account_id: 'acct-chatgpt-web-01',
+            account_label: 'acct-chatgpt-web-01',
+            task_id: 'task-f4-succeeded-001',
+            idempotency_outcome: 'created',
+            http_status: 200,
+            final_status: 'succeeded',
+            task_final_status: 'succeeded',
+            error_code: '',
+            error_stage: '',
+            summary: '生成图片成功（gpt-image-2.6）',
+            started_at_ms: 1798610400000,
+            ended_at_ms: 1798610402400,
+            duration_ms: 2400,
+            requested_count: 2,
+            succeeded_count: 2,
+            outbound_attempts: 1,
+            has_images: true,
+            stages_truncated: false,
+            snapshot_truncated: false,
+          },
+          request: {
+            headers: { 'content-type': 'application/json' },
+            client_category: 'openai-sdk',
+            idempotency_key_present: true,
+            params: {
+              model: 'gpt-image-2.6',
+              operation: 'generate',
+              size: '1024x1024',
+              n: 2,
+              response_format: 'url',
+            },
+          },
+          response: {
+            http_status: 200,
+            headers: { 'content-type': 'application/json' },
+          },
+          trace: {
+            spans: [
+              { stage: 'ingress', status: 'ok', start_offset_ms: 0, end_offset_ms: 20, duration_ms: 20, incomplete: false, in_progress: false },
+              { stage: 'upstream_execute', status: 'ok', start_offset_ms: 20, end_offset_ms: 2200, duration_ms: 2180, incomplete: false, in_progress: false },
+              { stage: 'result_save', status: 'ok', start_offset_ms: 2200, end_offset_ms: 2400, duration_ms: 200, incomplete: false, in_progress: false },
+            ],
+            sub_events: [
+              { parent_stage: 'upstream_execute', sub_stage: 'pow', status: 'ok', count: 1, start_offset_ms: 25, end_offset_ms: 185, duration_ms: 160, first_duration_ms: 160, last_duration_ms: 160 },
+              { parent_stage: 'upstream_execute', sub_stage: 'stream', status: 'ok', count: 1, start_offset_ms: 185, end_offset_ms: 2200, duration_ms: 2015, first_duration_ms: 2015, last_duration_ms: 2015 },
+            ],
+            stages_truncated: false,
+          },
+          meta: {
+            proxy_source: 'direct',
+            source: 'call_record',
+            snapshot_truncated: false,
+            stages_truncated: false,
+          },
+          task_correlation_status: 'linked',
+          related_call_ids: [],
+          task: {
+            task_id: 'task-f4-succeeded-001',
+            status: 'succeeded',
+            channel_id: 'chatgpt',
+            line_id: 'web',
+            operation: 'generate',
+            model: 'gpt-image-2.6',
+            execution_duration_ms: 2380,
+            requested_count: 2,
+            succeeded_count: 2,
+            settlement_status: 'settled',
+            pending_verification: false,
+            images: [
+              {
+                rel: '2026-12-30/f4-int-001.png',
+                url: '/images/2026-12-30/f4-int-001.png',
+                thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-001.png',
+                width: 1024,
+                height: 1024,
+                size_bytes: MINIMAL_1X1_PNG_BYTES.byteLength,
+                mime_type: 'image/png',
+                replica_status: 'synced',
+                local_available: true,
+                remote_synced: true,
+              },
+              {
+                rel: '2026-12-30/f4-int-002.png',
+                url: '/images/2026-12-30/f4-int-002.png',
+                thumbnail_url: '/image-thumbnails/2026-12-30/f4-int-002.png',
+                width: 1024,
+                height: 1024,
+                size_bytes: MINIMAL_1X1_PNG_BYTES.byteLength,
+                mime_type: 'image/png',
+                replica_status: 'synced',
+                local_available: true,
+                remote_synced: true,
+              },
+            ],
+            recovery_events: [],
+          },
+        })
+      }
+      if (decodedCallId === 'call-f4-pending-002') {
+        return jsonResponse({
+          call: {
+            seq_id: 102,
+            call_id: 'call-f4-pending-002',
+            instance_generation: 1,
+            request_id: 'req-f4-pending-002',
+            trace_id: 'trace-f4-pending-002',
+            caller_kind: 'api_key',
+            api_key_id: 'key-prod',
+            api_key_name: '生产应用密钥',
+            endpoint: '/v1/images/edits',
+            method: 'POST',
+            operation: 'edit',
+            channel_id: 'chatgpt',
+            line_id: 'codex',
+            model: 'gpt-image-2.6',
+            account_id: 'acct-chatgpt-codex-02',
+            account_label: 'acct-chatgpt-codex-02',
+            task_id: 'task-f4-pending-002',
+            idempotency_outcome: 'created',
+            http_status: 504,
+            final_status: 'pending_verification',
+            task_final_status: 'pending_verification',
+            error_code: 'verification_pending',
+            error_stage: 'upstream_execute',
+            summary: '受理后断连，等待人工核验',
+            started_at_ms: 1798610100000,
+            ended_at_ms: 1798610115200,
+            duration_ms: 15200,
+            requested_count: 1,
+            succeeded_count: 0,
+            outbound_attempts: 1,
+            has_images: false,
+            stages_truncated: false,
+            snapshot_truncated: false,
+          },
+          request: {
+            headers: { 'content-type': 'multipart/form-data' },
+            client_category: 'curl',
+            idempotency_key_present: true,
+            params: {
+              model: 'gpt-image-2.6',
+              operation: 'edit',
+              input_image_count: 1,
+              has_mask: false,
+            },
+          },
+          response: {
+            http_status: 504,
+            headers: { 'content-type': 'application/json' },
+            error_code: 'verification_pending',
+            error_type: 'upstream_timeout',
+            error_message: '受理后断连，等待人工核验',
+          },
+          trace: {
+            spans: [
+              { stage: 'ingress', status: 'ok', start_offset_ms: 0, end_offset_ms: 15, duration_ms: 15, incomplete: false, in_progress: false },
+              { stage: 'upstream_execute', status: 'error', start_offset_ms: 15, end_offset_ms: 15200, duration_ms: 15185, reason: 'post_accept_disconnect', incomplete: false, in_progress: false },
+            ],
+            sub_events: [],
+            stages_truncated: false,
+          },
+          meta: {
+            proxy_source: 'direct',
+            source: 'call_record',
+            snapshot_truncated: false,
+            stages_truncated: false,
+          },
+          task_correlation_status: 'linked',
+          related_call_ids: [],
+          task: {
+            task_id: 'task-f4-pending-002',
+            status: 'pending_verification',
+            channel_id: 'chatgpt',
+            line_id: 'codex',
+            operation: 'edit',
+            model: 'gpt-image-2.6',
+            execution_duration_ms: 15200,
+            requested_count: 1,
+            succeeded_count: 0,
+            error_code: 'verification_pending',
+            error_message: '受理后断连，等待人工核验',
+            settlement_status: 'not_succeeded',
+            pending_verification: true,
+            images: [],
+            recovery_events: [],
+          },
+        })
+      }
+      return jsonResponse({ detail: { code: 'not_found', error: 'call not found' } }, 404)
+    }
+    if (pathname === '/api/calls/delete' && method === 'POST') {
+      if (headers.get('X-CSRF-Token') !== csrfToken) {
+        return jsonResponse({ detail: { code: 'csrf_invalid' } }, 403)
+      }
+      return jsonResponse({
+        removed: 1,
+        scope: 'selected',
+        untouched_domains: ['image_tasks', 'usage', 'images', 'admin_audit'],
+      })
+    }
     if (pathname === '/api/images' && method === 'GET') {
       const limit = Math.max(1, Number(parsed.searchParams.get('limit') || 24))
       const offset = Math.max(0, Number(parsed.searchParams.get('offset') || 0))
@@ -1591,6 +1942,30 @@ function createRealBackendMock(initial: {
       method === 'GET'
     ) {
       return pngImageResponse()
+    }
+    if (pathname === '/api/admin-operations' && method === 'GET') {
+      return jsonResponse({
+        as_of: 1735600000000,
+        console_generation: 1,
+        items: [],
+        page: 1,
+        page_size: Number(parsed.searchParams.get('page_size') || 20),
+        total: 0,
+        summary: {
+          total: 0,
+          active: 0,
+          queued: 0,
+          running: 0,
+          cancel_requested: 0,
+          succeeded: 0,
+          partial: 0,
+          failed: 0,
+          cancelled: 0,
+          interrupted: 0,
+          rejected: 0,
+          uncertain: 0,
+        },
+      })
     }
     if (pathname === '/api/accounts') {
       const ch = parsed.searchParams.get('channel')
@@ -1871,7 +2246,7 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
     // 5. 打开只读详情：零额外 HTTP 请求、双轨冷却分列、四类敏感凭据在 DOM 与缓存零残留
     const reqCountBeforeDetail = backend.requests.length
     const detailTrigger = await screen.findByRole('button', {
-      name: /查看\s*op\*\*\*@example\.com.*详情/,
+      name: /查看\s*ops-vivify@example\.com.*详情/,
     })
     await user.click(detailTrigger)
 
@@ -1961,16 +2336,16 @@ describe('F1 真实管理端入口端到端集成（A2–A6）', () => {
     })
     hashApp.unmount()
 
-    // 2. 未迁旧路由 /settings/basic 安全落回 /（已登录）
-    const unmigratedApp = renderRealRouterApp(
-      ['/settings/basic?secret=1'],
+    // 2. 未知路径安全落回 /（已登录；/docs 已由 C08 正式迁入）
+    const unknownApp = renderRealRouterApp(
+      ['/unknown-legacy-route?secret=1'],
       authedBackend.fetchMock as unknown as typeof fetch,
     )
     await waitFor(() => {
-      expect(unmigratedApp.router.state.location.pathname).toBe('/')
-      expect(unmigratedApp.history.location.href).toBe('/')
+      expect(unknownApp.router.state.location.pathname).toBe('/')
+      expect(unknownApp.history.location.href).toBe('/')
     })
-    unmigratedApp.unmount()
+    unknownApp.unmount()
 
     // 3. 中断态锁定：任意路径收敛至 /setup 且无安装表单
     const interruptedBackend = createRealBackendMock({
@@ -2321,7 +2696,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     URL.revokeObjectURL = origRevokeObjectURL
   })
 
-  it('用例 1：双基址 /jovemage/ 旧 Hash 书签规范化回跳零泄露，且冷开 /logs/tasks 严格隔离零请求日志接口', async () => {
+  it('用例 1：双基址 /jovemage/ 旧 Hash 书签规范化回跳零泄露，且 /logs/tasks 兼容重定向至 /logs?operation=image（绝不映射 /task-logs）', async () => {
     const user = userEvent.setup()
 
     // 1. 未登录访问 /jovemage/#/logs?limit=50&startDate=2026-12-01&endDate=2026-12-05&q=secret&key=leak
@@ -2349,8 +2724,11 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     await user.type(pw, 'AdminPass!2026')
     await user.click(screen.getByRole('button', { name: /进入控制台/ }))
 
+    expect(await screen.findByTestId('calls-page')).toBeInTheDocument()
     expect(
-      await screen.findByText('生成图片成功（gpt-image-2.6）'),
+      await screen.findByRole('button', {
+        name: '查看调用详情 call-f4-int-001',
+      }),
     ).toBeInTheDocument()
     await waitFor(() => {
       expect(hashApp.router.state.location.pathname).toBe('/logs')
@@ -2371,7 +2749,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     expect(hashApp.history.location.href).not.toContain('/jovemage/jovemage')
     hashApp.unmount()
 
-    // 2. 冷开直达 /jovemage/logs/tasks?status=pending_verification&task_id=task-leak
+    // 2. 冷开直达 /jovemage/logs/tasks?status=pending_verification&task_id=task-leak -> replace 重定向至 /jovemage/logs?operation=image&status=pending_verification
     const coldTasksBackend = createRealBackendMock({
       installed: true,
       authenticated: true,
@@ -2382,35 +2760,46 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       '/jovemage',
     )
 
-    expect(await screen.findByText('task-f4-pending-002')).toBeInTheDocument()
+    expect(
+      await screen.findByRole('button', {
+        name: '查看调用详情 call-f4-pending-002',
+      }),
+    ).toBeInTheDocument()
     await waitFor(() => {
-      expect(coldTasksApp.router.state.location.pathname).toBe('/logs/tasks')
-      expect(coldTasksApp.history.location.pathname).toBe('/jovemage/logs/tasks')
+      expect(coldTasksApp.router.state.location.pathname).toBe('/logs')
+      expect(coldTasksApp.router.state.location.pathname).not.toBe('/task-logs')
+      expect(coldTasksApp.history.location.pathname).toBe('/jovemage/logs')
       expect(coldTasksApp.router.state.location.search).toEqual({
+        operation: 'image',
         status: 'pending_verification',
-        page_size: 20,
+        page_size: 50,
       })
     })
     expect(coldTasksApp.history.location.href).not.toContain('task_id')
     expect(coldTasksApp.history.location.href).not.toContain('task-leak')
     expect(coldTasksApp.history.location.href).not.toContain('/jovemage/jovemage')
 
-    // 侧栏高亮「日志管理」
+    // 侧栏高亮「调用日志」，且绝无旧日志三页签
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
-    const logsNavLink = within(nav).getByRole('link', { name: '日志管理' })
+    const logsNavLink = within(nav).getByRole('link', { name: '调用日志' })
     expect(logsNavLink).toHaveAttribute('aria-current', 'page')
+    expect(
+      screen.queryByRole('group', { name: '日志管理视图切换' }),
+    ).not.toBeInTheDocument()
 
-    // 严格发出 /api/image-tasks（且未带泄露的 task-leak），零请求 /api/logs 与 /api/runtime-logs
-    const imageTasksCalls = coldTasksBackend.requests.filter((r) =>
-      r.url.includes('/api/image-tasks'),
+    // 发出 /api/calls（带 operation=image & status=pending_verification，零 task-leak），零请求旧 /api/logs 与 /api/runtime-logs
+    const callsRequests = coldTasksBackend.requests.filter((r) =>
+      r.url.includes('/api/calls'),
     )
-    expect(imageTasksCalls.length).toBeGreaterThanOrEqual(1)
+    expect(callsRequests.length).toBeGreaterThanOrEqual(1)
     expect(
-      imageTasksCalls.some((r) => r.url.includes('status=pending_verification')),
+      callsRequests.some(
+        (r) =>
+          r.url.includes('operation=image') &&
+          r.url.includes('status=pending_verification'),
+      ),
     ).toBe(true)
-    expect(
-      imageTasksCalls.some((r) => r.url.includes('task-leak')),
-    ).toBe(false)
+    expect(callsRequests.some((r) => r.url.includes('task-leak'))).toBe(false)
     expect(
       coldTasksBackend.requests.filter((r) => r.url.includes('/api/logs')).length,
     ).toBe(0)
@@ -2422,7 +2811,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     coldTasksApp.unmount()
   }, 15_000)
 
-  it('用例 2：完整跨页交接链：系统日志 → 原任务详情 → 图库 imageIndex=0 精确定位与一次性销毁', async () => {
+  it('用例 2：完整跨页交接链：调用日志统一单抽屉 → 图库 imageIndex=0 精确定位（J11）与一次性销毁', async () => {
     const user = userEvent.setup()
     const backend = createRealBackendMock({
       installed: true,
@@ -2434,40 +2823,31 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       '/',
     )
 
-    // 1. 在 /logs 打开结构化调用日志详情
-    const logDetailBtn = await screen.findByRole('button', {
-      name: '查看日志详情 log-f4-int-001',
+    // 1. 在 /logs 打开统一调用日志单抽屉（取代旧双弹层）
+    const callDetailBtn = await screen.findByRole('button', {
+      name: '查看调用详情 call-f4-int-001',
     })
-    await user.click(logDetailBtn)
+    await user.click(callDetailBtn)
 
-    const logDrawer = await screen.findByTestId('log-detail-drawer')
-    expect(within(logDrawer).getByText('task-f4-succeeded-001')).toBeInTheDocument()
-    expect(within(logDrawer).getByText('upstream_generate')).toBeInTheDocument()
-
-    // 2. 点击「查看原图片任务」打开 ImageTaskDetailModal
-    await user.click(
-      within(logDrawer).getByRole('button', { name: /查看原图片任务/ }),
-    )
-    const taskModal = await screen.findByTestId('image-task-detail-modal')
+    const callDrawer = await screen.findByTestId('call-detail-drawer')
     expect(
-      await within(taskModal).findByText(/图 #1（index:\s*0）/),
+      await within(callDrawer).findByText('task-f4-succeeded-001'),
+    ).toBeInTheDocument()
+    expect(
+      within(callDrawer).getByRole('button', { name: '在图库查看第 1 张' }),
     ).toBeInTheDocument()
     expect(
       backend.requests.filter((r) =>
-        r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
+        r.url.includes('/api/calls/call-f4-int-001'),
       ).length,
     ).toBe(1)
 
-    // 3. 点击第 0 张产物（image_index: 0）「在图库定位此图」跳至 /gallery
-    const artifact0Card = taskModal.querySelector('[data-artifact-index="0"]')
-    expect(artifact0Card).not.toBeNull()
+    // 2. 点击第 0 张产物「在图库查看第 1 张」经 J11 跳至 /gallery
     await user.click(
-      within(artifact0Card as HTMLElement).getByRole('button', {
-        name: /在图库定位此图/,
-      }),
+      within(callDrawer).getByRole('button', { name: '在图库查看第 1 张' }),
     )
 
-    // 4. 自动消费一次 gallery_task 交接、独立拉取 /api/image-tasks/{id}、展示聚焦产物区并打开灯箱预览
+    // 3. 自动消费一次 J11 交接、独立拉取 /api/image-tasks/{id}、展示聚焦产物区并打开灯箱预览
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/gallery')
     })
@@ -2485,13 +2865,13 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     expect(within(lightbox).getByText('f4-int-001.png')).toBeInTheDocument()
     expect(within(lightbox).getByText(/任务产物\s*1\s*\/\s*2/)).toBeInTheDocument()
 
-    // 验证独立拉取原任务详情（弹窗 1 次 + 图库 1 次）且已读取同源私图原件
+    // 验证独立拉取原任务详情且已读取同源私图原件
     await waitFor(() => {
       expect(
         backend.requests.filter((r) =>
           r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
         ).length,
-      ).toBe(2)
+      ).toBe(1)
       expect(
         backend.requests.some(
           (r) =>
@@ -2510,7 +2890,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       'task-f4-succeeded-001',
     )
 
-    // 5. 关闭灯箱并清除定位后，翻页与再次回访绝不重复触发交接
+    // 4. 关闭灯箱并清除定位后，翻页与再次回访绝不重复触发交接
     await user.keyboard('{Escape}')
     await waitFor(() => {
       expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
@@ -2527,7 +2907,7 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     const detailCountBeforePage = backend.requests.filter((r) =>
       r.url.includes('/api/image-tasks/task-f4-succeeded-001'),
     ).length
-    expect(detailCountBeforePage).toBe(2)
+    expect(detailCountBeforePage).toBe(1)
 
     const galleryNav = screen.getByRole('navigation', { name: '图库分页导航' })
     await user.click(within(galleryNav).getByRole('button', { name: '下一页' }))
@@ -2567,33 +2947,34 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     unmount()
   }, 15_000)
 
-  it('用例 3：待核验完整交接与条件裁决零泄露（/logs/tasks → /debug → confirm_failed）', async () => {
+  it('用例 3：待核验完整交接与条件裁决零泄露（/logs/tasks → /logs 单抽屉 → /debug J12 → confirm_failed → /task-logs J13）', async () => {
     const user = userEvent.setup()
     const backend = createRealBackendMock({
       installed: true,
       authenticated: true,
     })
     const { router, history, queryClient, unmount } = renderRealRouterApp(
-      ['/logs/tasks'],
+      ['/logs/tasks?status=pending_verification'],
       backend.fetchMock as unknown as typeof fetch,
       '/',
     )
 
-    // 1. 在 /logs/tasks 打开 pending_verification 任务详情
+    // 1. /logs/tasks 自动重定向至 /logs?operation=image&status=pending_verification，打开单抽屉
     const pendingDetailBtn = await screen.findByRole('button', {
-      name: '查看任务详情 task-f4-pending-002',
+      name: '查看调用详情 call-f4-pending-002',
     })
+    expect(router.state.location.pathname).toBe('/logs')
     await user.click(pendingDetailBtn)
 
-    const taskModal = await screen.findByTestId('image-task-detail-modal')
-    const goPendingBtn = await within(taskModal).findByRole('button', {
-      name: /前往待核验处理/,
+    const callDrawer = await screen.findByTestId('call-detail-drawer')
+    const goPendingBtns = await within(callDrawer).findAllByRole('button', {
+      name: /前往待核验裁决/,
     })
-    // 即使任务详情线缆带令牌，解析层已剔除，DOM 与缓存零残留
+    expect(goPendingBtns.length).toBeGreaterThanOrEqual(1)
     expect(document.body.innerHTML).not.toContain('rtok_f4_int_secret_999')
 
-    // 2. 点击「前往待核验处理」跳至 /debug
-    await user.click(goPendingBtn)
+    // 2. 点击「前往待核验裁决」经 J12 跳至 /debug
+    await user.click(goPendingBtns[0]!)
     await waitFor(() => {
       expect(router.state.location.pathname).toBe('/debug')
     })
@@ -2708,6 +3089,17 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
       ).length,
     ).toBe(0)
     assertSecretNotLeaked()
+
+    // 7. 经 J13 查看裁决审计记录 → 跳至 /task-logs 且 URL 绝不泄露 task_id 或 resolution_token
+    const auditBtn = within(pendingWorkspace).getByRole('button', {
+      name: /查看裁决审计记录/,
+    })
+    await user.click(auditBtn)
+    await waitFor(() => {
+      expect(router.state.location.pathname).toBe('/task-logs')
+    })
+    expect(history.location.href).not.toContain('rtok_f4_int_secret_999')
+    expect(history.location.href).not.toContain('task-f4-pending-002')
 
     unmount()
   }, 15_000)
@@ -2836,5 +3228,51 @@ describe('F4 跨页路由集成与端到端交接（A1/A3/A4/A7/A8/A9）', () =>
     expect(revokedBlobUrls.length).toBeGreaterThan(revokedBeforeLogout)
 
     cleanupApp.unmount()
+  }, 15_000)
+
+  it('W1：冷启动直达 /logs/tasks 含归一化参数时，已登录保留旧链接提示条且零敏感泄露；未登录跳 /login 时立即清空提示', async () => {
+    // 1. 已登录冷启动直达 /logs/tasks?status=submitting&page_size=abc&task_id=SECRET_TID
+    const authedBackend = createRealBackendMock({
+      installed: true,
+      authenticated: true,
+    })
+    const authedApp = renderRealRouterApp(
+      ['/logs/tasks?status=submitting&page_size=abc&task_id=SECRET_TID'],
+      authedBackend.fetchMock as unknown as typeof fetch,
+      '/',
+    )
+
+    const banner = await screen.findByTestId('calls-legacy-redirect-banner')
+    expect(authedApp.router.state.location.pathname).toBe('/logs')
+    expect(banner).toHaveTextContent('旧「图片任务」链接已切换')
+    expect(banner).toHaveTextContent(
+      '旧链接中的每页条数不在支持范围，已回落为默认 50',
+    )
+    expect(banner).toHaveTextContent('已安全剥离 1 项')
+    expect(banner.textContent).not.toContain('abc')
+    expect(banner.textContent).not.toContain('SECRET_TID')
+    expect(authedApp.history.location.href).not.toContain('SECRET_TID')
+    authedApp.unmount()
+
+    // 2. 未登录冷启动直达 /logs/tasks?status=submitting&page_size=abc → 重定向至 /login 并立即清空归一化提示，杜绝跨会话残留
+    const guestBackend = createRealBackendMock({
+      installed: true,
+      authenticated: false,
+    })
+    const guestApp = renderRealRouterApp(
+      ['/logs/tasks?status=submitting&page_size=abc'],
+      guestBackend.fetchMock as unknown as typeof fetch,
+      '/',
+    )
+
+    await waitFor(() => {
+      expect(guestApp.router.state.location.pathname).toBe('/login')
+    })
+    expect(
+      consumeLegacyTasksRedirectNotice(
+        guestApp.services.auth.getSession().sessionEpoch,
+      ),
+    ).toBeNull()
+    guestApp.unmount()
   }, 15_000)
 })

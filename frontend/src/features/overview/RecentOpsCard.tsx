@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
 import {
   AlertTriangle,
@@ -23,6 +23,11 @@ import type {
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
+import {
+  canTriggerConsoleHandoff,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { formatChannelLabel } from '@/lib/formatters'
 import { cn } from '@/lib/utils'
 import { getChannelColor } from './channelColors'
@@ -40,7 +45,9 @@ type RecentOpsFilter = 'all' | 'pending' | 'abnormal'
 interface RecentOpsItem {
   id: string
   kind: 'pending_verification' | 'failed' | 'limited'
-  targetPath: '/logs/tasks' | '/monitor'
+  targetPath: '/debug' | '/logs'
+  callId?: string
+  taskId?: string
   title: string
   identifierText: string
   identifierFull: string
@@ -67,6 +74,8 @@ interface RecentOpsSnapshot {
 export interface RecentOpsCardProps {
   onNavigate?: (to: ConsoleNavPath) => void
   onDrilldownAccounts: OverviewPageProps['onDrilldownAccounts']
+  /** 当卡片近期异常与待核验数据完成首轮就绪（含无能力或出错收敛）时通知概览页触发返回上下文 DOM 恢复 */
+  onSettled?: () => void
 }
 
 const MAX_RECENT_ITEMS = 20
@@ -175,6 +184,7 @@ function shortIdentifier(raw: string): string {
 export function RecentOpsCard({
   onNavigate,
   onDrilldownAccounts,
+  onSettled,
 }: RecentOpsCardProps) {
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
@@ -241,6 +251,13 @@ export function RecentOpsCard({
 
   const data = opsQuery.data
 
+  useEffect(() => {
+    if (!session.authenticated) return
+    if (!hasAnyCapability || !opsQuery.isPending) {
+      onSettled?.()
+    }
+  }, [session.authenticated, hasAnyCapability, opsQuery.isPending, onSettled])
+
   const { pendingItems, callItems } = useMemo(() => {
     if (!data) {
       return { pendingItems: [] as RecentOpsItem[], callItems: [] as RecentOpsItem[] }
@@ -257,7 +274,8 @@ export function RecentOpsCard({
       return {
         id: `task:${task.taskId}`,
         kind: 'pending_verification',
-        targetPath: '/logs/tasks',
+        targetPath: '/debug',
+        taskId: task.taskId,
         title,
         identifierText: shortIdentifier(task.taskId),
         identifierFull: task.taskId,
@@ -281,7 +299,8 @@ export function RecentOpsCard({
         return {
           id: `call:${item.callId}`,
           kind,
-          targetPath: '/monitor',
+          targetPath: '/logs',
+          callId: item.callId,
           title: formatMonitorCallTitle(item, kind),
           identifierText: shortIdentifier(rawId),
           identifierFull: rawId,
@@ -343,20 +362,47 @@ export function RecentOpsCard({
     }
   }
 
-  const headerActionPath: '/logs/tasks' | '/monitor' | '/logs' =
-    filter === 'abnormal'
-      ? '/monitor'
-      : filter === 'pending' || pendingTotal > 0
-        ? '/logs/tasks'
-        : abnormalLogTotal > 0
-          ? '/monitor'
-          : '/logs'
+  const handleOpenOpsItem = (entry: RecentOpsItem) => {
+    if (!onNavigate) return
+    const canvas = document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+    saveConsoleReturnSnapshot(
+      '/',
+      {
+        scrollTop: canvas?.scrollTop ?? 0,
+        scrollContainerSelector: '[data-slot="app-canvas"]',
+        focusTargetId: `recent-ops-item:${entry.id}`,
+      },
+      { sessionEpoch: session.sessionEpoch },
+    )
+
+    if (entry.kind === 'pending_verification' && entry.taskId) {
+      if (canTriggerConsoleHandoff('J02')) {
+        publishConsoleHandoff(
+          { flowId: 'J02', taskId: entry.taskId },
+          { sessionEpoch: session.sessionEpoch },
+        )
+      }
+      handleNavigateTarget('/debug')
+      return
+    }
+
+    if (canTriggerConsoleHandoff('J01') && (entry.callId || entry.taskId)) {
+      publishConsoleHandoff(
+        entry.callId
+          ? { flowId: 'J01', callId: entry.callId, allowBoundedRecheck: true }
+          : { flowId: 'J01', legacyTaskId: entry.taskId },
+        { sessionEpoch: session.sessionEpoch },
+      )
+    }
+    handleNavigateTarget('/logs')
+  }
+
+  const headerActionPath: '/debug' | '/logs' =
+    filter === 'pending' || (filter === 'all' && pendingTotal > 0)
+      ? '/debug'
+      : '/logs'
   const headerActionLabel =
-    headerActionPath === '/logs/tasks'
-      ? '查看任务'
-      : headerActionPath === '/monitor'
-        ? '查看监控'
-        : '查看日志'
+    headerActionPath === '/debug' ? '查看待核验' : '查看调用日志'
 
   return (
     <Card
@@ -428,7 +474,8 @@ export function RecentOpsCard({
                   <button
                     type="button"
                     disabled={!onNavigate}
-                    onClick={() => handleNavigateTarget(entry.targetPath)}
+                    data-return-focus-id={`recent-ops-item:${entry.id}`}
+                    onClick={() => handleOpenOpsItem(entry)}
                     className={cn(
                       'group relative flex w-full cursor-pointer items-center gap-3 px-3.5 py-2 text-left transition-colors hover:bg-[var(--hover)] focus-visible:ring-2 focus-visible:ring-[var(--focus-ring)] focus-visible:outline-none focus-visible:ring-inset disabled:cursor-default disabled:opacity-60',
                       'before:absolute before:inset-y-1.5 before:left-0 before:w-[2.5px] before:rounded-r-full before:opacity-0 before:transition-opacity group-hover:before:opacity-100',

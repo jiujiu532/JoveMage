@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { AlertTriangle, Info, RefreshCw } from 'lucide-react'
+import { AlertTriangle, ExternalLink, Info, RefreshCw } from 'lucide-react'
 import { isAbortError } from '@/api/http'
 import { sanitizeSafeErrorText } from '@/api/schemas'
 import {
@@ -57,6 +57,8 @@ export interface MonitorDetailDrawerProps {
   triggerElementRef: React.RefObject<HTMLElement | null>
   fallbackAnchorRef: React.RefObject<HTMLElement | null>
   onClose: () => void
+  /** J03：已结束请求跳转调用日志查看完整记录（含异步批写有界只读重查） */
+  onViewFullCallRecord?: (callId: string) => void
 }
 
 interface VerifiedDetailSnapshot {
@@ -192,6 +194,7 @@ export function MonitorDetailDrawer({
   triggerElementRef,
   fallbackAnchorRef,
   onClose,
+  onViewFullCallRecord,
 }: MonitorDetailDrawerProps) {
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
@@ -622,10 +625,10 @@ export function MonitorDetailDrawer({
                 {currentIssue.message}
               </p>
               <p className="text-[12px] leading-relaxed text-[var(--muted-foreground)]">
-                实时监控仅在内存中保留近期有限窗口；如需核查更早记录，请前往日志管理按 Trace ID 检索。
+                实时监控仅在内存中保留近期有限窗口；如需核查更早记录，可前往调用日志查看持久记录。
               </p>
               {callId && (
-                <div className="flex items-center gap-1.5 text-[12px] text-[var(--muted-foreground)]">
+                <div className="flex flex-wrap items-center gap-2 text-[12px] text-[var(--muted-foreground)]">
                   <span>Call ID：</span>
                   <span className="font-mono-tech break-all text-[var(--foreground)]">
                     {callId}
@@ -635,6 +638,22 @@ export function MonitorDetailDrawer({
                     label="复制 Call ID"
                     copiedText="已复制 Call ID"
                   />
+                  {onViewFullCallRecord && (
+                    <Button
+                      type="button"
+                      variant="primary"
+                      size="sm"
+                      onClick={() => onViewFullCallRecord(callId)}
+                      className="h-7 gap-1 px-2.5 text-[12px]"
+                    >
+                      <ExternalLink
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>查看完整调用记录</span>
+                    </Button>
+                  )}
                 </div>
               )}
             </div>
@@ -962,6 +981,25 @@ export function MonitorDetailDrawer({
                   </div>
                 )}
               </dl>
+
+              {/* J03：已结束请求直达调用日志查看完整调用记录与产物 */}
+              {!record.active && onViewFullCallRecord && (
+                <div className="flex items-center justify-end pt-4">
+                  <Button
+                    type="button"
+                    variant="primary"
+                    size="sm"
+                    onClick={() => onViewFullCallRecord(record.callId)}
+                  >
+                    <ExternalLink
+                      className="size-3.5"
+                      strokeWidth={1.75}
+                      aria-hidden="true"
+                    />
+                    <span>查看完整调用记录</span>
+                  </Button>
+                </div>
+              )}
             </div>
           ) : null}
         </div>

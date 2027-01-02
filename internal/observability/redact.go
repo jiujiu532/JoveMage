@@ -10,13 +10,16 @@ import (
 const redacted = "[REDACTED]"
 
 var (
-	cookieHeaderPattern     = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)(?:\[REDACTED\]|[^\r\n"'}]+)`)
-	authorizationPattern    = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*)(?:\[REDACTED\]|(?:(?:basic|bearer|digest|token|negotiate)\s+)?[^\s,;"'}\]]+)`)
-	bearerPattern           = regexp.MustCompile(`(?i)\bBearer\s+(?:\[REDACTED\]|[^\s,;"'}\]]+)`)
-	jwtPattern              = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
-	openaiKeyPattern        = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`)
-	sensitiveQueryPattern   = regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|session_token|id_token|authorization|cookie|cf_clearance|clearance|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password|proxy)=)(?:\[REDACTED\]|[^&#\s]*)`)
-	proxyCredentialsPattern = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s@]+)@`)
+	cookieDoubleQuotedPattern = regexp.MustCompile(`(?i)(["']?\b(?:set-)?cookies?["']?\s*[:=]\s*")(?:\[REDACTED\]|(?:\\.|[^"\\\r\n])+)("?)`)
+	cookieSingleQuotedPattern = regexp.MustCompile(`(?i)(["']?\b(?:set-)?cookies?["']?\s*[:=]\s*')(?:\[REDACTED\]|(?:\\.|[^'\\\r\n])+)('?)`)
+	cookieHeaderPattern       = regexp.MustCompile(`(?i)(\b(?:set-)?cookie\s*:\s*)(?:\[REDACTED\]|[^\s\r\n"'}][^\r\n"'}]*)`)
+	authorizationPattern      = regexp.MustCompile(`(?i)(\bauthorization\s*[:=]\s*)(?:\[REDACTED\]|(?:(?:basic|bearer|digest|token|negotiate)\s+)?[^\s,;"'}\]]+)`)
+	bearerPattern             = regexp.MustCompile(`(?i)\bBearer\s+(?:\[REDACTED\]|[^\s,;"'}\]]+)`)
+	jwtPattern                = regexp.MustCompile(`\beyJ[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\.[A-Za-z0-9_-]+\b`)
+	openaiKeyPattern          = regexp.MustCompile(`\bsk-[A-Za-z0-9_-]{16,}\b`)
+	prefixedTokenPattern      = regexp.MustCompile(`\b(?:rt_|jm_)[A-Za-z0-9_-]{8,}\b`)
+	sensitiveQueryPattern     = regexp.MustCompile(`(?i)([?&](?:access_token|refresh_token|session_token|id_token|authorization|cookie|cf_clearance|clearance|otp|code|token|state|nonce|code_verifier|oai-sc|api_key|apikey|client_secret|password|proxy|x-amz-signature|x-amz-credential|x-amz-security-token|x-goog-signature|x-goog-credential|x-signature|signature|sig|ossaccesskeyid)=)(?:\[REDACTED\]|[^&#\s]*)`)
+	proxyCredentialsPattern   = regexp.MustCompile(`([a-zA-Z][a-zA-Z0-9+.-]*://)([^/\s?#"'<>]+)@`)
 	dataURLPattern          = regexp.MustCompile(`data:image/[^;]+;base64,[A-Za-z0-9+/=]+`)
 	jsonB64Pattern          = regexp.MustCompile(`("b64_json"\s*:\s*")([A-Za-z0-9+/=]+)(")`)
 	authSecretPattern       = regexp.MustCompile(`(?i)(["']?(?:[a-z0-9_]*(?:access_token|refresh_token|session_token|id_token|token|cookie|session|clearance|auth|password|passwd|api_key|apikey|client_secret|secret)|otp|code|oai-sc|proxy)["']?\s*[:=]\s*)(["']?)(\[REDACTED\]|[^\s,;&}\]"']+)`)
@@ -58,20 +61,64 @@ func DiagnosticExcerpt(value string, limit int) string {
 	return strings.TrimRight(truncateUTF8Bytes(text, limit-15), " ") + "...[truncated]"
 }
 
-// RedactAuth 屏蔽 token / cookie / Bearer / API key / 密码 / 代理凭据，供日志和错误诊断使用。
+// mayContainSensitiveAuthText 以 O(n) 纯字节扫描判断是否可能命中 RedactAuth 的 13 条正则，
+// 100% 覆盖全部必要触发特征（':'/'='、'sk-'/'rt_'/'jm_'、'eyJ'、大小写不敏感 'bearer'），
+// 对无触发特征的普通文本免去正则状态机开销且语义严格等价。
+func mayContainSensitiveAuthText(s string) bool {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case ':', '=':
+			return true
+		case 's':
+			if i+2 < len(s) && s[i+1] == 'k' && s[i+2] == '-' {
+				return true
+			}
+		case 'r':
+			if i+2 < len(s) && s[i+1] == 't' && s[i+2] == '_' {
+				return true
+			}
+		case 'j':
+			if i+2 < len(s) && s[i+1] == 'm' && s[i+2] == '_' {
+				return true
+			}
+		case 'e':
+			if i+2 < len(s) && s[i+1] == 'y' && s[i+2] == 'J' {
+				return true
+			}
+		case 'b', 'B':
+			if i+5 < len(s) && strings.EqualFold(s[i:i+6], "bearer") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// RedactAuth 屏蔽 token / cookie / Bearer / API key / 密码 / 代理凭据 / 签名 URL 查询参数 / base64 图片正文，供日志和错误诊断使用。
 func RedactAuth(value string, limit int) string {
 	text := strings.TrimSpace(value)
+	if text == "" || !mayContainSensitiveAuthText(text) {
+		return DiagnosticExcerpt(text, limit)
+	}
+	text = dataURLPattern.ReplaceAllString(text, "[REDACTED_IMAGE]")
+	text = jsonB64Pattern.ReplaceAllString(text, `${1}[REDACTED_IMAGE]${3}`)
+	text = cookieDoubleQuotedPattern.ReplaceAllString(text, "${1}"+redacted+"${2}")
+	text = cookieSingleQuotedPattern.ReplaceAllString(text, "${1}"+redacted+"${2}")
 	text = cookieHeaderPattern.ReplaceAllString(text, "${1}"+redacted)
 	text = authorizationPattern.ReplaceAllString(text, "${1}"+redacted)
 	text = bearerPattern.ReplaceAllString(text, "Bearer "+redacted)
 	text = jwtPattern.ReplaceAllString(text, redacted)
 	text = openaiKeyPattern.ReplaceAllString(text, redacted)
+	text = prefixedTokenPattern.ReplaceAllString(text, redacted)
 	text = sensitiveQueryPattern.ReplaceAllString(text, "${1}"+redacted)
 	text = proxyCredentialsPattern.ReplaceAllString(text, "${1}"+redacted+"@")
 	text = authSecretPattern.ReplaceAllStringFunc(text, func(match string) string {
 		sub := authSecretPattern.FindStringSubmatch(match)
 		if len(sub) < 4 {
 			return redacted
+		}
+		if sub[3] == redacted {
+			return match
 		}
 		return sub[1] + sub[2] + redacted + sub[2]
 	})

@@ -89,6 +89,12 @@ function KeysRouteComponent() {
               replace: options?.replace ?? false,
             })
           }
+          onViewKeyHistory={() => {
+            void navigate({ to: '/task-logs', search: {} })
+          }}
+          onViewKeyCalls={() => {
+            void navigate({ to: '/logs', search: {} })
+          }}
         />
       </React.Suspense>
     </ConsoleShell>

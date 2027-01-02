@@ -23,6 +23,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -58,6 +59,7 @@ type sqlRuntimeBundle struct {
 	usageRepo        usage.UsageRepository
 	logsDomain       *logs.SQLLogsDomain
 	logsRepo         logs.LogRepository
+	callRecords      *logs.SQLCallRecordsDomain
 	callStats        *logs.CallStatsEngine
 	sqlCatalog       *media.SQLCatalog
 	gallery          *media.Gallery
@@ -75,6 +77,8 @@ type sqlRuntimeBundle struct {
 	wiredChannels    map[string]bool
 	tokenRefresher   *accounts.TokenRefresher
 	probeRefresher   *accounts.ProbeRefresher
+	opsStore         *ops.Store
+	accountJobs      *ops.AccountJobEngine
 	logicBackup      *sqlLogicBackupController
 	blockedByRestore bool
 }
@@ -85,6 +89,9 @@ func (b *sqlRuntimeBundle) closePartial() {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel()
+	if b.accountJobs != nil {
+		_ = b.accountJobs.Close()
+	}
 	if b.recoveryWorker != nil {
 		_ = b.recoveryWorker.Stop(ctx)
 	}
@@ -99,6 +106,9 @@ func (b *sqlRuntimeBundle) closePartial() {
 	}
 	if b.logsDomain != nil {
 		_ = b.logsDomain.Close(ctx)
+	}
+	if b.callRecords != nil {
+		_ = b.callRecords.Close(ctx)
 	}
 	if b.callStats != nil {
 		_ = b.callStats.Stop(ctx)
@@ -333,7 +343,39 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 	}
 	bundle.logsRepo = logsRepo
 
-	// 5.1 F2 派生调用统计增量聚合与概览查询引擎（共享 SQLStore，后台异步推进，绝不反压生图写入）。
+	// 5.1 C04 有界非阻塞异步调用记录仓库（Schema v6 jm_call_records，独立于 jm_call_logs，降级告警仅写运行日志）。
+	sqlCallRecords, crErr := logs.NewSQLCallRecordsDomain(ctx, deps.SQLStore, logs.SQLCallRecordsConfig{
+		OnAlert: func(alert logs.CallRecordAlert) {
+			if deps.Logger != nil {
+				deps.Logger.Warning(map[string]any{
+					"event":                "async_call_records_alert",
+					"reason":               alert.Reason,
+					"dropped_delta":        alert.DroppedDelta,
+					"queue_depth":          alert.QueueDepth,
+					"queue_capacity":       alert.QueueCapacity,
+					"dropped_full":         alert.DroppedFull,
+					"dropped_write_failed": alert.DroppedWriteFailed,
+					"dropped_paused":       alert.DroppedPaused,
+					"first_degraded_at_ms": alert.FirstDegradedAtMs,
+					"last_degraded_at_ms":  alert.LastDegradedAtMs,
+					"last_error":           alert.LastError,
+				})
+			}
+		},
+	})
+	if crErr != nil {
+		if !blocked {
+			bundle.closePartial()
+			return nil, fmt.Errorf("app: init sql call records domain: %w", crErr)
+		}
+	} else {
+		if blocked {
+			_ = sqlCallRecords.PauseAndDrain(ctx)
+		}
+		bundle.callRecords = sqlCallRecords
+	}
+
+	// 5.2 F2 派生调用统计增量聚合与概览查询引擎（共享 SQLStore，后台异步推进，绝不反压生图写入）。
 	if bundle.logsDomain != nil {
 		callStatsEngine, csErr := logs.NewCallStatsEngine(deps.SQLStore, bundle.logsDomain, logs.CallStatsConfig{})
 		if csErr != nil {
@@ -503,6 +545,26 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 	bundle.tokenRefresher = tokenRefresher
 	bundle.probeRefresher = probeRefresher
 
+	// 7.1 C02 统一管理操作持久化仓库与有界公平并行账号作业引擎（启动即标记历史未终态为 interrupted/unknown，绝不自动重放）。
+	opsStore := ops.NewStore(deps.SQLStore)
+	accountJobs := wireSQLAccountJobEngine(deps, opsStore, accountsDomain, accountsRepo, accountGroups, tokenRefresher, probeRefresher)
+	bundle.opsStore = opsStore
+	bundle.accountJobs = accountJobs
+	if !blocked {
+		if startErr := accountJobs.Start(ctx); startErr != nil {
+			bundle.closePartial()
+			return nil, fmt.Errorf("app: start account job engine: %w", startErr)
+		}
+	} else {
+		if _, markErr := opsStore.MarkInterruptedOperations(ctx, "process_interrupted"); markErr != nil && deps.Logger != nil {
+			deps.Logger.Warning(map[string]any{
+				"event": "blocked_startup_mark_interrupted_failed",
+				"error": ops.SanitizeText(markErr.Error(), 300),
+			})
+		}
+		_ = accountJobs.PauseAndDrain(ctx)
+	}
+
 	sqlExecStore, execErr := media.NewSQLExecutionStore(deps.SQLStore)
 	if execErr != nil {
 		bundle.closePartial()
@@ -622,6 +684,7 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 		ipPolicyStore:   bundle.ipPolicyStore,
 		usageDomain:     bundle.usageDomain,
 		logsDomain:      bundle.logsDomain,
+		callRecords:     bundle.callRecords,
 		callStats:       bundle.callStats,
 		calls:           deps.Calls,
 		sqlCatalog:      bundle.sqlCatalog,
@@ -629,6 +692,7 @@ func wireSQLBusinessRuntime(ctx context.Context, deps sqlWiringDeps) (*sqlRuntim
 		syncWorker:      bundle.syncWorker,
 		retentionRunner: bundle.retentionRunner,
 		recoveryWorker:  bundle.recoveryWorker,
+		accountJobs:     bundle.accountJobs,
 		sqlGalleryTags:  bundle.sqlGalleryTags,
 		sqlExecStore:    bundle.sqlExecStore,
 		imageService:    bundle.imageService,
@@ -740,6 +804,7 @@ type sqlLogicBackupController struct {
 	ipPolicyStore   *auth.SQLIPPolicyStore
 	usageDomain     *usage.SQLUsageDomain
 	logsDomain      *logs.SQLLogsDomain
+	callRecords     *logs.SQLCallRecordsDomain
 	callStats       *logs.CallStatsEngine
 	calls           *observability.CallRecorder
 	sqlCatalog      *media.SQLCatalog
@@ -747,6 +812,7 @@ type sqlLogicBackupController struct {
 	syncWorker      *media.MediaSyncWorker
 	retentionRunner *media.RetentionRunner
 	recoveryWorker  *media.ImageRecoveryWorker
+	accountJobs     *ops.AccountJobEngine
 	sqlGalleryTags  *media.SQLGalleryTagDomain
 	sqlExecStore    *media.SQLExecutionStore
 	imageService    *media.ImageService
@@ -935,9 +1001,13 @@ func (c *sqlLogicBackupController) Restore(ctx context.Context, req httpapi.Logi
 			ResumeMediaWorkers:    c.resumeMediaWorkers,
 			PauseAndDrainLogs:     c.pauseAndDrainLogs,
 			ResumeLogs:            c.resumeLogs,
-			PauseCallStats:        c.pauseCallStats,
-			ResumeCallStats:       c.resumeCallStats,
-			ApplyBusinessSettings: c.applyBusinessSettings,
+			PauseCallStats:         c.pauseCallStats,
+			ResumeCallStats:        c.resumeCallStats,
+			PauseAndDrainAdminJobs:   c.pauseAndDrainAdminJobs,
+			ResumeAdminJobs:          c.resumeAdminJobs,
+			PauseAndDrainCallRecords: c.pauseAndDrainCallRecords,
+			ResumeCallRecords:        c.resumeCallRecords,
+			ApplyBusinessSettings:    c.applyBusinessSettings,
 			ReconcileLocalBlobs:   c.reconcileLocalBlobs,
 			ReloadAndVerify:       c.reloadAndVerify,
 		},
@@ -1046,6 +1116,368 @@ func (c *sqlLogicBackupController) resumeCallStats(_ context.Context) error {
 	return nil
 }
 
+func (c *sqlLogicBackupController) pauseAndDrainAdminJobs(ctx context.Context) error {
+	if c == nil || c.accountJobs == nil {
+		return nil
+	}
+	return c.accountJobs.PauseAndDrain(ctx)
+}
+
+func (c *sqlLogicBackupController) resumeAdminJobs(_ context.Context) error {
+	if c == nil || c.accountJobs == nil {
+		return nil
+	}
+	if c.store != nil && c.store.IsMaintenance() {
+		return nil
+	}
+	if err := c.accountJobs.Start(context.Background()); err != nil {
+		return err
+	}
+	c.accountJobs.Resume()
+	return nil
+}
+
+func (c *sqlLogicBackupController) pauseAndDrainCallRecords(ctx context.Context) error {
+	if c == nil || c.callRecords == nil {
+		return nil
+	}
+	return c.callRecords.PauseAndDrain(ctx)
+}
+
+func (c *sqlLogicBackupController) resumeCallRecords(_ context.Context) error {
+	if c == nil || c.callRecords == nil {
+		return nil
+	}
+	if c.store != nil && c.store.IsMaintenance() {
+		return nil
+	}
+	c.callRecords.Resume()
+	return nil
+}
+
+// wireSQLAccountJobEngine 将 C02 并行账号作业引擎接到真实 SQL 账号域、单飞续期器与精确单号探活器，
+// 作用域解析复用 httpapi.ResolveAccountScope，确保预览、提交与 GET /api/accounts 列表零分叉。
+func wireSQLAccountJobEngine(
+	deps sqlWiringDeps,
+	opsStore *ops.Store,
+	accountsDomain *accounts.SQLAccountsDomain,
+	accountsRepo accounts.AccountRepository,
+	accountGroups accounts.AccountGroupRepository,
+	tokenRefresher *accounts.TokenRefresher,
+	probeRefresher *accounts.ProbeRefresher,
+) *ops.AccountJobEngine {
+	loadAccounts := func(ctx context.Context) ([]map[string]any, uint64, error) {
+		if accountsDomain != nil {
+			return accountsDomain.LoadRawAccountsWithGeneration(ctx)
+		}
+		if reader, ok := accountsRepo.(interface {
+			LoadRawAccountsWithGeneration(context.Context) ([]map[string]any, uint64, error)
+		}); ok && reader != nil {
+			return reader.LoadRawAccountsWithGeneration(ctx)
+		}
+		if reader, ok := accountsRepo.(interface {
+			LoadRawAccounts(context.Context) ([]map[string]any, error)
+		}); ok && reader != nil {
+			items, err := reader.LoadRawAccounts(ctx)
+			if err != nil {
+				return nil, 0, err
+			}
+			return items, accountsRepo.Generation(), nil
+		}
+		if deps.SQLStore != nil {
+			var gen uint64
+			if accountsRepo != nil {
+				gen = accountsRepo.Generation()
+			}
+			return deps.SQLStore.LoadAccounts(), gen, nil
+		}
+		return nil, 0, ops.ErrStoreUnavailable
+	}
+
+	var probeFor func(accounts.AccountSnapshot) (channels.QuotaProbe, bool)
+	if probeRefresher != nil {
+		probeFor = probeRefresher.ProbeFor
+	}
+	var refresherFor func(accounts.AccountSnapshot) (channels.CredentialRefresher, bool)
+	if tokenRefresher != nil {
+		refresherFor = tokenRefresher.RefresherFor
+	}
+
+	return ops.NewAccountJobEngine(ops.AccountJobEngineConfig{
+		Store: opsStore,
+		ResolveScope: func(ctx context.Context, scope ops.AccountScope) (ops.ResolvedScope, error) {
+			return httpapi.ResolveAccountScope(ctx, httpapi.AccountScopeResolverDeps{
+				Registry:     deps.Registry,
+				Pool:         deps.AccountPool,
+				LoadAccounts: loadAccounts,
+				ProbeFor:     probeFor,
+				RefresherFor: refresherFor,
+			}, scope)
+		},
+		ValidateGroup: func(ctx context.Context, groupID string) error {
+			trimmed := strings.TrimSpace(groupID)
+			if trimmed == "" || trimmed == "__ungrouped__" {
+				return nil
+			}
+			want := proxy.SlugID(proxy.StripPrefix(trimmed, "group:"))
+			if want == "" {
+				return fmt.Errorf("invalid account group %q", groupID)
+			}
+			var rawGroups []map[string]any
+			if accountsDomain != nil {
+				groups, err := accountsDomain.LoadAccountGroups(ctx)
+				if err != nil {
+					return err
+				}
+				rawGroups = groups
+			} else if reader, ok := accountGroups.(interface {
+				LoadAccountGroups(context.Context) ([]map[string]any, error)
+			}); ok && reader != nil {
+				groups, err := reader.LoadAccountGroups(ctx)
+				if err != nil {
+					return err
+				}
+				rawGroups = groups
+			} else if deps.Store != nil {
+				rawGroups = deps.Store.AccountGroups()
+			}
+			for _, g := range rawGroups {
+				if g == nil {
+					continue
+				}
+				if proxy.SlugID(strings.TrimSpace(fmt.Sprint(g["id"]))) == want {
+					return nil
+				}
+			}
+			return fmt.Errorf("account group %q not found", groupID)
+		},
+		ProbeAccount: func(ctx context.Context, accountID string) (accounts.SingleProbeOutcome, error) {
+			if probeRefresher == nil {
+				return accounts.SingleProbeOutcome{
+					Identity:   accountID,
+					Status:     ops.ItemStatusFailed,
+					Result:     "failed",
+					ReasonCode: "probe_unavailable",
+					Message:    "probe refresher is not configured",
+				}, nil
+			}
+			return probeRefresher.ProbeSingleByIdentity(ctx, accountID)
+		},
+		RefreshAccount: func(ctx context.Context, accountID string) (ops.AccountActionOutcome, error) {
+			if tokenRefresher == nil {
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "refresh_unavailable",
+					Message:    "token refresher is not configured",
+				}, nil
+			}
+			res, err := tokenRefresher.RefreshAccountByStrictID(ctx, accountID)
+			if err != nil {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					return ops.AccountActionOutcome{}, err
+				}
+				var notFound *accounts.NotFoundError
+				if errors.As(err, &notFound) {
+					return ops.AccountActionOutcome{
+						Status:     ops.ItemStatusSkipped,
+						ReasonCode: "account_not_found",
+						Message:    "account not found",
+					}, nil
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "refresh_error",
+					Message:    ops.SanitizeText(err.Error(), 512),
+				}, nil
+			}
+			switch res.Outcome {
+			case accounts.RefreshOutcomeUpdated:
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusSucceeded,
+					ReasonCode: "updated",
+					Result: map[string]any{
+						"outcome":    string(res.Outcome),
+						"shared":     res.Shared,
+						"generation": res.Generation,
+					},
+				}, nil
+			case accounts.RefreshOutcomeSkipped:
+				reasonCode := "refresh_skipped"
+				lowerReason := strings.ToLower(strings.TrimSpace(res.Reason))
+				switch {
+				case strings.Contains(lowerReason, "disabled"):
+					reasonCode = "account_disabled"
+				case strings.Contains(lowerReason, "refresh_token"):
+					reasonCode = "missing_refresh_token"
+				case strings.Contains(lowerReason, "not require") || strings.Contains(lowerReason, "no credential refresher"):
+					reasonCode = "refresh_unsupported"
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusSkipped,
+					ReasonCode: reasonCode,
+					Message:    ops.SanitizeText(res.Reason, 512),
+					Result: map[string]any{
+						"outcome": string(res.Outcome),
+					},
+				}, nil
+			case accounts.RefreshOutcomeConflict:
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "stale_credential_conflict",
+					Message:    ops.SanitizeText(res.Reason, 512),
+					Result:     map[string]any{"outcome": string(res.Outcome)},
+				}, nil
+			case accounts.RefreshOutcomeInvalidated:
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "credential_invalidated",
+					Message:    ops.SanitizeText(res.Reason, 512),
+					Result:     map[string]any{"outcome": string(res.Outcome)},
+				}, nil
+			default:
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "refresh_temporary_error",
+					Message:    ops.SanitizeText(res.Reason, 512),
+					Result:     map[string]any{"outcome": string(res.Outcome)},
+				}, nil
+			}
+		},
+		SetAccountEnabled: func(ctx context.Context, accountID string, enabled bool) (ops.AccountActionOutcome, error) {
+			if accountsRepo == nil {
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "accounts_repo_unavailable",
+					Message:    "accounts repository is not configured",
+				}, nil
+			}
+			action := "disable"
+			alreadyCode := "already_disabled"
+			if enabled {
+				action = "enable"
+				alreadyCode = "already_enabled"
+			}
+			res, err := accountsRepo.BatchUpdate(ctx, accounts.AccountBatchUpdateInput{
+				AccountIDs:    []string{accountID},
+				HasAccountIDs: true,
+				Action:        action,
+			}, accounts.WriteMeta{}, accounts.Actor{ID: "admin-job"})
+			if err != nil {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					return ops.AccountActionOutcome{}, err
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: action + "_error",
+					Message:    ops.SanitizeText(err.Error(), 512),
+				}, nil
+			}
+			if res.Updated == 0 {
+				if len(res.Errors) > 0 {
+					return ops.AccountActionOutcome{
+						Status:     ops.ItemStatusSkipped,
+						ReasonCode: "account_not_found",
+						Message:    "account not found",
+					}, nil
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusSkipped,
+					ReasonCode: alreadyCode,
+					Result:     map[string]any{"updated": 0, "generation": res.Generation},
+				}, nil
+			}
+			return ops.AccountActionOutcome{
+				Status: ops.ItemStatusSucceeded,
+				Result: map[string]any{"updated": res.Updated, "generation": res.Generation},
+			}, nil
+		},
+		BindAccountGroup: func(ctx context.Context, accountID string, groupID string) (ops.AccountActionOutcome, error) {
+			if accountGroups == nil {
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "account_groups_unavailable",
+					Message:    "account groups repository is not configured",
+				}, nil
+			}
+			res, err := accountGroups.Bind(ctx, accounts.AccountGroupBind{
+				AccountIDs:    []string{accountID},
+				HasAccountIDs: true,
+				GroupID:       groupID,
+			}, accounts.WriteMeta{}, accounts.Actor{ID: "admin-job"})
+			if err != nil {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					return ops.AccountActionOutcome{}, err
+				}
+				var notFound *accounts.NotFoundError
+				if errors.As(err, &notFound) {
+					return ops.AccountActionOutcome{
+						Status:     ops.ItemStatusFailed,
+						ReasonCode: "group_not_found",
+						Message:    ops.SanitizeText(notFound.Message, 512),
+					}, nil
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "group_error",
+					Message:    ops.SanitizeText(err.Error(), 512),
+				}, nil
+			}
+			if res.Updated == 0 {
+				if len(res.Errors) > 0 {
+					return ops.AccountActionOutcome{
+						Status:     ops.ItemStatusSkipped,
+						ReasonCode: "account_not_found",
+						Message:    "account not found",
+					}, nil
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusSkipped,
+					ReasonCode: "already_in_group",
+					Result:     map[string]any{"updated": 0, "group_id": res.GroupID, "generation": res.Generation},
+				}, nil
+			}
+			return ops.AccountActionOutcome{
+				Status: ops.ItemStatusSucceeded,
+				Result: map[string]any{"updated": res.Updated, "group_id": res.GroupID, "generation": res.Generation},
+			}, nil
+		},
+		DeleteAccount: func(ctx context.Context, accountID string) (ops.AccountActionOutcome, error) {
+			if accountsRepo == nil {
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "accounts_repo_unavailable",
+					Message:    "accounts repository is not configured",
+				}, nil
+			}
+			res, err := accountsRepo.Delete(ctx, accounts.AccountDeleteInput{
+				AccountIDs:    []string{accountID},
+				HasAccountIDs: true,
+			}, accounts.WriteMeta{}, accounts.Actor{ID: "admin-job"})
+			if err != nil {
+				if errors.Is(err, context.Canceled) && ctx.Err() != nil {
+					return ops.AccountActionOutcome{}, err
+				}
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusFailed,
+					ReasonCode: "delete_error",
+					Message:    ops.SanitizeText(err.Error(), 512),
+				}, nil
+			}
+			if res.Removed == 0 {
+				return ops.AccountActionOutcome{
+					Status:     ops.ItemStatusSkipped,
+					ReasonCode: "account_not_found",
+					Message:    "account already deleted or not found",
+				}, nil
+			}
+			return ops.AccountActionOutcome{
+				Status: ops.ItemStatusSucceeded,
+				Result: map[string]any{"removed": res.Removed, "generation": res.Generation},
+			}, nil
+		},
+	})
+}
+
 func (c *sqlLogicBackupController) applyBusinessSettings(ctx context.Context, settings map[string]any) error {
 	if c == nil || c.configStore == nil {
 		return nil
@@ -1117,6 +1549,11 @@ func (c *sqlLogicBackupController) reloadAndVerify(ctx context.Context) error {
 	if c.logsDomain != nil {
 		if err := c.logsDomain.Reload(ctx); err != nil {
 			return fmt.Errorf("reload logs domain: %w", err)
+		}
+	}
+	if c.callRecords != nil {
+		if err := c.callRecords.ReloadGeneration(ctx); err != nil {
+			return fmt.Errorf("reload call records generation: %w", err)
 		}
 	}
 	// 6. 刷新任务账本并执行启动级安全对账（Q5 防重阻止重复结算与重提）。

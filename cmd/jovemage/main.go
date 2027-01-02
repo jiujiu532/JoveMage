@@ -50,7 +50,9 @@ func parseOptions(args []string) (app.Options, error) {
 }
 
 func defaultWebRoot() string {
-	for _, candidate := range []string{"web_dist", "web-vue/dist"} {
+	// B3 默认入口优先加载发行打包目录 web_dist，其次回落本地 React 19 控制台构建目录 frontend/dist；
+	// 同二进制应急回退旧 Vue 控制台时可显式传入 -web-root web-vue/dist。
+	for _, candidate := range []string{"web_dist", "frontend/dist"} {
 		if info, err := os.Stat(candidate); err == nil && info.IsDir() {
 			return candidate
 		}

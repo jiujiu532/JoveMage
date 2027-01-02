@@ -15,6 +15,13 @@ import {
   type AccountGroupsCatalog,
   type AccountGroupSaveInput,
   type AccountGroupSaveResult,
+  type AccountJobAction,
+  type AccountJobParams,
+  type AccountJobPreviewRequest,
+  type AccountJobPreviewResult,
+  type AccountJobScope,
+  type AccountJobSubmitRequest,
+  type AccountJobSubmitResult,
   type AccountListQuery,
   type AccountListResult,
   type AccountPoolSummary,
@@ -28,12 +35,36 @@ import {
   type AccountUpdateResult,
   type AccountUsageSnapshot,
   type AccountWriteMeta,
+  type AdminOperationCancelResult,
+  type AdminOperationDetailResult,
+  type AdminOperationItemsQuery,
+  type AdminOperationItemsResult,
+  type AdminOperationListQuery,
+  type AdminOperationListResult,
   type ApiKeyCreateInput,
   type ApiKeyDeleteResult,
   type ApiKeyListSnapshot,
   type ApiKeyMutationResult,
   type ApiKeyUpdateInput,
   type ApiKeyWriteControlInput,
+  BACKUP_INCLUDE_KEYS,
+  type BackupCreateInput,
+  type BackupCreateResult,
+  type BackupDownloadResult,
+  type BackupInspectInput,
+  type BackupInspectPreview,
+  type BackupListSnapshot,
+  type BackupRestoreInput,
+  type BackupRestoreResult,
+  type BackupSettingsSnapshot,
+  type BackupSettingsUpdateInput,
+  type BackupSettingsUpdateResult,
+  type BackupUploadResult,
+  type CallRecordDetail,
+  type CallRecordsDeleteInput,
+  type CallRecordsDeleteResult,
+  type CallRecordsListQuery,
+  type CallRecordsListResult,
   type ChannelBalanceRollup,
   type ChannelCatalogEntry,
   type ChannelCatalogSnapshot,
@@ -54,10 +85,15 @@ import {
   type GalleryUpdateTagsInput,
   type GalleryUpdateTagsResult,
   type ImageStorageNodesSnapshot,
+  type ImageStorageSettingsSnapshot,
+  type ImageStorageSettingsUpdateInput,
+  type ImageStorageSettingsUpdateResult,
   type ImageStorageSummary,
   type ImageTaskDetailResponse,
   type ImageTasksListResponse,
   type ImageTasksQuery,
+  type MediaSyncJobsListResult,
+  type MediaSyncJobsQuery,
   type ModelCatalogSnapshot,
   type ModelShareItem,
   type MonitorCallDetailResult,
@@ -94,6 +130,10 @@ import {
   type RevealedAccountCredentials,
   type RuntimeLogsQuery,
   type RuntimeLogsResponse,
+  type SecurityIpPolicySnapshot,
+  type SecurityIpPolicyUpdateInput,
+  type SecurityIpPolicyUpdateResult,
+  type StorageInfoSnapshot,
   type StorageReconcileInput,
   type StorageReconcileResult,
   type StorageRetentionRunResult,
@@ -106,6 +146,12 @@ import {
   type SystemLogsDeleteResult,
   type SystemLogsQuery,
   type SystemLogsResponse,
+  type SystemSettingsPatch,
+  type SystemSettingsSnapshot,
+  type SystemSettingsUpdateInput,
+  type SystemSettingsUpdateResult,
+  type WebdavNodeTestInput,
+  type WebdavNodeTestResult,
 } from '@/contracts/console'
 import {
   DIAGNOSTIC_MAX_EDIT_IMAGES,
@@ -119,10 +165,22 @@ import {
   isDiagnosticChannelEditSupported,
   validateDiagnosticPrompt,
 } from '@/lib/diagnosticValidation'
-import { isValidGeneration } from '@/lib/ipPolicyValidation'
+import {
+  isValidGeneration,
+  validateSingleIpOrCidr,
+} from '@/lib/ipPolicyValidation'
 import { isValidOpsTaskId } from '@/lib/opsHandoff'
 import { parseAccountsPageSize } from '@/lib/preferences'
 import type { AccountChannel, AccountChannelFilter } from '@/lib/routes'
+import {
+  isBlankOrSentinelPassword,
+  normalizeWebdavNodeUrl,
+  normalizeWebdavRootPath,
+  validatePublicBaseUrl,
+  validateWebdavNodeId,
+  validateWebdavNodeUrl,
+  validateWebdavRootPath,
+} from '@/lib/storageValidation'
 import type { RealAuthRuntime } from './authService'
 import {
   createAbortError,
@@ -133,6 +191,7 @@ import {
   MAX_PROXY_NODE_IMAGE_CONCURRENCY,
   MAX_PROXY_ROTATION_MINUTES,
   RETAINED_CHANNELS,
+  containsEmbeddedCredential,
   looksLikeCredentialString,
   parseAccountBatchUpdateResponse,
   parseAccountClearCooldownResponse,
@@ -143,14 +202,30 @@ import {
   parseAccountGroupsCatalogResponse,
   parseAccountGroupsResponse,
   parseAccountGroupUpsertResponse,
+  parseAccountJobPreviewResponse,
+  parseAccountJobSubmitResponse,
   parseAccountPoolSummaryResponse,
   parseAccountProbeResponse,
   parseAccountRefreshResponse,
   parseAccountUpdateResponse,
+  parseAdminOperationCancelResponse,
+  parseAdminOperationDetailResponse,
+  parseAdminOperationItemsResponse,
+  parseAdminOperationsListResponse,
   parseApiKeyDeleteResponse,
   parseApiKeySecretWriteResponse,
   parseApiKeysListResponse,
   parseApiKeyUpdateResponse,
+  parseBackupCreateResponse,
+  parseBackupInspectResponse,
+  parseBackupListResponse,
+  parseBackupRestoreResponse,
+  parseBackupSettingsResponse,
+  parseBackupSettingsUpdateResponse,
+  parseBackupUploadResponse,
+  parseCallRecordDetailResponse,
+  parseCallRecordsDeleteResponse,
+  parseCallRecordsListResponse,
   parseChannelUsageResponse,
   parseChannelsResponse,
   parseDiagnosticImageResponse,
@@ -159,10 +234,13 @@ import {
   parseGalleryTagsResponse,
   parseGalleryUpdateTagsResponse,
   parseImageStorageNodesSettingsResponse,
+  parseImageStorageSettingsResponse,
+  parseImageStorageSettingsUpdateResponse,
   parseImageStorageSummaryResponse,
   parseImageTaskDetailResponse,
   parseImageTasksListResponse,
   parseLogsOverviewResponse,
+  parseMediaSyncJobsResponse,
   parseModelCatalogResponse,
   parseMonitorRealtimeDetailResponse,
   parseMonitorRealtimeDetailWithMetaResponse,
@@ -183,16 +261,22 @@ import {
   parseProxyTestResponse,
   parseResolvePendingVerificationResponse,
   parseRuntimeLogsResponse,
+  parseSecurityIpPolicyResponse,
+  parseSecurityIpPolicyUpdateResponse,
+  parseStorageInfoResponse,
   parseStorageReconcileResponse,
   parseStorageRetentionRunResponse,
   parseStorageSyncHistoryResponse,
   parseStorageSyncRetryResponse,
   parseStorageSyncStatusResponse,
   parseSystemLogsDeleteResponse,
+  parseSystemSettingsResponse,
+  parseSystemSettingsUpdateResponse,
   parseSystemLogsResponse,
   parseTaskCancelResponse,
   parseTaskSnapshotResponse,
   parseTasksListResponse,
+  parseWebdavTestResponse,
   projectAccountsListResponse,
   type ChannelAccountSummaryDto,
   type ProjectedAdminAccount,
@@ -643,7 +727,8 @@ function assertValidOpaqueId(
     trimmed === '.' ||
     trimmed === '..' ||
     containsAsciiControlChar(rawId) ||
-    looksLikeCredentialString(trimmed)
+    looksLikeCredentialString(trimmed) ||
+    containsEmbeddedCredential(trimmed)
   ) {
     throw new ConsoleServiceError({
       kind: 'validation',
@@ -737,7 +822,10 @@ function validateNonEmptyOpaqueIds(
     if (typeof raw !== 'string') continue
     const trimmed = raw.trim()
     if (!trimmed) continue
-    if (looksLikeCredentialString(trimmed)) {
+    if (
+      looksLikeCredentialString(trimmed) ||
+      containsEmbeddedCredential(trimmed)
+    ) {
       throw new ConsoleServiceError({
         kind: 'validation',
         code: 'invalid_account_id',
@@ -816,6 +904,173 @@ function extractRawCredentialString(value: unknown): string | undefined {
   const trimmed = value.trim()
   if (!trimmed || trimmed === '[REDACTED]') return undefined
   return trimmed
+}
+
+const VALID_ACCOUNT_JOB_ACTIONS = new Set<AccountJobAction>([
+  'probe',
+  'refresh',
+  'enable',
+  'disable',
+  'group',
+  'delete',
+])
+
+function assertValidAccountJobAction(action: unknown): AccountJobAction {
+  if (
+    typeof action !== 'string' ||
+    !VALID_ACCOUNT_JOB_ACTIONS.has(action as AccountJobAction)
+  ) {
+    throw new ConsoleServiceError({
+      kind: 'validation',
+      code: 'invalid_request',
+      message: '不支持的账号批量作业动作。',
+      outcomeUnknown: false,
+    })
+  }
+  return action as AccountJobAction
+}
+
+function serializeAccountJobScopeToWire(
+  scope: AccountJobScope,
+  actionLabel: string,
+): Record<string, unknown> {
+  if (scope.kind === 'single') {
+    const safeId = assertValidOpaqueId(scope.accountId, actionLabel)
+    return {
+      kind: 'single',
+      account_id: safeId,
+    }
+  }
+  if (scope.kind === 'ids') {
+    const ids = validateNonEmptyOpaqueIds(scope.accountIds, actionLabel)
+    return {
+      kind: 'ids',
+      ids,
+    }
+  }
+  if (scope.kind === 'filter') {
+    const raw = scope.filter ?? {}
+    const filter: Record<string, string> = {
+      status_mode: raw.statusMode === 'stored' ? 'stored' : 'effective',
+    }
+    const channel = (raw.channel ?? raw.channelId)?.trim()
+    if (channel && channel.toLowerCase() !== 'all') {
+      filter.channel = channel
+    }
+    const sourceType = raw.sourceType?.trim()
+    if (sourceType && sourceType.toLowerCase() !== 'all') {
+      filter.source_type = sourceType
+    }
+    const status = raw.status?.trim()
+    if (status && status.toLowerCase() !== 'all') {
+      filter.status = status
+    }
+    const groupId = raw.groupId?.trim()
+    if (groupId && groupId.toLowerCase() !== 'all') {
+      filter.group_id = groupId
+    }
+    const keyword = raw.keyword?.trim()
+    if (keyword) {
+      if (
+        looksLikeCredentialString(keyword) ||
+        containsEmbeddedCredential(keyword)
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'credential_search_forbidden',
+          message:
+            '不支持使用凭据原文作为筛选关键词，请改用账号邮箱、ID 或分组。',
+          outcomeUnknown: false,
+        })
+      }
+      filter.keyword = keyword
+    }
+    return {
+      kind: 'filter',
+      filter,
+    }
+  }
+  throw new ConsoleServiceError({
+    kind: 'validation',
+    code: 'invalid_request',
+    message: '账号批量作业范围仅支持 filter、ids 或 single。',
+    outcomeUnknown: false,
+  })
+}
+
+function isBroadFilterScopeForDelete(scope: AccountJobScope): {
+  isAllPool: boolean
+  isChannelOnly: boolean
+} {
+  if (scope.kind !== 'filter') {
+    return { isAllPool: false, isChannelOnly: false }
+  }
+  const raw = scope.filter ?? {}
+  const hasChannel = Boolean(
+    (raw.channel && raw.channel.trim().toLowerCase() !== 'all') ||
+      (raw.channelId && raw.channelId.trim().toLowerCase() !== 'all') ||
+      (raw.sourceType && raw.sourceType.trim().toLowerCase() !== 'all'),
+  )
+  const hasNarrowFilter = Boolean(
+    (raw.status && raw.status.trim().toLowerCase() !== 'all') ||
+      (raw.groupId && raw.groupId.trim().toLowerCase() !== 'all') ||
+      (raw.keyword && raw.keyword.trim().length > 0),
+  )
+  if (!hasChannel && !hasNarrowFilter) {
+    return { isAllPool: true, isChannelOnly: false }
+  }
+  if (hasChannel && !hasNarrowFilter) {
+    return { isAllPool: false, isChannelOnly: true }
+  }
+  return { isAllPool: false, isChannelOnly: false }
+}
+
+function serializeAccountJobParamsToWire(
+  action: AccountJobAction,
+  params: AccountJobParams | undefined,
+  mode: 'preview' | 'submit',
+): Record<string, unknown> | undefined {
+  if (action === 'group') {
+    const rawGroupId = params?.groupId?.trim() ?? ''
+    const isClear =
+      params?.clearGroup === true || rawGroupId === UNGROUPED_ACCOUNT_GROUP_ID
+    if (isClear) {
+      return { clear_group: true }
+    }
+    if (!rawGroupId) {
+      throw new ConsoleServiceError({
+        kind: 'validation',
+        code: 'invalid_request',
+        message: '分组作业必须指定目标分组或选择取消分组。',
+        outcomeUnknown: false,
+      })
+    }
+    return { group_id: rawGroupId }
+  }
+
+  if (action === 'delete') {
+    if (mode === 'preview') {
+      return undefined
+    }
+    if (params?.confirmDelete !== true) {
+      throw new ConsoleServiceError({
+        kind: 'validation',
+        code: 'confirmation_required',
+        message: '删除作业缺少显式确认标记，已中止提交。',
+        outcomeUnknown: false,
+      })
+    }
+    const out: Record<string, unknown> = {
+      confirm_delete: true,
+    }
+    const phrase = params.confirmPhrase?.trim()
+    if (phrase) {
+      out.confirm_phrase = phrase
+    }
+    return out
+  }
+
+  return undefined
 }
 
 function extractRevealedFromRawPage(
@@ -1313,7 +1568,11 @@ export function createRealDataSource(
       signal?: AbortSignal,
     ): Promise<AccountListResult> => {
       const trimmedSearch = query.search.trim()
-      if (trimmedSearch.length > 0 && looksLikeCredentialString(trimmedSearch)) {
+      if (
+        trimmedSearch.length > 0 &&
+        (looksLikeCredentialString(trimmedSearch) ||
+          containsEmbeddedCredential(trimmedSearch))
+      ) {
         throw new ConsoleServiceError({
           kind: 'validation',
           code: 'credential_search_forbidden',
@@ -1538,7 +1797,11 @@ export function createRealDataSource(
       signal?: AbortSignal,
     ): Promise<OpaqueAccountIdsResult> => {
       const trimmedSearch = query.search?.trim() ?? ''
-      if (trimmedSearch.length > 0 && looksLikeCredentialString(trimmedSearch)) {
+      if (
+        trimmedSearch.length > 0 &&
+        (looksLikeCredentialString(trimmedSearch) ||
+          containsEmbeddedCredential(trimmedSearch))
+      ) {
         throw new ConsoleServiceError({
           kind: 'validation',
           code: 'credential_search_forbidden',
@@ -2693,7 +2956,8 @@ export function createRealDataSource(
         if (
           !trimmed ||
           containsAsciiControlChar(raw) ||
-          looksLikeCredentialString(trimmed)
+          looksLikeCredentialString(trimmed) ||
+          containsEmbeddedCredential(trimmed)
         ) {
           throw new ConsoleServiceError({
             kind: 'validation',
@@ -3242,6 +3506,322 @@ export function createRealDataSource(
     },
 
     // -----------------------------------------------------------------------
+    // C05 独立存储管理：后端健康、节点配置、WebDAV 探测与同步作业分页队列
+    // -----------------------------------------------------------------------
+
+    getStorageInfo: async (
+      signal?: AbortSignal,
+    ): Promise<StorageInfoSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/storage/info', {
+        signal,
+      })
+      try {
+        return parseStorageInfoResponse(res.data)
+      } catch {
+        throw wrapSchemaError('存储后端信息响应格式异常，请稍后重试。')
+      }
+    },
+
+    testWebdavNode: async (
+      input: WebdavNodeTestInput,
+      signal?: AbortSignal,
+    ): Promise<WebdavNodeTestResult> => {
+      const nodeId = input.nodeId?.trim() ?? ''
+      if (nodeId) {
+        const idErr = validateWebdavNodeId(nodeId)
+        if (idErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: idErr,
+            outcomeUnknown: false,
+          })
+        }
+      }
+      const rawUrl = input.url?.trim() ?? ''
+      if (rawUrl) {
+        const urlErr = validateWebdavNodeUrl(rawUrl)
+        if (urlErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: urlErr,
+            outcomeUnknown: false,
+          })
+        }
+      }
+      if (!nodeId && !rawUrl) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '请提供待测试的 WebDAV 节点 ID 或服务地址。',
+          outcomeUnknown: false,
+        })
+      }
+      if (input.rootPath !== undefined) {
+        const rootErr = validateWebdavRootPath(input.rootPath)
+        if (rootErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: rootErr,
+            outcomeUnknown: false,
+          })
+        }
+      }
+
+      const body: Record<string, unknown> = {}
+      if (nodeId) body.node_id = nodeId
+      if (rawUrl) body.url = normalizeWebdavNodeUrl(rawUrl)
+      if (input.rootPath !== undefined) {
+        body.root_path = normalizeWebdavRootPath(input.rootPath)
+      }
+      if (input.username !== undefined) {
+        body.username = input.username.trim()
+      }
+      // 严禁把脱敏占位符（******** / [REDACTED]）当作密码发出；留空则省略字段交由后端同源安全沿用
+      if (!isBlankOrSentinelPassword(input.password)) {
+        body.password = String(input.password).trim()
+      }
+
+      const res = await authRuntime.protectedPost('/api/storage/webdav/test', {
+        body,
+        timeoutMs: PROXY_TEST_TIMEOUT_MS,
+        signal,
+      })
+      try {
+        return parseWebdavTestResponse(res.data)
+      } catch {
+        throw wrapSchemaError('WebDAV 连通性测试响应格式异常，请稍后重试。')
+      }
+    },
+
+    listMediaSyncJobs: async (
+      query?: MediaSyncJobsQuery,
+      signal?: AbortSignal,
+    ): Promise<MediaSyncJobsListResult> => {
+      const params: Record<string, string | number | boolean> = {}
+
+      const cleanSafeParam = (raw: string | undefined, label: string) => {
+        const trimmed = raw?.trim() ?? ''
+        if (!trimmed) return ''
+        if (
+          looksLikeCredentialString(trimmed) ||
+          containsEmbeddedCredential(trimmed) ||
+          containsAsciiControlChar(trimmed)
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'credential_search_forbidden',
+            message: `不支持使用凭据原文或控制字符作为${label}筛选同步队列。`,
+            outcomeUnknown: false,
+          })
+        }
+        return trimmed
+      }
+
+      const status = query?.status?.trim() ?? ''
+      if (status && status !== 'all') {
+        params.status = status
+      }
+      const nodeId = cleanSafeParam(query?.nodeId, '节点 ID')
+      if (nodeId && nodeId !== 'all') {
+        params.node_id = nodeId
+      }
+      const batchId = cleanSafeParam(query?.batchId, '批次 ID')
+      if (batchId && batchId !== 'all') {
+        params.batch_id = batchId
+      }
+      const rel = cleanSafeParam(query?.rel, '图片相对路径')
+      if (rel) {
+        params.rel = rel
+      }
+      if (query?.sourceKind === 'local' || query?.sourceKind === 'staging') {
+        params.source_kind = query.sourceKind
+      }
+      const q = cleanSafeParam(query?.q, '搜索关键词')
+      if (q) {
+        params.q = q
+      }
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        typeof query?.pageSize === 'number' &&
+        Number.isSafeInteger(query.pageSize) &&
+        query.pageSize >= 1
+      ) {
+        params.page_size = Math.min(200, query.pageSize)
+      }
+
+      const res = await authRuntime.protectedGet('/api/images/sync/jobs', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseMediaSyncJobsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('同步作业队列分页响应格式异常，请稍后重试。')
+      }
+    },
+
+    getImageStorageSettings: async (
+      signal?: AbortSignal,
+    ): Promise<ImageStorageSettingsSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/settings', { signal })
+      try {
+        return parseImageStorageSettingsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('图片存储配置响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateImageStorageSettings: async (
+      input: ImageStorageSettingsUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<ImageStorageSettingsUpdateResult> => {
+      const mode = input.mode
+      if (mode !== 'local' && mode !== 'both' && mode !== 'webdav') {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '不支持的图片存储模式，仅支持 local、both 或 webdav。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const pubUrlErr = validatePublicBaseUrl(input.publicBaseUrl)
+      if (pubUrlErr) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: pubUrlErr,
+          outcomeUnknown: false,
+        })
+      }
+
+      const validateDays = (val: number, label: string): number => {
+        if (
+          typeof val !== 'number' ||
+          !Number.isSafeInteger(val) ||
+          val < 0
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `${label}必须为大于等于 0 的整数（0 表示永久保留）。`,
+            outcomeUnknown: false,
+          })
+        }
+        return val
+      }
+
+      const localDays = validateDays(input.localRetentionDays, '本地原图保留天数')
+      const webdavDays = validateDays(
+        input.webdavRetentionDays,
+        'WebDAV 远端原图保留天数',
+      )
+      const thumbDays = validateDays(
+        input.thumbnailRetentionDays,
+        '缩略图缓存保留天数',
+      )
+
+      const seenIds = new Set<string>()
+      const wireNodes: Record<string, unknown>[] = []
+      for (const node of input.nodes) {
+        const id = node.id.trim()
+        const idErr = validateWebdavNodeId(id)
+        if (idErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: idErr,
+            outcomeUnknown: false,
+          })
+        }
+        const lowerId = id.toLowerCase()
+        if (seenIds.has(lowerId)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `节点 ID「${id}」重复，请使用唯一稳定标识。`,
+            outcomeUnknown: false,
+          })
+        }
+        seenIds.add(lowerId)
+
+        const urlErr = validateWebdavNodeUrl(node.url)
+        if (urlErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `节点「${node.name || id}」：${urlErr}`,
+            outcomeUnknown: false,
+          })
+        }
+        const rootErr = validateWebdavRootPath(node.rootPath)
+        if (rootErr) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `节点「${node.name || id}」：${rootErr}`,
+            outcomeUnknown: false,
+          })
+        }
+
+        // 严禁下发 has_password 或任何旧顶层 webdav_* 键；密码留空或命中哨兵时直接省略
+        const wireNode: Record<string, unknown> = {
+          id,
+          name: node.name.trim() || id,
+          url: normalizeWebdavNodeUrl(node.url),
+          root_path: normalizeWebdavRootPath(node.rootPath),
+          username: node.username.trim(),
+          enabled: Boolean(node.enabled),
+        }
+        if (!isBlankOrSentinelPassword(node.password)) {
+          wireNode.password = String(node.password).trim()
+        }
+        wireNodes.push(wireNode)
+      }
+
+      // 严格单域增量补丁：仅包含 patch.image_storage，绝不夹带 proxy / fallback_proxy / backup / 5 个旧 webdav_* 顶层键
+      const imageStoragePatch: Record<string, unknown> = {
+        mode,
+        enabled: mode !== 'local',
+        default_node_id: input.defaultNodeId.trim(),
+        public_base_url: input.publicBaseUrl.trim().replace(/\/+$/, ''),
+        local_retention_days: localDays,
+        webdav_retention_days: webdavDays,
+        thumbnail_retention_days: thumbDays,
+        webdav_auto_cleanup: Boolean(input.webdavAutoCleanup),
+        nodes: wireNodes,
+      }
+
+      const body: Record<string, unknown> = {
+        patch: {
+          image_storage: imageStoragePatch,
+        },
+      }
+      attachRequiredControlMeta(body, input, '保存图片存储配置')
+
+      const res = await authRuntime.protectedPost('/api/settings', {
+        body,
+        signal,
+      })
+      try {
+        return parseImageStorageSettingsUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存图片存储配置响应格式异常，无法确认是否已生效，请刷新存储配置核实状态。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
     // F4 实时模型目录、单图诊断与待核验条件裁决
     // -----------------------------------------------------------------------
 
@@ -3708,6 +4288,1190 @@ export function createRealDataSource(
       }
 
       return parsed
+    },
+
+    // -----------------------------------------------------------------------
+    // C02 账号并行作业与通用管理操作底座（/api/account-jobs* & /api/admin-operations*）
+    // -----------------------------------------------------------------------
+
+    previewAccountJob: async (
+      input: AccountJobPreviewRequest,
+      signal?: AbortSignal,
+    ): Promise<AccountJobPreviewResult> => {
+      const action = assertValidAccountJobAction(input.action)
+      const wireScope = serializeAccountJobScopeToWire(
+        input.scope,
+        '预览账号作业',
+      )
+      const wireParams = serializeAccountJobParamsToWire(
+        action,
+        input.params,
+        'preview',
+      )
+      const body: Record<string, unknown> = {
+        action,
+        scope: wireScope,
+      }
+      if (wireParams !== undefined) {
+        body.params = wireParams
+      }
+
+      const res = await authRuntime.protectedPost('/api/account-jobs/preview', {
+        body,
+        signal,
+      })
+      try {
+        return parseAccountJobPreviewResponse(res.data)
+      } catch {
+        throw wrapSchemaError('账号作业预览响应格式异常，请稍后重试。')
+      }
+    },
+
+    submitAccountJob: async (
+      input: AccountJobSubmitRequest,
+      signal?: AbortSignal,
+    ): Promise<AccountJobSubmitResult> => {
+      const action = assertValidAccountJobAction(input.action)
+      const previewDigest = input.previewDigest.trim()
+      if (!previewDigest) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '缺少预览摘要（preview_digest），请先重新预览后再提交。',
+          outcomeUnknown: false,
+        })
+      }
+      const wireScope = serializeAccountJobScopeToWire(
+        input.scope,
+        '提交账号作业',
+      )
+      // 仅对明显空 filter（全池）或仅 channel filter（等价整渠道）的删除强制核验短语，绝不误拒合法细分筛选删除
+      if (action === 'delete') {
+        const { isAllPool, isChannelOnly } = isBroadFilterScopeForDelete(
+          input.scope,
+        )
+        if (
+          (isAllPool || isChannelOnly) &&
+          input.params?.confirmPhrase?.trim() !== 'DELETE'
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'confirmation_phrase_required',
+            message: isAllPool
+              ? '全池范围删除必须提供确认短语 DELETE，已中止提交。'
+              : '仅限定单渠道的范围删除等价整渠道删除，必须提供确认短语 DELETE，已中止提交。',
+            outcomeUnknown: false,
+          })
+        }
+      }
+      const wireParams = serializeAccountJobParamsToWire(
+        action,
+        input.params,
+        'submit',
+      )
+      const body: Record<string, unknown> = {
+        action,
+        scope: wireScope,
+        preview_digest: previewDigest,
+      }
+      if (wireParams !== undefined) {
+        body.params = wireParams
+      }
+      if (
+        input.expectedGeneration !== undefined &&
+        isValidGeneration(input.expectedGeneration)
+      ) {
+        body.expected_generation = input.expectedGeneration
+      }
+      const cleanIdempotencyKey = input.idempotencyKey?.trim()
+      if (cleanIdempotencyKey) {
+        body.idempotency_key = cleanIdempotencyKey
+      }
+
+      const res = await authRuntime.protectedPost('/api/account-jobs', {
+        body,
+        signal,
+      })
+      try {
+        return parseAccountJobSubmitResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '提交账号批量作业响应格式异常，无法确认作业是否已受理，请刷新任务抽屉核查，切勿重复提交。',
+        )
+      }
+    },
+
+    listAdminOperations: async (
+      query?: AdminOperationListQuery,
+      signal?: AbortSignal,
+    ): Promise<AdminOperationListResult> => {
+      const params: Record<string, string | number | boolean> = {}
+      const addTrimmed = (key: string, val?: string) => {
+        const trimmed = val?.trim()
+        if (trimmed) params[key] = trimmed
+      }
+      addTrimmed('module', query?.module)
+      addTrimmed('action', query?.action)
+      addTrimmed('status', query?.status)
+      addTrimmed('kind', query?.kind)
+      if (
+        query?.actorType === 'admin' ||
+        query?.actorType === 'unauthenticated_security'
+      ) {
+        params.actor_type = query.actorType
+      }
+      const rawOperationId = query?.operationId?.trim()
+      if (rawOperationId) {
+        const safeOperationId = assertValidOpaqueId(
+          rawOperationId,
+          '检索管理操作',
+          {
+            entityLabel: '管理操作',
+            code: 'invalid_operation_id',
+          },
+        )
+        if (safeOperationId.length > 64) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_operation_id',
+            message: '管理操作 ID 长度不能超过 64 位。',
+            outcomeUnknown: false,
+          })
+        }
+        params.operation_id = safeOperationId
+      }
+      const rawIdempotencyKey = query?.idempotencyKey?.trim()
+      if (rawIdempotencyKey) {
+        if (
+          looksLikeCredentialString(rawIdempotencyKey) ||
+          containsEmbeddedCredential(rawIdempotencyKey) ||
+          containsAsciiControlChar(rawIdempotencyKey) ||
+          rawIdempotencyKey.length > 128
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_idempotency_key',
+            message: '幂等键格式无效或包含敏感凭据特征，已拒绝检索。',
+            outcomeUnknown: false,
+          })
+        }
+        params.idempotency_key = rawIdempotencyKey
+      }
+      addTrimmed('target_type', query?.targetType)
+      const rawTargetId = query?.targetId?.trim()
+      if (rawTargetId) {
+        if (
+          looksLikeCredentialString(rawTargetId) ||
+          containsEmbeddedCredential(rawTargetId) ||
+          containsAsciiControlChar(rawTargetId)
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'credential_search_forbidden',
+            message: '不支持使用凭据原文作为目标 ID 检索管理操作记录。',
+            outcomeUnknown: false,
+          })
+        }
+        params.target_id = rawTargetId
+      }
+
+      const q = query?.q?.trim()
+      if (q) {
+        if (looksLikeCredentialString(q) || containsEmbeddedCredential(q)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'credential_search_forbidden',
+            message: '不支持使用凭据原文检索管理操作记录。',
+            outcomeUnknown: false,
+          })
+        }
+        params.q = q
+      }
+      if (
+        typeof query?.startMs === 'number' &&
+        Number.isSafeInteger(query.startMs) &&
+        query.startMs >= 0
+      ) {
+        params.start_ms = query.startMs
+      }
+      if (
+        typeof query?.endMs === 'number' &&
+        Number.isSafeInteger(query.endMs) &&
+        query.endMs >= 0
+      ) {
+        params.end_ms = query.endMs
+      }
+      if (query?.includePreviousGenerations === true) {
+        params.include_previous_generations = true
+      }
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        typeof query?.pageSize === 'number' &&
+        Number.isSafeInteger(query.pageSize) &&
+        query.pageSize >= 1
+      ) {
+        params.page_size = Math.min(500, query.pageSize)
+      }
+
+      const res = await authRuntime.protectedGet('/api/admin-operations', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseAdminOperationsListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('管理操作列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    getAdminOperationDetail: async (
+      operationId: string,
+      signal?: AbortSignal,
+    ): Promise<AdminOperationDetailResult> => {
+      const safeId = assertValidOpaqueId(operationId, '查看管理操作详情', {
+        entityLabel: '管理操作',
+        code: 'invalid_operation_id',
+      })
+      const res = await authRuntime.protectedGet(
+        `/api/admin-operations/${encodeURIComponent(safeId)}`,
+        { signal },
+      )
+      try {
+        return parseAdminOperationDetailResponse(res.data)
+      } catch {
+        throw wrapSchemaError('管理操作详情响应格式异常，请稍后重试。')
+      }
+    },
+
+    listAdminOperationItems: async (
+      operationId: string,
+      query?: AdminOperationItemsQuery,
+      signal?: AbortSignal,
+    ): Promise<AdminOperationItemsResult> => {
+      const safeId = assertValidOpaqueId(operationId, '查看管理操作明细', {
+        entityLabel: '管理操作',
+        code: 'invalid_operation_id',
+      })
+      const params: Record<string, string | number | boolean> = {}
+      if (query?.status) {
+        params.status = query.status
+      }
+      if (query?.onlyAbnormal === true) {
+        params.only_abnormal = true
+      }
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        typeof query?.pageSize === 'number' &&
+        Number.isSafeInteger(query.pageSize) &&
+        query.pageSize >= 1
+      ) {
+        params.page_size = Math.min(500, query.pageSize)
+      }
+
+      const res = await authRuntime.protectedGet(
+        `/api/admin-operations/${encodeURIComponent(safeId)}/items`,
+        {
+          query: params,
+          signal,
+        },
+      )
+      try {
+        return parseAdminOperationItemsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('管理操作逐项明细响应格式异常，请稍后重试。')
+      }
+    },
+
+    cancelAdminOperation: async (
+      operationId: string,
+      signal?: AbortSignal,
+    ): Promise<AdminOperationCancelResult> => {
+      const safeId = assertValidOpaqueId(operationId, '停止管理操作', {
+        entityLabel: '管理操作',
+        code: 'invalid_operation_id',
+      })
+      const res = await authRuntime.protectedPost(
+        `/api/admin-operations/${encodeURIComponent(safeId)}/cancel`,
+        { signal },
+      )
+      try {
+        return parseAdminOperationCancelResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '停止管理操作响应格式异常，无法确认停止状态，请刷新任务抽屉核查。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // C04 统一调用日志与历史请求链路（/api/calls*）
+    // -----------------------------------------------------------------------
+
+    listCalls: async (
+      query?: CallRecordsListQuery,
+      signal?: AbortSignal,
+    ): Promise<CallRecordsListResult> => {
+      const params: Record<string, string | number | boolean> = {}
+
+      const rejectCredentialLike = (value: string, label: string): string => {
+        const trimmed = value.trim()
+        if (!trimmed) return ''
+        if (
+          looksLikeCredentialString(trimmed) ||
+          containsEmbeddedCredential(trimmed) ||
+          containsAsciiControlChar(trimmed)
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'credential_search_forbidden',
+            message: `不支持使用凭据原文或控制字符作为${label}检索调用日志。`,
+            outcomeUnknown: false,
+          })
+        }
+        return trimmed
+      }
+
+      if (
+        query?.operation === 'models' ||
+        query?.operation === 'generate' ||
+        query?.operation === 'edit' ||
+        query?.operation === 'image'
+      ) {
+        params.operation = query.operation
+      }
+      if (
+        query?.channel === 'chatgpt' ||
+        query?.channel === 'vivify' ||
+        query?.channel === 'igly'
+      ) {
+        params.channel = query.channel
+      }
+      const line = query?.line?.trim().toLowerCase()
+      if (
+        line === 'web' ||
+        line === 'codex' ||
+        line === 'chatgpt_web' ||
+        line === 'chatgpt_codex' ||
+        line === 'vivify' ||
+        line === 'igly'
+      ) {
+        params.line = line
+      }
+      if (
+        query?.status === 'succeeded' ||
+        query?.status === 'partial' ||
+        query?.status === 'pending_verification' ||
+        query?.status === 'rate_limited' ||
+        query?.status === 'failed' ||
+        query?.status === 'cancelled' ||
+        query?.status === 'unknown'
+      ) {
+        params.status = query.status
+      }
+      if (
+        typeof query?.httpStatus === 'number' &&
+        Number.isSafeInteger(query.httpStatus) &&
+        query.httpStatus >= 0 &&
+        query.httpStatus <= 599
+      ) {
+        params.http_status = query.httpStatus
+      }
+      if (
+        typeof query?.minDurationMs === 'number' &&
+        Number.isSafeInteger(query.minDurationMs) &&
+        query.minDurationMs >= 1
+      ) {
+        params.min_duration_ms = query.minDurationMs
+      }
+
+      if (query?.model) {
+        const cleanModel = rejectCredentialLike(query.model, '模型名')
+        if (cleanModel) params.model = cleanModel
+      }
+      if (query?.callId) {
+        const safeCallId = assertValidOpaqueId(query.callId, '检索调用日志', {
+          entityLabel: '调用记录',
+          code: 'invalid_call_id',
+        })
+        params.call_id = safeCallId
+      }
+      if (query?.requestId) {
+        const cleanRequestId = rejectCredentialLike(
+          query.requestId,
+          'Request ID',
+        )
+        if (cleanRequestId) params.request_id = cleanRequestId
+      }
+      if (query?.traceId) {
+        const cleanTraceId = rejectCredentialLike(query.traceId, 'Trace ID')
+        if (cleanTraceId) params.trace_id = cleanTraceId
+      }
+      if (query?.taskId) {
+        const cleanTaskId = query.taskId.trim()
+        if (!isValidOpsTaskId(cleanTaskId)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_task_id',
+            message: '任务 ID 格式无效，已拒绝检索调用日志。',
+            outcomeUnknown: false,
+          })
+        }
+        params.task_id = cleanTaskId
+      }
+      if (query?.apiKeyId) {
+        const safeKeyId = assertValidOpaqueId(query.apiKeyId, '检索调用日志', {
+          entityLabel: '应用密钥',
+          code: 'invalid_api_key_id',
+        })
+        params.api_key_id = safeKeyId
+      }
+      if (query?.accountId) {
+        const safeAccountId = assertValidOpaqueId(
+          query.accountId,
+          '检索调用日志',
+          {
+            entityLabel: '账号',
+            code: 'invalid_account_id',
+          },
+        )
+        params.account_id = safeAccountId
+      }
+      if (query?.q) {
+        const cleanQ = rejectCredentialLike(query.q, '搜索关键词')
+        if (cleanQ) params.q = cleanQ
+      }
+      if (
+        typeof query?.startMs === 'number' &&
+        Number.isSafeInteger(query.startMs) &&
+        query.startMs >= 0
+      ) {
+        params.start_ms = query.startMs
+      }
+      if (
+        typeof query?.endMs === 'number' &&
+        Number.isSafeInteger(query.endMs) &&
+        query.endMs >= 0
+      ) {
+        params.end_ms = query.endMs
+      }
+      if (query?.includePreviousGenerations === true) {
+        params.include_previous_generations = true
+      }
+      if (
+        typeof query?.page === 'number' &&
+        Number.isSafeInteger(query.page) &&
+        query.page >= 1
+      ) {
+        params.page = query.page
+      }
+      if (
+        typeof query?.pageSize === 'number' &&
+        Number.isSafeInteger(query.pageSize) &&
+        query.pageSize >= 1
+      ) {
+        params.page_size = Math.min(500, query.pageSize)
+      }
+
+      const res = await authRuntime.protectedGet('/api/calls', {
+        query: params,
+        signal,
+      })
+      try {
+        return parseCallRecordsListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('调用日志列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    getCallDetail: async (
+      callId: string,
+      signal?: AbortSignal,
+    ): Promise<CallRecordDetail> => {
+      const safeId = assertValidOpaqueId(callId, '查看调用详情', {
+        entityLabel: '调用记录',
+        code: 'invalid_call_id',
+      })
+      const res = await authRuntime.protectedGet(
+        `/api/calls/${encodeURIComponent(safeId)}`,
+        { signal },
+      )
+      let parsed: CallRecordDetail
+      try {
+        parsed = parseCallRecordDetailResponse(res.data)
+      } catch {
+        throw wrapSchemaError('调用详情响应格式异常，请稍后重试。')
+      }
+      if (parsed.call.callId !== safeId) {
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          code: 'call_id_mismatch',
+          message:
+            '服务端返回的调用标识与请求目标不一致，已拒绝展示以防错看其他请求。',
+          outcomeUnknown: false,
+        })
+      }
+      return parsed
+    },
+
+    deleteCalls: async (
+      input: CallRecordsDeleteInput,
+      signal?: AbortSignal,
+    ): Promise<CallRecordsDeleteResult> => {
+      const hasCallIds = Array.isArray(input.callIds) && input.callIds.length > 0
+      const hasBeforeMs =
+        typeof input.beforeMs === 'number' &&
+        Number.isSafeInteger(input.beforeMs) &&
+        input.beforeMs >= 1
+
+      if (!hasCallIds && !hasBeforeMs) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '必须明确指定待清理的调用记录 ID 列表或早于的时间点。',
+          outcomeUnknown: false,
+        })
+      }
+      if (hasCallIds && hasBeforeMs) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '按勾选 ID 清理与按时间点清理不可同时提交，请仅选择一种方式。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {}
+      if (hasCallIds) {
+        const deduped: string[] = []
+        const seen = new Set<string>()
+        for (const rawId of input.callIds!) {
+          const safeId = assertValidOpaqueId(rawId, '清理调用日志', {
+            entityLabel: '调用记录',
+            code: 'invalid_call_id',
+          })
+          if (safeId.length > 64) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'invalid_call_id',
+              message: '待清理的调用 ID 长度不能超过 64 位。',
+              outcomeUnknown: false,
+            })
+          }
+          if (!seen.has(safeId)) {
+            seen.add(safeId)
+            deduped.push(safeId)
+          }
+        }
+        if (deduped.length === 0 || deduped.length > 500) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_request',
+            message: '单次按 ID 清理仅支持 1 至 500 条调用记录。',
+            outcomeUnknown: false,
+          })
+        }
+        body.call_ids = deduped
+      } else if (hasBeforeMs) {
+        body.before_ms = input.beforeMs
+      }
+
+      const cleanIdempotencyKey = input.idempotencyKey?.trim()
+      if (cleanIdempotencyKey) {
+        if (
+          looksLikeCredentialString(cleanIdempotencyKey) ||
+          containsEmbeddedCredential(cleanIdempotencyKey) ||
+          containsAsciiControlChar(cleanIdempotencyKey) ||
+          cleanIdempotencyKey.length > 128
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'invalid_idempotency_key',
+            message: '清理请求的幂等键格式非法。',
+            outcomeUnknown: false,
+          })
+        }
+        body.idempotency_key = cleanIdempotencyKey
+      }
+
+      const res = await authRuntime.protectedPost('/api/calls/delete', {
+        body,
+        signal,
+      })
+      try {
+        return parseCallRecordsDeleteResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '清理调用日志响应格式异常，无法确认清理结果，请刷新调用日志列表核对，切勿盲目重放。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // C06 系统设置（基础 / 三渠道 / 图片错误增量补丁）与独立访问控制
+    // -----------------------------------------------------------------------
+
+    getSystemSettings: async (
+      signal?: AbortSignal,
+    ): Promise<SystemSettingsSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/settings', { signal })
+      try {
+        return parseSystemSettingsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('系统设置响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateSystemSettings: async (
+      input: SystemSettingsUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<SystemSettingsUpdateResult> => {
+      const ALLOWED_C06_TOP_KEYS = new Set<string>([
+        'base_url',
+        'log_retention_days',
+        'image_account_concurrency',
+        'image_upscale_enabled',
+        'image_upscale_engine',
+        'auto_remove_invalid_accounts',
+        'auto_remove_rate_limited_accounts',
+        'log_levels',
+        'global_system_prompt',
+        'sensitive_words',
+        'image_model_name',
+        'default_upstream_model_name',
+        'image_codex_model',
+        'image_codex_image_model',
+        'image_codex_timeout_secs',
+        'image_account_daily_limit',
+        'refresh_account_interval_minute',
+        'image_poll_initial_wait_secs',
+        'image_poll_interval_secs',
+        'image_poll_timeout_secs',
+        'image_stream_timeout_secs',
+        'image_timeout_retry_secs',
+        'image_settle_enabled',
+        'image_settle_secs',
+        'image_remove_conversation_after_result',
+        'image_error_friendly_enabled',
+        'image_error_messages',
+        'channels',
+      ])
+      const ALLOWED_C06_CHANNELS = new Set<string>(['chatgpt', 'vivify', 'igly'])
+
+      const rawPatch = input.patch as Record<string, unknown>
+      const cleanPatch: SystemSettingsPatch = {}
+      const rawEntries = Object.entries(rawPatch ?? {})
+      for (const [key, value] of rawEntries) {
+        if (value === undefined) continue
+        if (!ALLOWED_C06_TOP_KEYS.has(key)) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `系统设置增量补丁包含不允许跨域或已移除的字段：${key}`,
+            outcomeUnknown: false,
+          })
+        }
+        if (key === 'channels') {
+          if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'validation_error',
+              message: 'channels 配置补丁格式无效。',
+              outcomeUnknown: false,
+            })
+          }
+          const cleanChannels: Record<string, Record<string, unknown>> = {}
+          for (const [cid, section] of Object.entries(
+            value as Record<string, unknown>,
+          )) {
+            if (section === undefined) continue
+            if (!ALLOWED_C06_CHANNELS.has(cid)) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'validation_error',
+                message: `渠道配置补丁包含不受支持或已移除渠道：${cid}`,
+                outcomeUnknown: false,
+              })
+            }
+            if (
+              typeof section !== 'object' ||
+              section === null ||
+              Array.isArray(section)
+            ) {
+              throw new ConsoleServiceError({
+                kind: 'validation',
+                code: 'validation_error',
+                message: `channels.${cid} 补丁必须为对象。`,
+                outcomeUnknown: false,
+              })
+            }
+            const cleanSection: Record<string, unknown> = {}
+            for (const [sk, sv] of Object.entries(
+              section as Record<string, unknown>,
+            )) {
+              if (sv !== undefined) {
+                cleanSection[sk] = sv
+              }
+            }
+            if (Object.keys(cleanSection).length > 0) {
+              cleanChannels[cid] = cleanSection
+            }
+          }
+          if (Object.keys(cleanChannels).length > 0) {
+            cleanPatch.channels = cleanChannels as SystemSettingsPatch['channels']
+          }
+          continue
+        }
+        ;(cleanPatch as Record<string, unknown>)[key] = value
+      }
+
+      if (Object.keys(cleanPatch).length === 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '未检测到任何系统设置改动，请修改后再保存。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {
+        patch: cleanPatch,
+      }
+      attachRequiredControlMeta(body, input, '保存系统设置')
+
+      const res = await authRuntime.protectedPost('/api/settings', {
+        body,
+        signal,
+      })
+      try {
+        return parseSystemSettingsUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存系统设置响应格式异常，无法确认是否已生效，请刷新设置核实最新配置。',
+        )
+      }
+    },
+
+    getSecurityIpPolicy: async (
+      signal?: AbortSignal,
+    ): Promise<SecurityIpPolicySnapshot> => {
+      const res = await authRuntime.protectedGet('/api/security/ip-policy', {
+        signal,
+      })
+      try {
+        return parseSecurityIpPolicyResponse(res.data)
+      } catch {
+        throw wrapSchemaError('访问控制策略响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateSecurityIpPolicy: async (
+      input: SecurityIpPolicyUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<SecurityIpPolicyUpdateResult> => {
+      const hasIpAccess = input.ipAccess !== undefined
+      const hasTrustedProxies = input.trustedProxies !== undefined
+      if (!hasIpAccess && !hasTrustedProxies) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '请至少提交全局 IP 名单或可信反向代理中的一项改动。',
+          outcomeUnknown: false,
+        })
+      }
+      if (hasIpAccess && !isValidGeneration(input.expectedGlobalGeneration)) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message:
+            '缺少合法的全局名单版本号（expected_global_generation 须为非负整数），已阻止保存以防止盲覆盖，请先刷新策略。',
+          outcomeUnknown: false,
+        })
+      }
+      if (
+        hasTrustedProxies &&
+        !isValidGeneration(input.expectedTrustedProxiesGeneration)
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message:
+            '缺少合法的可信反代版本号（expected_trusted_proxies_generation 须为非负整数），已阻止保存以防止盲覆盖，请先刷新策略。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const validateList = (entries: readonly string[], label: string) => {
+        for (let idx = 0; idx < entries.length; idx += 1) {
+          const item = entries[idx] ?? ''
+          const check = validateSingleIpOrCidr(item)
+          if (!check.valid) {
+            throw new ConsoleServiceError({
+              kind: 'validation',
+              code: 'validation_error',
+              message: `${label} 第 ${idx + 1} 行：${check.reason}`,
+              outcomeUnknown: false,
+            })
+          }
+        }
+      }
+
+      // 独立写请求直达 POST /api/security/ip-policy，按实际改动域提交并绑定对应版本号，严禁借道 POST /api/settings
+      const body: Record<string, unknown> = {}
+      if (hasIpAccess && input.ipAccess) {
+        validateList(input.ipAccess.allow, '全局允许名单（ip_access.allow）')
+        validateList(input.ipAccess.deny, '全局拒绝名单（ip_access.deny）')
+        body.ip_access = {
+          allow: [...input.ipAccess.allow],
+          deny: [...input.ipAccess.deny],
+        }
+        body.expected_global_generation = input.expectedGlobalGeneration
+      }
+      if (hasTrustedProxies && input.trustedProxies) {
+        validateList(input.trustedProxies, '可信反向代理（trusted_proxies）')
+        body.trusted_proxies = [...input.trustedProxies]
+        body.expected_trusted_proxies_generation =
+          input.expectedTrustedProxiesGeneration
+      }
+
+      const res = await authRuntime.protectedPost('/api/security/ip-policy', {
+        body,
+        signal,
+      })
+      try {
+        return parseSecurityIpPolicyUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存访问控制策略响应格式异常，无法确认是否已生效，请先刷新策略核实当前状态。',
+        )
+      }
+    },
+
+    // -----------------------------------------------------------------------
+    // C07 备份恢复独立工作区（/api/backups* & /api/settings backup 段）
+    // -----------------------------------------------------------------------
+
+    listBackups: async (signal?: AbortSignal): Promise<BackupListSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/backups', { signal })
+      try {
+        return parseBackupListResponse(res.data)
+      } catch {
+        throw wrapSchemaError('备份归档列表响应格式异常，请稍后重试。')
+      }
+    },
+
+    createBackup: async (
+      input: BackupCreateInput,
+      signal?: AbortSignal,
+    ): Promise<BackupCreateResult> => {
+      const includeImages = input.includeImages === true
+      const encrypt = input.encrypt === true
+      const body: Record<string, unknown> = {
+        include_images: includeImages,
+        encrypt,
+      }
+      if (encrypt) {
+        const passphrase = input.passphrase ?? ''
+        const confirmPassphrase = input.confirmPassphrase ?? ''
+        if (!passphrase.trim()) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: '开启加密备份时必须填写非空备份密码。',
+            outcomeUnknown: false,
+          })
+        }
+        if (
+          input.confirmPassphrase !== undefined &&
+          passphrase !== confirmPassphrase
+        ) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: '两次输入的备份密码不一致。',
+            outcomeUnknown: false,
+          })
+        }
+        // 密码保留原始字符，绝不 trim
+        body.passphrase = passphrase
+        if (input.confirmPassphrase !== undefined) {
+          body.confirm_passphrase = confirmPassphrase
+        }
+      } else if (input.passphrase && input.passphrase.length > 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '未开启加密开关时不可提交备份密码。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const res = await authRuntime.protectedPost('/api/backups', {
+        body,
+        timeoutMs: 300_000,
+        signal,
+      })
+      try {
+        return parseBackupCreateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '创建备份归档响应格式异常，无法确认是否已落盘，请刷新备份列表核实，切勿盲目重试。',
+        )
+      }
+    },
+
+    uploadBackup: async (
+      file: File,
+      signal?: AbortSignal,
+    ): Promise<BackupUploadResult> => {
+      if (!(file instanceof File) || file.size <= 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '请选择有效的非空备份归档文件（.zip 或 .zip.age）。',
+          outcomeUnknown: false,
+        })
+      }
+      const maxUploadBytes = 512 * 1024 * 1024
+      if (file.size > maxUploadBytes) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'request_too_large',
+          message: '上传备份文件超过 512 MiB 上限，已阻止上传。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const form = new FormData()
+      form.append('file', file, file.name)
+
+      const res = await authRuntime.protectedPost('/api/backups/upload', {
+        body: form,
+        timeoutMs: 300_000,
+        signal,
+      })
+      try {
+        return parseBackupUploadResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '上传备份响应格式异常，无法确认文件是否已落盘，请刷新备份列表核实。',
+        )
+      }
+    },
+
+    inspectBackup: async (
+      input: BackupInspectInput,
+      signal?: AbortSignal,
+    ): Promise<BackupInspectPreview> => {
+      const id = input.id?.trim() ?? ''
+      const fileName = input.fileName?.trim() ?? ''
+      if (!id && !fileName) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '预检备份必须指定备份 ID 或归档文件名。',
+          outcomeUnknown: false,
+        })
+      }
+      const body: Record<string, unknown> = {}
+      if (id) body.id = id
+      if (fileName) body.file_name = fileName
+      // 密码保留原值，空字符串不传
+      if (typeof input.passphrase === 'string' && input.passphrase.length > 0) {
+        body.passphrase = input.passphrase
+      }
+
+      const res = await authRuntime.protectedPost('/api/backups/inspect', {
+        body,
+        timeoutMs: 120_000,
+        signal,
+      })
+      try {
+        return parseBackupInspectResponse(res.data)
+      } catch {
+        throw wrapSchemaError('备份预检响应格式异常，请稍后重新预检。')
+      }
+    },
+
+    restoreBackup: async (
+      input: BackupRestoreInput,
+      signal?: AbortSignal,
+    ): Promise<BackupRestoreResult> => {
+      const id = input.id?.trim() ?? ''
+      const fileName = input.fileName?.trim() ?? ''
+      const expectedSha = input.expectedArchiveSha256.trim()
+      const expectedInstance = input.expectedInstanceId.trim()
+      if (!id && !fileName) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'invalid_request',
+          message: '执行恢复必须指定备份 ID 或归档文件名。',
+          outcomeUnknown: false,
+        })
+      }
+      if (!expectedSha || !expectedInstance) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'confirmation_mismatch',
+          message: '缺少预检绑定的归档摘要或目标实例标识，请先完成预检再确认恢复。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const body: Record<string, unknown> = {
+        confirm_overwrite: input.confirmOverwrite === true,
+        expected_archive_sha256: expectedSha,
+        expected_instance_id: expectedInstance,
+      }
+      if (id) body.id = id
+      if (fileName) body.file_name = fileName
+      if (typeof input.passphrase === 'string' && input.passphrase.length > 0) {
+        body.passphrase = input.passphrase
+      }
+
+      // 严禁自动重试恢复请求；任何超时/网络中断均以 outcomeUnknown=true 返回，要求先核查维护态
+      const res = await authRuntime.protectedPost('/api/backups/restore', {
+        body,
+        timeoutMs: 300_000,
+        signal,
+      })
+      try {
+        return parseBackupRestoreResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '备份恢复响应格式异常，无法确认服务端恢复与维护状态，请先刷新检查维护态与操作记录，切勿重试。',
+        )
+      }
+    },
+
+    downloadBackup: (
+      idOrFileName: string,
+      signal?: AbortSignal,
+    ): Promise<BackupDownloadResult> => {
+      return authRuntime.protectedBackupDownload(idOrFileName, signal)
+    },
+
+    getBackupSettings: async (
+      signal?: AbortSignal,
+    ): Promise<BackupSettingsSnapshot> => {
+      const res = await authRuntime.protectedGet('/api/settings', { signal })
+      try {
+        return parseBackupSettingsResponse(res.data)
+      } catch {
+        throw wrapSchemaError('备份配置响应格式异常，请稍后重试。')
+      }
+    },
+
+    updateBackupSettings: async (
+      input: BackupSettingsUpdateInput,
+      signal?: AbortSignal,
+    ): Promise<BackupSettingsUpdateResult> => {
+      const cfg = input.backup
+      if (
+        !Number.isSafeInteger(cfg.intervalMinutes) ||
+        cfg.intervalMinutes < 1
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '备份间隔（分钟）必须是大于等于 1 的整数。',
+          outcomeUnknown: false,
+        })
+      }
+      if (!Number.isSafeInteger(cfg.rotationKeep) || cfg.rotationKeep < 0) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          code: 'validation_error',
+          message: '保留份数必须是大于等于 0 的整数。',
+          outcomeUnknown: false,
+        })
+      }
+
+      const rawAccessKeyId = cfg.accessKeyId ?? ''
+      const rawSecretAccessKey = cfg.secretAccessKey ?? ''
+      const rawPassphrase = cfg.passphrase ?? ''
+
+      const assertSafeBackupSecretField = (raw: string, label: string) => {
+        if (raw.length > 0 && raw.trim().length === 0) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'validation_error',
+            message: `${label} 不可仅填写空白字符，请留空沿用原值或输入有效新值。`,
+            outcomeUnknown: false,
+          })
+        }
+        const trimmed = raw.trim()
+        if (trimmed === '********' || trimmed.includes('[REDACTED]')) {
+          throw new ConsoleServiceError({
+            kind: 'validation',
+            code: 'masked_value_requires_full_replacement',
+            message: `${label} 不可提交打码占位，请留空沿用原值或输入完整新值。`,
+            outcomeUnknown: false,
+          })
+        }
+      }
+
+      assertSafeBackupSecretField(rawAccessKeyId, 'Access Key ID')
+      assertSafeBackupSecretField(rawSecretAccessKey, 'Secret Access Key')
+      assertSafeBackupSecretField(rawPassphrase, '加密口令')
+
+      const accessKeyId = rawAccessKeyId.trim()
+      const secretAccessKey = rawSecretAccessKey.trim()
+      const passphrase = rawPassphrase.trim()
+
+      const includeWire: Record<string, boolean> = {}
+      for (const key of BACKUP_INCLUDE_KEYS) {
+        includeWire[key] = cfg.include[key] === true
+      }
+
+      const backupPatch: Record<string, unknown> = {
+        enabled: cfg.enabled === true,
+        provider: 'cloudflare_r2',
+        account_id: cfg.accountId.trim(),
+        access_key_id: accessKeyId,
+        has_access_key_id:
+          accessKeyId.length > 0 ? true : cfg.hasAccessKeyId === true,
+        secret_access_key: secretAccessKey,
+        has_secret_access_key:
+          secretAccessKey.length > 0 ? true : cfg.hasSecretAccessKey === true,
+        bucket: cfg.bucket.trim(),
+        prefix: cfg.prefix.trim() || 'backups',
+        interval_minutes: cfg.intervalMinutes,
+        rotation_keep: cfg.rotationKeep,
+        encrypt: cfg.encrypt === true,
+        passphrase,
+        has_passphrase:
+          passphrase.length > 0 ? true : cfg.hasPassphrase === true,
+        include: includeWire,
+      }
+
+      const body: Record<string, unknown> = {
+        patch: { backup: backupPatch },
+      }
+      attachRequiredControlMeta(body, input, '保存远端 R2 备份配置')
+
+      const res = await authRuntime.protectedPost('/api/settings', {
+        body,
+        signal,
+      })
+      try {
+        return parseBackupSettingsUpdateResponse(res.data)
+      } catch {
+        throw wrapWriteSchemaError(
+          '保存备份配置响应格式异常，无法确认是否已生效，请刷新核实最新配置。',
+        )
+      }
     },
 
     // -----------------------------------------------------------------------

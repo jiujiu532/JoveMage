@@ -16,7 +16,7 @@ const __filename = fileURLToPath(import.meta.url)
 
 /**
  * 纯只读离线契约与类型漂移检查：
- * - 校验 admin.json 与 pending.json 的 OpenAPI 3.1、本地 $ref、HEAD 无体与 63/111 基线互斥并集；
+ * - 校验 admin.json 与 pending.json 的 OpenAPI 3.1、本地 $ref、HEAD 无体与 74/128 基线互斥并集；
  * - 校验磁盘 schema.d.ts 无 UTF-8 BOM、无 CRLF，且与内存中重新生成的结果逐字节一致；
  * - 任何失败绝不修改工作树。
  */

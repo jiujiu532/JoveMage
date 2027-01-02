@@ -8,6 +8,7 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -27,11 +28,13 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	reqBody, parseErr := parseAccountRefreshBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_refresh_legacy", "account", "", "同步授权续期", "invalid_request", "账号续期请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -42,6 +45,44 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 		}
 		s.writeAccountsError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
 			"账号授权续期未启用：TokenRefresher 未装配", nil)
+		return
+	}
+	if reqBody.SourceType != "" && !accounts.IsValidAccountSourceType(reqBody.SourceType) && !accounts.IsRetainedChannelID(reqBody.SourceType) {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_refresh_legacy", "account", "", reqBody.SourceType, "invalid_request", "账号续期指定了不支持的渠道或来源类型")
+		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", "不支持的渠道或账号来源类型", nil)
+		return
+	}
+
+	scopeKind := ops.ScopeKindGlobal
+	targetID := ""
+	targetLabel := "全池授权续期"
+	scopeMap := map[string]any{}
+	switch {
+	case reqBody.AccountID != "":
+		scopeKind = ops.ScopeKindSingle
+		targetID = reqBody.AccountID
+		targetLabel = reqBody.AccountID
+		scopeMap["account_id"] = reqBody.AccountID
+	case len(reqBody.AccountIDs) > 0:
+		scopeKind = ops.ScopeKindIDs
+		targetLabel = fmt.Sprintf("指定账号续期（%d 个）", len(reqBody.AccountIDs))
+		scopeMap["account_ids_count"] = len(reqBody.AccountIDs)
+	case reqBody.SourceType != "":
+		scopeKind = ops.ScopeKindFilter
+		targetLabel = "渠道续期:" + reqBody.SourceType
+		scopeMap["source_type"] = reqBody.SourceType
+	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "accounts",
+		Action:      "account_refresh_legacy",
+		TargetType:  "account",
+		TargetID:    targetID,
+		TargetLabel: targetLabel,
+		ScopeKind:   scopeKind,
+		Scope:       scopeMap,
+		Summary:     "执行账号授权续期（" + targetLabel + "）",
+	})
+	if !auditOK {
 		return
 	}
 
@@ -59,10 +100,6 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 	case len(reqBody.AccountIDs) > 0:
 		results, err = s.TokenRefresher.RefreshBatchByStrictID(r.Context(), reqBody.AccountIDs)
 	case reqBody.SourceType != "":
-		if !accounts.IsValidAccountSourceType(reqBody.SourceType) && !accounts.IsRetainedChannelID(reqBody.SourceType) {
-			s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", "不支持的渠道或账号来源类型", nil)
-			return
-		}
 		snaps := s.TokenRefresher.Pool.AllSnapshots()
 		targets := make([]string, 0, len(snaps))
 		want := strings.ToLower(reqBody.SourceType)
@@ -83,6 +120,12 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 		results, err = s.TokenRefresher.RefreshBatch(r.Context(), nil)
 	}
 	if err != nil {
+		st, code := classifyAccountWriteErr(err)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: code,
+			Summary:    "账号授权续期未完成",
+		})
 		s.writeAccountsUpdateError(w, r, err)
 		return
 	}
@@ -117,6 +160,32 @@ func (s *Server) handleAPIAccountRefresh(w http.ResponseWriter, r *http.Request)
 		}
 		items = append(items, item)
 	}
+
+	finStatus := ops.OpStatusSucceeded
+	finReason := ""
+	failedCount := conflictCount + invalidatedCount + tempErrCount
+	if failedCount > 0 {
+		if updatedCount > 0 || skippedCount > 0 {
+			finStatus = ops.OpStatusPartial
+			finReason = "partial_refresh_failures"
+		} else {
+			finStatus = ops.OpStatusFailed
+			finReason = "refresh_failed"
+		}
+	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:     finStatus,
+		ReasonCode: finReason,
+		Diff: map[string]any{
+			"total":           len(items),
+			"updated":         updatedCount,
+			"skipped":         skippedCount,
+			"conflict":        conflictCount,
+			"invalidated":     invalidatedCount,
+			"temporary_error": tempErrCount,
+		},
+		Summary: fmt.Sprintf("账号授权续期完成：总数 %d，续期 %d，跳过 %d，失败 %d", len(items), updatedCount, skippedCount, failedCount),
+	})
 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"status":          "success",

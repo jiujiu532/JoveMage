@@ -7,6 +7,7 @@ import type {
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
+import { onForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import { Button } from '@/components/ui/button'
 import {
   maskCredentialPreview,
@@ -99,6 +100,7 @@ function AccountCredentialsInner({
   const abortRef = useRef<AbortController | null>(null)
   const copyTimerRef = useRef<number | null>(null)
   const mountedRef = useRef(true)
+  const wipeSeqRef = useRef(0)
 
   useEffect(() => {
     mountedRef.current = true
@@ -111,6 +113,42 @@ function AccountCredentialsInner({
       if (copyTimerRef.current !== null) {
         window.clearTimeout(copyTimerRef.current)
         copyTimerRef.current = null
+      }
+    }
+  }, [])
+
+  // 强制旁路（401/登出/改密）或 pagehide / BFCache 切换时同步中止在途请求并清零内存明文
+  useEffect(() => {
+    const wipePlaintext = () => {
+      wipeSeqRef.current += 1
+      if (abortRef.current) {
+        abortRef.current.abort()
+        abortRef.current = null
+      }
+      if (copyTimerRef.current !== null) {
+        window.clearTimeout(copyTimerRef.current)
+        copyTimerRef.current = null
+      }
+      setRevealed(null)
+      setVisibleFields(new Set())
+      setLoadingField(null)
+      setCopiedField(null)
+      setErrorMessage(null)
+    }
+    const unsubBypass = onForcedNavigationBypass(wipePlaintext)
+    const handlePageHide = () => wipePlaintext()
+    const handlePageShow = (event: PageTransitionEvent) => {
+      if (event.persisted) wipePlaintext()
+    }
+    if (typeof window !== 'undefined') {
+      window.addEventListener('pagehide', handlePageHide)
+      window.addEventListener('pageshow', handlePageShow)
+    }
+    return () => {
+      unsubBypass()
+      if (typeof window !== 'undefined') {
+        window.removeEventListener('pagehide', handlePageHide)
+        window.removeEventListener('pageshow', handlePageShow)
       }
     }
   }, [])
@@ -137,6 +175,7 @@ function AccountCredentialsInner({
       const controller = new AbortController()
       abortRef.current = controller
       const targetId = account.id
+      const reqSeq = wipeSeqRef.current
 
       setLoadingField(field)
       setErrorMessage(null)
@@ -148,6 +187,7 @@ function AccountCredentialsInner({
         if (
           !mountedRef.current ||
           controller.signal.aborted ||
+          wipeSeqRef.current !== reqSeq ||
           fetched.accountId !== targetId
         ) {
           return null
@@ -155,7 +195,11 @@ function AccountCredentialsInner({
         setRevealed(fetched)
         return fetched
       } catch (err) {
-        if (!mountedRef.current || controller.signal.aborted) {
+        if (
+          !mountedRef.current ||
+          controller.signal.aborted ||
+          wipeSeqRef.current !== reqSeq
+        ) {
           return null
         }
         setErrorMessage(

@@ -31,7 +31,7 @@ export interface AccountGroupOption {
 
 export interface AccountRecord {
   id: string
-  /** 脱敏后的展示标识，绝不含真实邮箱原文或上游凭据 */
+  /** 管理员鉴权后展示标识（合法非凭据邮箱原文或安全不透明 ID，绝不含上游凭据） */
   identifier: string
   channel: AccountChannel
   routeLine: AccountRouteLine
@@ -878,6 +878,251 @@ export interface ConsoleTaskCancelResult {
   tier: ConsoleTaskTier
 }
 
+// ---------------------------------------------------------------------------
+// C02 账号并行批次作业与通用管理操作底座契约（/api/account-jobs* & /api/admin-operations*）
+// ---------------------------------------------------------------------------
+
+export type AccountJobAction =
+  | 'probe'
+  | 'refresh'
+  | 'enable'
+  | 'disable'
+  | 'group'
+  | 'delete'
+
+export type AccountJobScopeKind = 'filter' | 'ids' | 'single'
+
+export interface AccountJobScopeFilter {
+  channel?: string
+  channelId?: string
+  groupId?: string
+  keyword?: string
+  sourceType?: string
+  status?: string
+  statusMode?: 'effective' | 'stored'
+}
+
+/** 三种严格互斥的账号批次目标范围（filter / ids / single 不可混用） */
+export type AccountJobScope =
+  | { kind: 'single'; accountId: string }
+  | { kind: 'ids'; accountIds: string[] }
+  | { kind: 'filter'; filter: AccountJobScopeFilter }
+
+export interface AccountJobParams {
+  groupId?: string
+  clearGroup?: boolean
+  confirmDelete?: boolean
+  confirmPhrase?: string
+}
+
+export interface AccountJobPreviewRequest {
+  action: AccountJobAction
+  scope: AccountJobScope
+  params?: AccountJobParams
+}
+
+export interface AccountJobSampleTarget {
+  accountId: string
+  channelId?: string
+  eligible: boolean
+  groupId?: string
+  label: string
+  skipReason?: string
+}
+
+export interface AccountJobPreviewResult {
+  accountsGeneration: number
+  action: AccountJobAction
+  eligibleCount: number
+  isUnfilteredAllPool: boolean
+  matchedCount: number
+  previewDigest: string
+  requiresConfirmDelete: boolean
+  requiresConfirmPhrase: boolean
+  sampleTargets: AccountJobSampleTarget[]
+  scopeKind: AccountJobScopeKind
+  scopeSummary: string
+  skipReasons: Record<string, number>
+  skippedCount: number
+}
+
+export interface AccountJobSubmitRequest {
+  action: AccountJobAction
+  scope: AccountJobScope
+  params?: AccountJobParams
+  previewDigest: string
+  expectedGeneration?: number
+  idempotencyKey?: string
+}
+
+export type AdminOperationKind = 'sync' | 'batch_job' | 'security_event'
+
+export type AdminOperationActorType = 'admin' | 'unauthenticated_security'
+
+export type AdminOperationStatus =
+  | 'queued'
+  | 'running'
+  | 'cancel_requested'
+  | 'succeeded'
+  | 'partial'
+  | 'failed'
+  | 'cancelled'
+  | 'interrupted'
+  | 'rejected'
+  | 'uncertain'
+
+export type AdminOperationItemStatus =
+  | 'queued'
+  | 'running'
+  | 'succeeded'
+  | 'skipped'
+  | 'failed'
+  | 'cancelled'
+  | 'unknown'
+
+export interface AdminOperationCounts {
+  total: number
+  queued: number
+  running: number
+  succeeded: number
+  skipped: number
+  failed: number
+  cancelled: number
+  unknown: number
+}
+
+export interface AdminOperationHeader {
+  operationId: string
+  seqId: number
+  kind: AdminOperationKind
+  module: string
+  action: string
+  scopeKind: string
+  scopeDigest: string
+  scope?: Record<string, unknown>
+  targetType: string
+  targetId: string
+  targetLabel: string
+  actorType: AdminOperationActorType
+  actorId: string
+  sourceIp: string
+  status: AdminOperationStatus
+  reasonCode?: string
+  summary: string
+  canCancel: boolean
+  cancelRequested: boolean
+  counts: AdminOperationCounts
+  revision: number
+  instanceGeneration: number
+  diff?: Record<string, unknown>
+  createdAtMs: number
+  startedAtMs?: number
+  updatedAtMs: number
+  finishedAtMs?: number
+}
+
+export interface AccountJobSubmitResult {
+  idempotentReplay: boolean
+  operation: AdminOperationHeader
+}
+
+export interface AdminOperationEvent {
+  seqId: number
+  operationId: string
+  eventType: string
+  level: string
+  message: string
+  meta?: Record<string, unknown>
+  createdAtMs: number
+}
+
+export interface AdminOperationItem {
+  seqId: number
+  operationId: string
+  targetIndex: number
+  targetType: string
+  targetId: string
+  targetLabel: string
+  status: AdminOperationItemStatus
+  attemptCount: number
+  reasonCode?: string
+  errorMessage?: string
+  result?: Record<string, unknown>
+  startedAtMs?: number
+  updatedAtMs: number
+  finishedAtMs?: number
+}
+
+export interface AdminOperationsSummary {
+  total: number
+  active: number
+  queued: number
+  running: number
+  cancelRequested: number
+  succeeded: number
+  partial: number
+  failed: number
+  cancelled: number
+  interrupted: number
+  rejected: number
+  uncertain: number
+}
+
+export interface AdminOperationListQuery {
+  module?: string
+  action?: string
+  status?: AdminOperationStatus | 'active'
+  kind?: AdminOperationKind
+  actorType?: AdminOperationActorType
+  operationId?: string
+  idempotencyKey?: string
+  targetType?: string
+  targetId?: string
+  q?: string
+  startMs?: number
+  endMs?: number
+  includePreviousGenerations?: boolean
+  page?: number
+  pageSize?: number
+}
+
+export interface AdminOperationListResult {
+  asOf: number
+  consoleGeneration: number
+  globalActive?: number
+  items: AdminOperationHeader[]
+  page: number
+  pageSize: number
+  total: number
+  summary: AdminOperationsSummary
+}
+
+export interface AdminOperationDetailResult {
+  operation: AdminOperationHeader
+  events: AdminOperationEvent[]
+}
+
+export interface AdminOperationItemsQuery {
+  status?: AdminOperationItemStatus
+  onlyAbnormal?: boolean
+  page?: number
+  pageSize?: number
+}
+
+export interface AdminOperationItemsResult {
+  operationId: string
+  revision: number
+  counts: AdminOperationCounts
+  items: AdminOperationItem[]
+  total: number
+  page: number
+  pageSize: number
+}
+
+export interface AdminOperationCancelResult {
+  operation: AdminOperationHeader
+}
+
 export interface CallTrendPoint {
   bucket: string
   success: number
@@ -1675,6 +1920,262 @@ export interface RuntimeLogsResponse {
 }
 
 // ---------------------------------------------------------------------------
+// C04 统一调用日志与历史请求链路领域契约（/api/calls、/api/calls/{id}、/api/calls/delete）
+// ---------------------------------------------------------------------------
+
+export type CallFinalStatus =
+  | 'succeeded'
+  | 'partial'
+  | 'pending_verification'
+  | 'rate_limited'
+  | 'failed'
+  | 'cancelled'
+  | 'unknown'
+
+export type CallIdempotencyOutcome =
+  | 'none'
+  | 'created'
+  | 'replayed'
+  | 'conflict'
+  | 'in_progress'
+  | 'pending_verification'
+
+export type CallOperationFilter =
+  | 'all'
+  | 'models'
+  | 'generate'
+  | 'edit'
+  | 'image'
+
+export type CallCallerKind = 'api_key' | 'anonymous'
+
+export type CallTaskCorrelationStatus =
+  | 'none'
+  | 'linked'
+  | 'not_found'
+  | 'conflict_rejected'
+
+export interface CallCaptureHealth {
+  enqueued: number
+  flushed: number
+  droppedFull: number
+  droppedWriteFailed: number
+  droppedPaused: number
+  queueDepth: number
+  queueCapacity: number
+  degraded: boolean
+  firstDegradedAtMs?: number
+  lastDegradedAtMs?: number
+}
+
+export interface CallRecordsSummary {
+  total: number
+  succeeded: number
+  partial: number
+  pendingVerification: number
+  rateLimited: number
+  failed: number
+  cancelled: number
+  unknown: number
+}
+
+export interface CallRecordSummary {
+  seqId: number
+  callId: string
+  instanceGeneration: number
+  requestId: string
+  traceId: string
+  endpoint: string
+  method: string
+  operation: string
+  callerKind: CallCallerKind
+  apiKeyId: string
+  apiKeyName: string
+  channelId: string
+  lineId: string
+  model: string
+  accountId: string
+  accountLabel: string
+  taskId: string
+  idempotencyOutcome: CallIdempotencyOutcome
+  httpStatus: number
+  finalStatus: CallFinalStatus
+  taskFinalStatus?: string
+  errorCode: string
+  errorStage: string
+  summary: string
+  startedAtMs: number
+  endedAtMs: number
+  durationMs: number
+  requestedCount: number
+  succeededCount: number
+  outboundAttempts: number
+  hasImages: boolean
+  stagesTruncated: boolean
+  snapshotTruncated: boolean
+}
+
+export interface CallRecordsListQuery {
+  operation?: 'models' | 'generate' | 'edit' | 'image'
+  channel?: AccountChannel
+  line?: string
+  status?: CallFinalStatus
+  httpStatus?: number
+  minDurationMs?: number
+  model?: string
+  callId?: string
+  requestId?: string
+  traceId?: string
+  taskId?: string
+  apiKeyId?: string
+  accountId?: string
+  q?: string
+  startMs?: number
+  endMs?: number
+  includePreviousGenerations?: boolean
+  page?: number
+  pageSize?: number
+}
+
+export interface CallRecordsListResult {
+  items: CallRecordSummary[]
+  total: number
+  page: number
+  pageSize: number
+  summary: CallRecordsSummary
+  captureHealth: CallCaptureHealth
+  consoleGeneration: number
+  asOf: number
+}
+
+export interface CallTraceStageSpan {
+  stage: string
+  status: string
+  startOffsetMs: number | null
+  endOffsetMs: number | null
+  durationMs: number | null
+  reason?: string
+  incomplete: boolean
+  inProgress: boolean
+}
+
+export interface CallTraceSubEvent {
+  parentStage: string
+  subStage: string
+  status: string
+  count: number
+  startOffsetMs: number | null
+  endOffsetMs: number | null
+  durationMs: number | null
+  firstDurationMs: number | null
+  lastDurationMs: number | null
+  reason?: string
+}
+
+export interface CallTraceSnapshot {
+  spans: CallTraceStageSpan[]
+  subEvents: CallTraceSubEvent[]
+  stagesTruncated: boolean
+}
+
+export interface CallRequestParamsSnapshot {
+  model?: string
+  operation?: string
+  size?: string
+  quality?: string
+  responseFormat?: string
+  n?: number
+  inputImageCount?: number
+  hasMask?: boolean
+}
+
+export interface CallRequestSnapshot {
+  headers: Record<string, string>
+  clientCategory: string
+  idempotencyKeyPresent: boolean
+  params: CallRequestParamsSnapshot
+}
+
+export interface CallResponseSnapshot {
+  httpStatus: number
+  headers: Record<string, string>
+  errorCode?: string
+  errorType?: string
+  errorMessage?: string
+}
+
+export interface CallLinkedTaskImage {
+  rel: string
+  url: string
+  thumbnailUrl: string
+  width?: number
+  height?: number
+  sizeBytes?: number
+  mimeType?: string
+  replicaStatus?: string
+  localAvailable?: boolean
+  remoteSynced?: boolean
+}
+
+export interface CallLinkedTaskRecoveryEvent {
+  ts: string
+  source: string
+  outcome: string
+  detail?: string
+}
+
+export interface CallLinkedTaskSummary {
+  taskId: string
+  status: string
+  channelId: string
+  lineId: string
+  operation: string
+  model: string
+  executionDurationMs: number | null
+  requestedCount: number
+  succeededCount: number
+  createdAt?: string
+  finishedAt?: string
+  errorCode?: string
+  errorMessage?: string
+  recoverySource?: string
+  settlementStatus?: string
+  pendingVerification: boolean
+  images: CallLinkedTaskImage[]
+  recoveryEvents: CallLinkedTaskRecoveryEvent[]
+}
+
+export interface CallRecordDetailMeta {
+  proxySource?: string
+  source: string
+  snapshotTruncated: boolean
+  stagesTruncated: boolean
+}
+
+export interface CallRecordDetail {
+  call: CallRecordSummary
+  request: CallRequestSnapshot
+  response: CallResponseSnapshot
+  trace: CallTraceSnapshot
+  meta: CallRecordDetailMeta
+  taskCorrelationStatus: CallTaskCorrelationStatus
+  relatedCallIds: string[]
+  task: CallLinkedTaskSummary | null
+}
+
+export interface CallRecordsDeleteInput {
+  callIds?: string[]
+  beforeMs?: number
+  idempotencyKey?: string
+}
+
+export interface CallRecordsDeleteResult {
+  removed: number
+  scope: string
+  untouchedDomains: string[]
+}
+
+// ---------------------------------------------------------------------------
 // F4 图片任务列表与详情领域契约（/api/image-tasks、/api/image-tasks/{id}）
 // ---------------------------------------------------------------------------
 
@@ -2031,6 +2532,8 @@ export interface StorageSyncHistoryResult {
   skippedUnowned: number
   skippedExpired: number
   skippedOtherNode: number
+  /** 可选同步审计操作 ID（供 J10 跳转 `/task-logs` 精确定位） */
+  operationId?: string
 }
 
 /**
@@ -2045,6 +2548,178 @@ export type StorageSyncRetryInput =
 export interface StorageSyncRetryResult {
   ok: true
   retried: number
+  /** 可选同步审计操作 ID（供 J10 跳转 `/task-logs` 精确定位） */
+  operationId?: string
+}
+
+// ---------------------------------------------------------------------------
+// C05 独立存储管理：存储后端信息、WebDAV 节点配置与连通探测、同步作业分页队列
+// ---------------------------------------------------------------------------
+
+export interface StorageInfoPoolStats {
+  openConnections: number | null
+  inUse: number | null
+  idle: number | null
+  maxOpenConnections: number | null
+  waitCount: number | null
+  waitDurationMs: number | null
+}
+
+export interface StorageInfoSnapshot {
+  backendType: string
+  ok: boolean
+  status: string
+  reason: string | null
+  schemaVersion: number | null
+  serverVersion: string | null
+  businessStorageReady: boolean | null
+  maintenance: boolean
+  maintenanceReason: string | null
+  unreadyDomains: string[]
+  pool: StorageInfoPoolStats | null
+}
+
+export interface WebdavNodeTestInput {
+  nodeId?: string
+  url?: string
+  rootPath?: string
+  username?: string
+  /** 仅提供新明文密码时传参；留空则由服务端在严格同源条件下沿用已保存密码 */
+  password?: string
+}
+
+export interface WebdavNodeTestResult {
+  ok: boolean
+  statusCode: number
+  rootExists: boolean
+  latencyMs: number
+  message: string
+}
+
+export type MediaSyncJobStatus =
+  | 'pending'
+  | 'running'
+  | 'cleanup_staging'
+  | 'succeeded'
+  | 'failed'
+  | 'paused_node_disabled'
+
+export type MediaSyncJobSourceKind = 'local' | 'staging'
+
+export interface MediaSyncJobsQuery {
+  status?: MediaSyncJobStatus | string
+  nodeId?: string
+  batchId?: string
+  rel?: string
+  sourceKind?: MediaSyncJobSourceKind
+  q?: string
+  page?: number
+  pageSize?: 50 | 100 | 200 | number
+}
+
+export interface MediaSyncJobItem {
+  jobId: string
+  rel: string
+  nodeId: string
+  sourceKind: MediaSyncJobSourceKind
+  batchId: string
+  status: MediaSyncJobStatus
+  attempts: number
+  maxAttempts: number
+  lastError: string
+  createdAt: number
+  updatedAt: number
+}
+
+export interface MediaSyncBatchSummary {
+  batchId: string
+  nodeId: string
+  total: number
+  pending: number
+  succeeded: number
+  failed: number
+  pausedNodeDisabled: number
+  latestUpdatedAt: number
+}
+
+export interface MediaSyncJobsSummary {
+  total: number
+  pending: number
+  running: number
+  cleanupStaging: number
+  succeeded: number
+  failed: number
+  pausedNodeDisabled: number
+}
+
+export interface MediaSyncJobsListResult {
+  items: MediaSyncJobItem[]
+  total: number
+  page: number
+  pageSize: number
+  hasMore: boolean
+  summary: MediaSyncJobsSummary
+  batches: MediaSyncBatchSummary[]
+}
+
+export type ImageStorageMode = 'local' | 'both' | 'webdav'
+
+export interface ImageStorageWebdavNodeConfig {
+  id: string
+  name: string
+  url: string
+  rootPath: string
+  username: string
+  /** 仅标记服务端是否已配置密码，永不携带明文密码 */
+  hasPassword: boolean
+  enabled: boolean
+}
+
+export interface ImageStorageSettingsSnapshot {
+  mode: ImageStorageMode
+  enabled: boolean
+  defaultNodeId: string
+  publicBaseUrl: string
+  localRetentionDays: number
+  webdavRetentionDays: number
+  thumbnailRetentionDays: number
+  webdavAutoCleanup: boolean
+  nodes: ImageStorageWebdavNodeConfig[]
+  generation: number | null
+}
+
+export interface ImageStorageWebdavNodeUpdateInput {
+  id: string
+  name: string
+  url: string
+  rootPath: string
+  username: string
+  /** 仅管理员输入新明文密码时传递；留空省略，绝不传递哨兵占位符或 has_password */
+  password?: string
+  enabled: boolean
+}
+
+export interface ImageStorageSettingsUpdateInput {
+  mode: ImageStorageMode
+  enabled: boolean
+  defaultNodeId: string
+  publicBaseUrl: string
+  localRetentionDays: number
+  webdavRetentionDays: number
+  thumbnailRetentionDays: number
+  webdavAutoCleanup: boolean
+  nodes: ImageStorageWebdavNodeUpdateInput[]
+  expectedGeneration: number
+  idempotencyKey: string
+}
+
+export interface ImageStorageSettingsUpdateResult
+  extends Omit<ImageStorageSettingsSnapshot, 'generation'> {
+  generation: number
+  previousGeneration: number
+  applyMode: SettingsApplyMode
+  idempotent: boolean
+  degraded: boolean
 }
 
 export interface StorageReconcileInput {
@@ -2327,6 +3002,424 @@ export interface ConsoleAuthService {
   setUnauthorizedRedirectHandler?: (handler: (() => void) | null) => void
 }
 
+// ---------------------------------------------------------------------------
+// C06 系统设置（基础 / 三渠道 / 图片错误提示）与独立全局访问控制（IP / 可信反代）
+// ---------------------------------------------------------------------------
+
+export type SettingsLogLevel = 'debug' | 'info' | 'warning' | 'error'
+
+export type ImageUpscaleEngine = 'sharp_lanczos3' | 'pillow_lanczos'
+
+export type ImageErrorMessageKey =
+  | 'fallback'
+  | 'quota'
+  | 'no_account'
+  | 'local_busy'
+  | 'unsupported_model'
+  | 'poll_timeout'
+  | 'stream_interrupted'
+  | 'connection_failed'
+  | 'connection_timeout'
+  | 'token_invalid'
+  | 'text_reply'
+
+export type ImageErrorMessagesMap = Record<ImageErrorMessageKey, string>
+
+export interface ChatGPTChannelSettings {
+  autoRemoveInvalid: boolean | null
+  autoRemoveExhausted: boolean | null
+  probeIntervalMinutes: number
+}
+
+export interface ManagedChannelSettings {
+  enabled: boolean
+  genTimeoutSec: number
+  pollIntervalSec: number
+  retryMaxAttempts: number
+  defaultModel: string
+  baseUrl: string
+  creditsTtlMinutes: number
+  autoRemoveInvalid: boolean | null
+  autoRemoveExhausted: boolean | null
+  probeIntervalMinutes: number
+}
+
+/**
+ * 跨业务域只读摘要（仅供 C06 基础页展示当前状态与跳转引导，严禁从 C06 写回）。
+ */
+export interface SystemSettingsReadOnlySummaries {
+  proxyDisplay: string
+  hasProxy: boolean
+  fallbackProxyDisplay: string
+  hasFallbackProxy: boolean
+  imageStorageMode: ImageStorageMode
+  localRetentionDays: number
+  webdavRetentionDays: number
+  thumbnailRetentionDays: number
+  ipAllowCount: number
+  ipDenyCount: number
+  trustedProxiesCount: number
+}
+
+export interface SystemSettingsSnapshot {
+  /** settings 域乐观并发版本（0 合法；缺失或非法时为 null 禁止保存） */
+  generation: number | null
+  // --- 基础配置 ---
+  baseUrl: string
+  logRetentionDays: number
+  imageAccountConcurrency: number
+  imageUpscaleEnabled: boolean
+  imageUpscaleEngine: ImageUpscaleEngine
+  autoRemoveInvalidAccounts: boolean
+  autoRemoveRateLimitedAccounts: boolean
+  logLevels: SettingsLogLevel[]
+  globalSystemPrompt: string
+  sensitiveWords: string[]
+  // --- ChatGPT 顶层热配置与出图节奏 ---
+  imageModelName: string
+  defaultUpstreamModelName: string
+  imageCodexModel: string
+  imageCodexImageModel: string
+  imageCodexTimeoutSecs: number
+  imageAccountDailyLimit: number
+  refreshAccountIntervalMinute: number
+  imagePollInitialWaitSecs: number
+  imagePollIntervalSecs: number
+  imagePollTimeoutSecs: number
+  imageStreamTimeoutSecs: number
+  imageTimeoutRetrySecs: number
+  imageSettleEnabled: boolean
+  imageSettleSecs: number
+  imageRemoveConversationAfterResult: boolean
+  // --- 三保留渠道命名空间 ---
+  channels: {
+    chatgpt: ChatGPTChannelSettings
+    vivify: ManagedChannelSettings
+    igly: ManagedChannelSettings
+  }
+  // --- 图片友好错误提示 ---
+  imageErrorFriendlyEnabled: boolean
+  imageErrorMessages: ImageErrorMessagesMap
+  // --- 他域只读摘要 ---
+  summaries: SystemSettingsReadOnlySummaries
+}
+
+export interface ChatGPTChannelSettingsPatch {
+  auto_remove_invalid?: boolean | null
+  auto_remove_exhausted?: boolean | null
+  probe_interval_minutes?: number
+}
+
+export interface ManagedChannelSettingsPatch {
+  enabled?: boolean
+  gen_timeout_sec?: number
+  poll_interval_sec?: number
+  retry_max_attempts?: number
+  default_model?: string
+  base_url?: string
+  credits_ttl_minutes?: number
+  auto_remove_invalid?: boolean | null
+  auto_remove_exhausted?: boolean | null
+  probe_interval_minutes?: number
+}
+
+export interface SystemSettingsChannelsPatch {
+  chatgpt?: ChatGPTChannelSettingsPatch
+  vivify?: ManagedChannelSettingsPatch
+  igly?: ManagedChannelSettingsPatch
+}
+
+/**
+ * C06 允许通过 POST /api/settings 增量提交的配置补丁白名单：
+ * 严禁携带 proxy / fallback_proxy / proxy_runtime / image_storage / image_retention_days /
+ * backup / ai_review / ip_access / trusted_proxies / 已删四渠道或平铺 vivify_* / igly_* 键。
+ */
+export interface SystemSettingsPatch {
+  base_url?: string
+  log_retention_days?: number
+  image_account_concurrency?: number
+  image_upscale_enabled?: boolean
+  image_upscale_engine?: ImageUpscaleEngine
+  auto_remove_invalid_accounts?: boolean
+  auto_remove_rate_limited_accounts?: boolean
+  log_levels?: SettingsLogLevel[]
+  global_system_prompt?: string
+  sensitive_words?: string[]
+  image_model_name?: string
+  default_upstream_model_name?: string
+  image_codex_model?: string
+  image_codex_image_model?: string
+  image_codex_timeout_secs?: number
+  image_account_daily_limit?: number
+  refresh_account_interval_minute?: number
+  image_poll_initial_wait_secs?: number
+  image_poll_interval_secs?: number
+  image_poll_timeout_secs?: number
+  image_stream_timeout_secs?: number
+  image_timeout_retry_secs?: number
+  image_settle_enabled?: boolean
+  image_settle_secs?: number
+  image_remove_conversation_after_result?: boolean
+  image_error_friendly_enabled?: boolean
+  image_error_messages?: ImageErrorMessagesMap
+  channels?: SystemSettingsChannelsPatch
+}
+
+export interface SystemSettingsUpdateInput {
+  patch: SystemSettingsPatch
+  expectedGeneration: number
+  idempotencyKey: string
+}
+
+export interface SystemSettingsUpdateResult {
+  config: SystemSettingsSnapshot
+  generation: number
+  previousGeneration: number
+  applyMode: SettingsApplyMode
+  idempotent: boolean
+  degraded: boolean
+}
+
+export interface SecurityIpAccessList {
+  allow: string[]
+  deny: string[]
+}
+
+export interface SecurityIpPolicySnapshot {
+  ipAccess: SecurityIpAccessList
+  trustedProxies: string[]
+  /** 缺失或非合法非负整数时保持 null，绝不伪造 0 */
+  globalGeneration: number | null
+  /** 缺失或非合法非负整数时保持 null，绝不伪造 0 */
+  trustedProxiesGeneration: number | null
+}
+
+export interface SecurityIpPolicyUpdateInput {
+  /** 仅在全局允许/拒绝名单有改动时提交，独立绑定 expectedGlobalGeneration */
+  ipAccess?: SecurityIpAccessList
+  /** 仅在可信反向代理列表有改动时提交，独立绑定 expectedTrustedProxiesGeneration */
+  trustedProxies?: string[]
+  expectedGlobalGeneration?: number
+  expectedTrustedProxiesGeneration?: number
+}
+
+export interface SecurityIpPolicyUpdateResult {
+  ok: true
+  ipAccess: SecurityIpAccessList
+  trustedProxies: string[]
+  globalGeneration: number
+  trustedProxiesGeneration: number
+}
+
+// ---------------------------------------------------------------------------
+// C07 备份恢复独立工作区（/api/backups* & /api/settings backup 段）
+// ---------------------------------------------------------------------------
+
+export const BACKUP_INCLUDE_KEYS = [
+  'config',
+  'logs',
+  'dashboard_metrics',
+  'image_tasks',
+  'accounts_snapshot',
+  'auth_keys_snapshot',
+  'images',
+] as const
+
+export type BackupIncludeKey = (typeof BACKUP_INCLUDE_KEYS)[number]
+export type BackupIncludeMap = Record<BackupIncludeKey, boolean>
+
+export interface BackupSummaryItem {
+  id: string
+  fileName: string
+  formatVersion: string
+  createdAt: string
+  appVersion: string | null
+  schemaVersion: number | null
+  sourceBackend: string | null
+  mode: string | null
+  includeImages: boolean
+  encrypted: boolean
+  sizeBytes: number
+  fileCount: number | null
+  domainCounts: Record<string, number> | null
+  domains: string[]
+  sha256: string | null
+  isSafetySnapshot: boolean
+}
+
+export interface BackupListSnapshot {
+  items: BackupSummaryItem[]
+  total: number
+  formatVersion: string
+  mode: string
+}
+
+export interface BackupCreateInput {
+  includeImages: boolean
+  encrypt: boolean
+  /** 仅在本次提交内存透传，绝不写入任何持久化或缓存 */
+  passphrase?: string
+  confirmPassphrase?: string
+}
+
+export interface BackupCreateResult {
+  ok: true
+  formatVersion: string
+  item: BackupSummaryItem
+  operationId: string | null
+}
+
+export interface BackupUploadResult {
+  ok: true
+  item: BackupSummaryItem
+  operationId: string | null
+}
+
+export interface BackupInspectInput {
+  id?: string
+  fileName?: string
+  /** 仅加密归档按需透传，不缓存不持久化 */
+  passphrase?: string
+}
+
+export interface BackupManifestSummary {
+  formatVersion: string
+  backupId: string
+  createdAt: string
+  appVersion: string
+  schemaVersion: number | null
+  sourceBackend: string
+  mode: string
+  includeImages: boolean
+  isSafetySnapshot: boolean
+  domainCounts: Record<string, number>
+  imageCount: number | null
+  imageBytes: number | null
+}
+
+export interface BackupInspectImpactSummary {
+  targetBackend: string | null
+  sourceBackend: string | null
+  targetIsBlank: boolean | null
+  overwriteRequired: boolean | null
+  preservesIdentity: boolean | null
+  preservesAdminPassword: boolean | null
+  preservesDatabaseConfig: boolean | null
+  willCreateSafetySnapshot: boolean | null
+  targetExistingCounts: Record<string, number> | null
+  sourceDomainCounts: Record<string, number> | null
+  missingImagesHint: string | null
+  raw: Record<string, unknown>
+}
+
+export interface BackupInspectPreview {
+  ok: true
+  archiveSha256: string
+  targetInstanceId: string
+  targetIsBlank: boolean
+  encrypted: boolean
+  manifest: BackupManifestSummary
+  warnings: string[]
+  impactSummary: BackupInspectImpactSummary
+  operationId: string | null
+}
+
+export interface BackupRestoreInput {
+  id?: string
+  fileName?: string
+  passphrase?: string
+  confirmOverwrite: boolean
+  expectedArchiveSha256: string
+  expectedInstanceId: string
+}
+
+export interface BackupRestoreResult {
+  ok: true
+  backupId: string
+  formatVersion: string
+  createdAt: string
+  appVersion: string
+  mode: string
+  includeImages: boolean
+  encrypted: boolean
+  sourceBackend: string
+  targetBackend: string
+  targetInstanceId: string
+  wasBlankTarget: boolean
+  archiveSha256: string
+  safetySnapshotId: string | null
+  safetySnapshotFile: string | null
+  restoredCounts: Record<string, number>
+  localImagesAvailable: number | null
+  localImagesMissing: number | null
+  operationId: string | null
+}
+
+export interface BackupDownloadResult {
+  blob: Blob
+  fileName: string
+  contentType: string
+  sizeBytes: number
+}
+
+export interface BackupSettingsConfig {
+  enabled: boolean
+  provider: 'cloudflare_r2'
+  accountId: string
+  accessKeyId: string
+  hasAccessKeyId: boolean
+  hasSecretAccessKey: boolean
+  bucket: string
+  prefix: string
+  intervalMinutes: number
+  rotationKeep: number
+  encrypt: boolean
+  hasPassphrase: boolean
+  include: BackupIncludeMap
+}
+
+export interface BackupSettingsSnapshot {
+  config: BackupSettingsConfig
+  /** 缺失或非合法非负整数时保持 null，绝不伪造 0 */
+  generation: number | null
+}
+
+export interface BackupSettingsPatch {
+  enabled: boolean
+  provider?: 'cloudflare_r2'
+  accountId: string
+  /** 留空表示沿用服务端已保存 Access Key ID；拒绝打码哨兵 "********" / "[REDACTED]" */
+  accessKeyId: string
+  hasAccessKeyId?: boolean
+  /** 留空表示沿用服务端已保存密钥；拒绝打码哨兵 "********" / "[REDACTED]" */
+  secretAccessKey?: string
+  hasSecretAccessKey?: boolean
+  bucket: string
+  prefix: string
+  intervalMinutes: number
+  rotationKeep: number
+  encrypt: boolean
+  /** 留空表示沿用服务端已保存加密口令；拒绝打码哨兵 "********" */
+  passphrase?: string
+  hasPassphrase?: boolean
+  include: BackupIncludeMap
+}
+
+export interface BackupSettingsUpdateInput {
+  backup: BackupSettingsPatch
+  expectedGeneration: number
+  idempotencyKey?: string
+}
+
+export interface BackupSettingsUpdateResult {
+  config: BackupSettingsConfig
+  generation: number
+  previousGeneration: number
+  applyMode: SettingsApplyMode
+  idempotent: boolean
+  degraded: boolean
+}
+
 export interface ConsoleDataSource {
   /** 真实后端数据源标识 */
   readonly mode: 'real'
@@ -2440,6 +3533,33 @@ export interface ConsoleDataSource {
     signal?: AbortSignal,
   ) => Promise<ConsoleTaskCancelResult>
 
+  // --- C02 账号并行作业与通用管理操作底座 ---
+  previewAccountJob?: (
+    input: AccountJobPreviewRequest,
+    signal?: AbortSignal,
+  ) => Promise<AccountJobPreviewResult>
+  submitAccountJob?: (
+    input: AccountJobSubmitRequest,
+    signal?: AbortSignal,
+  ) => Promise<AccountJobSubmitResult>
+  listAdminOperations?: (
+    query?: AdminOperationListQuery,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationListResult>
+  getAdminOperationDetail?: (
+    operationId: string,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationDetailResult>
+  listAdminOperationItems?: (
+    operationId: string,
+    query?: AdminOperationItemsQuery,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationItemsResult>
+  cancelAdminOperation?: (
+    operationId: string,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationCancelResult>
+
   // --- F3 应用 API 密钥管理 ---
   listApiKeys?: (signal?: AbortSignal) => Promise<ApiKeyListSnapshot>
   createApiKey?: (
@@ -2496,6 +3616,20 @@ export interface ConsoleDataSource {
     input: ProxyTestInput,
     signal?: AbortSignal,
   ) => Promise<ProxyTestResult>
+
+  // --- C04 统一调用日志与历史请求链路 ---
+  listCalls?: (
+    query?: CallRecordsListQuery,
+    signal?: AbortSignal,
+  ) => Promise<CallRecordsListResult>
+  getCallDetail?: (
+    callId: string,
+    signal?: AbortSignal,
+  ) => Promise<CallRecordDetail>
+  deleteCalls?: (
+    input: CallRecordsDeleteInput,
+    signal?: AbortSignal,
+  ) => Promise<CallRecordsDeleteResult>
 
   // --- F4 系统日志与运行日志 ---
   listSystemLogs?: (
@@ -2561,6 +3695,40 @@ export interface ConsoleDataSource {
     signal?: AbortSignal,
   ) => Promise<StorageRetentionRunResult>
 
+  // --- C05 独立存储管理：后端健康、节点配置、WebDAV 探测与同步作业分页队列 ---
+  getStorageInfo?: (signal?: AbortSignal) => Promise<StorageInfoSnapshot>
+  testWebdavNode?: (
+    input: WebdavNodeTestInput,
+    signal?: AbortSignal,
+  ) => Promise<WebdavNodeTestResult>
+  listMediaSyncJobs?: (
+    query?: MediaSyncJobsQuery,
+    signal?: AbortSignal,
+  ) => Promise<MediaSyncJobsListResult>
+  getImageStorageSettings?: (
+    signal?: AbortSignal,
+  ) => Promise<ImageStorageSettingsSnapshot>
+  updateImageStorageSettings?: (
+    input: ImageStorageSettingsUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<ImageStorageSettingsUpdateResult>
+
+  // --- C06 系统设置（共享配置域增量补丁）与独立访问控制（SQL /api/security/ip-policy） ---
+  getSystemSettings?: (
+    signal?: AbortSignal,
+  ) => Promise<SystemSettingsSnapshot>
+  updateSystemSettings?: (
+    input: SystemSettingsUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<SystemSettingsUpdateResult>
+  getSecurityIpPolicy?: (
+    signal?: AbortSignal,
+  ) => Promise<SecurityIpPolicySnapshot>
+  updateSecurityIpPolicy?: (
+    input: SecurityIpPolicyUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<SecurityIpPolicyUpdateResult>
+
   // --- F4 模型目录、管理员单图诊断与待核验 ---
   getModelCatalog?: (signal?: AbortSignal) => Promise<ModelCatalogSnapshot>
   runDiagnosticImage?: (
@@ -2575,6 +3743,36 @@ export interface ConsoleDataSource {
     input: ResolvePendingVerificationInput,
     signal?: AbortSignal,
   ) => Promise<ResolvePendingVerificationResult>
+
+  // --- C07 备份恢复独立工作区（/api/backups* & /api/settings backup 段） ---
+  listBackups?: (signal?: AbortSignal) => Promise<BackupListSnapshot>
+  createBackup?: (
+    input: BackupCreateInput,
+    signal?: AbortSignal,
+  ) => Promise<BackupCreateResult>
+  uploadBackup?: (
+    file: File,
+    signal?: AbortSignal,
+  ) => Promise<BackupUploadResult>
+  inspectBackup?: (
+    input: BackupInspectInput,
+    signal?: AbortSignal,
+  ) => Promise<BackupInspectPreview>
+  restoreBackup?: (
+    input: BackupRestoreInput,
+    signal?: AbortSignal,
+  ) => Promise<BackupRestoreResult>
+  downloadBackup?: (
+    idOrFileName: string,
+    signal?: AbortSignal,
+  ) => Promise<BackupDownloadResult>
+  getBackupSettings?: (
+    signal?: AbortSignal,
+  ) => Promise<BackupSettingsSnapshot>
+  updateBackupSettings?: (
+    input: BackupSettingsUpdateInput,
+    signal?: AbortSignal,
+  ) => Promise<BackupSettingsUpdateResult>
 
   // --- F4 受控同源私有媒体二进制读取 ---
   fetchPrivateMediaBlob?: (

@@ -17,26 +17,54 @@ import {
   type LogsTypeFilter,
 } from './f4Query'
 import {
+  TASK_LOGS_ACTOR_FILTER_VALUES,
+  TASK_LOGS_STATUS_FILTER_VALUES,
+  normalizeTaskLogsModuleValue,
+  type TaskLogsActorFilter,
+  type TaskLogsModuleFilter,
+  type TaskLogsStatusFilter,
+} from './adminOperationLabels'
+import {
+  DEFAULT_CALLS_PAGE_SIZE,
   DEFAULT_GALLERY_PAGE_SIZE,
   DEFAULT_IMAGE_TASKS_PAGE_SIZE,
   DEFAULT_KEYS_PAGE_SIZE,
+  DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE,
   DEFAULT_SYSTEM_LOGS_PAGE_SIZE,
+  DEFAULT_TASK_LOGS_PAGE_SIZE,
+  normalizeLegacyCallsPageSize,
   parseAccountsPageSize,
+  parseCallsPageSize,
   parseGalleryPageSize,
   parseImageTasksPageSize,
   parseKeysPageSize,
+  parseStorageSyncJobsPageSize,
   parseSystemLogsPageSize,
+  parseTaskLogsPageSize,
   readAccountsPageSizePreference,
+  readCallsPageSizePreference,
   readGalleryPageSizePreference,
   readImageTasksPageSizePreference,
   readKeysPageSizePreference,
+  readStorageSyncJobsPageSizePreference,
   readSystemLogsPageSizePreference,
+  readTaskLogsPageSizePreference,
   type AccountsPageSize,
+  type CallsPageSize,
   type GalleryPageSize,
   type ImageTasksPageSize,
   type KeysPageSize,
+  type StorageSyncJobsPageSize,
   type SystemLogsPageSize,
+  type TaskLogsPageSize,
 } from './preferences'
+import {
+  ACTIVE_CONSOLE_NAV_REGISTRY,
+  resolveRegistryPath,
+  type ConsoleAllKnownPath,
+  type ConsoleNavRegistry,
+  type ConsoleRouteId,
+} from './navRegistry'
 import {
   isReservedBackendPath,
   joinMountBase,
@@ -137,58 +165,14 @@ export interface UnmigratedConsoleRouteMeta {
 }
 
 /**
- * 尚未迁移的 11 条 F5 旧控制台路由与责任阶段映射表（与 F4 11 条合计覆盖旧版 22 路）。
- * 仅用于审计追踪与分阶段迁移规划，严禁注册为空壳页面；访问或回跳时一律安全落回 `/`。
+ * 尚未迁移的控制台路由与责任阶段映射表：
+ * 随着 C08 开放 `/docs`，全部 5 组 13 个一级页面与旧版 22 条路径已全部迁入，当前未迁集合为空（0 条）。
+ * 保留该类型导出供历史审计测试校验零残留。
  */
-export const UNMIGRATED_CONSOLE_ROUTES = {
-  '/docs': { phase: 'F5', title: '接口文档', fallback: '/' },
-  '/settings': { phase: 'F5', title: '系统设置', fallback: '/' },
-  '/settings/basic': {
-    phase: 'F5',
-    title: '系统设置 · 基础配置',
-    fallback: '/',
-  },
-  '/settings/channels/chatgpt': {
-    phase: 'F5',
-    title: '系统设置 · ChatGPT',
-    fallback: '/',
-  },
-  '/settings/channels/vivify': {
-    phase: 'F5',
-    title: '系统设置 · Vivify',
-    fallback: '/',
-  },
-  '/settings/channels/igly': {
-    phase: 'F5',
-    title: '系统设置 · igly',
-    fallback: '/',
-  },
-  '/settings/api-docs': {
-    phase: 'F5',
-    title: '系统设置 · 接口接入',
-    fallback: '/',
-  },
-  '/settings/image-errors': {
-    phase: 'F5',
-    title: '系统设置 · 图片错误',
-    fallback: '/',
-  },
-  '/settings/storage': {
-    phase: 'F5',
-    title: '系统设置 · 图片存储',
-    fallback: '/',
-  },
-  '/settings/backup': {
-    phase: 'F5',
-    title: '系统设置 · 数据备份',
-    fallback: '/',
-  },
-  '/settings/security': {
-    phase: 'F5',
-    title: '系统设置 · 访问控制',
-    fallback: '/',
-  },
-} as const satisfies Record<string, UnmigratedConsoleRouteMeta>
+export const UNMIGRATED_CONSOLE_ROUTES = {} as const satisfies Record<
+  string,
+  UnmigratedConsoleRouteMeta
+>
 
 export type UnmigratedConsoleRoutePath = keyof typeof UNMIGRATED_CONSOLE_ROUTES
 
@@ -222,11 +206,104 @@ const KEYS_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
   'page',
   'page_size',
 ])
+export const CALLS_OPERATION_VALUES = [
+  'models',
+  'generate',
+  'edit',
+  'image',
+] as const
+export type CallsUrlOperation = (typeof CALLS_OPERATION_VALUES)[number]
+
+export const CALLS_LINE_VALUES = [
+  'web',
+  'codex',
+  'chatgpt_web',
+  'chatgpt_codex',
+  'vivify',
+  'igly',
+] as const
+export type CallsUrlLine = (typeof CALLS_LINE_VALUES)[number]
+
+export const CALLS_STATUS_VALUES = [
+  'succeeded',
+  'partial',
+  'pending_verification',
+  'rate_limited',
+  'failed',
+  'cancelled',
+  'unknown',
+] as const
+export type CallsUrlStatus = (typeof CALLS_STATUS_VALUES)[number]
+
+const CALLS_OPERATION_SET: ReadonlySet<string> = new Set(CALLS_OPERATION_VALUES)
+const CALLS_LINE_SET: ReadonlySet<string> = new Set(CALLS_LINE_VALUES)
+const CALLS_STATUS_SET: ReadonlySet<string> = new Set(CALLS_STATUS_VALUES)
+const CALLS_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'operation',
+  'channel',
+  'line',
+  'status',
+  'http_status',
+  'min_duration_ms',
+  'start_date',
+  'end_date',
+  'page',
+  'page_size',
+  'limit',
+  'startDate',
+  'endDate',
+])
+const CALLS_MAX_MIN_DURATION_MS = 86_400_000
+
 const LOGS_TYPE_SET: ReadonlySet<string> = new Set(LOGS_TYPE_VALUES)
 const LOGS_STATUS_SET: ReadonlySet<string> = new Set(LOGS_STATUS_VALUES)
 const IMAGE_TASK_STATUS_SET: ReadonlySet<string> = new Set(
   IMAGE_TASK_STATUS_VALUES,
 )
+const TASK_LOGS_STATUS_SET: ReadonlySet<string> = new Set(
+  TASK_LOGS_STATUS_FILTER_VALUES,
+)
+const TASK_LOGS_ACTOR_SET: ReadonlySet<string> = new Set(
+  TASK_LOGS_ACTOR_FILTER_VALUES,
+)
+const TASK_LOGS_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'module',
+  'status',
+  'actor_type',
+  'start_date',
+  'end_date',
+  'page',
+  'page_size',
+])
+
+export const STORAGE_SYNC_STATUS_VALUES = [
+  'pending',
+  'running',
+  'cleanup_staging',
+  'succeeded',
+  'failed',
+  'paused_node_disabled',
+] as const
+export type StorageSyncUrlStatus = (typeof STORAGE_SYNC_STATUS_VALUES)[number]
+
+export const STORAGE_SYNC_SOURCE_KIND_VALUES = ['local', 'staging'] as const
+export type StorageSyncUrlSourceKind =
+  (typeof STORAGE_SYNC_SOURCE_KIND_VALUES)[number]
+
+const STORAGE_SYNC_STATUS_SET: ReadonlySet<string> = new Set(
+  STORAGE_SYNC_STATUS_VALUES,
+)
+const STORAGE_SYNC_SOURCE_KIND_SET: ReadonlySet<string> = new Set(
+  STORAGE_SYNC_SOURCE_KIND_VALUES,
+)
+const STORAGE_SYNC_NODE_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/
+const STORAGE_SYNC_MANAGED_QUERY_KEYS: ReadonlySet<string> = new Set([
+  'status',
+  'node_id',
+  'source_kind',
+  'page',
+  'page_size',
+])
 const ALLOWED_TSR_HISTORY_STATE_KEYS: ReadonlySet<string> = new Set([
   '__TSR_index',
   'key',
@@ -249,6 +326,23 @@ export interface KeysUrlSearch {
 export type LogsUrlType = Exclude<LogsTypeFilter, 'call'>
 export type LogsUrlStatus = (typeof LOGS_STATUS_VALUES)[number]
 export type ImageTaskUrlStatus = (typeof IMAGE_TASK_STATUS_VALUES)[number]
+
+/**
+ * C04 统一「调用日志」（`/logs`）URL 白名单查询参数：
+ * 严禁把 `call_id`、`request_id`、`trace_id`、`task_id`、`api_key_id`、`account_id`、`q` 写入浏览器地址。
+ */
+export interface CallsUrlSearch {
+  operation?: CallsUrlOperation
+  channel?: AccountChannel
+  line?: CallsUrlLine
+  status?: CallsUrlStatus
+  http_status?: number
+  min_duration_ms?: number
+  start_date?: string
+  end_date?: string
+  page?: number
+  page_size?: CallsPageSize
+}
 
 export interface LogsUrlSearch {
   type?: LogsUrlType
@@ -275,6 +369,36 @@ export interface GalleryUrlSearch {
   end_date?: string
   page?: number
   page_size?: GalleryPageSize
+}
+
+export type TaskLogsUrlModule = Exclude<TaskLogsModuleFilter, 'all'>
+export type TaskLogsUrlStatus = Exclude<TaskLogsStatusFilter, 'all'>
+export type TaskLogsUrlActorType = Exclude<TaskLogsActorFilter, 'all'>
+
+/**
+ * `/task-logs` 白名单 URL 查询参数：
+ * 严禁将 `operation_id`、`target_id`、`target_type`、`q`、`idempotency_key` 序列化进浏览器地址。
+ */
+export interface TaskLogsUrlSearch {
+  module?: TaskLogsUrlModule
+  status?: TaskLogsUrlStatus
+  actor_type?: TaskLogsUrlActorType
+  start_date?: string
+  end_date?: string
+  page?: number
+  page_size?: TaskLogsPageSize
+}
+
+/**
+ * `/storage/sync` 白名单 URL 查询参数：
+ * 仅允许安全枚举、安全节点 ID 与合法分页；严禁将 `rel`、`batch_id`、`q`、凭据或未知参数写入地址栏。
+ */
+export interface StorageSyncUrlSearch {
+  status?: StorageSyncUrlStatus
+  node_id?: string
+  source_kind?: StorageSyncUrlSourceKind
+  page?: number
+  page_size?: StorageSyncJobsPageSize
 }
 
 /**
@@ -531,6 +655,476 @@ export function buildKeysSearch(params: {
   }
   if (params.pageSize) {
     out.page_size = params.pageSize
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// C04 调用日志（`/logs`）URL 查询白名单编解码与 50/200/500 页长归一化
+// ---------------------------------------------------------------------------
+
+interface ParsedCallsQueryMeta {
+  readonly search: CallsUrlSearch
+  readonly hasAnyManagedListParam: boolean
+  readonly hasExplicitPageSize: boolean
+  readonly hasValidOmittedListParam: boolean
+  readonly hadNormalizedOrDropped: boolean
+}
+
+function parseNonNegIntInRange(
+  raw: string,
+  min: number,
+  max: number,
+): number | undefined {
+  if (!/^\d+$/.test(raw)) return undefined
+  if (raw.length > 1 && raw.startsWith('0')) return undefined
+  const num = Number(raw)
+  if (!Number.isSafeInteger(num) || num < min || num > max) return undefined
+  return num
+}
+
+function normalizeCallsLineParam(raw: string): CallsUrlLine | undefined {
+  const lower = raw.trim().toLowerCase()
+  if (lower === 'chatgpt_web') return 'web'
+  if (lower === 'chatgpt_codex') return 'codex'
+  if (CALLS_LINE_SET.has(lower)) return lower as CallsUrlLine
+  return undefined
+}
+
+function normalizeCallsStatusParam(
+  raw: string,
+): { value: CallsUrlStatus; aliased: boolean } | undefined {
+  const lower = raw.trim().toLowerCase()
+  if (lower === 'success') return { value: 'succeeded', aliased: true }
+  if (lower === 'limited') return { value: 'rate_limited', aliased: true }
+  if (CALLS_STATUS_SET.has(lower)) {
+    return { value: lower as CallsUrlStatus, aliased: lower !== raw }
+  }
+  return undefined
+}
+
+function parseCallsRawQuery(raw: RawQueryRecord): ParsedCallsQueryMeta {
+  const rawKeys = Object.keys(raw)
+  let hadNormalizedOrDropped = rawKeys.some(
+    (key) => !CALLS_MANAGED_QUERY_KEYS.has(key),
+  )
+  const hasAnyManagedListParam = rawKeys.some((key) =>
+    CALLS_MANAGED_QUERY_KEYS.has(key),
+  )
+  let hasValidOmittedListParam = false
+
+  // 1. 解析 page_size（兼容旧 limit 与 20->50、100->200 归一；重复键一律丢弃）
+  const pageSizeEntry = readSingleQueryParam(raw, 'page_size')
+  const legacyLimitEntry = readSingleQueryParam(raw, 'limit')
+  let pageSize: CallsPageSize | undefined
+  let hasExplicitPageSize = false
+
+  if (pageSizeEntry.present) {
+    const normalized = !pageSizeEntry.duplicate
+      ? normalizeLegacyCallsPageSize(pageSizeEntry.value)
+      : null
+    if (normalized) {
+      pageSize = normalized.value
+      hasExplicitPageSize = true
+      if (normalized.normalized) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+    if (legacyLimitEntry.present) hadNormalizedOrDropped = true
+  } else if (legacyLimitEntry.present) {
+    hadNormalizedOrDropped = true
+    const normalized = !legacyLimitEntry.duplicate
+      ? normalizeLegacyCallsPageSize(legacyLimitEntry.value)
+      : null
+    if (normalized) {
+      pageSize = normalized.value
+      hasExplicitPageSize = true
+    }
+  }
+
+  // 2. 基于最终页长校验 page
+  const pageEntry = readSingleQueryParam(raw, 'page')
+  let page: number | undefined
+  if (pageEntry.present) {
+    const parsed = !pageEntry.duplicate
+      ? parseStrictPositiveInt(pageEntry.value)
+      : undefined
+    const effectiveSize = pageSize ?? DEFAULT_CALLS_PAGE_SIZE
+    if (parsed !== undefined && isSafePageForSize(parsed, effectiveSize)) {
+      if (parsed === 1) {
+        hasValidOmittedListParam = true
+        hadNormalizedOrDropped = true
+      } else {
+        page = parsed
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 3. operation / channel / line / status 白名单
+  const opEntry = readSingleQueryParam(raw, 'operation')
+  let operationVal: CallsUrlOperation | undefined
+  if (opEntry.present) {
+    const lower = opEntry.value.trim().toLowerCase()
+    if (!opEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!opEntry.duplicate && CALLS_OPERATION_SET.has(lower)) {
+      operationVal = lower as CallsUrlOperation
+      if (opEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const channelEntry = readSingleQueryParam(raw, 'channel')
+  let channelVal: AccountChannel | undefined
+  if (channelEntry.present) {
+    const lower = channelEntry.value.trim().toLowerCase()
+    if (!channelEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!channelEntry.duplicate && ACCOUNT_CHANNEL_SET.has(lower)) {
+      channelVal = lower as AccountChannel
+      if (channelEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const lineEntry = readSingleQueryParam(raw, 'line')
+  let lineVal: CallsUrlLine | undefined
+  if (lineEntry.present) {
+    const lower = lineEntry.value.trim().toLowerCase()
+    if (!lineEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!lineEntry.duplicate) {
+      const normalizedLine = normalizeCallsLineParam(lower)
+      const channelAllowsLine =
+        !channelVal ||
+        (channelVal === 'chatgpt'
+          ? normalizedLine === 'web' || normalizedLine === 'codex'
+          : normalizedLine === channelVal)
+      if (normalizedLine && channelAllowsLine) {
+        lineVal = normalizedLine
+        if (lineEntry.value !== normalizedLine) hadNormalizedOrDropped = true
+      } else {
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const statusEntry = readSingleQueryParam(raw, 'status')
+  let statusVal: CallsUrlStatus | undefined
+  if (statusEntry.present) {
+    const lower = statusEntry.value.trim().toLowerCase()
+    if (!statusEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!statusEntry.duplicate) {
+      const normalizedStatus = normalizeCallsStatusParam(statusEntry.value)
+      if (normalizedStatus) {
+        statusVal = normalizedStatus.value
+        if (normalizedStatus.aliased) hadNormalizedOrDropped = true
+      } else {
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 4. http_status (0..599) 与 min_duration_ms (1..86400000)
+  const httpStatusEntry = readSingleQueryParam(raw, 'http_status')
+  let httpStatusVal: number | undefined
+  if (httpStatusEntry.present) {
+    const lower = httpStatusEntry.value.trim().toLowerCase()
+    if (!httpStatusEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!httpStatusEntry.duplicate) {
+      const parsed = parseNonNegIntInRange(httpStatusEntry.value.trim(), 0, 599)
+      if (parsed !== undefined) {
+        httpStatusVal = parsed
+        if (httpStatusEntry.value !== String(parsed)) {
+          hadNormalizedOrDropped = true
+        }
+      } else {
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const minDurationEntry = readSingleQueryParam(raw, 'min_duration_ms')
+  let minDurationVal: number | undefined
+  if (minDurationEntry.present) {
+    const lower = minDurationEntry.value.trim().toLowerCase()
+    if (!minDurationEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!minDurationEntry.duplicate) {
+      const parsed = parseNonNegIntInRange(
+        minDurationEntry.value.trim(),
+        1,
+        CALLS_MAX_MIN_DURATION_MS,
+      )
+      if (parsed !== undefined) {
+        minDurationVal = parsed
+        if (minDurationEntry.value !== String(parsed)) {
+          hadNormalizedOrDropped = true
+        }
+      } else {
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 5. UTC+8 自然日区间（兼容旧 startDate/endDate，反序清空整段区间）
+  const startCanonical = readSingleQueryParam(raw, 'start_date')
+  const startLegacy = readSingleQueryParam(raw, 'startDate')
+  const endCanonical = readSingleQueryParam(raw, 'end_date')
+  const endLegacy = readSingleQueryParam(raw, 'endDate')
+
+  let startDate: string | undefined
+  if (startCanonical.present) {
+    const trimmed = startCanonical.value.trim()
+    if (!startCanonical.duplicate && isValidCalendarDate(trimmed)) {
+      startDate = trimmed
+      if (startCanonical.value !== trimmed) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+    if (startLegacy.present) hadNormalizedOrDropped = true
+  } else if (startLegacy.present) {
+    hadNormalizedOrDropped = true
+    const trimmed = startLegacy.value.trim()
+    if (!startLegacy.duplicate && isValidCalendarDate(trimmed)) {
+      startDate = trimmed
+    }
+  }
+
+  let endDate: string | undefined
+  if (endCanonical.present) {
+    const trimmed = endCanonical.value.trim()
+    if (!endCanonical.duplicate && isValidCalendarDate(trimmed)) {
+      endDate = trimmed
+      if (endCanonical.value !== trimmed) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+    if (endLegacy.present) hadNormalizedOrDropped = true
+  } else if (endLegacy.present) {
+    hadNormalizedOrDropped = true
+    const trimmed = endLegacy.value.trim()
+    if (!endLegacy.duplicate && isValidCalendarDate(trimmed)) {
+      endDate = trimmed
+    }
+  }
+
+  if (startDate && endDate && startDate > endDate) {
+    startDate = undefined
+    endDate = undefined
+    hadNormalizedOrDropped = true
+  }
+
+  const search: CallsUrlSearch = {}
+  if (operationVal) search.operation = operationVal
+  if (channelVal) search.channel = channelVal
+  if (lineVal) search.line = lineVal
+  if (statusVal) search.status = statusVal
+  if (httpStatusVal !== undefined) search.http_status = httpStatusVal
+  if (minDurationVal !== undefined) search.min_duration_ms = minDurationVal
+  if (startDate) search.start_date = startDate
+  if (endDate) search.end_date = endDate
+  if (page) search.page = page
+  if (pageSize) search.page_size = pageSize
+
+  return {
+    search,
+    hasAnyManagedListParam,
+    hasExplicitPageSize,
+    hasValidOmittedListParam,
+    hadNormalizedOrDropped,
+  }
+}
+
+function serializeCallsSearchQuery(
+  search: CallsUrlSearch,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (search.operation) out.operation = search.operation
+  if (search.channel) out.channel = search.channel
+  if (search.line) out.line = search.line
+  if (search.status) out.status = search.status
+  if (search.http_status !== undefined) {
+    out.http_status = String(search.http_status)
+  }
+  if (search.min_duration_ms !== undefined) {
+    out.min_duration_ms = String(search.min_duration_ms)
+  }
+  if (search.start_date) out.start_date = search.start_date
+  if (search.end_date) out.end_date = search.end_date
+  if (search.page && search.page > 1) out.page = String(search.page)
+  if (search.page_size) out.page_size = String(search.page_size)
+  return out
+}
+
+/**
+ * 解析 `/logs`（C04 统一调用日志）URL 查询白名单，
+ * 严禁放行 `call_id`、`request_id`、`trace_id`、`task_id`、`api_key_id`、`account_id`、`q`。
+ */
+export function parseCallsUrlSearch(
+  raw: Record<string, unknown>,
+): CallsUrlSearch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const record: RawQueryRecord = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      record[k] = v
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      record[k] = String(v)
+    } else if (Array.isArray(v)) {
+      record[k] = v.map((item) => String(item))
+    }
+  }
+  return parseCallsRawQuery(record).search
+}
+
+/**
+ * 规范化首次进入 `/logs`（调用日志）时的 URL 查询：
+ * - 裸 `/logs`：使用已保存页长偏好（默认 50）；
+ * - 携带筛选/日期/页码的分享链（未显式传 page_size）：补默认 50，绝不改写本地偏好。
+ */
+export function resolveNormalizedCallsSearch(current: CallsUrlSearch): {
+  normalized: CallsUrlSearch
+  needsReplace: boolean
+} {
+  if (current.page_size !== undefined) {
+    return { normalized: current, needsReplace: false }
+  }
+  const hasExplicitParams =
+    current.operation !== undefined ||
+    current.channel !== undefined ||
+    current.line !== undefined ||
+    current.status !== undefined ||
+    current.http_status !== undefined ||
+    current.min_duration_ms !== undefined ||
+    current.start_date !== undefined ||
+    current.end_date !== undefined ||
+    current.page !== undefined
+  const fallbackSize: CallsPageSize = hasExplicitParams
+    ? DEFAULT_CALLS_PAGE_SIZE
+    : readCallsPageSizePreference()
+  return {
+    normalized: {
+      ...current,
+      page_size: fallbackSize,
+    },
+    needsReplace: true,
+  }
+}
+
+export function buildCallsUrlSearch(params: {
+  operation?: CallsUrlOperation | 'all'
+  channel?: F4ChannelFilter
+  line?: CallsUrlLine | 'all'
+  status?: CallsUrlStatus | 'all'
+  httpStatus?: number | null
+  minDurationMs?: number | null
+  startDate?: string
+  endDate?: string
+  page?: number
+  pageSize?: CallsPageSize
+}): CallsUrlSearch {
+  const validPageSize =
+    params.pageSize !== undefined
+      ? (parseCallsPageSize(params.pageSize) ?? undefined)
+      : undefined
+  const effectivePageSize: CallsPageSize =
+    validPageSize ?? DEFAULT_CALLS_PAGE_SIZE
+
+  const out: CallsUrlSearch = {}
+  if (
+    params.operation &&
+    params.operation !== 'all' &&
+    CALLS_OPERATION_SET.has(params.operation)
+  ) {
+    out.operation = params.operation
+  }
+  if (
+    params.channel &&
+    params.channel !== 'all' &&
+    ACCOUNT_CHANNEL_SET.has(params.channel)
+  ) {
+    out.channel = params.channel
+  }
+  if (params.line && params.line !== 'all') {
+    const normalizedLine = normalizeCallsLineParam(params.line)
+    const channelAllowsLine =
+      !out.channel ||
+      (out.channel === 'chatgpt'
+        ? normalizedLine === 'web' || normalizedLine === 'codex'
+        : normalizedLine === out.channel)
+    if (normalizedLine && channelAllowsLine) out.line = normalizedLine
+  }
+  if (
+    params.status &&
+    params.status !== 'all' &&
+    CALLS_STATUS_SET.has(params.status)
+  ) {
+    out.status = params.status
+  }
+  if (
+    typeof params.httpStatus === 'number' &&
+    Number.isSafeInteger(params.httpStatus) &&
+    params.httpStatus >= 0 &&
+    params.httpStatus <= 599
+  ) {
+    out.http_status = params.httpStatus
+  }
+  if (
+    typeof params.minDurationMs === 'number' &&
+    Number.isSafeInteger(params.minDurationMs) &&
+    params.minDurationMs >= 1 &&
+    params.minDurationMs <= CALLS_MAX_MIN_DURATION_MS
+  ) {
+    out.min_duration_ms = params.minDurationMs
+  }
+  const cleanStart =
+    typeof params.startDate === 'string' &&
+    isValidCalendarDate(params.startDate.trim())
+      ? params.startDate.trim()
+      : ''
+  const cleanEnd =
+    typeof params.endDate === 'string' &&
+    isValidCalendarDate(params.endDate.trim())
+      ? params.endDate.trim()
+      : ''
+  if (cleanStart && cleanEnd && cleanStart <= cleanEnd) {
+    out.start_date = cleanStart
+    out.end_date = cleanEnd
+  } else if (cleanStart && !cleanEnd) {
+    out.start_date = cleanStart
+  } else if (!cleanStart && cleanEnd) {
+    out.end_date = cleanEnd
+  }
+  if (
+    typeof params.page === 'number' &&
+    params.page > 1 &&
+    isSafePageForSize(params.page, effectivePageSize)
+  ) {
+    out.page = params.page
+  }
+  if (validPageSize !== undefined) {
+    out.page_size = validPageSize
   }
   return out
 }
@@ -868,6 +1462,542 @@ export function buildGalleryUrlSearch(params: {
   return parseGalleryUrlSearch(serialized)
 }
 
+interface ParsedTaskLogsQueryMeta {
+  readonly search: TaskLogsUrlSearch
+  readonly hasAnyManagedListParam: boolean
+  readonly hasExplicitPageSize: boolean
+  readonly hasValidOmittedListParam: boolean
+  readonly hadNormalizedOrDropped: boolean
+}
+
+function parseTaskLogsRawQuery(raw: RawQueryRecord): ParsedTaskLogsQueryMeta {
+  const rawKeys = Object.keys(raw)
+  let hadNormalizedOrDropped = rawKeys.some(
+    (key) => !TASK_LOGS_MANAGED_QUERY_KEYS.has(key),
+  )
+  const hasAnyManagedListParam = rawKeys.some((key) =>
+    TASK_LOGS_MANAGED_QUERY_KEYS.has(key),
+  )
+  let hasValidOmittedListParam = false
+
+  // 1. 先解析 page_size（仅允许 50 / 200 / 500，重复键丢弃）
+  const pageSizeEntry = readSingleQueryParam(raw, 'page_size')
+  let pageSize: TaskLogsPageSize | undefined
+  let hasExplicitPageSize = false
+  if (pageSizeEntry.present) {
+    const parsed = !pageSizeEntry.duplicate
+      ? (parseTaskLogsPageSize(pageSizeEntry.value) ?? undefined)
+      : undefined
+    if (parsed !== undefined) {
+      pageSize = parsed
+      hasExplicitPageSize = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 2. 基于最终页长校验 page
+  const pageEntry = readSingleQueryParam(raw, 'page')
+  let page: number | undefined
+  if (pageEntry.present) {
+    const parsed = !pageEntry.duplicate
+      ? parseStrictPositiveInt(pageEntry.value)
+      : undefined
+    const effectiveSize = pageSize ?? DEFAULT_TASK_LOGS_PAGE_SIZE
+    if (parsed !== undefined && isSafePageForSize(parsed, effectiveSize)) {
+      if (parsed === 1) {
+        hasValidOmittedListParam = true
+        hadNormalizedOrDropped = true
+      } else {
+        page = parsed
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 3. module / status / actor_type 白名单（历史别名 images -> gallery、backup -> backups 规范化）
+  const moduleEntry = readSingleQueryParam(raw, 'module')
+  let moduleVal: TaskLogsUrlModule | undefined
+  if (moduleEntry.present) {
+    const lower = moduleEntry.value.trim().toLowerCase()
+    if (!moduleEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!moduleEntry.duplicate) {
+      const normalizedMod = normalizeTaskLogsModuleValue(lower)
+      if (normalizedMod) {
+        moduleVal = normalizedMod.canonical
+        if (
+          normalizedMod.aliased ||
+          moduleEntry.value !== normalizedMod.canonical
+        ) {
+          hadNormalizedOrDropped = true
+        }
+      } else {
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const statusEntry = readSingleQueryParam(raw, 'status')
+  let statusVal: TaskLogsUrlStatus | undefined
+  if (statusEntry.present) {
+    const lower = statusEntry.value.trim().toLowerCase()
+    if (!statusEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!statusEntry.duplicate && TASK_LOGS_STATUS_SET.has(lower)) {
+      statusVal = lower as TaskLogsUrlStatus
+      if (statusEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const actorEntry = readSingleQueryParam(raw, 'actor_type')
+  let actorVal: TaskLogsUrlActorType | undefined
+  if (actorEntry.present) {
+    const lower = actorEntry.value.trim().toLowerCase()
+    if (!actorEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!actorEntry.duplicate && TASK_LOGS_ACTOR_SET.has(lower)) {
+      actorVal = lower as TaskLogsUrlActorType
+      if (actorEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 4. UTC+8 自然日区间（反序清空整段区间）
+  const startEntry = readSingleQueryParam(raw, 'start_date')
+  let startDate: string | undefined
+  if (startEntry.present) {
+    const trimmed = startEntry.value.trim()
+    if (!startEntry.duplicate && isValidCalendarDate(trimmed)) {
+      startDate = trimmed
+      if (startEntry.value !== trimmed) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const endEntry = readSingleQueryParam(raw, 'end_date')
+  let endDate: string | undefined
+  if (endEntry.present) {
+    const trimmed = endEntry.value.trim()
+    if (!endEntry.duplicate && isValidCalendarDate(trimmed)) {
+      endDate = trimmed
+      if (endEntry.value !== trimmed) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  if (startDate && endDate && startDate > endDate) {
+    startDate = undefined
+    endDate = undefined
+    hadNormalizedOrDropped = true
+  }
+
+  const search: TaskLogsUrlSearch = {}
+  if (moduleVal) search.module = moduleVal
+  if (statusVal) search.status = statusVal
+  if (actorVal) search.actor_type = actorVal
+  if (startDate) search.start_date = startDate
+  if (endDate) search.end_date = endDate
+  if (page) search.page = page
+  if (pageSize) search.page_size = pageSize
+
+  return {
+    search,
+    hasAnyManagedListParam,
+    hasExplicitPageSize,
+    hasValidOmittedListParam,
+    hadNormalizedOrDropped,
+  }
+}
+
+function serializeTaskLogsSearchQuery(
+  search: TaskLogsUrlSearch,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (search.module) out.module = search.module
+  if (search.status) out.status = search.status
+  if (search.actor_type) out.actor_type = search.actor_type
+  if (search.start_date) out.start_date = search.start_date
+  if (search.end_date) out.end_date = search.end_date
+  if (search.page && search.page > 1) out.page = String(search.page)
+  if (search.page_size) out.page_size = String(search.page_size)
+  return out
+}
+
+/**
+ * 解析 `/task-logs`（任务日志）URL 查询白名单，
+ * 严格剔除 `operation_id` / `target_id` / `target_type` / `q` / `idempotency_key` 等敏感定位与搜索值。
+ */
+export function parseTaskLogsUrlSearch(
+  raw: Record<string, unknown>,
+): TaskLogsUrlSearch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const record: RawQueryRecord = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      record[k] = v
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      record[k] = String(v)
+    } else if (Array.isArray(v)) {
+      record[k] = v.map((item) => String(item))
+    }
+  }
+  return parseTaskLogsRawQuery(record).search
+}
+
+/**
+ * 规范化首次进入 `/task-logs` 时的 URL 查询：
+ * - 裸 `/task-logs`：使用已保存页长偏好（默认 50）；
+ * - 携带筛选/日期/页码的分享链（未显式传 page_size）：补默认 50，绝不改写本地偏好。
+ */
+export function resolveNormalizedTaskLogsSearch(current: TaskLogsUrlSearch): {
+  normalized: TaskLogsUrlSearch
+  needsReplace: boolean
+} {
+  if (current.page_size !== undefined) {
+    return { normalized: current, needsReplace: false }
+  }
+  const hasExplicitParams =
+    current.module !== undefined ||
+    current.status !== undefined ||
+    current.actor_type !== undefined ||
+    current.start_date !== undefined ||
+    current.end_date !== undefined ||
+    current.page !== undefined
+  const fallbackSize: TaskLogsPageSize = hasExplicitParams
+    ? DEFAULT_TASK_LOGS_PAGE_SIZE
+    : readTaskLogsPageSizePreference()
+  return {
+    normalized: {
+      ...current,
+      page_size: fallbackSize,
+    },
+    needsReplace: true,
+  }
+}
+
+export function buildTaskLogsUrlSearch(params: {
+  module?: TaskLogsModuleFilter | 'images' | 'backup'
+  status?: TaskLogsStatusFilter
+  actorType?: TaskLogsActorFilter
+  startDate?: string
+  endDate?: string
+  page?: number
+  pageSize?: TaskLogsPageSize
+}): TaskLogsUrlSearch {
+  const validPageSize =
+    params.pageSize !== undefined
+      ? (parseTaskLogsPageSize(params.pageSize) ?? undefined)
+      : undefined
+  const effectivePageSize: TaskLogsPageSize =
+    validPageSize ?? DEFAULT_TASK_LOGS_PAGE_SIZE
+
+  const out: TaskLogsUrlSearch = {}
+  if (params.module && params.module !== 'all') {
+    const normalizedMod = normalizeTaskLogsModuleValue(params.module)
+    if (normalizedMod) {
+      out.module = normalizedMod.canonical
+    }
+  }
+  if (params.status && params.status !== 'all' && TASK_LOGS_STATUS_SET.has(params.status)) {
+    out.status = params.status
+  }
+  if (
+    params.actorType &&
+    params.actorType !== 'all' &&
+    TASK_LOGS_ACTOR_SET.has(params.actorType)
+  ) {
+    out.actor_type = params.actorType
+  }
+  const cleanStart =
+    typeof params.startDate === 'string' && isValidCalendarDate(params.startDate.trim())
+      ? params.startDate.trim()
+      : ''
+  const cleanEnd =
+    typeof params.endDate === 'string' && isValidCalendarDate(params.endDate.trim())
+      ? params.endDate.trim()
+      : ''
+  if (cleanStart && cleanEnd && cleanStart <= cleanEnd) {
+    out.start_date = cleanStart
+    out.end_date = cleanEnd
+  } else if (cleanStart && !cleanEnd) {
+    out.start_date = cleanStart
+  } else if (!cleanStart && cleanEnd) {
+    out.end_date = cleanEnd
+  }
+  if (
+    typeof params.page === 'number' &&
+    params.page > 1 &&
+    isSafePageForSize(params.page, effectivePageSize)
+  ) {
+    out.page = params.page
+  }
+  if (validPageSize !== undefined) {
+    out.page_size = validPageSize
+  }
+  return out
+}
+
+// ---------------------------------------------------------------------------
+// C05 存储同步队列（`/storage/sync`）URL 白名单编解码与 50/100/200 页长归一化
+// ---------------------------------------------------------------------------
+
+interface ParsedStorageSyncQueryMeta {
+  readonly search: StorageSyncUrlSearch
+  readonly hasAnyManagedListParam: boolean
+  readonly hasExplicitPageSize: boolean
+  readonly hasValidOmittedListParam: boolean
+  readonly hadNormalizedOrDropped: boolean
+}
+
+function isSafeStorageSyncNodeId(raw: string): boolean {
+  if (!raw || raw.includes('@') || hasControlChar(raw)) return false
+  if (/^(?:eyJ[A-Za-z0-9_-]{8,}|jm_live_|sk-|rt_|sess_)/i.test(raw)) {
+    return false
+  }
+  return STORAGE_SYNC_NODE_ID_RE.test(raw)
+}
+
+function parseStorageSyncRawQuery(
+  raw: RawQueryRecord,
+): ParsedStorageSyncQueryMeta {
+  const rawKeys = Object.keys(raw)
+  let hadNormalizedOrDropped = rawKeys.some(
+    (key) => !STORAGE_SYNC_MANAGED_QUERY_KEYS.has(key),
+  )
+  const hasAnyManagedListParam = rawKeys.some((key) =>
+    STORAGE_SYNC_MANAGED_QUERY_KEYS.has(key),
+  )
+  let hasValidOmittedListParam = false
+
+  // 1. 解析 page_size（仅允许 50 / 100 / 200，重复键丢弃）
+  const pageSizeEntry = readSingleQueryParam(raw, 'page_size')
+  let pageSize: StorageSyncJobsPageSize | undefined
+  let hasExplicitPageSize = false
+  if (pageSizeEntry.present) {
+    const parsed = !pageSizeEntry.duplicate
+      ? (parseStorageSyncJobsPageSize(pageSizeEntry.value) ?? undefined)
+      : undefined
+    if (parsed !== undefined) {
+      pageSize = parsed
+      hasExplicitPageSize = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 2. 基于最终页长校验 page
+  const pageEntry = readSingleQueryParam(raw, 'page')
+  let page: number | undefined
+  if (pageEntry.present) {
+    const parsed = !pageEntry.duplicate
+      ? parseStrictPositiveInt(pageEntry.value)
+      : undefined
+    const effectiveSize = pageSize ?? DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+    if (parsed !== undefined && isSafePageForSize(parsed, effectiveSize)) {
+      if (parsed === 1) {
+        hasValidOmittedListParam = true
+        hadNormalizedOrDropped = true
+      } else {
+        page = parsed
+      }
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 3. status 白名单
+  const statusEntry = readSingleQueryParam(raw, 'status')
+  let statusVal: StorageSyncUrlStatus | undefined
+  if (statusEntry.present) {
+    const lower = statusEntry.value.trim().toLowerCase()
+    if (!statusEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!statusEntry.duplicate && STORAGE_SYNC_STATUS_SET.has(lower)) {
+      statusVal = lower as StorageSyncUrlStatus
+      if (statusEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 4. node_id 白名单（严格正则，拒凭据/点段/路径字符）
+  const nodeIdEntry = readSingleQueryParam(raw, 'node_id')
+  let nodeIdVal: string | undefined
+  if (nodeIdEntry.present) {
+    const trimmed = nodeIdEntry.value.trim()
+    if (!nodeIdEntry.duplicate && trimmed.toLowerCase() === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (!nodeIdEntry.duplicate && isSafeStorageSyncNodeId(trimmed)) {
+      nodeIdVal = trimmed
+      if (nodeIdEntry.value !== trimmed) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  // 5. source_kind 白名单（local / staging）
+  const sourceKindEntry = readSingleQueryParam(raw, 'source_kind')
+  let sourceKindVal: StorageSyncUrlSourceKind | undefined
+  if (sourceKindEntry.present) {
+    const lower = sourceKindEntry.value.trim().toLowerCase()
+    if (!sourceKindEntry.duplicate && lower === 'all') {
+      hasValidOmittedListParam = true
+      hadNormalizedOrDropped = true
+    } else if (
+      !sourceKindEntry.duplicate &&
+      STORAGE_SYNC_SOURCE_KIND_SET.has(lower)
+    ) {
+      sourceKindVal = lower as StorageSyncUrlSourceKind
+      if (sourceKindEntry.value !== lower) hadNormalizedOrDropped = true
+    } else {
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  const search: StorageSyncUrlSearch = {}
+  if (statusVal) search.status = statusVal
+  if (nodeIdVal) search.node_id = nodeIdVal
+  if (sourceKindVal) search.source_kind = sourceKindVal
+  if (page) search.page = page
+  if (pageSize) search.page_size = pageSize
+
+  return {
+    search,
+    hasAnyManagedListParam,
+    hasExplicitPageSize,
+    hasValidOmittedListParam,
+    hadNormalizedOrDropped,
+  }
+}
+
+function serializeStorageSyncSearchQuery(
+  search: StorageSyncUrlSearch,
+): Record<string, string> {
+  const out: Record<string, string> = {}
+  if (search.status) out.status = search.status
+  if (search.node_id) out.node_id = search.node_id
+  if (search.source_kind) out.source_kind = search.source_kind
+  if (search.page && search.page > 1) out.page = String(search.page)
+  if (search.page_size) out.page_size = String(search.page_size)
+  return out
+}
+
+/**
+ * 解析 `/storage/sync` URL 查询白名单：
+ * 仅保留 `status`/`node_id`/`source_kind`/`page`/`page_size`，严禁把 `rel`/`batch_id`/`q` 写入 URL。
+ */
+export function parseStorageSyncUrlSearch(
+  raw: Record<string, unknown>,
+): StorageSyncUrlSearch {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const record: RawQueryRecord = {}
+  for (const [k, v] of Object.entries(raw)) {
+    if (typeof v === 'string') {
+      record[k] = v
+    } else if (typeof v === 'number' && Number.isFinite(v)) {
+      record[k] = String(v)
+    } else if (Array.isArray(v)) {
+      record[k] = v.map((item) => String(item))
+    }
+  }
+  return parseStorageSyncRawQuery(record).search
+}
+
+/**
+ * 规范化首次进入 `/storage/sync` 时的 URL 查询：
+ * - 裸 `/storage/sync`：使用已保存页长偏好（默认 50）；
+ * - 携带筛选/页码的分享链（未显式传 page_size）：补默认 50，绝不改写本地偏好。
+ */
+export function resolveNormalizedStorageSyncSearch(
+  current: StorageSyncUrlSearch,
+): {
+  normalized: StorageSyncUrlSearch
+  needsReplace: boolean
+} {
+  if (current.page_size !== undefined) {
+    return { normalized: current, needsReplace: false }
+  }
+  const hasExplicitParams =
+    current.status !== undefined ||
+    current.node_id !== undefined ||
+    current.source_kind !== undefined ||
+    current.page !== undefined
+  const fallbackSize: StorageSyncJobsPageSize = hasExplicitParams
+    ? DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+    : readStorageSyncJobsPageSizePreference()
+  return {
+    normalized: {
+      ...current,
+      page_size: fallbackSize,
+    },
+    needsReplace: true,
+  }
+}
+
+export function buildStorageSyncUrlSearch(params: {
+  status?: StorageSyncUrlStatus | 'all'
+  nodeId?: string
+  sourceKind?: StorageSyncUrlSourceKind | 'all'
+  page?: number
+  pageSize?: StorageSyncJobsPageSize
+}): StorageSyncUrlSearch {
+  const validPageSize =
+    params.pageSize !== undefined
+      ? (parseStorageSyncJobsPageSize(params.pageSize) ?? undefined)
+      : undefined
+  const effectivePageSize: StorageSyncJobsPageSize =
+    validPageSize ?? DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+
+  const out: StorageSyncUrlSearch = {}
+  if (
+    params.status &&
+    params.status !== 'all' &&
+    STORAGE_SYNC_STATUS_SET.has(params.status)
+  ) {
+    out.status = params.status
+  }
+  const trimmedNodeId = params.nodeId?.trim() ?? ''
+  if (
+    trimmedNodeId &&
+    trimmedNodeId !== 'all' &&
+    isSafeStorageSyncNodeId(trimmedNodeId)
+  ) {
+    out.node_id = trimmedNodeId
+  }
+  if (
+    params.sourceKind &&
+    params.sourceKind !== 'all' &&
+    STORAGE_SYNC_SOURCE_KIND_SET.has(params.sourceKind)
+  ) {
+    out.source_kind = params.sourceKind
+  }
+  if (
+    typeof params.page === 'number' &&
+    params.page > 1 &&
+    isSafePageForSize(params.page, effectivePageSize)
+  ) {
+    out.page = params.page
+  }
+  if (validPageSize !== undefined) {
+    out.page_size = validPageSize
+  }
+  return out
+}
+
 /**
  * 规范化应用挂载基址：`/` -> `/`；`/jovemage/` -> `/jovemage`。
  * 复用 `runtimePaths` 严格边界校验，拒绝协议、点段、反斜杠与编码穿越。
@@ -1178,12 +2308,20 @@ function hasValidOmittedF4ListParam(
 
 export interface SafeTargetResult {
   readonly valid: boolean
-  readonly name: F4RouteName
-  readonly path: F4ConsoleRoutePath
+  readonly name: F4RouteName | ConsoleRouteId
+  readonly path: ConsoleAllKnownPath
   readonly query: Record<string, string>
   readonly fullPath: string
-  /** 原始输入存在被规范化、剥离或重定向的差异（如未迁旧路由、重复/多余/敏感参数、尾斜杠） */
+  /** 原始输入存在被规范化、剥离或重定向的差异（如未迁旧路由、重复/多余/敏感参数、尾斜杠、路径别名） */
   readonly normalized: boolean
+  /** 若由旧路径别名规范化（如 `/settings` -> `/settings/basic`、`/settings/storage` -> `/storage`、`/logs/tasks` -> `/logs`），标记为 true */
+  readonly aliasedFrom?: string
+  /** 旧参数中无法一一映射而被安全归一的键名（例如 `/logs/tasks` 迁至 `/logs` 时的不可映射执行状态） */
+  readonly unmappedParams?: readonly string[]
+  /** 旧参数中被兼容归一化（如 `page_size: 20 -> 50`）的可读说明 */
+  readonly normalizedNotes?: readonly string[]
+  /** 从旧链接剥离的非白名单或敏感参数数量（绝不回显原始值） */
+  readonly strippedSensitiveCount?: number
   /** 原始安全路径若命中未迁旧控制台路由，保留其归属阶段元数据供审计 */
   readonly unmigrated?: UnmigratedConsoleRouteMeta
 }
@@ -1205,8 +2343,204 @@ export interface SafeTargetOptions {
   normalizeImageTasksPageSize?: boolean
   /** 若为 true，且命中 `/gallery` 无显式 `page_size` 时按裸列表偏好或默认 24 补齐；缺省沿用 `normalizeAccountsPageSize` */
   normalizeGalleryPageSize?: boolean
+  /** 若为 true，且命中 `/task-logs` 无显式 `page_size` 时按裸列表偏好或默认 50 补齐；缺省沿用 `normalizeAccountsPageSize` */
+  normalizeTaskLogsPageSize?: boolean
+  /** 若为 true，且命中 `/storage/sync` 无显式 `page_size` 时按裸列表偏好或默认 50 补齐；缺省沿用 `normalizeAccountsPageSize` */
+  normalizeStorageSyncPageSize?: boolean
+  /** 可选覆盖静态导航注册表（默认采用 `ACTIVE_CONSOLE_NAV_REGISTRY`，用于 A01/A02 验证全开放与部分交付两种状态） */
+  registry?: ConsoleNavRegistry
   /** 内部递归保护，阻止 `/login?redirect=/login?...` 嵌套 */
   depth?: number
+}
+
+const LEGACY_TASK_STATUS_TO_CALL_STATUS: Readonly<Record<string, CallsUrlStatus>> = {
+  succeeded: 'succeeded',
+  pending_verification: 'pending_verification',
+  failed: 'failed',
+}
+
+const LEGACY_TASKS_KNOWN_KEYS: ReadonlySet<string> = new Set([
+  'channel',
+  'status',
+  'start_date',
+  'end_date',
+  'startDate',
+  'endDate',
+  'page',
+  'page_size',
+  'limit',
+])
+
+/**
+ * 将 C04 切换后仍访问旧 `/logs/tasks?...` 的书签查询映射为 `/logs`（调用日志）受控白名单查询：
+ * - 附加 `operation=image` 进入图片请求筛选态；
+ * - 映射 `channel`（三渠道）、`start_date`/`end_date`、`page`、`page_size`（旧合法 20→50、100→200 自动归一）及原始图片任务执行状态（`succeeded`/`pending_verification`/`failed`）；
+ * - 无法映射的执行状态（如 `submitting`/`result_saved`）或非法页长显式记录于 `unmappedParams` 并安全归一；
+ * - 严禁携带 `task_id`/`resolution_token`/未知敏感参数（仅计入 `strippedSensitiveCount` 不回显值），也绝不映射到 `/task-logs`。
+ */
+export function mapLegacyImageTasksQueryToLogs(raw: RawQueryRecord): {
+  query: Record<string, string>
+  search: CallsUrlSearch
+  unmappedParams: string[]
+  normalizedNotes: string[]
+  strippedSensitiveCount: number
+  hadNormalizedOrDropped: boolean
+  hasAnyListParam: boolean
+  hasExplicitSupportedPageSize: boolean
+  hasValidOmittedListParam: boolean
+} {
+  const parsedTasks = parseImageTasksSearch(raw)
+  const unmappedParams: string[] = []
+  const normalizedNotes: string[] = []
+  let strippedSensitiveCount = 0
+  let hadNormalizedOrDropped = parsedTasks.hadNormalizedOrDropped
+
+  for (const key of Object.keys(raw)) {
+    if (!LEGACY_TASKS_KNOWN_KEYS.has(key)) {
+      strippedSensitiveCount += 1
+      hadNormalizedOrDropped = true
+    }
+  }
+
+  let mappedStatus: CallsUrlStatus | undefined
+  const rawStatusEntry = readSingleQueryParam(raw, 'status')
+  if (parsedTasks.state.status !== 'all') {
+    const mapped = LEGACY_TASK_STATUS_TO_CALL_STATUS[parsedTasks.state.status]
+    if (mapped) {
+      mappedStatus = mapped
+    } else {
+      unmappedParams.push(`status:${parsedTasks.state.status}`)
+      normalizedNotes.push(
+        `旧任务状态 ${parsedTasks.state.status} 无一一对应调用结果，已放宽为全部图片结果`,
+      )
+      hadNormalizedOrDropped = true
+    }
+  } else if (
+    rawStatusEntry.present &&
+    !rawStatusEntry.duplicate &&
+    rawStatusEntry.value.trim().toLowerCase() !== 'all'
+  ) {
+    unmappedParams.push('status:invalid')
+    normalizedNotes.push('旧链接中包含无法识别的任务状态筛选，已安全忽略')
+    hadNormalizedOrDropped = true
+  }
+
+  // 解析并兼容旧 page_size / limit（50/200/500 原样保留，仅白名单 20->50、100->200 展示具体归一数值；
+  // 其余任意非法、重复、非数字或不支持值一律记录 page_size:invalid 与固定安全文案，绝不回显原始参数值）
+  const rawPageSizeEntry = readSingleQueryParam(raw, 'page_size')
+  const rawLimitEntry = readSingleQueryParam(raw, 'limit')
+  let supportedPageSize: CallsPageSize | undefined
+
+  const recordInvalidLegacyPageSize = () => {
+    unmappedParams.push('page_size:invalid')
+    normalizedNotes.push(
+      `旧链接中的每页条数不在支持范围，已回落为默认 ${DEFAULT_CALLS_PAGE_SIZE}`,
+    )
+    hadNormalizedOrDropped = true
+  }
+
+  const tryParseLegacySize = (entry: {
+    present: boolean
+    duplicate: boolean
+    value: string
+  }) => {
+    if (!entry.present) return
+    if (entry.duplicate) {
+      recordInvalidLegacyPageSize()
+      return
+    }
+    const parsedNum = parseStrictPositiveInt(entry.value)
+    if (parsedNum === undefined) {
+      recordInvalidLegacyPageSize()
+      return
+    }
+    const normalized = normalizeLegacyCallsPageSize(parsedNum)
+    if (normalized) {
+      supportedPageSize = normalized.value
+      if (normalized.normalized && (parsedNum === 20 || parsedNum === 100)) {
+        normalizedNotes.push(
+          `每页条数已从 ${parsedNum} 归一为 ${normalized.value}`,
+        )
+        hadNormalizedOrDropped = true
+      }
+    } else {
+      recordInvalidLegacyPageSize()
+    }
+  }
+
+  if (rawPageSizeEntry.present) {
+    tryParseLegacySize(rawPageSizeEntry)
+    if (rawLimitEntry.present) hadNormalizedOrDropped = true
+  } else if (rawLimitEntry.present) {
+    hadNormalizedOrDropped = true
+    tryParseLegacySize(rawLimitEntry)
+  }
+
+  const effectivePageSize: CallsPageSize =
+    supportedPageSize ?? DEFAULT_CALLS_PAGE_SIZE
+
+  const search = buildCallsUrlSearch({
+    operation: 'image',
+    channel: parsedTasks.state.channel,
+    status: mappedStatus ?? 'all',
+    startDate: parsedTasks.state.startDate,
+    endDate: parsedTasks.state.endDate,
+    page: isSafePageForSize(parsedTasks.state.page, effectivePageSize)
+      ? parsedTasks.state.page
+      : 1,
+    ...(supportedPageSize !== undefined ? { pageSize: supportedPageSize } : {}),
+  })
+
+  const query = serializeCallsSearchQuery(search)
+
+  const hasValidOmittedListParam =
+    hasValidOmittedF4ListParam(raw, { checkStatusAll: true }) ||
+    unmappedParams.length > 0
+
+  return {
+    query,
+    search,
+    unmappedParams,
+    normalizedNotes,
+    strippedSensitiveCount,
+    hadNormalizedOrDropped:
+      hadNormalizedOrDropped ||
+      unmappedParams.length > 0 ||
+      normalizedNotes.length > 0 ||
+      strippedSensitiveCount > 0,
+    hasAnyListParam:
+      parsedTasks.hasAnyListParam ||
+      unmappedParams.length > 0 ||
+      rawLimitEntry.present,
+    hasExplicitSupportedPageSize: Boolean(supportedPageSize),
+    hasValidOmittedListParam,
+  }
+}
+
+/**
+ * 供 `/logs/tasks` 路由重定向直接调用的便捷入口（接受查询字符串、URLSearchParams 或对象）。
+ */
+export function mapLegacyImageTasksSearchToCalls(
+  rawInput: string | URLSearchParams | Readonly<Record<string, unknown>>,
+) {
+  let rawRecord: RawQueryRecord = {}
+  if (typeof rawInput === 'string') {
+    const trimmed = rawInput.startsWith('?') ? rawInput.slice(1) : rawInput
+    rawRecord = searchParamsToRawQuery(new URLSearchParams(trimmed))
+  } else if (rawInput instanceof URLSearchParams) {
+    rawRecord = searchParamsToRawQuery(rawInput)
+  } else if (rawInput && typeof rawInput === 'object') {
+    for (const [k, v] of Object.entries(rawInput)) {
+      if (typeof v === 'string') {
+        rawRecord[k] = v
+      } else if (typeof v === 'number' && Number.isFinite(v)) {
+        rawRecord[k] = String(v)
+      } else if (Array.isArray(v)) {
+        rawRecord[k] = v.map((item) => String(item))
+      }
+    }
+  }
+  return mapLegacyImageTasksQueryToLogs(rawRecord)
 }
 
 const FALLBACK_OVERVIEW: SafeTargetResult = {
@@ -1283,8 +2617,36 @@ export function safeTarget(
   }
 
   const allowPublic = Boolean(options?.allowPublicRoutes)
+  const registry = options?.registry ?? ACTIVE_CONSOLE_NAV_REGISTRY
+  const resolvedEntry = resolveRegistryPath(lookupPath, registry)
 
-  if (lookupPath === '/') {
+  if (resolvedEntry.status === 'pending') {
+    const legacyMeta = getUnmigratedRouteMeta(lookupPath)
+    return {
+      ...FALLBACK_OVERVIEW,
+      unmigrated: legacyMeta ?? {
+        phase: 'F5',
+        title: resolvedEntry.pendingTitle ?? lookupPath,
+        fallback: '/',
+      },
+    }
+  }
+
+  if (resolvedEntry.status !== 'available') {
+    const unmigrated = getUnmigratedRouteMeta(lookupPath)
+    if (unmigrated) {
+      return {
+        ...FALLBACK_OVERVIEW,
+        unmigrated,
+      }
+    }
+    return FALLBACK_OVERVIEW
+  }
+
+  const targetCanonicalPath = resolvedEntry.canonicalPath as ConsoleAllKnownPath
+  const aliasedFrom = resolvedEntry.redirectedFromAlias ? lookupPath : undefined
+
+  if (targetCanonicalPath === '/') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1295,11 +2657,12 @@ export function safeTarget(
       path: '/',
       query: {},
       fullPath: '/',
-      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+      normalized:
+        strippedBaseOnce || trailingNormalized || hasQuery || queryIdx >= 0,
     }
   }
 
-  if (lookupPath === '/monitor') {
+  if (targetCanonicalPath === '/monitor') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1310,11 +2673,12 @@ export function safeTarget(
       path: '/monitor',
       query: {},
       fullPath: '/monitor',
-      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+      normalized:
+        strippedBaseOnce || trailingNormalized || hasQuery || queryIdx >= 0,
     }
   }
 
-  if (lookupPath === '/setup') {
+  if (targetCanonicalPath === '/setup') {
     if (!allowPublic) return FALLBACK_OVERVIEW
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
@@ -1326,11 +2690,12 @@ export function safeTarget(
       path: '/setup',
       query: {},
       fullPath: '/setup',
-      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+      normalized:
+        strippedBaseOnce || trailingNormalized || hasQuery || queryIdx >= 0,
     }
   }
 
-  if (lookupPath === '/login') {
+  if (targetCanonicalPath === '/login') {
     if (!allowPublic) return FALLBACK_OVERVIEW
     const depth = options?.depth ?? 0
     const rawQuery = rawSearch
@@ -1351,6 +2716,7 @@ export function safeTarget(
           options?.redirectBasePath !== undefined
             ? options.redirectBasePath
             : options?.basePath,
+        registry,
         depth: 1,
       })
       if (inner.valid && inner.fullPath !== '/') {
@@ -1376,7 +2742,7 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/accounts') {
+  if (targetCanonicalPath === '/accounts') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1420,7 +2786,7 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/keys') {
+  if (targetCanonicalPath === '/keys') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1464,7 +2830,7 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/proxy') {
+  if (targetCanonicalPath === '/proxy') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1475,55 +2841,137 @@ export function safeTarget(
       path: '/proxy',
       query: {},
       fullPath: '/proxy',
-      normalized: strippedBaseOnce || trailingNormalized || hasQuery,
+      normalized:
+        strippedBaseOnce || trailingNormalized || hasQuery || queryIdx >= 0,
     }
   }
 
-  if (lookupPath === '/logs') {
+  if (targetCanonicalPath === '/logs') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
-    const parsed = parseLogsSearch(rawQuery)
     const shouldNormalizeLogsPageSize =
       options?.normalizeLogsPageSize ??
       options?.normalizeAccountsPageSize ??
       false
 
-    const remainingQueryWithoutPageSize = serializeLogsSearch(parsed.state, {
-      pageSizeMode: 'preserve-explicit',
-      includeExplicitPageSize: false,
-    })
-    const hasRemainingFilterOrPage =
-      Object.keys(remainingQueryWithoutPageSize).length > 0
-    const hasValidOmitted = hasValidOmittedF4ListParam(rawQuery, {
-      checkTypeCall: true,
-      checkStatusAll: true,
-    })
+    if (resolvedEntry.legacyTasksToCallsAlias) {
+      const mapped = mapLegacyImageTasksQueryToLogs(rawQuery)
+      const finalQuery: Record<string, string> = { ...mapped.query }
 
-    let nextPageSize: SystemLogsPageSize = parsed.state.pageSize
-    let includeExplicitPageSize = parsed.hasExplicitPageSize
+      if (!mapped.hasExplicitSupportedPageSize) {
+        if (shouldNormalizeLogsPageSize) {
+          finalQuery.page_size = String(
+            mapped.hasAnyListParam
+              ? DEFAULT_CALLS_PAGE_SIZE
+              : readCallsPageSizePreference(),
+          )
+        } else if (mapped.hasValidOmittedListParam) {
+          // 显式仅带 `?page=1` / `?status=all` / 不可映射状态 的旧分享链：补默认 page_size=50 保留非裸列表语义
+          finalQuery.page_size = String(DEFAULT_CALLS_PAGE_SIZE)
+        }
+      }
 
-    if (!includeExplicitPageSize) {
-      if (shouldNormalizeLogsPageSize) {
-        // 首次直达已登录列表：存在任意受管列表参数时采用默认 20，真正裸列表读本地偏好
-        nextPageSize = parsed.hasAnyListParam
-          ? DEFAULT_SYSTEM_LOGS_PAGE_SIZE
-          : readSystemLogsPageSizePreference()
-        includeExplicitPageSize = true
-      } else if (hasValidOmitted && !hasRemainingFilterOrPage) {
-        // 显式仅带 `?type=call` / `?page=1` / `?channel=all` / `?status=all` 的分享链：补 `page_size=20` 保留非裸列表语义
-        nextPageSize = DEFAULT_SYSTEM_LOGS_PAGE_SIZE
-        includeExplicitPageSize = true
+      const fullPath = buildFullPath('/logs', finalQuery)
+      return {
+        valid: true,
+        name: 'logs',
+        path: '/logs',
+        query: finalQuery,
+        fullPath,
+        normalized: true,
+        aliasedFrom,
+        ...(mapped.unmappedParams.length > 0
+          ? { unmappedParams: mapped.unmappedParams }
+          : {}),
+        ...(mapped.normalizedNotes.length > 0
+          ? { normalizedNotes: mapped.normalizedNotes }
+          : {}),
+        ...(mapped.strippedSensitiveCount > 0
+          ? { strippedSensitiveCount: mapped.strippedSensitiveCount }
+          : {}),
       }
     }
 
-    const sanitizedQuery = serializeLogsSearch(
-      { ...parsed.state, pageSize: nextPageSize },
-      {
+    // 过渡态注册表（仅用于历史回溯测试）沿用旧系统日志 URL 编解码；C04 生效态统一采用调用日志白名单
+    if (registry.legacyLogsSubrouteActive) {
+      const parsed = parseLogsSearch(rawQuery)
+      const remainingQueryWithoutPageSize = serializeLogsSearch(parsed.state, {
         pageSizeMode: 'preserve-explicit',
-        includeExplicitPageSize,
-      },
-    )
+        includeExplicitPageSize: false,
+      })
+      const hasRemainingFilterOrPage =
+        Object.keys(remainingQueryWithoutPageSize).length > 0
+      const hasValidOmitted = hasValidOmittedF4ListParam(rawQuery, {
+        checkTypeCall: true,
+        checkStatusAll: true,
+      })
+
+      let nextPageSize: SystemLogsPageSize = parsed.state.pageSize
+      let includeExplicitPageSize = parsed.hasExplicitPageSize
+
+      if (!includeExplicitPageSize) {
+        if (shouldNormalizeLogsPageSize) {
+          nextPageSize = parsed.hasAnyListParam
+            ? DEFAULT_SYSTEM_LOGS_PAGE_SIZE
+            : readSystemLogsPageSizePreference()
+          includeExplicitPageSize = true
+        } else if (hasValidOmitted && !hasRemainingFilterOrPage) {
+          nextPageSize = DEFAULT_SYSTEM_LOGS_PAGE_SIZE
+          includeExplicitPageSize = true
+        }
+      }
+
+      const sanitizedQuery = serializeLogsSearch(
+        { ...parsed.state, pageSize: nextPageSize },
+        {
+          pageSizeMode: 'preserve-explicit',
+          includeExplicitPageSize,
+        },
+      )
+      const fullPath = buildFullPath('/logs', sanitizedQuery)
+      const queryNormalized =
+        parsed.hadNormalizedOrDropped ||
+        rawSearch !== stringifyCanonicalQuery(sanitizedQuery)
+
+      return {
+        valid: true,
+        name: 'logs',
+        path: '/logs',
+        query: sanitizedQuery,
+        fullPath,
+        normalized:
+          strippedBaseOnce ||
+          trailingNormalized ||
+          queryNormalized ||
+          fullPath !== raw,
+      }
+    }
+
+    const parsed = parseCallsRawQuery(rawQuery)
+    const nextSearch: CallsUrlSearch = { ...parsed.search }
+    const hasRemainingFilterOrPage =
+      nextSearch.operation !== undefined ||
+      nextSearch.channel !== undefined ||
+      nextSearch.line !== undefined ||
+      nextSearch.status !== undefined ||
+      nextSearch.http_status !== undefined ||
+      nextSearch.min_duration_ms !== undefined ||
+      nextSearch.start_date !== undefined ||
+      nextSearch.end_date !== undefined ||
+      nextSearch.page !== undefined
+
+    if (nextSearch.page_size === undefined) {
+      if (shouldNormalizeLogsPageSize) {
+        nextSearch.page_size = parsed.hasAnyManagedListParam
+          ? DEFAULT_CALLS_PAGE_SIZE
+          : readCallsPageSizePreference()
+      } else if (parsed.hasValidOmittedListParam && !hasRemainingFilterOrPage) {
+        nextSearch.page_size = DEFAULT_CALLS_PAGE_SIZE
+      }
+    }
+
+    const sanitizedQuery = serializeCallsSearchQuery(nextSearch)
     const fullPath = buildFullPath('/logs', sanitizedQuery)
     const queryNormalized =
       parsed.hadNormalizedOrDropped ||
@@ -1543,7 +2991,7 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/logs/tasks') {
+  if (targetCanonicalPath === '/logs/tasks') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1609,7 +3057,7 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/gallery') {
+  if (targetCanonicalPath === '/gallery') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1670,7 +3118,56 @@ export function safeTarget(
     }
   }
 
-  if (lookupPath === '/debug') {
+  if (targetCanonicalPath === '/task-logs') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const parsed = parseTaskLogsRawQuery(rawQuery)
+    const nextSearch: TaskLogsUrlSearch = { ...parsed.search }
+
+    const hasRemainingFilterOrPage =
+      nextSearch.module !== undefined ||
+      nextSearch.status !== undefined ||
+      nextSearch.actor_type !== undefined ||
+      nextSearch.start_date !== undefined ||
+      nextSearch.end_date !== undefined ||
+      nextSearch.page !== undefined
+    const shouldNormalizeTaskLogsPageSize =
+      options?.normalizeTaskLogsPageSize ??
+      options?.normalizeAccountsPageSize ??
+      false
+
+    if (nextSearch.page_size === undefined) {
+      if (shouldNormalizeTaskLogsPageSize) {
+        nextSearch.page_size = parsed.hasAnyManagedListParam
+          ? DEFAULT_TASK_LOGS_PAGE_SIZE
+          : readTaskLogsPageSizePreference()
+      } else if (parsed.hasValidOmittedListParam && !hasRemainingFilterOrPage) {
+        nextSearch.page_size = DEFAULT_TASK_LOGS_PAGE_SIZE
+      }
+    }
+
+    const sanitizedQuery = serializeTaskLogsSearchQuery(nextSearch)
+    const fullPath = buildFullPath('/task-logs', sanitizedQuery)
+    const queryNormalized =
+      parsed.hadNormalizedOrDropped ||
+      rawSearch !== stringifyCanonicalQuery(sanitizedQuery)
+
+    return {
+      valid: true,
+      name: 'operations',
+      path: '/task-logs',
+      query: sanitizedQuery,
+      fullPath,
+      normalized:
+        strippedBaseOnce ||
+        trailingNormalized ||
+        queryNormalized ||
+        fullPath !== raw,
+    }
+  }
+
+  if (targetCanonicalPath === '/debug') {
     const rawQuery = rawSearch
       ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
       : {}
@@ -1686,15 +3183,109 @@ export function safeTarget(
     }
   }
 
-  const unmigrated = getUnmigratedRouteMeta(lookupPath)
-  if (unmigrated) {
+  if (targetCanonicalPath === '/storage') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const hasQuery = Object.keys(rawQuery).length > 0
     return {
-      ...FALLBACK_OVERVIEW,
-      unmigrated,
+      valid: true,
+      name: 'storage',
+      path: '/storage',
+      query: {},
+      fullPath: '/storage',
+      normalized:
+        strippedBaseOnce ||
+        trailingNormalized ||
+        resolvedEntry.redirectedFromAlias ||
+        hasQuery ||
+        queryIdx >= 0,
+      ...(aliasedFrom ? { aliasedFrom } : {}),
     }
   }
 
-  return FALLBACK_OVERVIEW
+  if (targetCanonicalPath === '/storage/sync') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const parsed = parseStorageSyncRawQuery(rawQuery)
+    const nextSearch: StorageSyncUrlSearch = { ...parsed.search }
+
+    const hasRemainingFilterOrPage =
+      nextSearch.status !== undefined ||
+      nextSearch.node_id !== undefined ||
+      nextSearch.source_kind !== undefined ||
+      nextSearch.page !== undefined
+    const shouldNormalizeStorageSyncPageSize =
+      options?.normalizeStorageSyncPageSize ??
+      options?.normalizeAccountsPageSize ??
+      false
+
+    if (nextSearch.page_size === undefined) {
+      if (shouldNormalizeStorageSyncPageSize) {
+        nextSearch.page_size = parsed.hasAnyManagedListParam
+          ? DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+          : readStorageSyncJobsPageSizePreference()
+      } else if (parsed.hasValidOmittedListParam && !hasRemainingFilterOrPage) {
+        nextSearch.page_size = DEFAULT_STORAGE_SYNC_JOBS_PAGE_SIZE
+      }
+    }
+
+    const sanitizedQuery = serializeStorageSyncSearchQuery(nextSearch)
+    const fullPath = buildFullPath('/storage/sync', sanitizedQuery)
+    const queryNormalized =
+      parsed.hadNormalizedOrDropped ||
+      rawSearch !== stringifyCanonicalQuery(sanitizedQuery)
+
+    return {
+      valid: true,
+      name: 'storage',
+      path: '/storage/sync',
+      query: sanitizedQuery,
+      fullPath,
+      normalized:
+        strippedBaseOnce ||
+        trailingNormalized ||
+        queryNormalized ||
+        fullPath !== raw,
+    }
+  }
+
+  if (targetCanonicalPath === '/storage/maintenance') {
+    const rawQuery = rawSearch
+      ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+      : {}
+    const hasQuery = Object.keys(rawQuery).length > 0
+    return {
+      valid: true,
+      name: 'storage',
+      path: '/storage/maintenance',
+      query: {},
+      fullPath: '/storage/maintenance',
+      normalized:
+        strippedBaseOnce || trailingNormalized || hasQuery || queryIdx >= 0,
+    }
+  }
+
+  // 后续 C03/C05/C06/C07/C08 开放的已注册路由与别名（如 /task-logs、/storage/*、/settings/*、/backups、/docs）
+  const rawQuery = rawSearch
+    ? searchParamsToRawQuery(new URLSearchParams(rawSearch))
+    : {}
+  const hasQuery = Object.keys(rawQuery).length > 0
+  return {
+    valid: true,
+    name: resolvedEntry.pageId ?? 'overview',
+    path: targetCanonicalPath,
+    query: {},
+    fullPath: targetCanonicalPath,
+    normalized:
+      strippedBaseOnce ||
+      trailingNormalized ||
+      resolvedEntry.redirectedFromAlias ||
+      hasQuery ||
+      queryIdx >= 0,
+    ...(aliasedFrom ? { aliasedFrom } : {}),
+  }
 }
 
 /**
@@ -1707,10 +3298,12 @@ export function safeTarget(
 export function sanitizeRedirectTarget(
   raw: string | null | undefined,
   basePath = getRouterBasePath(),
+  registry?: ConsoleNavRegistry,
 ): string {
   return safeTarget(raw, {
     allowPublicRoutes: false,
     basePath,
+    registry,
   }).fullPath
 }
 
@@ -1720,10 +3313,23 @@ export type TrustedRouterDestination =
   | { readonly to: '/accounts'; readonly search: AccountsUrlSearch }
   | { readonly to: '/keys'; readonly search: KeysUrlSearch }
   | { readonly to: '/proxy' }
-  | { readonly to: '/logs'; readonly search: LogsUrlSearch }
+  | { readonly to: '/logs'; readonly search: CallsUrlSearch }
   | { readonly to: '/logs/tasks'; readonly search: ImageTasksUrlSearch }
+  | { readonly to: '/task-logs'; readonly search: TaskLogsUrlSearch }
   | { readonly to: '/gallery'; readonly search: GalleryUrlSearch }
+  | { readonly to: '/storage' }
+  | { readonly to: '/storage/sync'; readonly search: StorageSyncUrlSearch }
+  | { readonly to: '/storage/maintenance' }
   | { readonly to: '/debug' }
+  | { readonly to: '/settings/basic' }
+  | { readonly to: '/settings/channels/chatgpt' }
+  | { readonly to: '/settings/channels/vivify' }
+  | { readonly to: '/settings/channels/igly' }
+  | { readonly to: '/settings/api-docs' }
+  | { readonly to: '/settings/image-errors' }
+  | { readonly to: '/settings/security' }
+  | { readonly to: '/backups' }
+  | { readonly to: '/docs' }
 
 /**
  * 集中式可信路由目标解析器：
@@ -1733,11 +3339,13 @@ export type TrustedRouterDestination =
 export function resolveTrustedRouterTarget(
   rawTarget: string | null | undefined,
   basePath = getRouterBasePath(),
+  registry?: ConsoleNavRegistry,
 ): TrustedRouterDestination {
-  const safe = sanitizeRedirectTarget(rawTarget, basePath)
+  const safe = sanitizeRedirectTarget(rawTarget, basePath, registry)
   const resolved = safeTarget(safe, {
     allowPublicRoutes: false,
     basePath: null,
+    registry,
   })
   if (resolved.path === '/monitor') {
     return { to: '/monitor' }
@@ -1760,7 +3368,7 @@ export function resolveTrustedRouterTarget(
   if (resolved.path === '/logs') {
     return {
       to: '/logs',
-      search: parseLogsUrlSearch(resolved.query),
+      search: parseCallsUrlSearch(resolved.query),
     }
   }
   if (resolved.path === '/logs/tasks') {
@@ -1769,14 +3377,59 @@ export function resolveTrustedRouterTarget(
       search: parseImageTasksUrlSearch(resolved.query),
     }
   }
+  if (resolved.path === '/task-logs') {
+    return {
+      to: '/task-logs',
+      search: parseTaskLogsUrlSearch(resolved.query),
+    }
+  }
   if (resolved.path === '/gallery') {
     return {
       to: '/gallery',
       search: parseGalleryUrlSearch(resolved.query),
     }
   }
+  if (resolved.path === '/storage') {
+    return { to: '/storage' }
+  }
+  if (resolved.path === '/storage/sync') {
+    return {
+      to: '/storage/sync',
+      search: parseStorageSyncUrlSearch(resolved.query),
+    }
+  }
+  if (resolved.path === '/storage/maintenance') {
+    return { to: '/storage/maintenance' }
+  }
   if (resolved.path === '/debug') {
     return { to: '/debug' }
+  }
+  if (resolved.path === '/settings/basic') {
+    return { to: '/settings/basic' }
+  }
+  if (resolved.path === '/settings/channels/chatgpt') {
+    return { to: '/settings/channels/chatgpt' }
+  }
+  if (resolved.path === '/settings/channels/vivify') {
+    return { to: '/settings/channels/vivify' }
+  }
+  if (resolved.path === '/settings/channels/igly') {
+    return { to: '/settings/channels/igly' }
+  }
+  if (resolved.path === '/settings/api-docs') {
+    return { to: '/settings/api-docs' }
+  }
+  if (resolved.path === '/settings/image-errors') {
+    return { to: '/settings/image-errors' }
+  }
+  if (resolved.path === '/settings/security') {
+    return { to: '/settings/security' }
+  }
+  if (resolved.path === '/backups') {
+    return { to: '/backups' }
+  }
+  if (resolved.path === '/docs') {
+    return { to: '/docs' }
   }
   return { to: '/' }
 }
@@ -1785,7 +3438,7 @@ export function resolveTrustedRouterTarget(
  * 控制台主导航点击目标转换器：将侧栏路径统一映射为强类型导航目标（列表页携带空 search 触发默认偏好补齐）。
  */
 export function resolveConsoleNavDestination(
-  to: TrustedRouterDestination['to'],
+  to: ConsoleAllKnownPath,
 ): TrustedRouterDestination {
   switch (to) {
     case '/monitor':
@@ -1799,11 +3452,42 @@ export function resolveConsoleNavDestination(
     case '/logs':
       return { to: '/logs', search: {} }
     case '/logs/tasks':
-      return { to: '/logs/tasks', search: {} }
+      return ACTIVE_CONSOLE_NAV_REGISTRY.legacyLogsSubrouteActive
+        ? { to: '/logs/tasks', search: {} }
+        : { to: '/logs', search: { operation: 'image' } }
+    case '/task-logs':
+      return { to: '/task-logs', search: {} }
     case '/gallery':
       return { to: '/gallery', search: {} }
+    case '/storage':
+    case '/settings/storage':
+      return { to: '/storage' }
+    case '/storage/sync':
+      return { to: '/storage/sync', search: {} }
+    case '/storage/maintenance':
+      return { to: '/storage/maintenance' }
     case '/debug':
       return { to: '/debug' }
+    case '/settings':
+    case '/settings/basic':
+      return { to: '/settings/basic' }
+    case '/settings/channels/chatgpt':
+      return { to: '/settings/channels/chatgpt' }
+    case '/settings/channels/vivify':
+      return { to: '/settings/channels/vivify' }
+    case '/settings/channels/igly':
+      return { to: '/settings/channels/igly' }
+    case '/settings/api-docs':
+      return { to: '/settings/api-docs' }
+    case '/settings/image-errors':
+      return { to: '/settings/image-errors' }
+    case '/settings/security':
+      return { to: '/settings/security' }
+    case '/backups':
+    case '/settings/backup':
+      return { to: '/backups' }
+    case '/docs':
+      return { to: '/docs' }
     default:
       return { to: '/' }
   }
@@ -1824,6 +3508,9 @@ export function parseLegacyHashTarget(
     | 'normalizeLogsPageSize'
     | 'normalizeImageTasksPageSize'
     | 'normalizeGalleryPageSize'
+    | 'normalizeTaskLogsPageSize'
+    | 'normalizeStorageSyncPageSize'
+    | 'registry'
   >,
 ): SafeTargetResult | null {
   if (!rawHash.startsWith('#/')) return null
@@ -1842,6 +3529,9 @@ export function parseLegacyHashTarget(
     normalizeLogsPageSize: options?.normalizeLogsPageSize,
     normalizeImageTasksPageSize: options?.normalizeImageTasksPageSize,
     normalizeGalleryPageSize: options?.normalizeGalleryPageSize,
+    normalizeTaskLogsPageSize: options?.normalizeTaskLogsPageSize,
+    normalizeStorageSyncPageSize: options?.normalizeStorageSyncPageSize,
+    registry: options?.registry,
   })
 }
 
@@ -1866,11 +3556,12 @@ export const loginSearchSchema = z
 export function parseLoginSearch(
   raw: Record<string, unknown>,
   basePath = getRouterBasePath(),
+  registry?: ConsoleNavRegistry,
 ): LoginUrlSearch {
   if (!raw || typeof raw !== 'object') return {}
   const redirectVal = raw.redirect
   if (typeof redirectVal !== 'string' || !redirectVal) return {}
-  const safe = sanitizeRedirectTarget(redirectVal, basePath)
+  const safe = sanitizeRedirectTarget(redirectVal, basePath, registry)
   return safe === '/' ? {} : { redirect: safe }
 }
 
@@ -1946,6 +3637,9 @@ export interface InitialLocationInput {
   normalizeLogsPageSize?: boolean
   normalizeImageTasksPageSize?: boolean
   normalizeGalleryPageSize?: boolean
+  normalizeTaskLogsPageSize?: boolean
+  normalizeStorageSyncPageSize?: boolean
+  registry?: ConsoleNavRegistry
 }
 
 export interface InitialSanitizedLocationResult {
@@ -1994,6 +3688,9 @@ export function computeInitialSanitizedLocation(
         normalizeLogsPageSize: input.normalizeLogsPageSize,
         normalizeImageTasksPageSize: input.normalizeImageTasksPageSize,
         normalizeGalleryPageSize: input.normalizeGalleryPageSize,
+        normalizeTaskLogsPageSize: input.normalizeTaskLogsPageSize,
+        normalizeStorageSyncPageSize: input.normalizeStorageSyncPageSize,
+        registry: input.registry,
       }) ?? FALLBACK_OVERVIEW
   } else if (!stripped.matched) {
     target = FALLBACK_OVERVIEW
@@ -2010,6 +3707,9 @@ export function computeInitialSanitizedLocation(
       normalizeLogsPageSize: input.normalizeLogsPageSize,
       normalizeImageTasksPageSize: input.normalizeImageTasksPageSize,
       normalizeGalleryPageSize: input.normalizeGalleryPageSize,
+      normalizeTaskLogsPageSize: input.normalizeTaskLogsPageSize,
+      normalizeStorageSyncPageSize: input.normalizeStorageSyncPageSize,
+      registry: input.registry,
     })
 
     // 仅非公共已迁页允许保留无害普通锚点；`/setup`、`/login` 与回落页严禁保留任何 hash
@@ -2057,6 +3757,10 @@ export interface SanitizeBrowserLocationOptions {
   normalizeImageTasksPageSize?: boolean
   /** 是否允许在首次进入裸 `/gallery` 时按本地偏好补齐 `page_size`（缺省沿用 `normalizeAccountsPageSize`） */
   normalizeGalleryPageSize?: boolean
+  /** 是否允许在首次进入裸 `/task-logs` 时按本地偏好补齐 `page_size`（缺省沿用 `normalizeAccountsPageSize`） */
+  normalizeTaskLogsPageSize?: boolean
+  /** 是否允许在首次进入裸 `/storage/sync` 时按本地偏好补齐 `page_size`（缺省沿用 `normalizeAccountsPageSize`） */
+  normalizeStorageSyncPageSize?: boolean
   /** 测试隔离用自定义 window 对象 */
   targetWindow?: Pick<Window, 'location' | 'history'>
 }
@@ -2085,6 +3789,8 @@ export function sanitizeBrowserLocationBeforeRouter(
     normalizeLogsPageSize: options?.normalizeLogsPageSize,
     normalizeImageTasksPageSize: options?.normalizeImageTasksPageSize,
     normalizeGalleryPageSize: options?.normalizeGalleryPageSize,
+    normalizeTaskLogsPageSize: options?.normalizeTaskLogsPageSize,
+    normalizeStorageSyncPageSize: options?.normalizeStorageSyncPageSize,
   })
 
   if (result.needsReplace) {
@@ -2113,6 +3819,9 @@ export function sanitizeLocationHref(
     normalizeLogsPageSize?: boolean
     normalizeImageTasksPageSize?: boolean
     normalizeGalleryPageSize?: boolean
+    normalizeTaskLogsPageSize?: boolean
+    normalizeStorageSyncPageSize?: boolean
+    registry?: ConsoleNavRegistry
   },
 ): string {
   const mountBase = normalizeMountBase(basePath)
@@ -2145,5 +3854,8 @@ export function sanitizeLocationHref(
     normalizeLogsPageSize: options?.normalizeLogsPageSize,
     normalizeImageTasksPageSize: options?.normalizeImageTasksPageSize,
     normalizeGalleryPageSize: options?.normalizeGalleryPageSize,
+    normalizeTaskLogsPageSize: options?.normalizeTaskLogsPageSize,
+    normalizeStorageSyncPageSize: options?.normalizeStorageSyncPageSize,
+    registry: options?.registry,
   }).targetUrl
 }

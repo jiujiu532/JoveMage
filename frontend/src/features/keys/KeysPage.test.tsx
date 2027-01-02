@@ -36,6 +36,12 @@ import {
 } from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
 import {
+  clearAllConsoleHandoffsAndReturnState,
+  consumeConsoleHandoff,
+  consumeConsoleReturnSnapshot,
+  setConsoleHandoffSessionEpochReader,
+} from '@/lib/consoleHandoff'
+import {
   readKeysPageSizePreference,
   writeKeysPageSizePreference,
 } from '@/lib/preferences'
@@ -310,6 +316,8 @@ interface HarnessOptions {
     input: ApiKeyWriteControlInput,
     signal?: AbortSignal,
   ) => Promise<ApiKeyDeleteResult>
+  onViewKeyHistory?: (keyId: string) => void
+  onViewKeyCalls?: (keyId: string) => void
 }
 
 function renderKeysHarness(options: HarnessOptions = {}) {
@@ -533,6 +541,8 @@ function renderKeysHarness(options: HarnessOptions = {}) {
             replace: navOpts?.replace ?? false,
           })
         }
+        onViewKeyHistory={options.onViewKeyHistory}
+        onViewKeyCalls={options.onViewKeyCalls}
       />
     )
   }
@@ -2057,5 +2067,158 @@ describe('KeysPage (F3 W3)', () => {
       )
     })
     expect(document.activeElement).not.toBe(document.body)
+  })
+
+  it('C03 J07：从行更多操作与密钥详情抽屉触发「修改历史」仅传稳定 key.id，绝不携带明文或前缀并保存返回快照', async () => {
+    const user = userEvent.setup()
+    clearAllConsoleHandoffsAndReturnState()
+    setConsoleHandoffSessionEpochReader(() => 1)
+    const onViewKeyHistory = vi.fn()
+
+    renderKeysHarness({ onViewKeyHistory })
+    await screen.findByText('生产画图主网关')
+
+    // 1. 从行「更多操作」触发「修改历史」
+    const moreTrigger = document.querySelector<HTMLElement>(
+      '[data-key-more-trigger="key-prod-01"]',
+    )
+    expect(moreTrigger).not.toBeNull()
+    await user.click(moreTrigger!)
+    await user.click(screen.getByRole('button', { name: '修改历史' }))
+
+    expect(onViewKeyHistory).toHaveBeenCalledTimes(1)
+    expect(onViewKeyHistory).toHaveBeenCalledWith('key-prod-01')
+
+    const handoff1 = consumeConsoleHandoff(['J07'], { sessionEpoch: 1 })
+    expect(handoff1).not.toBeNull()
+    expect(handoff1?.payload).toEqual({
+      flowId: 'J07',
+      targetType: 'api_key',
+      targetId: 'key-prod-01',
+    })
+    expect(JSON.stringify(handoff1)).not.toContain('sk-...a1b2')
+    const snap1 = consumeConsoleReturnSnapshot('/keys', { sessionEpoch: 1 })
+    expect(snap1).not.toBeNull()
+
+    // 2. 从密钥详情抽屉内触发「修改历史」
+    await user.click(
+      screen.getByRole('button', { name: '编辑密钥 设计协作端' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    await user.click(within(drawer).getByRole('button', { name: '修改历史' }))
+
+    expect(onViewKeyHistory).toHaveBeenCalledTimes(2)
+    expect(onViewKeyHistory).toHaveBeenLastCalledWith('key-codex-02')
+
+    const handoff2 = consumeConsoleHandoff(['J07'], { sessionEpoch: 1 })
+    expect(handoff2?.payload).toEqual({
+      flowId: 'J07',
+      targetType: 'api_key',
+      targetId: 'key-codex-02',
+    })
+    expect(JSON.stringify(handoff2)).not.toContain('sk-...c3d4')
+    clearAllConsoleHandoffsAndReturnState()
+  })
+
+  it('C03 W1：J07 离开与返回 /keys 精准读写 [data-slot="table-scroll"]（不误选侧栏 .console-scroll），等待目标分页落地后恢复滚动位与触发行焦点', async () => {
+    const user = userEvent.setup()
+    clearAllConsoleHandoffsAndReturnState()
+    setConsoleHandoffSessionEpochReader(() => 1)
+
+    const twelveKeys: ApiKeyRecord[] = Array.from({ length: 12 }, (_, idx) =>
+      makeKey({
+        id: `key-page-item-${idx + 1}`,
+        name: `分页密钥 ${idx + 1}`,
+        keyPrefix: `sk-...p${String(idx + 1).padStart(2, '0')}`,
+        enabled: true,
+      }),
+    )
+
+    // 模拟先于表格挂载的左侧导航栏 .console-scroll
+    const sidebarNav = document.createElement('nav')
+    sidebarNav.className = 'console-scroll'
+    sidebarNav.scrollTop = 999
+    document.body.prepend(sidebarNav)
+
+    const onViewKeyHistory = vi.fn()
+    const firstVisit = renderKeysHarness({
+      initialPath: '/keys?status=enabled&page=2&page_size=10',
+      listApiKeys: async () => ({ generation: 8, items: twelveKeys }),
+      onViewKeyHistory,
+    })
+
+    await screen.findByText('分页密钥 11')
+    const firstTableScroll = document.querySelector<HTMLElement>(
+      '[data-slot="table-scroll"]',
+    )
+    expect(firstTableScroll).not.toBeNull()
+    firstTableScroll!.scrollTop = 260
+
+    // 从第 2 页行「更多操作」触发 J07
+    const moreTrigger = document.querySelector<HTMLElement>(
+      '[data-key-more-trigger="key-page-item-11"]',
+    )
+    expect(moreTrigger).not.toBeNull()
+    await user.click(moreTrigger!)
+    await user.click(screen.getByRole('button', { name: '修改历史' }))
+    expect(onViewKeyHistory).toHaveBeenCalledWith('key-page-item-11')
+
+    firstVisit.unmount()
+    sidebarNav.scrollTop = 0
+
+    // 返回裸 /keys：等待 status=enabled + page=2 + 数据就绪后再恢复 [data-slot="table-scroll"].scrollTop 与行按钮焦点
+    const secondVisit = renderKeysHarness({
+      initialPath: '/keys',
+      listApiKeys: async () => ({ generation: 8, items: twelveKeys }),
+      onViewKeyHistory,
+    })
+
+    await screen.findByText('分页密钥 11')
+    const restoredTableScroll = document.querySelector<HTMLElement>(
+      '[data-slot="table-scroll"]',
+    )
+    expect(restoredTableScroll).not.toBeNull()
+    const expectedTrigger = document.querySelector<HTMLElement>(
+      '[data-return-focus-id="key-history-trigger:key-page-item-11"]',
+    )
+    expect(expectedTrigger).not.toBeNull()
+
+    await waitFor(() => {
+      expect(restoredTableScroll!.scrollTop).toBe(260)
+      expect(document.activeElement).toBe(expectedTrigger)
+    })
+    expect(sidebarNav.scrollTop).toBe(0)
+
+    secondVisit.unmount()
+    sidebarNav.remove()
+    clearAllConsoleHandoffsAndReturnState()
+  })
+
+  it('C04 · J06：密钥行菜单「查看请求」仅发布稳定 keyId 交接跳往 /logs，绝不传明文 Key', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+    const user = userEvent.setup()
+    const onViewKeyCalls = vi.fn()
+    const view = renderKeysHarness({
+      initialPath: '/keys?page_size=10',
+      onViewKeyCalls,
+    })
+
+    await screen.findByText('生产画图主网关')
+    const moreTrigger = document.querySelector<HTMLElement>(
+      '[data-key-more-trigger="key-prod-01"]',
+    )
+    expect(moreTrigger).not.toBeNull()
+    await user.click(moreTrigger!)
+    await user.click(screen.getByRole('button', { name: '查看请求' }))
+
+    expect(onViewKeyCalls).toHaveBeenCalledWith('key-prod-01')
+    const handoff = consumeConsoleHandoff(['J06'], { sessionEpoch: 1 })
+    expect(handoff?.payload).toEqual({
+      flowId: 'J06',
+      keyId: 'key-prod-01',
+    })
+    expect(JSON.stringify(handoff)).not.toContain('sk-live')
+    view.unmount()
+    clearAllConsoleHandoffsAndReturnState()
   })
 })

@@ -32,6 +32,11 @@ const (
 	defaultRetryBatchSize         = 200
 	defaultDisabledDeferBatchSize = 200
 	defaultFailedJobsSummaryLimit = 50
+
+	// DefaultSyncJobsPageSize / MaxSyncJobsPageSize / DefaultSyncBatchesLimit 定义只读分页队列查询边界。
+	DefaultSyncJobsPageSize = 50
+	MaxSyncJobsPageSize     = 200
+	DefaultSyncBatchesLimit = 20
 )
 
 var errSyncWorkerEpochChanged = errors.New("media: sync worker epoch changed")
@@ -152,6 +157,67 @@ type MediaSyncStatusSummary struct {
 	PausedNodeDisabled int64                  `json:"paused_node_disabled"`
 	Batch              *MediaSyncBatchSummary `json:"batch,omitempty"`
 	FailedJobs         []SyncFailedJobInfo    `json:"failed_jobs"`
+}
+
+// SyncJobsFilter 描述只读分页查询 jm_media_sync_jobs 的筛选与分页条件。
+type SyncJobsFilter struct {
+	Statuses   []string
+	NodeID     string
+	BatchID    string
+	Rel        string
+	SourceKind string
+	Query      string
+	Page       int
+	PageSize   int
+}
+
+// SyncJobItem 是管理端分页同步队列中单条作业的严格脱敏视图（绝不含 URL 或凭据）。
+type SyncJobItem struct {
+	JobID       string `json:"job_id"`
+	Rel         string `json:"rel"`
+	NodeID      string `json:"node_id"`
+	SourceKind  string `json:"source_kind"`
+	BatchID     string `json:"batch_id"`
+	Status      string `json:"status"`
+	Attempts    int    `json:"attempts"`
+	MaxAttempts int    `json:"max_attempts"`
+	LastError   string `json:"last_error"`
+	UpdatedAt   int64  `json:"updated_at"`
+	CreatedAt   int64  `json:"created_at"`
+}
+
+// SyncJobsSummary 汇总非 status 过滤条件下的全部七项状态分布计数。
+type SyncJobsSummary struct {
+	Total              int64 `json:"total"`
+	Pending            int64 `json:"pending"`
+	Running            int64 `json:"running"`
+	CleanupStaging     int64 `json:"cleanup_staging"`
+	Succeeded          int64 `json:"succeeded"`
+	Failed             int64 `json:"failed"`
+	PausedNodeDisabled int64 `json:"paused_node_disabled"`
+}
+
+// SyncJobBatchSummary 描述最近非空批次的跨批真实汇总（paused_node_disabled 独立计数，绝不算成功）。
+type SyncJobBatchSummary struct {
+	BatchID            string `json:"batch_id"`
+	NodeID             string `json:"node_id"`
+	Total              int64  `json:"total"`
+	Succeeded          int64  `json:"succeeded"`
+	Failed             int64  `json:"failed"`
+	Pending            int64  `json:"pending"`
+	PausedNodeDisabled int64  `json:"paused_node_disabled"`
+	LatestUpdatedAt    int64  `json:"latest_updated_at"`
+}
+
+// SyncJobsPage 是 ListSyncJobs 返回的有界分页结果、同条件状态分布与最近批次汇总。
+type SyncJobsPage struct {
+	Items    []SyncJobItem         `json:"items"`
+	Total    int64                 `json:"total"`
+	Page     int                   `json:"page"`
+	PageSize int                   `json:"page_size"`
+	HasMore  bool                  `json:"has_more"`
+	Summary  SyncJobsSummary       `json:"summary"`
+	Batches  []SyncJobBatchSummary `json:"batches"`
 }
 
 // RemoteReconcileResult 汇总一次远端副本重新核验结果（适用于 Q2 恢复与 data_only 恢复后核验）。
@@ -1659,6 +1725,7 @@ func (w *MediaSyncWorker) GetSyncStatus(ctx context.Context, batchID string) (Me
 	if err := failQ.Find(&failedRows).Error; err != nil {
 		return summary, fmt.Errorf("media: query failed sync jobs failed: %w", err)
 	}
+	cfg := w.storageConfig()
 	for _, fr := range failedRows {
 		summary.FailedJobs = append(summary.FailedJobs, SyncFailedJobInfo{
 			JobID:       fr.JobID,
@@ -1669,21 +1736,388 @@ func (w *MediaSyncWorker) GetSyncStatus(ctx context.Context, batchID string) (Me
 			Status:      fr.Status,
 			Attempts:    fr.Attempts,
 			MaxAttempts: fr.MaxAttempts,
-			LastError:   fr.LastError,
+			LastError:   sanitizeSyncJobLastError(fr.LastError, fr.NodeID, cfg),
 			UpdatedAtS:  fr.UpdatedAtS,
 		})
 	}
 	return summary, nil
 }
 
+// ListSyncJobs 基于 jm_media_sync_jobs 既有索引只读分页查询同步作业，同时返回非 status 条件下的
+// 全量状态分布汇总与最近 20 个非空批次的跨批汇总，支持 SQLite / MySQL / PostgreSQL 三库兼容。
+func (w *MediaSyncWorker) ListSyncJobs(ctx context.Context, filter SyncJobsFilter) (SyncJobsPage, error) {
+	if w == nil || w.sqlStore == nil {
+		return SyncJobsPage{}, errors.New("media: sync worker is not initialized")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+
+	page := filter.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = DefaultSyncJobsPageSize
+	}
+	if pageSize > MaxSyncJobsPageSize {
+		pageSize = MaxSyncJobsPageSize
+	}
+
+	statuses := normalizeSyncStatuses(filter.Statuses)
+	nodeID := strings.TrimSpace(filter.NodeID)
+	batchID := strings.TrimSpace(filter.BatchID)
+	rel := strings.TrimSpace(filter.Rel)
+	if rel != "" {
+		// 先归一化相对路径；非法路径短路返回空页，合法路径按规范化 rel 精确命中 uk_jm_media_sync_rel_hash。
+		normRel, err := NormalizeRelativePath(rel)
+		if err != nil {
+			return SyncJobsPage{
+				Items:    []SyncJobItem{},
+				Total:    0,
+				Page:     page,
+				PageSize: pageSize,
+				HasMore:  false,
+				Summary:  SyncJobsSummary{},
+				Batches:  []SyncJobBatchSummary{},
+			}, nil
+		}
+		rel = normRel
+	}
+	sourceKind := strings.ToLower(strings.TrimSpace(filter.SourceKind))
+	queryText := strings.TrimSpace(filter.Query)
+
+	dbCtx, cancel := context.WithTimeout(ctx, defaultReplicaDBTimeout)
+	defer cancel()
+	db := w.sqlStore.DB().WithContext(dbCtx)
+
+	applyNonStatusFilters := func(tx *gorm.DB) *gorm.DB {
+		if nodeID != "" {
+			tx = tx.Where("node_id = ?", nodeID)
+		}
+		if batchID != "" {
+			tx = tx.Where("batch_id = ?", batchID)
+		}
+		if rel != "" {
+			// 利用 uk_jm_media_sync_rel_hash 唯一索引精确命中，并二次比对 rel 防止哈希碰撞。
+			tx = tx.Where("rel_hash = ? AND rel = ?", storage.HashKeySHA256(rel), rel)
+		}
+		if sourceKind != "" {
+			tx = tx.Where("source_kind = ?", sourceKind)
+		}
+		if queryText != "" {
+			pattern := "%" + escapeSQLLike(strings.ToLower(queryText)) + "%"
+			tx = tx.Where(
+				"(LOWER(rel) LIKE ? ESCAPE '!' OR LOWER(job_id) LIKE ? ESCAPE '!' OR LOWER(last_sync_error) LIKE ? ESCAPE '!')",
+				pattern, pattern, pattern,
+			)
+		}
+		return tx
+	}
+
+	applyAllFilters := func(tx *gorm.DB) *gorm.DB {
+		tx = applyNonStatusFilters(tx)
+		switch len(statuses) {
+		case 1:
+			tx = tx.Where("status = ?", statuses[0])
+		default:
+			if len(statuses) > 1 {
+				tx = tx.Where("status IN ?", statuses)
+			}
+		}
+		return tx
+	}
+
+	// 1. 一次 GROUP BY 计算非 status 过滤条件下的全部七项状态分布，并直接推导出含 status 筛选的总数。
+	type statusCount struct {
+		Status string `gorm:"column:status"`
+		Cnt    int64  `gorm:"column:cnt"`
+	}
+	var summaryRows []statusCount
+	if err := applyNonStatusFilters(db.Model(&storage.MediaSyncJobRow{})).
+		Select("status, COUNT(*) AS cnt").
+		Group("status").
+		Scan(&summaryRows).Error; err != nil {
+		return SyncJobsPage{}, fmt.Errorf("media: query sync jobs summary failed: %w", err)
+	}
+
+	var summary SyncJobsSummary
+	statusCounts := make(map[string]int64, len(summaryRows))
+	for _, sc := range summaryRows {
+		summary.Total += sc.Cnt
+		statusCounts[sc.Status] += sc.Cnt
+		switch normalizeSyncJobStatusForDisplay(sc.Status) {
+		case storage.MediaSyncStatusPending:
+			summary.Pending += sc.Cnt
+		case storage.MediaSyncStatusRunning:
+			summary.Running += sc.Cnt
+		case storage.MediaSyncStatusCleanupStaging:
+			summary.CleanupStaging += sc.Cnt
+		case storage.MediaSyncStatusSucceeded:
+			summary.Succeeded += sc.Cnt
+		case storage.MediaSyncStatusFailed:
+			summary.Failed += sc.Cnt
+		case storage.MediaSyncStatusPausedNodeDisabled:
+			summary.PausedNodeDisabled += sc.Cnt
+		}
+	}
+
+	var total int64
+	if len(statuses) == 0 {
+		total = summary.Total
+	} else {
+		for _, st := range statuses {
+			total += statusCounts[st]
+		}
+	}
+
+	// 2. 采用无溢出除法边界判断分页范围，防止超大 page 造成 (page-1)*pageSize 负溢出。
+	items := make([]SyncJobItem, 0)
+	if total > 0 && int64(page-1) <= (total-1)/int64(pageSize) {
+		offset := int(int64(page-1) * int64(pageSize))
+		var rows []storage.MediaSyncJobRow
+		if err := applyAllFilters(db.Model(&storage.MediaSyncJobRow{})).
+			Order("updated_at_s DESC, seq_id DESC").
+			Limit(pageSize).
+			Offset(offset).
+			Find(&rows).Error; err != nil {
+			return SyncJobsPage{}, fmt.Errorf("media: query sync jobs page failed: %w", err)
+		}
+		cfg := w.storageConfig()
+		items = make([]SyncJobItem, 0, len(rows))
+		for _, row := range rows {
+			items = append(items, toSyncJobItem(row, cfg))
+		}
+	}
+	hasMore := total > 0 && int64(page) <= (total-1)/int64(pageSize)
+
+	// 3. 汇总最近 20 个非空批次（满足 MySQL ONLY_FULL_GROUP_BY / PostgreSQL / SQLite 三库严格标准），
+	//    且尊重 node_id / batch_id 筛选：当筛选了 node_id 时仅统计该节点批次，当筛选了未落入 Top 20 的 batch_id 时补查该批次。
+	type batchHeaderRow struct {
+		BatchID         string `gorm:"column:batch_id"`
+		NodeID          string `gorm:"column:node_id"`
+		LatestUpdatedAt int64  `gorm:"column:latest_updated_at"`
+	}
+	batchHeaderQ := db.Model(&storage.MediaSyncJobRow{}).
+		Select("batch_id, MAX(node_id) AS node_id, MAX(updated_at_s) AS latest_updated_at").
+		Where("batch_id <> ?", "")
+	if nodeID != "" {
+		batchHeaderQ = batchHeaderQ.Where("node_id = ?", nodeID)
+	}
+	var batchHeaders []batchHeaderRow
+	if err := batchHeaderQ.
+		Group("batch_id").
+		Order("MAX(updated_at_s) DESC, MAX(seq_id) DESC").
+		Limit(DefaultSyncBatchesLimit).
+		Scan(&batchHeaders).Error; err != nil {
+		return SyncJobsPage{}, fmt.Errorf("media: query recent sync batches failed: %w", err)
+	}
+	if batchID != "" {
+		foundBatch := false
+		for _, bh := range batchHeaders {
+			if bh.BatchID == batchID {
+				foundBatch = true
+				break
+			}
+		}
+		if !foundBatch {
+			extraHeaderQ := db.Model(&storage.MediaSyncJobRow{}).
+				Select("batch_id, MAX(node_id) AS node_id, MAX(updated_at_s) AS latest_updated_at").
+				Where("batch_id = ?", batchID)
+			if nodeID != "" {
+				extraHeaderQ = extraHeaderQ.Where("node_id = ?", nodeID)
+			}
+			var extraHeaders []batchHeaderRow
+			if err := extraHeaderQ.
+				Group("batch_id").
+				Scan(&extraHeaders).Error; err != nil {
+				return SyncJobsPage{}, fmt.Errorf("media: query filtered sync batch header failed: %w", err)
+			}
+			batchHeaders = append(batchHeaders, extraHeaders...)
+		}
+	}
+
+	batches := make([]SyncJobBatchSummary, 0, len(batchHeaders))
+	if len(batchHeaders) > 0 {
+		batchIDs := make([]string, 0, len(batchHeaders))
+		batchIndex := make(map[string]int, len(batchHeaders))
+		for _, bh := range batchHeaders {
+			latestAt := bh.LatestUpdatedAt
+			if latestAt < 0 {
+				latestAt = 0
+			}
+			batchIndex[bh.BatchID] = len(batches)
+			batchIDs = append(batchIDs, bh.BatchID)
+			batches = append(batches, SyncJobBatchSummary{
+				BatchID:         bh.BatchID,
+				NodeID:          bh.NodeID,
+				LatestUpdatedAt: latestAt,
+			})
+		}
+
+		type batchStatusCount struct {
+			BatchID string `gorm:"column:batch_id"`
+			Status  string `gorm:"column:status"`
+			Cnt     int64  `gorm:"column:cnt"`
+		}
+		batchCountQ := db.Model(&storage.MediaSyncJobRow{}).
+			Select("batch_id, status, COUNT(*) AS cnt").
+			Where("batch_id IN ?", batchIDs)
+		if nodeID != "" {
+			batchCountQ = batchCountQ.Where("node_id = ?", nodeID)
+		}
+		var batchCounts []batchStatusCount
+		if err := batchCountQ.
+			Group("batch_id, status").
+			Scan(&batchCounts).Error; err != nil {
+			return SyncJobsPage{}, fmt.Errorf("media: query sync batch status counts failed: %w", err)
+		}
+		for _, bc := range batchCounts {
+			idx, ok := batchIndex[bc.BatchID]
+			if !ok {
+				continue
+			}
+			entry := &batches[idx]
+			entry.Total += bc.Cnt
+			switch normalizeSyncJobStatusForDisplay(bc.Status) {
+			case storage.MediaSyncStatusSucceeded:
+				entry.Succeeded += bc.Cnt
+			case storage.MediaSyncStatusFailed:
+				entry.Failed += bc.Cnt
+			case storage.MediaSyncStatusPausedNodeDisabled:
+				entry.PausedNodeDisabled += bc.Cnt
+			case storage.MediaSyncStatusPending,
+				storage.MediaSyncStatusRunning,
+				storage.MediaSyncStatusCleanupStaging:
+				entry.Pending += bc.Cnt
+			}
+		}
+	}
+
+	return SyncJobsPage{
+		Items:    items,
+		Total:    total,
+		Page:     page,
+		PageSize: pageSize,
+		HasMore:  hasMore,
+		Summary:  summary,
+		Batches:  batches,
+	}, nil
+}
+
+func normalizeSyncStatuses(raw []string) []string {
+	if len(raw) == 0 {
+		return nil
+	}
+	seen := make(map[string]struct{}, len(raw))
+	out := make([]string, 0, len(raw))
+	for _, s := range raw {
+		norm := strings.ToLower(strings.TrimSpace(s))
+		switch norm {
+		case storage.MediaSyncStatusPending,
+			storage.MediaSyncStatusRunning,
+			storage.MediaSyncStatusCleanupStaging,
+			storage.MediaSyncStatusSucceeded,
+			storage.MediaSyncStatusFailed,
+			storage.MediaSyncStatusPausedNodeDisabled:
+			if _, dup := seen[norm]; !dup {
+				seen[norm] = struct{}{}
+				out = append(out, norm)
+			}
+		}
+	}
+	return out
+}
+
+func normalizeSyncJobStatusForDisplay(raw string) string {
+	switch strings.ToLower(strings.TrimSpace(raw)) {
+	case storage.MediaSyncStatusPending:
+		return storage.MediaSyncStatusPending
+	case storage.MediaSyncStatusRunning:
+		return storage.MediaSyncStatusRunning
+	case storage.MediaSyncStatusCleanupStaging:
+		return storage.MediaSyncStatusCleanupStaging
+	case storage.MediaSyncStatusSucceeded:
+		return storage.MediaSyncStatusSucceeded
+	case storage.MediaSyncStatusFailed:
+		return storage.MediaSyncStatusFailed
+	case storage.MediaSyncStatusPausedNodeDisabled:
+		return storage.MediaSyncStatusPausedNodeDisabled
+	default:
+		return storage.MediaSyncStatusFailed
+	}
+}
+
+func sanitizeSyncJobLastError(rawLastError, rowNodeID string, cfg config.ImageStorageConfig) string {
+	if strings.TrimSpace(rawLastError) == "" {
+		return ""
+	}
+	var primaryNode RemoteNode
+	if cfgNode, ok := cfg.NodeByID(rowNodeID); ok {
+		primaryNode = RemoteNodeFromConfig(cfgNode)
+	}
+	lastErr := sanitizeRemoteErrorString(rawLastError, primaryNode)
+	// 纵深防御：防止异常日志跨节点引用其他 WebDAV 节点的 URL 或凭据，对全部已配置节点二次脱敏。
+	for _, cfgNode := range cfg.Nodes {
+		if cfgNode.ID == rowNodeID {
+			continue
+		}
+		lastErr = sanitizeRemoteErrorString(lastErr, RemoteNodeFromConfig(cfgNode))
+	}
+	return lastErr
+}
+
+func toSyncJobItem(row storage.MediaSyncJobRow, cfg config.ImageStorageConfig) SyncJobItem {
+	sourceKind := strings.ToLower(strings.TrimSpace(row.SourceKind))
+	if sourceKind != storage.MediaSyncSourceStaging {
+		sourceKind = storage.MediaSyncSourceLocal
+	}
+	status := normalizeSyncJobStatusForDisplay(row.Status)
+	attempts := row.Attempts
+	if attempts < 0 {
+		attempts = 0
+	}
+	maxAttempts := row.MaxAttempts
+	if maxAttempts < 0 {
+		maxAttempts = 0
+	}
+	updatedAt := row.UpdatedAtS
+	if updatedAt < 0 {
+		updatedAt = 0
+	}
+	createdAt := row.CreatedAtS
+	if createdAt < 0 {
+		createdAt = 0
+	}
+	lastErr := sanitizeSyncJobLastError(row.LastError, row.NodeID, cfg)
+	return SyncJobItem{
+		JobID:       row.JobID,
+		Rel:         row.Rel,
+		NodeID:      row.NodeID,
+		SourceKind:  sourceKind,
+		BatchID:     row.BatchID,
+		Status:      status,
+		Attempts:    attempts,
+		MaxAttempts: maxAttempts,
+		LastError:   lastErr,
+		UpdatedAt:   updatedAt,
+		CreatedAt:   createdAt,
+	}
+}
+
 // RetryFailedJobs 手动重新排队失败（或已重新启用节点的暂停）补传任务，按 seq_id 分批短事务更新，
 // 绝不改绑节点、禁用节点零出站、绝不覆盖已远端过期条目，且受 PauseAndDrain 与 epoch 栅栏保护。
+// 仅当 jobIDs == nil 时执行显式全量重试；传入显式非空 nil 外的空切片 []string{} 时拒绝，防止空选静默扩大为全量。
 func (w *MediaSyncWorker) RetryFailedJobs(ctx context.Context, jobIDs []string) (int64, error) {
 	if w == nil || w.sqlStore == nil {
 		return 0, errors.New("media: sync worker is not initialized")
 	}
 	if ctx == nil {
 		ctx = context.Background()
+	}
+	if jobIDs != nil && len(jobIDs) == 0 {
+		return 0, errors.New("media: job_ids must not be empty when explicitly specified")
 	}
 	claimEpoch, ok := w.beginInFlight()
 	if !ok {
@@ -1834,7 +2268,7 @@ func (w *MediaSyncWorker) retryFailedJobsWithEpoch(ctx context.Context, claimEpo
 }
 
 // RetryFailedByRels 按图库相对路径列表分批重试对应失败（或节点已重新启用的暂停）补传任务。
-// 当 rels 为空时重试全部符合条件的失败任务。
+// 严禁把空集合静默扩大为全量重试（显式全量重试请直接调用 RetryFailedJobs(ctx, nil)）。
 func (w *MediaSyncWorker) RetryFailedByRels(ctx context.Context, rels []string) (int64, error) {
 	if w == nil || w.sqlStore == nil {
 		return 0, errors.New("media: sync worker is not initialized")
@@ -1842,15 +2276,14 @@ func (w *MediaSyncWorker) RetryFailedByRels(ctx context.Context, rels []string) 
 	if ctx == nil {
 		ctx = context.Background()
 	}
+	if len(rels) == 0 {
+		return 0, errors.New("media: rels must not be empty")
+	}
 	claimEpoch, ok := w.beginInFlight()
 	if !ok {
 		return 0, errors.New("media sync worker is paused")
 	}
 	defer w.endInFlight()
-
-	if len(rels) == 0 {
-		return w.retryFailedJobsWithEpoch(ctx, claimEpoch, nil)
-	}
 
 	seenHash := make(map[string]struct{}, len(rels))
 	hashes := make([]string, 0, len(rels))

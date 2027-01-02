@@ -416,7 +416,23 @@ func (r *SQLKeyRepository) Create(ctx context.Context, input APIKeyCreate, meta 
 				CurrentGeneration:  nextGen,
 				PreviousGeneration: prevGen,
 			}
-			return nil
+			// 同事务写入脱敏审计行：绝不落库 rawKey 与 keyHash。
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "api_key",
+				TargetID:    keyID,
+				TargetLabel: name,
+				ScopeKind:   "single",
+				Diff: map[string]any{
+					"name":             name,
+					"enabled":          enabled,
+					"key_prefix":       row.KeyPrefix,
+					"allowed_channels": scope,
+					"allowed_routes":   routes,
+					"ip_allow":         cloneNonNilStringSlice(ipRule.Allow),
+					"ip_deny":          cloneNonNilStringSlice(ipRule.Deny),
+				},
+				Summary: fmt.Sprintf("创建应用 API 密钥 %s", name),
+			})
 		})
 		if txErr != nil {
 			return APIKeyResult{}, nil, sanitizeKeyWriteError(txErr, rawKey, keyHash)
@@ -516,6 +532,9 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 
 			targetRow := rows[idx]
 			targetItem := items[idx]
+			beforeName := strings.TrimSpace(targetRow.Name)
+			beforeEnabled := targetRow.Enabled
+			auditDiff := map[string]any{}
 			nowMs := time.Now().UTC().UnixMilli()
 			updates := map[string]any{
 				"version":       targetRow.Version + 1,
@@ -529,10 +548,12 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				}
 				targetRow.Name = name
 				updates["name"] = name
+				auditDiff["name"] = map[string]any{"before": beforeName, "after": name}
 			}
 			if patch.HasField("enabled") && patch.Enabled != nil {
 				targetRow.Enabled = *patch.Enabled
 				updates["enabled"] = *patch.Enabled
+				auditDiff["enabled"] = map[string]any{"before": beforeEnabled, "after": *patch.Enabled}
 			}
 			if patch.HasField("allowed_channels") {
 				if isZeroEffectiveRestrictedScope(r.registry, targetItem["allowed_channels"]) && isExplicitEmptyScopeSlice(patch.Scope) {
@@ -548,6 +569,7 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				}
 				targetRow.AllowedChannelsJSON = scopeJSON
 				updates["allowed_channels_json"] = scopeJSON
+				auditDiff["allowed_channels"] = map[string]any{"before": targetItem["allowed_channels"], "after": scope}
 			}
 			if patch.HasField("allowed_routes") {
 				routes, err := NormalizeAllowedRoutes(patch.AllowedRoutes)
@@ -560,6 +582,7 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				}
 				targetRow.AllowedRoutesJSON = routesJSON
 				updates["allowed_routes_json"] = routesJSON
+				auditDiff["allowed_routes"] = map[string]any{"before": targetItem["allowed_routes"], "after": routes}
 			}
 			if patch.HasField("ip_allow") {
 				allow, err := normalizeIPListEntriesWithField("ip_allow", patch.IPAllow)
@@ -572,6 +595,7 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				}
 				targetRow.IPAllowJSON = allowJSON
 				updates["ip_allow_json"] = allowJSON
+				auditDiff["ip_allow"] = map[string]any{"before": targetItem["ip_allow"], "after": allow}
 			}
 			if patch.HasField("ip_deny") {
 				deny, err := normalizeIPListEntriesWithField("ip_deny", patch.IPDeny)
@@ -584,6 +608,7 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				}
 				targetRow.IPDenyJSON = denyJSON
 				updates["ip_deny_json"] = denyJSON
+				auditDiff["ip_deny"] = map[string]any{"before": targetItem["ip_deny"], "after": deny}
 			}
 
 			updateRes := tx.Model(&storage.AuthKeyRow{}).
@@ -620,7 +645,14 @@ func (r *SQLKeyRepository) Update(ctx context.Context, keyID string, patch APIKe
 				CurrentGeneration:  nextGen,
 				PreviousGeneration: prevGen,
 			}
-			return nil
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "api_key",
+				TargetID:    keyID,
+				TargetLabel: strings.TrimSpace(targetRow.Name),
+				ScopeKind:   "single",
+				Diff:        auditDiff,
+				Summary:     fmt.Sprintf("更新应用 API 密钥 %s", strings.TrimSpace(targetRow.Name)),
+			})
 		})
 		if txErr != nil {
 			return APIKeyResult{}, nil, txErr
@@ -707,6 +739,7 @@ func (r *SQLKeyRepository) Rotate(ctx context.Context, keyID string, meta Domain
 			}
 
 			targetRow := rows[idx]
+			oldPrefix := strings.TrimSpace(targetRow.KeyPrefix)
 			rawKey, newHash, err = r.generateSQLKeyHash(items, targetRow.KeyHash)
 			if err != nil {
 				return err
@@ -774,7 +807,18 @@ func (r *SQLKeyRepository) Rotate(ctx context.Context, keyID string, meta Domain
 				CurrentGeneration:  nextGen,
 				PreviousGeneration: prevGen,
 			}
-			return nil
+			// 同事务写入脱敏轮换审计：严禁落库 rawKey 与 newHash。
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "api_key",
+				TargetID:    keyID,
+				TargetLabel: strings.TrimSpace(targetRow.Name),
+				ScopeKind:   "single",
+				Diff: map[string]any{
+					"credential": map[string]any{"changed": true},
+					"key_prefix": map[string]any{"before": oldPrefix, "after": newPrefix},
+				},
+				Summary: fmt.Sprintf("轮换应用 API 密钥 %s", strings.TrimSpace(targetRow.Name)),
+			})
 		})
 		if txErr != nil {
 			return APIKeyResult{}, nil, sanitizeKeyWriteError(txErr, rawKey, newHash)
@@ -894,7 +938,25 @@ func (r *SQLKeyRepository) Delete(ctx context.Context, keyID string, meta Domain
 				CurrentGeneration:  nextGen,
 				PreviousGeneration: prevGen,
 			}
-			return nil
+			keyLabel := strings.TrimSpace(targetRow.Name)
+			if keyLabel == "" {
+				keyLabel = keyID
+			}
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "api_key",
+				TargetID:    keyID,
+				TargetLabel: keyLabel,
+				ScopeKind:   "single",
+				Scope: map[string]any{
+					"key_name":   keyLabel,
+					"key_prefix": strings.TrimSpace(targetRow.KeyPrefix),
+					"enabled":    targetRow.Enabled,
+				},
+				Diff: map[string]any{
+					"deleted": true,
+				},
+				Summary: fmt.Sprintf("删除应用 API 密钥 %s", keyLabel),
+			})
 		})
 		if txErr != nil {
 			return APIKeyResult{}, nil, txErr
@@ -1259,6 +1321,12 @@ func cloneAuthItemFast(item map[string]any) map[string]any {
 func sanitizeKeyWriteError(err error, secrets ...string) error {
 	if err == nil {
 		return nil
+	}
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return fmt.Errorf("%w: %s", storage.ErrAuditIdempotencyConflict, storage.SanitizeDBError(err, secrets...))
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		return fmt.Errorf("%w: %s", storage.ErrAuditUnavailable, storage.SanitizeDBError(err, secrets...))
 	}
 	// 领域错误保持原类型便于调用方 errors.As 精准映射 HTTP 状态码。
 	var (

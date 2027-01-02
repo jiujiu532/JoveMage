@@ -32,8 +32,10 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
+	"github.com/jiujiu532/jovemage/internal/storage"
 )
 
 // handleAPIProxyProfileUpsert 处理 POST /api/proxy/profiles（创建或更新命名 profile）。
@@ -57,6 +59,13 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 		actor = identity.ID
 	}
 
+	auditAction := "proxy_group_upsert"
+	auditTargetType := "proxy_group"
+	if kind == "profile" {
+		auditAction = "proxy_profile_upsert"
+		auditTargetType = "proxy_profile"
+	}
+
 	var (
 		profileInput proxy.ProfileInput
 		groupInput   proxy.GroupInput
@@ -69,6 +78,7 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 		groupInput, meta, parseErr = parseProxyGroupInput(r)
 	}
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "proxy", auditAction, auditTargetType, "", "", "invalid_request", "保存代理配置请求格式错误")
 		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -77,6 +87,68 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 	if cfg == nil {
 		s.writeProxyError(w, r, http.StatusServiceUnavailable, "write_not_enabled",
 			"Proxy 写入未启用：配置存储未装配", nil)
+		return
+	}
+
+	var (
+		targetID    string
+		targetLabel string
+		auditDiff   map[string]any
+		auditFP     string
+	)
+	if kind == "profile" {
+		targetID = firstNonEmptyAuditStr(profileInput.ID, proxy.SlugID(profileInput.Name))
+		targetLabel = firstNonEmptyAuditStr(profileInput.Name, targetID)
+		auditDiff = map[string]any{
+			"id":       targetID,
+			"name":     targetLabel,
+			"proxy":    sanitizeProxyAuditURL(profileInput.Proxy),
+			"no_proxy": profileInput.NoProxy,
+			"enabled":  profileInput.Enabled,
+		}
+		if rawFP, err := json.Marshal(profileInput); err == nil {
+			auditFP = storage.HashKeySHA256(string(rawFP))
+		}
+	} else {
+		targetID = firstNonEmptyAuditStr(groupInput.ID, proxy.SlugID(groupInput.Name))
+		targetLabel = firstNonEmptyAuditStr(groupInput.Name, targetID)
+		nodeSummaries := make([]map[string]any, 0, len(groupInput.Nodes))
+		for _, n := range groupInput.Nodes {
+			nodeSummaries = append(nodeSummaries, map[string]any{
+				"id":                      n.ID,
+				"name":                    n.Name,
+				"url":                     sanitizeProxyAuditURL(n.URL),
+				"enabled":                 n.Enabled,
+				"image_concurrency_limit": n.ImageConcurrencyLimit,
+			})
+		}
+		auditDiff = map[string]any{
+			"id":                        targetID,
+			"name":                      targetLabel,
+			"strategy":                  groupInput.Strategy,
+			"rotation_interval_minutes": groupInput.RotationIntervalMinutes,
+			"enabled":                   groupInput.Enabled,
+			"node_count":                len(groupInput.Nodes),
+			"nodes":                     nodeSummaries,
+		}
+		if rawFP, err := json.Marshal(groupInput); err == nil {
+			auditFP = storage.HashKeySHA256(string(rawFP))
+		}
+	}
+
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:             "proxy",
+		Action:             auditAction,
+		TargetType:         auditTargetType,
+		TargetID:           targetID,
+		TargetLabel:        targetLabel,
+		ScopeKind:          ops.ScopeKindSingle,
+		Diff:               auditDiff,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: auditFP,
+		Summary:            "保存代理配置 " + targetLabel,
+	})
+	if !auditOK {
 		return
 	}
 
@@ -90,11 +162,46 @@ func (s *Server) handleProxyUpsert(w http.ResponseWriter, r *http.Request, kind 
 		result, updateErr = cfg.UpsertProxyGroup(r.Context(), groupInput, meta, actor)
 	}
 	if updateErr != nil {
+		st, code := classifyProxyWriteErr(updateErr)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:                st,
+			ReasonCode:            code,
+			Summary:               "保存代理配置未完成 " + targetLabel,
+			ReleaseIdempotencyKey: true,
+		})
 		s.writeProxyUpdateError(w, r, updateErr)
 		return
 	}
 	s.reloadProxyRegistry()
-	protocol.WriteJSONFor(w, r.Method, http.StatusOK, maskProxyUpdateResult(result))
+	maskedRes := maskProxyUpdateResult(result)
+	resID := targetID
+	resLabel := targetLabel
+	if kind == "profile" && maskedRes.Profile != nil {
+		resID = firstNonEmptyAuditStr(cleanString(maskedRes.Profile["id"]), resID)
+		resLabel = firstNonEmptyAuditStr(cleanString(maskedRes.Profile["name"]), resID)
+	} else if kind != "profile" && maskedRes.Group != nil {
+		resID = firstNonEmptyAuditStr(cleanString(maskedRes.Group["id"]), resID)
+		resLabel = firstNonEmptyAuditStr(cleanString(maskedRes.Group["name"]), resID)
+	}
+	if !result.Idempotent {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    resID,
+			TargetLabel: resLabel,
+			Diff:        auditDiff,
+			Summary:     "已保存代理配置 " + resLabel,
+		})
+	} else if !auditSess.alreadyTerminal {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    resID,
+			TargetLabel: resLabel,
+			Scope:       map[string]any{"idempotent": true},
+			Diff:        auditDiff,
+			Summary:     "幂等重放代理配置更新（无新增变更） " + resLabel,
+		})
+	}
+	protocol.WriteJSONFor(w, r.Method, http.StatusOK, maskedRes)
 }
 
 // handleAPIProxyProfileDelete 处理 DELETE /api/proxy/profiles/{profile_id}。
@@ -123,8 +230,16 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		actor = identity.ID
 	}
 
+	auditAction := "proxy_group_delete"
+	auditTargetType := "proxy_group"
+	if kind == "profile" {
+		auditAction = "proxy_profile_delete"
+		auditTargetType = "proxy_profile"
+	}
+
 	meta, parseErr := parseProxyDeleteMeta(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "proxy", auditAction, auditTargetType, id, id, "invalid_request", "删除代理配置请求格式错误")
 		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -136,8 +251,53 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		return
 	}
 
+	// 删除前先截取脱敏名称快照，确保删除对象后仍可回查目标名称与标识（A11）。
+	targetLabel := id
+	if kind == "profile" {
+		want := proxy.SlugID(proxy.StripPrefix(id, "profile:"))
+		for _, item := range cfg.ProxyProfiles() {
+			if proxy.SlugID(cleanString(item["id"])) == want {
+				targetLabel = firstNonEmptyAuditStr(cleanString(item["name"]), cleanString(item["id"]), id)
+				break
+			}
+		}
+	} else {
+		want := proxy.SlugID(proxy.StripPrefix(id, "group:"))
+		for _, item := range cfg.ProxyGroups() {
+			if proxy.SlugID(cleanString(item["id"])) == want {
+				targetLabel = firstNonEmptyAuditStr(cleanString(item["name"]), cleanString(item["id"]), id)
+				break
+			}
+		}
+	}
+
+	normDeleteID := proxy.SlugID(proxy.StripPrefix(id, "group:"))
+	if kind == "profile" {
+		normDeleteID = proxy.SlugID(proxy.StripPrefix(id, "profile:"))
+	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:             "proxy",
+		Action:             auditAction,
+		TargetType:         auditTargetType,
+		TargetID:           id,
+		TargetLabel:        targetLabel,
+		ScopeKind:          ops.ScopeKindSingle,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("proxy", auditAction, map[string]any{"kind": kind, "id": normDeleteID}),
+		Summary:            "删除代理配置 " + targetLabel,
+	})
+	if !auditOK {
+		return
+	}
+
 	accounts, loadErr := s.loadAccountsForAPI(r.Context())
 	if loadErr != nil {
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:                ops.OpStatusFailed,
+			ReasonCode:            "accounts_read_failed",
+			Summary:               "删除代理配置失败：账号引用检查失败",
+			ReleaseIdempotencyKey: true,
+		})
 		s.writeProxyError(w, r, http.StatusServiceUnavailable, "accounts_read_failed", "账号引用检查失败，请检查数据库连接后重试", nil)
 		return
 	}
@@ -150,6 +310,12 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		var grpErr error
 		sqlGroups, grpErr = reader.LoadAccountGroups(r.Context())
 		if grpErr != nil {
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:                ops.OpStatusFailed,
+				ReasonCode:            "account_groups_read_failed",
+				Summary:               "删除代理配置失败：账号分组引用检查失败",
+				ReleaseIdempotencyKey: true,
+			})
 			s.writeProxyError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组引用检查失败，请检查数据库连接后重试", nil)
 			return
 		}
@@ -157,6 +323,12 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		var grpErr error
 		sqlGroups, grpErr = reader.LoadAccountGroups(r.Context())
 		if grpErr != nil {
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:                ops.OpStatusFailed,
+				ReasonCode:            "account_groups_read_failed",
+				Summary:               "删除代理配置失败：账号分组引用检查失败",
+				ReleaseIdempotencyKey: true,
+			})
 			s.writeProxyError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组引用检查失败，请检查数据库连接后重试", nil)
 			return
 		}
@@ -171,11 +343,71 @@ func (s *Server) handleProxyDelete(w http.ResponseWriter, r *http.Request, kind,
 		result, deleteErr = cfg.DeleteProxyGroupWithAccountGroups(r.Context(), id, accounts, sqlGroups, meta, actor)
 	}
 	if deleteErr != nil {
+		st, code := classifyProxyWriteErr(deleteErr)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:                st,
+			ReasonCode:            code,
+			Summary:               "删除代理配置未完成 " + targetLabel,
+			ReleaseIdempotencyKey: true,
+		})
 		s.writeProxyUpdateError(w, r, deleteErr)
 		return
 	}
 	s.reloadProxyRegistry()
+	if !result.Idempotent {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    firstNonEmptyAuditStr(result.Deleted, id),
+			TargetLabel: targetLabel,
+			Diff:        map[string]any{"deleted": true},
+			Summary:     "已删除代理配置 " + targetLabel,
+		})
+	} else if !auditSess.alreadyTerminal {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:      ops.OpStatusSucceeded,
+			TargetID:    firstNonEmptyAuditStr(result.Deleted, id),
+			TargetLabel: targetLabel,
+			Scope:       map[string]any{"idempotent": true},
+			Diff:        map[string]any{"deleted": true},
+			Summary:     "幂等重放代理配置删除（无新增变更） " + targetLabel,
+		})
+	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, maskProxyUpdateResult(result))
+}
+
+func classifyProxyWriteErr(err error) (status, code string) {
+	var generation *config.GenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idemConflict *config.IdempotencyConflictError
+	if errors.As(err, &idemConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var reference *proxy.ReferenceError
+	if errors.As(err, &reference) {
+		return ops.OpStatusRejected, "reference_conflict"
+	}
+	var notFound *config.ProxyNotFoundError
+	if errors.As(err, &notFound) {
+		return ops.OpStatusRejected, "not_found"
+	}
+	var validation *config.ProxyValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var proxyValidation *proxy.ValidationError
+	if errors.As(err, &proxyValidation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *config.ConfigUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "proxy_unavailable"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "proxy_write_failed"
 }
 
 func maskProxyUpdateResult(res config.ProxyUpdateResult) config.ProxyUpdateResult {
@@ -437,53 +669,59 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
+	}
+
+	rejectProxyTest := func(code, msg, targetID, targetLabel string) {
+		s.recordRejectedSyncAudit(r, identity, "proxy", "proxy_test", "proxy", targetID, targetLabel, code, "代理连通性探测参数校验未通过")
+		s.writeProxyError(w, r, http.StatusBadRequest, code, msg, nil)
 	}
 
 	bodyBytes, err := io.ReadAll(io.LimitReader(r.Body, 256<<10))
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "读取请求体失败", nil)
+		rejectProxyTest("invalid_request", "读取请求体失败", "", "")
 		return
 	}
 	if len(strings.TrimSpace(string(bodyBytes))) == 0 {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请求体不能为空", nil)
+		rejectProxyTest("invalid_request", "请求体不能为空", "", "")
 		return
 	}
 	var raw map[string]any
 	if err := jsonio.Unmarshal(bodyBytes, &raw); err != nil || raw == nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请求体必须是合法 JSON 对象", nil)
+		rejectProxyTest("invalid_request", "请求体必须是合法 JSON 对象", "", "")
 		return
 	}
 
 	proxyURL, err := strictStringField(raw, "proxy_url")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 	profileID, err := strictStringField(raw, "profile_id")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 	groupID, err := strictStringField(raw, "group_id")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 	nodeID, err := strictStringField(raw, "node_id")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 	egress, err := strictStringField(raw, "egress")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 	targetURL, err := strictStringField(raw, "target_url")
 	if err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), "", "")
 		return
 	}
 
@@ -494,16 +732,20 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 	egress = strings.TrimSpace(egress)
 	targetURL = strings.TrimSpace(targetURL)
 
+	safeTargetID := firstNonEmptyAuditStr(profileID, groupID, egress)
+	safeTargetLabel := sanitizeProxyAuditURL(proxyURL)
+
 	timeoutMS := defaultProxyTestTimeoutMS
 	if rawTimeout, hasTimeout := raw["timeout_ms"]; hasTimeout && rawTimeout != nil {
 		parsedTimeout, tErr := strictIntField(raw, "timeout_ms")
 		if tErr != nil {
-			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", tErr.Error(), nil)
+			rejectProxyTest("invalid_request", tErr.Error(), safeTargetID, safeTargetLabel)
 			return
 		}
 		if parsedTimeout < minProxyTestTimeoutMS || parsedTimeout > maxProxyTestTimeoutMS {
-			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request",
-				fmt.Sprintf("timeout_ms 必须在 %d 到 %d 毫秒之间", minProxyTestTimeoutMS, maxProxyTestTimeoutMS), nil)
+			rejectProxyTest("invalid_request",
+				fmt.Sprintf("timeout_ms 必须在 %d 到 %d 毫秒之间", minProxyTestTimeoutMS, maxProxyTestTimeoutMS),
+				safeTargetID, safeTargetLabel)
 			return
 		}
 		timeoutMS = parsedTimeout
@@ -513,7 +755,7 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 		targetURL = defaultProxyTestTargetURL
 	}
 	if err := validateProxyTestTargetURL(targetURL); err != nil {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", err.Error(), nil)
+		rejectProxyTest("invalid_request", err.Error(), safeTargetID, safeTargetLabel)
 		return
 	}
 
@@ -531,15 +773,15 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 		locatorCount++
 	}
 	if locatorCount == 0 {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "请指定 proxy_url、profile_id、group_id 或 egress 之一", nil)
+		rejectProxyTest("invalid_request", "请指定 proxy_url、profile_id、group_id 或 egress 之一", safeTargetID, safeTargetLabel)
 		return
 	}
 	if locatorCount > 1 {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "proxy_url、profile_id、group_id 与 egress 只能指定其一", nil)
+		rejectProxyTest("invalid_request", "proxy_url、profile_id、group_id 与 egress 只能指定其一", safeTargetID, safeTargetLabel)
 		return
 	}
 	if nodeID != "" && groupID == "" {
-		s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "指定 node_id 时必须同时提供 group_id", nil)
+		rejectProxyTest("invalid_request", "指定 node_id 时必须同时提供 group_id", safeTargetID, safeTargetLabel)
 		return
 	}
 
@@ -566,16 +808,35 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 		resolvedProxy, statusCode, errCode, errMsg = resolveGroupRawProxyForTest(rawCfg, groupID, nodeID)
 	case egress != "":
 		if !strings.EqualFold(egress, "default") {
-			s.writeProxyError(w, r, http.StatusBadRequest, "invalid_request", "egress 仅支持 default", nil)
+			rejectProxyTest("invalid_request", "egress 仅支持 default", safeTargetID, safeTargetLabel)
 			return
 		}
 		resolvedProxy, directNotice, statusCode, errCode, errMsg = resolveDefaultEgressProxyForTest(rawCfg)
 	}
 	if statusCode != 0 {
+		s.recordRejectedSyncAudit(r, identity, "proxy", "proxy_test", "proxy", firstNonEmptyAuditStr(profileID, groupID, egress), sanitizeProxyAuditURL(proxyURL), errCode, "代理连通性探测参数校验未通过")
 		s.writeProxyError(w, r, statusCode, errCode, errMsg, nil)
 		return
 	}
 	if directNotice {
+		auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+			Module:      "proxy",
+			Action:      "proxy_test",
+			TargetType:  "proxy",
+			TargetID:    "default",
+			TargetLabel: proxy.SourceDirect,
+			ScopeKind:   ops.ScopeKindSingle,
+			Summary:     "探测默认出口代理（当前为直连模式）",
+		})
+		if !auditOK {
+			return
+		}
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status:     ops.OpStatusSucceeded,
+			ReasonCode: "direct_mode",
+			Diff:       map[string]any{"reachable": false, "masked_proxy": proxy.SourceDirect},
+			Summary:    "默认出口当前为直连模式，未配置代理地址",
+		})
 		protocol.WriteJSONFor(w, r.Method, http.StatusOK, proxyTestResponse{
 			Reachable:   false,
 			Status:      0,
@@ -584,6 +845,29 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 			Reason:      "当前默认出口为直连模式，未配置代理地址",
 			CheckedAt:   time.Now().UTC().Format(time.RFC3339),
 		})
+		return
+	}
+
+	maskedTarget := proxy.MaskProxyURL(resolvedProxy)
+	auditTargetID := firstNonEmptyAuditStr(profileID, groupID, egress, maskedTarget)
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "proxy",
+		Action:      "proxy_test",
+		TargetType:  "proxy",
+		TargetID:    auditTargetID,
+		TargetLabel: maskedTarget,
+		ScopeKind:   ops.ScopeKindSingle,
+		Scope: map[string]any{
+			"masked_proxy": maskedTarget,
+			"target_url":   targetURL,
+			"profile_id":   profileID,
+			"group_id":     groupID,
+			"node_id":      nodeID,
+			"egress":       egress,
+		},
+		Summary: "探测代理连通性 " + maskedTarget,
+	})
+	if !auditOK {
 		return
 	}
 
@@ -606,6 +890,25 @@ func (s *Server) handleAPIProxyTest(w http.ResponseWriter, r *http.Request) {
 	if checkedAt.IsZero() {
 		checkedAt = time.Now().UTC()
 	}
+
+	finStatus := ops.OpStatusSucceeded
+	finReason := ""
+	if !probeRes.Reachable {
+		finStatus = ops.OpStatusFailed
+		finReason = "proxy_unreachable"
+	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:      finStatus,
+		TargetLabel: maskedProxy,
+		ReasonCode:  finReason,
+		Diff: map[string]any{
+			"reachable":    probeRes.Reachable,
+			"http_status":  probeRes.Status,
+			"latency_ms":   probeRes.LatencyMS,
+			"masked_proxy": maskedProxy,
+		},
+		Summary: fmt.Sprintf("代理探测完成 %s（reachable=%v, latency=%dms）", maskedProxy, probeRes.Reachable, probeRes.LatencyMS),
+	})
 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, proxyTestResponse{
 		Reachable:   probeRes.Reachable,

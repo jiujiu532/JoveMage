@@ -261,9 +261,14 @@ func TestUpdatePreservesMaskedSecrets(t *testing.T) {
 		t.Fatalf("enabled must still apply: %#v", backup)
 	}
 
-	// 显式新值覆盖旧值。
+	// 显式新值覆盖旧值（即使附带 has_*=true 也不得吞掉显式新密钥）。
 	_, err = store.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
-		"backup": map[string]any{"secret_access_key": "new-secret"},
+		"backup": map[string]any{
+			"access_key_id":         "ak-v2",
+			"has_access_key_id":     true,
+			"secret_access_key":     "new-secret",
+			"has_secret_access_key": true,
+		},
 	}}, "admin")
 	if err != nil {
 		t.Fatal(err)
@@ -271,6 +276,53 @@ func TestUpdatePreservesMaskedSecrets(t *testing.T) {
 	raw, _ = readSettingsPrimary(path)
 	if asString(mapOf(raw["backup"])["secret_access_key"]) != "new-secret" {
 		t.Fatalf("explicit new secret must replace: %#v", mapOf(raw["backup"]))
+	}
+	if asString(mapOf(raw["backup"])["access_key_id"]) != "ak-v2" {
+		t.Fatalf("explicit new access_key_id must replace: %#v", mapOf(raw["backup"]))
+	}
+
+	// 显式传 "" 且 has_*=false 时支持清空旧密钥，并同时移除 has_* 投影键。
+	_, err = store.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
+		"backup": map[string]any{
+			"access_key_id":         "",
+			"has_access_key_id":     false,
+			"secret_access_key":     "",
+			"has_secret_access_key": false,
+			"passphrase":            "",
+			"has_passphrase":        false,
+		},
+	}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, _ = readSettingsPrimary(path)
+	cleared := mapOf(raw["backup"])
+	if asString(cleared["access_key_id"]) != "" || asString(cleared["secret_access_key"]) != "" || asString(cleared["passphrase"]) != "" {
+		t.Fatalf("explicit empty with has_*=false must clear secrets: %#v", cleared)
+	}
+
+	// 首次写入（prev == nil）时亦须净化哨兵与 [REDACTED] 占位符，绝不允许落盘。
+	freshStore, freshPath := newFileStore(t, `{"auth-key":"k"}`)
+	_, err = freshStore.Update(context.Background(), SettingsUpdateRequest{Patch: map[string]any{
+		"backup": map[string]any{
+			"access_key_id":         "[REDACTED]",
+			"has_access_key_id":     true,
+			"secret_access_key":     SecretSentinel,
+			"has_secret_access_key": true,
+			"passphrase":            "[REDACTED]",
+			"has_passphrase":        true,
+		},
+	}}, "admin")
+	if err != nil {
+		t.Fatal(err)
+	}
+	freshRaw, _ := readSettingsPrimary(freshPath)
+	freshBackup := mapOf(freshRaw["backup"])
+	if asString(freshBackup["access_key_id"]) != "" || asString(freshBackup["secret_access_key"]) != "" || asString(freshBackup["passphrase"]) != "" {
+		t.Fatalf("first write must strip masked sentinels instead of persisting them: %#v", freshBackup)
+	}
+	if _, ok := freshBackup["has_access_key_id"]; ok {
+		t.Fatalf("first write must strip has_access_key_id: %#v", freshBackup)
 	}
 }
 

@@ -11,15 +11,30 @@
 import { Route as rootRouteImport } from './routes/__root'
 import { Route as IndexRouteImport } from './routes/index'
 import { Route as AccountsRouteImport } from './routes/accounts'
+import { Route as BackupsRouteImport } from './routes/backups'
 import { Route as DebugRouteImport } from './routes/debug'
+import { Route as DocsRouteImport } from './routes/docs'
 import { Route as GalleryRouteImport } from './routes/gallery'
 import { Route as KeysRouteImport } from './routes/keys'
 import { Route as LoginRouteImport } from './routes/login'
 import { Route as LogsRouteImport } from './routes/logs'
 import { Route as MonitorRouteImport } from './routes/monitor'
 import { Route as ProxyRouteImport } from './routes/proxy'
+import { Route as SettingsRouteImport } from './routes/settings'
 import { Route as SetupRouteImport } from './routes/setup'
+import { Route as StorageRouteImport } from './routes/storage'
+import { Route as TaskLogsRouteImport } from './routes/task-logs'
 import { Route as LogsTasksRouteImport } from './routes/logs_.tasks'
+import { Route as SettingsIndexRouteImport } from './routes/settings.index'
+import { Route as SettingsApiDocsRouteImport } from './routes/settings.api-docs'
+import { Route as SettingsBasicRouteImport } from './routes/settings.basic'
+import { Route as SettingsImageErrorsRouteImport } from './routes/settings.image-errors'
+import { Route as SettingsSecurityRouteImport } from './routes/settings.security'
+import { Route as StorageMaintenanceRouteImport } from './routes/storage_.maintenance'
+import { Route as StorageSyncRouteImport } from './routes/storage_.sync'
+import { Route as SettingsChannelsChatgptRouteImport } from './routes/settings.channels.chatgpt'
+import { Route as SettingsChannelsIglyRouteImport } from './routes/settings.channels.igly'
+import { Route as SettingsChannelsVivifyRouteImport } from './routes/settings.channels.vivify'
 
 const IndexRoute = IndexRouteImport.update({
   id: '/',
@@ -31,9 +46,19 @@ const AccountsRoute = AccountsRouteImport.update({
   path: '/accounts',
   getParentRoute: () => rootRouteImport,
 } as any)
+const BackupsRoute = BackupsRouteImport.update({
+  id: '/backups',
+  path: '/backups',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const DebugRoute = DebugRouteImport.update({
   id: '/debug',
   path: '/debug',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const DocsRoute = DocsRouteImport.update({
+  id: '/docs',
+  path: '/docs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const GalleryRoute = GalleryRouteImport.update({
@@ -66,9 +91,24 @@ const ProxyRoute = ProxyRouteImport.update({
   path: '/proxy',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsRoute = SettingsRouteImport.update({
+  id: '/settings',
+  path: '/settings',
+  getParentRoute: () => rootRouteImport,
+} as any)
 const SetupRoute = SetupRouteImport.update({
   id: '/setup',
   path: '/setup',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StorageRoute = StorageRouteImport.update({
+  id: '/storage',
+  path: '/storage',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const TaskLogsRoute = TaskLogsRouteImport.update({
+  id: '/task-logs',
+  path: '/task-logs',
   getParentRoute: () => rootRouteImport,
 } as any)
 const LogsTasksRoute = LogsTasksRouteImport.update({
@@ -76,24 +116,91 @@ const LogsTasksRoute = LogsTasksRouteImport.update({
   path: '/logs/tasks',
   getParentRoute: () => rootRouteImport,
 } as any)
+const SettingsIndexRoute = SettingsIndexRouteImport.update({
+  id: '/',
+  path: '/',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsApiDocsRoute = SettingsApiDocsRouteImport.update({
+  id: '/api-docs',
+  path: '/api-docs',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsBasicRoute = SettingsBasicRouteImport.update({
+  id: '/basic',
+  path: '/basic',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsImageErrorsRoute = SettingsImageErrorsRouteImport.update({
+  id: '/image-errors',
+  path: '/image-errors',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsSecurityRoute = SettingsSecurityRouteImport.update({
+  id: '/security',
+  path: '/security',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const StorageMaintenanceRoute = StorageMaintenanceRouteImport.update({
+  id: '/storage_/maintenance',
+  path: '/storage/maintenance',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const StorageSyncRoute = StorageSyncRouteImport.update({
+  id: '/storage_/sync',
+  path: '/storage/sync',
+  getParentRoute: () => rootRouteImport,
+} as any)
+const SettingsChannelsChatgptRoute = SettingsChannelsChatgptRouteImport.update({
+  id: '/channels/chatgpt',
+  path: '/channels/chatgpt',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsChannelsIglyRoute = SettingsChannelsIglyRouteImport.update({
+  id: '/channels/igly',
+  path: '/channels/igly',
+  getParentRoute: () => SettingsRoute,
+} as any)
+const SettingsChannelsVivifyRoute = SettingsChannelsVivifyRouteImport.update({
+  id: '/channels/vivify',
+  path: '/channels/vivify',
+  getParentRoute: () => SettingsRoute,
+} as any)
 
 export interface FileRoutesByFullPath {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/backups': typeof BackupsRoute
   '/debug': typeof DebugRoute
+  '/docs': typeof DocsRoute
   '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/logs': typeof LogsRoute
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/setup': typeof SetupRoute
+  '/storage': typeof StorageRoute
+  '/task-logs': typeof TaskLogsRoute
   '/logs/tasks': typeof LogsTasksRoute
+  '/settings/api-docs': typeof SettingsApiDocsRoute
+  '/settings/basic': typeof SettingsBasicRoute
+  '/settings/image-errors': typeof SettingsImageErrorsRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/storage/maintenance': typeof StorageMaintenanceRoute
+  '/storage/sync': typeof StorageSyncRoute
+  '/settings/': typeof SettingsIndexRoute
+  '/settings/channels/chatgpt': typeof SettingsChannelsChatgptRoute
+  '/settings/channels/igly': typeof SettingsChannelsIglyRoute
+  '/settings/channels/vivify': typeof SettingsChannelsVivifyRoute
 }
 export interface FileRoutesByTo {
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/backups': typeof BackupsRoute
   '/debug': typeof DebugRoute
+  '/docs': typeof DocsRoute
   '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
@@ -101,41 +208,85 @@ export interface FileRoutesByTo {
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
   '/setup': typeof SetupRoute
+  '/storage': typeof StorageRoute
+  '/task-logs': typeof TaskLogsRoute
   '/logs/tasks': typeof LogsTasksRoute
+  '/settings/api-docs': typeof SettingsApiDocsRoute
+  '/settings/basic': typeof SettingsBasicRoute
+  '/settings/image-errors': typeof SettingsImageErrorsRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/storage/maintenance': typeof StorageMaintenanceRoute
+  '/storage/sync': typeof StorageSyncRoute
+  '/settings': typeof SettingsIndexRoute
+  '/settings/channels/chatgpt': typeof SettingsChannelsChatgptRoute
+  '/settings/channels/igly': typeof SettingsChannelsIglyRoute
+  '/settings/channels/vivify': typeof SettingsChannelsVivifyRoute
 }
 export interface FileRoutesById {
   __root__: typeof rootRouteImport
   '/': typeof IndexRoute
   '/accounts': typeof AccountsRoute
+  '/backups': typeof BackupsRoute
   '/debug': typeof DebugRoute
+  '/docs': typeof DocsRoute
   '/gallery': typeof GalleryRoute
   '/keys': typeof KeysRoute
   '/login': typeof LoginRoute
   '/logs': typeof LogsRoute
   '/monitor': typeof MonitorRoute
   '/proxy': typeof ProxyRoute
+  '/settings': typeof SettingsRouteWithChildren
   '/setup': typeof SetupRoute
+  '/storage': typeof StorageRoute
+  '/task-logs': typeof TaskLogsRoute
   '/logs_/tasks': typeof LogsTasksRoute
+  '/settings/api-docs': typeof SettingsApiDocsRoute
+  '/settings/basic': typeof SettingsBasicRoute
+  '/settings/image-errors': typeof SettingsImageErrorsRoute
+  '/settings/security': typeof SettingsSecurityRoute
+  '/storage_/maintenance': typeof StorageMaintenanceRoute
+  '/storage_/sync': typeof StorageSyncRoute
+  '/settings/': typeof SettingsIndexRoute
+  '/settings/channels/chatgpt': typeof SettingsChannelsChatgptRoute
+  '/settings/channels/igly': typeof SettingsChannelsIglyRoute
+  '/settings/channels/vivify': typeof SettingsChannelsVivifyRoute
 }
 export interface FileRouteTypes {
   fileRoutesByFullPath: FileRoutesByFullPath
   fullPaths:
     | '/'
     | '/accounts'
+    | '/backups'
     | '/debug'
+    | '/docs'
     | '/gallery'
     | '/keys'
     | '/login'
     | '/logs'
     | '/monitor'
     | '/proxy'
+    | '/settings'
     | '/setup'
+    | '/storage'
+    | '/task-logs'
     | '/logs/tasks'
+    | '/settings/api-docs'
+    | '/settings/basic'
+    | '/settings/image-errors'
+    | '/settings/security'
+    | '/storage/maintenance'
+    | '/storage/sync'
+    | '/settings/'
+    | '/settings/channels/chatgpt'
+    | '/settings/channels/igly'
+    | '/settings/channels/vivify'
   fileRoutesByTo: FileRoutesByTo
   to:
     | '/'
     | '/accounts'
+    | '/backups'
     | '/debug'
+    | '/docs'
     | '/gallery'
     | '/keys'
     | '/login'
@@ -143,34 +294,68 @@ export interface FileRouteTypes {
     | '/monitor'
     | '/proxy'
     | '/setup'
+    | '/storage'
+    | '/task-logs'
     | '/logs/tasks'
+    | '/settings/api-docs'
+    | '/settings/basic'
+    | '/settings/image-errors'
+    | '/settings/security'
+    | '/storage/maintenance'
+    | '/storage/sync'
+    | '/settings'
+    | '/settings/channels/chatgpt'
+    | '/settings/channels/igly'
+    | '/settings/channels/vivify'
   id:
     | '__root__'
     | '/'
     | '/accounts'
+    | '/backups'
     | '/debug'
+    | '/docs'
     | '/gallery'
     | '/keys'
     | '/login'
     | '/logs'
     | '/monitor'
     | '/proxy'
+    | '/settings'
     | '/setup'
+    | '/storage'
+    | '/task-logs'
     | '/logs_/tasks'
+    | '/settings/api-docs'
+    | '/settings/basic'
+    | '/settings/image-errors'
+    | '/settings/security'
+    | '/storage_/maintenance'
+    | '/storage_/sync'
+    | '/settings/'
+    | '/settings/channels/chatgpt'
+    | '/settings/channels/igly'
+    | '/settings/channels/vivify'
   fileRoutesById: FileRoutesById
 }
 export interface RootRouteChildren {
   IndexRoute: typeof IndexRoute
   AccountsRoute: typeof AccountsRoute
+  BackupsRoute: typeof BackupsRoute
   DebugRoute: typeof DebugRoute
+  DocsRoute: typeof DocsRoute
   GalleryRoute: typeof GalleryRoute
   KeysRoute: typeof KeysRoute
   LoginRoute: typeof LoginRoute
   LogsRoute: typeof LogsRoute
   MonitorRoute: typeof MonitorRoute
   ProxyRoute: typeof ProxyRoute
+  SettingsRoute: typeof SettingsRouteWithChildren
   SetupRoute: typeof SetupRoute
+  StorageRoute: typeof StorageRoute
+  TaskLogsRoute: typeof TaskLogsRoute
   LogsTasksRoute: typeof LogsTasksRoute
+  StorageMaintenanceRoute: typeof StorageMaintenanceRoute
+  StorageSyncRoute: typeof StorageSyncRoute
 }
 
 declare module '@tanstack/react-router' {
@@ -189,11 +374,25 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof AccountsRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/backups': {
+      id: '/backups'
+      path: '/backups'
+      fullPath: '/backups'
+      preLoaderRoute: typeof BackupsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/debug': {
       id: '/debug'
       path: '/debug'
       fullPath: '/debug'
       preLoaderRoute: typeof DebugRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/docs': {
+      id: '/docs'
+      path: '/docs'
+      fullPath: '/docs'
+      preLoaderRoute: typeof DocsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/gallery': {
@@ -238,11 +437,32 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof ProxyRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings': {
+      id: '/settings'
+      path: '/settings'
+      fullPath: '/settings'
+      preLoaderRoute: typeof SettingsRouteImport
+      parentRoute: typeof rootRouteImport
+    }
     '/setup': {
       id: '/setup'
       path: '/setup'
       fullPath: '/setup'
       preLoaderRoute: typeof SetupRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/storage': {
+      id: '/storage'
+      path: '/storage'
+      fullPath: '/storage'
+      preLoaderRoute: typeof StorageRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/task-logs': {
+      id: '/task-logs'
+      path: '/task-logs'
+      fullPath: '/task-logs'
+      preLoaderRoute: typeof TaskLogsRouteImport
       parentRoute: typeof rootRouteImport
     }
     '/logs_/tasks': {
@@ -252,21 +472,124 @@ declare module '@tanstack/react-router' {
       preLoaderRoute: typeof LogsTasksRouteImport
       parentRoute: typeof rootRouteImport
     }
+    '/settings/': {
+      id: '/settings/'
+      path: '/'
+      fullPath: '/settings/'
+      preLoaderRoute: typeof SettingsIndexRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/api-docs': {
+      id: '/settings/api-docs'
+      path: '/api-docs'
+      fullPath: '/settings/api-docs'
+      preLoaderRoute: typeof SettingsApiDocsRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/basic': {
+      id: '/settings/basic'
+      path: '/basic'
+      fullPath: '/settings/basic'
+      preLoaderRoute: typeof SettingsBasicRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/image-errors': {
+      id: '/settings/image-errors'
+      path: '/image-errors'
+      fullPath: '/settings/image-errors'
+      preLoaderRoute: typeof SettingsImageErrorsRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/security': {
+      id: '/settings/security'
+      path: '/security'
+      fullPath: '/settings/security'
+      preLoaderRoute: typeof SettingsSecurityRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/storage_/maintenance': {
+      id: '/storage_/maintenance'
+      path: '/storage/maintenance'
+      fullPath: '/storage/maintenance'
+      preLoaderRoute: typeof StorageMaintenanceRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/storage_/sync': {
+      id: '/storage_/sync'
+      path: '/storage/sync'
+      fullPath: '/storage/sync'
+      preLoaderRoute: typeof StorageSyncRouteImport
+      parentRoute: typeof rootRouteImport
+    }
+    '/settings/channels/chatgpt': {
+      id: '/settings/channels/chatgpt'
+      path: '/channels/chatgpt'
+      fullPath: '/settings/channels/chatgpt'
+      preLoaderRoute: typeof SettingsChannelsChatgptRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/channels/igly': {
+      id: '/settings/channels/igly'
+      path: '/channels/igly'
+      fullPath: '/settings/channels/igly'
+      preLoaderRoute: typeof SettingsChannelsIglyRouteImport
+      parentRoute: typeof SettingsRoute
+    }
+    '/settings/channels/vivify': {
+      id: '/settings/channels/vivify'
+      path: '/channels/vivify'
+      fullPath: '/settings/channels/vivify'
+      preLoaderRoute: typeof SettingsChannelsVivifyRouteImport
+      parentRoute: typeof SettingsRoute
+    }
   }
 }
+
+interface SettingsRouteChildren {
+  SettingsApiDocsRoute: typeof SettingsApiDocsRoute
+  SettingsBasicRoute: typeof SettingsBasicRoute
+  SettingsImageErrorsRoute: typeof SettingsImageErrorsRoute
+  SettingsSecurityRoute: typeof SettingsSecurityRoute
+  SettingsIndexRoute: typeof SettingsIndexRoute
+  SettingsChannelsChatgptRoute: typeof SettingsChannelsChatgptRoute
+  SettingsChannelsIglyRoute: typeof SettingsChannelsIglyRoute
+  SettingsChannelsVivifyRoute: typeof SettingsChannelsVivifyRoute
+}
+
+const SettingsRouteChildren: SettingsRouteChildren = {
+  SettingsApiDocsRoute: SettingsApiDocsRoute,
+  SettingsBasicRoute: SettingsBasicRoute,
+  SettingsImageErrorsRoute: SettingsImageErrorsRoute,
+  SettingsSecurityRoute: SettingsSecurityRoute,
+  SettingsIndexRoute: SettingsIndexRoute,
+  SettingsChannelsChatgptRoute: SettingsChannelsChatgptRoute,
+  SettingsChannelsIglyRoute: SettingsChannelsIglyRoute,
+  SettingsChannelsVivifyRoute: SettingsChannelsVivifyRoute,
+}
+
+const SettingsRouteWithChildren = SettingsRoute._addFileChildren(
+  SettingsRouteChildren,
+)
 
 const rootRouteChildren: RootRouteChildren = {
   IndexRoute: IndexRoute,
   AccountsRoute: AccountsRoute,
+  BackupsRoute: BackupsRoute,
   DebugRoute: DebugRoute,
+  DocsRoute: DocsRoute,
   GalleryRoute: GalleryRoute,
   KeysRoute: KeysRoute,
   LoginRoute: LoginRoute,
   LogsRoute: LogsRoute,
   MonitorRoute: MonitorRoute,
   ProxyRoute: ProxyRoute,
+  SettingsRoute: SettingsRouteWithChildren,
   SetupRoute: SetupRoute,
+  StorageRoute: StorageRoute,
+  TaskLogsRoute: TaskLogsRoute,
   LogsTasksRoute: LogsTasksRoute,
+  StorageMaintenanceRoute: StorageMaintenanceRoute,
+  StorageSyncRoute: StorageSyncRoute,
 }
 export const routeTree = rootRouteImport
   ._addFileChildren(rootRouteChildren)

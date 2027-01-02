@@ -1,142 +1,58 @@
 import * as React from 'react'
-import { useQueryClient } from '@tanstack/react-query'
 import {
+  Navigate,
   createFileRoute,
   redirect,
-  useNavigate,
-  useRouter,
+  useRouterState,
 } from '@tanstack/react-router'
-import { toast } from 'sonner'
-import {
-  clearConsoleSessionEphemeralState,
-  navigateFromConsoleNav,
-  setPendingLogsSubTab,
-} from '@/components/layout/consoleRouteNav'
-import {
-  ConsoleShell,
-  type ConsoleNavPath,
-} from '@/components/layout/ConsoleShell'
-import { useConsoleServices } from '@/contracts/context'
-import { LOG_TAB_PAGE_TITLES, type LogsActiveTab } from '@/features/logs/logsTabs'
-import { LogsViewTabs } from '@/features/logs/LogsViewTabs'
+import { setLegacyTasksRedirectNotice } from '@/components/layout/consoleRouteNav'
 import { useAuthSession } from '@/hooks/useAuthSession'
-import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
-import { setOpsHandoff } from '@/lib/opsHandoff'
 import {
+  mapLegacyImageTasksSearchToCalls,
   parseImageTasksUrlSearch,
   sanitizeRedirectTarget,
 } from '@/lib/routes'
 
-const LazyLogsPage = React.lazy(() =>
-  import('@/features/logs/LogsPage').then((m) => ({ default: m.LogsPage })),
-)
-
-function ImageTasksRouteComponent() {
-  const search = Route.useSearch()
-  const navigate = useNavigate()
-  const router = useRouter()
-  const queryClient = useQueryClient()
-  const { auth } = useConsoleServices()
+/**
+ * C04 旧 `/logs/tasks` 路由兼容重定向层：
+ * - 统一 `replace` 重定向至 `/logs`（调用日志）并附加 `operation=image`；
+ * - 映射 `channel`、`start_date`/`end_date`、`page`、`page_size`（兼容旧 20/100 归一到 50/200/500）与原始图片任务状态；
+ * - 不可映射或被剥离参数仅通过内存一次性提示条告知，绝不映射到 `/task-logs`，绝不泄露敏感值。
+ */
+function LegacyImageTasksRedirectComponent() {
   const session = useAuthSession()
-  const basePath = (router.basepath || '/').replace(/\/+$/, '') || '/'
+  const searchStr = useRouterState({
+    select: (state) => state.location.searchStr || '',
+  })
+
+  const mapped = React.useMemo(
+    () => mapLegacyImageTasksSearchToCalls(searchStr),
+    [searchStr],
+  )
+
+  React.useEffect(() => {
+    if (!session.authenticated) return
+    if (
+      mapped.unmappedParams.length > 0 ||
+      mapped.normalizedNotes.length > 0 ||
+      mapped.strippedSensitiveCount > 0
+    ) {
+      setLegacyTasksRedirectNotice(
+        {
+          unmappedParams: mapped.unmappedParams,
+          normalizedNotes: mapped.normalizedNotes,
+          strippedSensitiveCount: mapped.strippedSensitiveCount,
+        },
+        session.sessionEpoch,
+      )
+    }
+  }, [mapped, session.authenticated, session.sessionEpoch])
 
   if (!session.authenticated) {
     return null
   }
 
-  const handleNavigate = (to: ConsoleNavPath) => {
-    navigateFromConsoleNav(navigate, to)
-  }
-
-  const handleTabChange = (next: LogsActiveTab) => {
-    if (next === 'tasks') return
-    setPendingLogsSubTab(next, session.sessionEpoch)
-    void navigate({ to: '/logs', search: {} })
-  }
-
-  return (
-    <ConsoleShell
-      currentPath="/logs/tasks"
-      pageTitle={LOG_TAB_PAGE_TITLES.tasks}
-      headerRight={
-        <LogsViewTabs value="tasks" onChange={handleTabChange} />
-      }
-      resolveHref={(to) =>
-        basePath === '/' ? to : `${basePath}${to === '/' ? '/' : to}`
-      }
-      onNavigate={handleNavigate}
-      onLogout={async () => {
-        const result = await auth.logout()
-        if (result.status === 'logged_out') {
-          clearConsoleSessionEphemeralState()
-          queryClient.clear()
-          await runWithForcedNavigationBypass(() =>
-            navigate({ to: '/login', search: {}, replace: true }),
-          )
-        } else if (result.status === 'rejected') {
-          toast.error(result.error?.message || '退出登录失败，请稍后重试')
-        }
-      }}
-      onPasswordChanged={() => {
-        clearConsoleSessionEphemeralState()
-        queryClient.clear()
-        void runWithForcedNavigationBypass(() =>
-          navigate({ to: '/login', search: {}, replace: true }),
-        )
-      }}
-    >
-      <React.Suspense
-        fallback={
-          <div className="py-12 text-center text-sm text-[var(--muted-foreground)]">
-            正在加载图片任务模块…
-          </div>
-        }
-      >
-        <LazyLogsPage
-          activeTab="tasks"
-          hideInlineTabs
-          tasksUrlSearch={search}
-          onUpdateTasksUrlSearch={(next, options) => {
-            void navigate({
-              to: '/logs/tasks',
-              search: next,
-              replace: options?.replace ?? false,
-            })
-          }}
-          onNavigateToTasks={() => {
-            // 已在 /logs/tasks 路由
-          }}
-          onNavigateToLogs={(subTab) => {
-            setPendingLogsSubTab(
-              subTab === 'runtime' ? 'runtime' : 'system',
-              session.sessionEpoch,
-            )
-            void navigate({ to: '/logs', search: {} })
-          }}
-          onHandoffToGallery={(taskId, imageIndex) => {
-            const ok = setOpsHandoff(
-              imageIndex !== undefined
-                ? { kind: 'gallery_task', taskId, imageIndex }
-                : { kind: 'gallery_task', taskId },
-              { sessionEpoch: session.sessionEpoch },
-            )
-            if (ok) {
-              void navigate({ to: '/gallery', search: {} })
-            }
-          }}
-          onHandoffToDebugPending={(taskId) => {
-            const ok = setOpsHandoff(
-              { kind: 'pending_task', taskId },
-              { sessionEpoch: session.sessionEpoch },
-            )
-            if (ok) {
-              void navigate({ to: '/debug' })
-            }
-          }}
-        />
-      </React.Suspense>
-    </ConsoleShell>
-  )
+  return <Navigate to="/logs" search={mapped.search} replace />
 }
 
 export const Route = createFileRoute('/logs_/tasks')({
@@ -161,6 +77,27 @@ export const Route = createFileRoute('/logs_/tasks')({
         replace: true,
       })
     }
+
+    const mapped = mapLegacyImageTasksSearchToCalls(location.searchStr || '')
+    if (
+      mapped.unmappedParams.length > 0 ||
+      mapped.normalizedNotes.length > 0 ||
+      mapped.strippedSensitiveCount > 0
+    ) {
+      setLegacyTasksRedirectNotice(
+        {
+          unmappedParams: mapped.unmappedParams,
+          normalizedNotes: mapped.normalizedNotes,
+          strippedSensitiveCount: mapped.strippedSensitiveCount,
+        },
+        session.sessionEpoch,
+      )
+    }
+    throw redirect({
+      to: '/logs',
+      search: mapped.search,
+      replace: true,
+    })
   },
-  component: ImageTasksRouteComponent,
+  component: LegacyImageTasksRedirectComponent,
 })

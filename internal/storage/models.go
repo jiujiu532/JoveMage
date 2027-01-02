@@ -80,7 +80,9 @@ var AllBusinessDomains = []string{
 }
 
 // 业务表名常量（单一事实源，供迁移核验、逻辑备份导出与覆盖恢复共用）。
-// 注意：jm_call_stats 与 jm_call_stats_state 属于可重建派生统计表，严禁混入逻辑备份归档集合。
+// 注意：jm_call_stats / jm_call_stats_state 属于可重建派生统计表，
+// jm_admin_operations / jm_admin_operation_items / jm_admin_operation_events / jm_call_records
+// 属于实例本地控制台旁表，均严禁混入逻辑备份归档集合（jovemage-v3 固定 12 张业务表）。
 const (
 	TableDomainMeta     = "jm_domain_meta"
 	TableAccounts       = "jm_accounts"
@@ -99,6 +101,12 @@ const (
 	// 可重建派生统计表（Schema v5 新增，由 jm_call_logs 异步构建，不进入逻辑备份归档）。
 	TableCallStats      = "jm_call_stats"
 	TableCallStatsState = "jm_call_stats_state"
+
+	// 实例本地控制台旁表（Schema v6 新增，不进入逻辑备份归档，按 console_generation 隔离恢复前后历史）。
+	TableAdminOperations      = "jm_admin_operations"
+	TableAdminOperationItems  = "jm_admin_operation_items"
+	TableAdminOperationEvents = "jm_admin_operation_events"
+	TableCallRecords          = "jm_call_records"
 )
 
 // DomainMetaRow 记录各业务域的持久化单调 generation（替代旧版文件 sidecar generation）。
@@ -406,6 +414,7 @@ type RestoreStateRow struct {
 	ArchiveSHA256      string   `gorm:"column:archive_sha256;type:varchar(64);not null;default:''"`
 	SafetySnapshotPath string   `gorm:"column:safety_snapshot_path;type:varchar(1024);not null;default:''"`
 	ErrorMessage       JSONText `gorm:"column:error_message;not null"`
+	ConsoleGeneration  uint64   `gorm:"column:console_generation;not null;default:1"`
 	StartedAtMs        int64    `gorm:"column:started_at_ms;not null;default:0"`
 	UpdatedAtMs        int64    `gorm:"column:updated_at_ms;not null;default:0"`
 }
@@ -469,6 +478,125 @@ type CallStatsStateRow struct {
 }
 
 func (CallStatsStateRow) TableName() string { return TableCallStatsState }
+
+// AdminOperationRow 持久化实例本地控制台的同步管理操作与异步并行批次头记录（Schema v6）。
+// 仅保存在实例本地旁表（不进入 jovemage-v3 逻辑备份归档），通过 InstanceGeneration 隔离恢复前后历史；
+// 严禁在 bool 列使用 default:true，幂等键哈希 IdempotencyKeyHash 允许多个 NULL 并在非 NULL 时严格唯一。
+type AdminOperationRow struct {
+	SeqID              uint64   `gorm:"column:seq_id;primaryKey;autoIncrement;index:idx_jm_admin_ops_gen_created,priority:3;index:idx_jm_admin_ops_mod_status_created,priority:4;index:idx_jm_admin_ops_target_created,priority:4;index:idx_jm_admin_ops_status_updated,priority:3"`
+	OperationID        string   `gorm:"column:operation_id;type:varchar(64);not null;uniqueIndex:uk_jm_admin_ops_id"`
+	InstanceGeneration uint64   `gorm:"column:instance_generation;not null;default:1;index:idx_jm_admin_ops_gen_created,priority:1"`
+	Module             string   `gorm:"column:module;type:varchar(32);not null;default:'';index:idx_jm_admin_ops_mod_status_created,priority:1"`
+	Action             string   `gorm:"column:action;type:varchar(64);not null;default:''"`
+	Kind               string   `gorm:"column:kind;type:varchar(16);not null;default:'sync'"`
+	Status             string   `gorm:"column:status;type:varchar(32);not null;default:'';index:idx_jm_admin_ops_mod_status_created,priority:2;index:idx_jm_admin_ops_status_updated,priority:1"`
+	ActorType          string   `gorm:"column:actor_type;type:varchar(32);not null;default:'admin'"`
+	ActorID            string   `gorm:"column:actor_id;type:varchar(64);not null;default:''"`
+	SourceIP           string   `gorm:"column:source_ip;type:varchar(64);not null;default:''"`
+	TargetType         string   `gorm:"column:target_type;type:varchar(32);not null;default:'';index:idx_jm_admin_ops_target_created,priority:1"`
+	TargetID           string   `gorm:"column:target_id;type:varchar(128);not null;default:'';index:idx_jm_admin_ops_target_created,priority:2"`
+	TargetLabel        string   `gorm:"column:target_label;type:varchar(255);not null;default:''"`
+	ScopeKind          string   `gorm:"column:scope_kind;type:varchar(16);not null;default:'single'"`
+	ScopeDigest        string   `gorm:"column:scope_digest;type:varchar(64);not null;default:''"`
+	ScopeJSON          JSONText `gorm:"column:scope_json;not null"`
+	IdempotencyKeyHash *string  `gorm:"column:idempotency_key_hash;type:varchar(64);uniqueIndex:uk_jm_admin_ops_idem"`
+	RequestFingerprint string   `gorm:"column:request_fingerprint;type:varchar(64);not null;default:''"`
+	Revision           uint64   `gorm:"column:revision;not null;default:1"`
+	CanCancel          bool     `gorm:"column:can_cancel;not null"`
+	CancelRequested    bool     `gorm:"column:cancel_requested;not null"`
+	TotalCount         int      `gorm:"column:total_count;not null;default:0"`
+	QueuedCount        int      `gorm:"column:queued_count;not null;default:0"`
+	RunningCount       int      `gorm:"column:running_count;not null;default:0"`
+	SucceededCount     int      `gorm:"column:succeeded_count;not null;default:0"`
+	SkippedCount       int      `gorm:"column:skipped_count;not null;default:0"`
+	FailedCount        int      `gorm:"column:failed_count;not null;default:0"`
+	CancelledCount     int      `gorm:"column:cancelled_count;not null;default:0"`
+	UnknownCount       int      `gorm:"column:unknown_count;not null;default:0"`
+	ReasonCode         string   `gorm:"column:reason_code;type:varchar(64);not null;default:''"`
+	Summary            string   `gorm:"column:summary;type:varchar(512);not null;default:''"`
+	DiffJSON           JSONText `gorm:"column:diff_json;not null"`
+	CreatedAtMs        int64    `gorm:"column:created_at_ms;not null;default:0;index:idx_jm_admin_ops_gen_created,priority:2;index:idx_jm_admin_ops_mod_status_created,priority:3;index:idx_jm_admin_ops_target_created,priority:3"`
+	StartedAtMs        int64    `gorm:"column:started_at_ms;not null;default:0"`
+	UpdatedAtMs        int64    `gorm:"column:updated_at_ms;not null;default:0;index:idx_jm_admin_ops_status_updated,priority:2"`
+	FinishedAtMs       int64    `gorm:"column:finished_at_ms;not null;default:0"`
+}
+
+func (AdminOperationRow) TableName() string { return TableAdminOperations }
+
+// AdminOperationItemRow 持久化异步批量管理操作的逐目标冻结明细与结果槽（Schema v6）。
+// 使用 (operation_id, target_id_hash) 唯一索引免疫 MySQL 默认大小写折叠，保证每个目标仅占一个结果槽。
+type AdminOperationItemRow struct {
+	SeqID        uint64   `gorm:"column:seq_id;primaryKey;autoIncrement;index:idx_jm_admin_op_items_op_seq,priority:3;index:idx_jm_admin_op_items_op_status,priority:4"`
+	OperationID  string   `gorm:"column:operation_id;type:varchar(64);not null;uniqueIndex:uk_jm_admin_op_items_op_target,priority:1;index:idx_jm_admin_op_items_op_seq,priority:1;index:idx_jm_admin_op_items_op_status,priority:1"`
+	TargetIndex  int      `gorm:"column:target_index;not null;default:0;index:idx_jm_admin_op_items_op_seq,priority:2;index:idx_jm_admin_op_items_op_status,priority:3"`
+	TargetType   string   `gorm:"column:target_type;type:varchar(32);not null;default:''"`
+	TargetID     string   `gorm:"column:target_id;type:varchar(128);not null;default:''"`
+	TargetIDHash string   `gorm:"column:target_id_hash;type:varchar(64);not null;uniqueIndex:uk_jm_admin_op_items_op_target,priority:2"`
+	TargetLabel  string   `gorm:"column:target_label;type:varchar(255);not null;default:''"`
+	Status       string   `gorm:"column:status;type:varchar(24);not null;default:'queued';index:idx_jm_admin_op_items_op_status,priority:2"`
+	ReasonCode   string   `gorm:"column:reason_code;type:varchar(64);not null;default:''"`
+	ErrorMessage string   `gorm:"column:error_message;type:varchar(512);not null;default:''"`
+	AttemptCount int      `gorm:"column:attempt_count;not null;default:0"`
+	ResultJSON   JSONText `gorm:"column:result_json;not null"`
+	StartedAtMs  int64    `gorm:"column:started_at_ms;not null;default:0"`
+	FinishedAtMs int64    `gorm:"column:finished_at_ms;not null;default:0"`
+	UpdatedAtMs  int64    `gorm:"column:updated_at_ms;not null;default:0"`
+}
+
+func (AdminOperationItemRow) TableName() string { return TableAdminOperationItems }
+
+// AdminOperationEventRow 持久化管理操作的有界阶段与状态变更事件流（Schema v6）。
+type AdminOperationEventRow struct {
+	SeqID       uint64   `gorm:"column:seq_id;primaryKey;autoIncrement;index:idx_jm_admin_op_events_op_seq,priority:2"`
+	OperationID string   `gorm:"column:operation_id;type:varchar(64);not null;index:idx_jm_admin_op_events_op_seq,priority:1"`
+	Level       string   `gorm:"column:level;type:varchar(16);not null;default:'info'"`
+	EventType   string   `gorm:"column:event_type;type:varchar(32);not null;default:''"`
+	Message     string   `gorm:"column:message;type:varchar(512);not null;default:''"`
+	MetaJSON    JSONText `gorm:"column:meta_json;not null"`
+	CreatedAtMs int64    `gorm:"column:created_at_ms;not null;default:0"`
+}
+
+func (AdminOperationEventRow) TableName() string { return TableAdminOperationEvents }
+
+// CallRecordRow 持久化实例本地控制台的对外 `/v1` 请求级读模型与有界脱敏快照（Schema v6）。
+// 严禁在 bool 列使用 default:true，并通过 InstanceGeneration 隔离恢复前后历史，不进入逻辑备份归档。
+type CallRecordRow struct {
+	SeqID              uint64   `gorm:"column:seq_id;primaryKey;autoIncrement;index:idx_jm_call_records_gen_started,priority:3;index:idx_jm_call_records_status_started,priority:3;index:idx_jm_call_records_key_started,priority:3;index:idx_jm_call_records_acct_started,priority:3;index:idx_jm_call_records_channel_started,priority:4;index:idx_jm_call_records_model_started,priority:3;index:idx_jm_call_records_task,priority:2;index:idx_jm_call_records_trace,priority:2;index:idx_jm_call_records_req,priority:2"`
+	CallID             string   `gorm:"column:call_id;type:varchar(64);not null;uniqueIndex:uk_jm_call_records_id"`
+	InstanceGeneration uint64   `gorm:"column:instance_generation;not null;default:1;index:idx_jm_call_records_gen_started,priority:1"`
+	RequestID          string   `gorm:"column:request_id;type:varchar(128);not null;default:'';index:idx_jm_call_records_req,priority:1"`
+	TraceID            string   `gorm:"column:trace_id;type:varchar(128);not null;default:'';index:idx_jm_call_records_trace,priority:1"`
+	Endpoint           string   `gorm:"column:endpoint;type:varchar(64);not null;default:''"`
+	Method             string   `gorm:"column:method;type:varchar(16);not null;default:''"`
+	Operation          string   `gorm:"column:operation;type:varchar(32);not null;default:''"`
+	CallerKind         string   `gorm:"column:caller_kind;type:varchar(32);not null;default:''"`
+	APIKeyID           string   `gorm:"column:api_key_id;type:varchar(128);not null;default:'';index:idx_jm_call_records_key_started,priority:1"`
+	APIKeyName         string   `gorm:"column:api_key_name;type:varchar(255);not null;default:''"`
+	ChannelID          string   `gorm:"column:channel_id;type:varchar(32);not null;default:'';index:idx_jm_call_records_channel_started,priority:1"`
+	LineID             string   `gorm:"column:line_id;type:varchar(32);not null;default:'';index:idx_jm_call_records_channel_started,priority:2"`
+	Model              string   `gorm:"column:model;type:varchar(128);not null;default:'';index:idx_jm_call_records_model_started,priority:1"`
+	AccountID          string   `gorm:"column:account_id;type:varchar(128);not null;default:'';index:idx_jm_call_records_acct_started,priority:1"`
+	AccountLabel       string   `gorm:"column:account_label;type:varchar(255);not null;default:''"`
+	TaskID             string   `gorm:"column:task_id;type:varchar(128);not null;default:'';index:idx_jm_call_records_task,priority:1"`
+	IdempotencyOutcome string   `gorm:"column:idempotency_outcome;type:varchar(32);not null;default:'none'"`
+	HTTPStatus         int      `gorm:"column:http_status;not null;default:0"`
+	FinalStatus        string   `gorm:"column:final_status;type:varchar(32);not null;default:'';index:idx_jm_call_records_status_started,priority:1"`
+	ErrorCode          string   `gorm:"column:error_code;type:varchar(64);not null;default:''"`
+	ErrorStage         string   `gorm:"column:error_stage;type:varchar(32);not null;default:''"`
+	Summary            string   `gorm:"column:summary;type:varchar(512);not null;default:''"`
+	StartedAtMs        int64    `gorm:"column:started_at_ms;not null;default:0;index:idx_jm_call_records_gen_started,priority:2;index:idx_jm_call_records_status_started,priority:2;index:idx_jm_call_records_key_started,priority:2;index:idx_jm_call_records_acct_started,priority:2;index:idx_jm_call_records_channel_started,priority:3;index:idx_jm_call_records_model_started,priority:2"`
+	EndedAtMs          int64    `gorm:"column:ended_at_ms;not null;default:0"`
+	DurationMs         int64    `gorm:"column:duration_ms;not null;default:0"`
+	RequestedCount     int      `gorm:"column:requested_count;not null;default:0"`
+	SucceededCount     int      `gorm:"column:succeeded_count;not null;default:0"`
+	OutboundAttempts   int      `gorm:"column:outbound_attempts;not null;default:0"`
+	HasImages          bool     `gorm:"column:has_images;not null"`
+	StagesTruncated    bool     `gorm:"column:stages_truncated;not null"`
+	SnapshotTruncated  bool     `gorm:"column:snapshot_truncated;not null"`
+	DetailJSON         JSONText `gorm:"column:detail_json;not null"`
+}
+
+func (CallRecordRow) TableName() string { return TableCallRecords }
 
 // schemaModelSpec 描述单张业务表的模型、演进期显式增量列与必需索引，供显式有序迁移与结构核验使用。
 type schemaModelSpec struct {
@@ -620,6 +748,9 @@ func businessSchemaSpecs() []schemaModelSpec {
 		{
 			TableName: TableRestoreState,
 			Model:     &RestoreStateRow{},
+			AdditiveColumns: []string{
+				"ConsoleGeneration",
+			},
 		},
 	}
 }
@@ -642,17 +773,69 @@ func derivedSchemaSpecs() []schemaModelSpec {
 	}
 }
 
-// managedSchemaSpecs 返回除 jovemage_install_meta 外的全部物理受管表模型（核心业务/恢复表 + 可重建派生统计表）。
+// consoleLocalSchemaSpecs 按显式顺序列出 Schema v6 实例本地控制台旁表及必需索引名（不进入逻辑备份归档）。
+func consoleLocalSchemaSpecs() []schemaModelSpec {
+	return []schemaModelSpec{
+		{
+			TableName: TableAdminOperations,
+			Model:     &AdminOperationRow{},
+			Indexes: []string{
+				"uk_jm_admin_ops_id",
+				"uk_jm_admin_ops_idem",
+				"idx_jm_admin_ops_gen_created",
+				"idx_jm_admin_ops_mod_status_created",
+				"idx_jm_admin_ops_target_created",
+				"idx_jm_admin_ops_status_updated",
+			},
+		},
+		{
+			TableName: TableAdminOperationItems,
+			Model:     &AdminOperationItemRow{},
+			Indexes: []string{
+				"uk_jm_admin_op_items_op_target",
+				"idx_jm_admin_op_items_op_seq",
+				"idx_jm_admin_op_items_op_status",
+			},
+		},
+		{
+			TableName: TableAdminOperationEvents,
+			Model:     &AdminOperationEventRow{},
+			Indexes: []string{
+				"idx_jm_admin_op_events_op_seq",
+			},
+		},
+		{
+			TableName: TableCallRecords,
+			Model:     &CallRecordRow{},
+			Indexes: []string{
+				"uk_jm_call_records_id",
+				"idx_jm_call_records_gen_started",
+				"idx_jm_call_records_status_started",
+				"idx_jm_call_records_key_started",
+				"idx_jm_call_records_acct_started",
+				"idx_jm_call_records_channel_started",
+				"idx_jm_call_records_model_started",
+				"idx_jm_call_records_task",
+				"idx_jm_call_records_trace",
+				"idx_jm_call_records_req",
+			},
+		},
+	}
+}
+
+// managedSchemaSpecs 返回除 jovemage_install_meta 外的全部物理受管表模型（核心业务/恢复表 + 可重建派生统计表 + 实例本地控制台旁表）。
 func managedSchemaSpecs() []schemaModelSpec {
 	biz := businessSchemaSpecs()
 	derived := derivedSchemaSpecs()
-	out := make([]schemaModelSpec, 0, len(biz)+len(derived))
+	consoleLocal := consoleLocalSchemaSpecs()
+	out := make([]schemaModelSpec, 0, len(biz)+len(derived)+len(consoleLocal))
 	out = append(out, biz...)
 	out = append(out, derived...)
+	out = append(out, consoleLocal...)
 	return out
 }
 
-// KnownBusinessTableNames 返回核心业务与恢复状态表名（不含 jovemage_install_meta 及可重建派生统计表）。
+// KnownBusinessTableNames 返回核心业务与恢复状态表名（不含 jovemage_install_meta、可重建派生统计表及实例本地控制台旁表）。
 func KnownBusinessTableNames() []string {
 	specs := businessSchemaSpecs()
 	out := make([]string, 0, len(specs))
@@ -662,7 +845,7 @@ func KnownBusinessTableNames() []string {
 	return out
 }
 
-// KnownDerivedTableNames 返回可重建派生统计表名（jm_call_stats、jm_call_stats_state），与业务归档表严格分离。
+// KnownDerivedTableNames 返回可重建派生统计表名（jm_call_stats、jm_call_stats_state），与业务归档表及控制台旁表严格分离。
 func KnownDerivedTableNames() []string {
 	specs := derivedSchemaSpecs()
 	out := make([]string, 0, len(specs))
@@ -672,13 +855,25 @@ func KnownDerivedTableNames() []string {
 	return out
 }
 
-// KnownSchemaTableNames 返回包括安装元数据表、核心业务/恢复表与可重建派生统计表在内的全部物理受管表名。
+// KnownConsoleLocalTableNames 返回 Schema v6 实例本地控制台旁表名（与业务归档表、可重建派生统计表严格分离）。
+func KnownConsoleLocalTableNames() []string {
+	specs := consoleLocalSchemaSpecs()
+	out := make([]string, 0, len(specs))
+	for _, s := range specs {
+		out = append(out, s.TableName)
+	}
+	return out
+}
+
+// KnownSchemaTableNames 返回包括安装元数据表、核心业务/恢复表、可重建派生统计表与实例本地控制台旁表在内的全部物理受管表名。
 func KnownSchemaTableNames() []string {
 	biz := KnownBusinessTableNames()
 	derived := KnownDerivedTableNames()
-	out := make([]string, 0, len(biz)+len(derived)+1)
+	consoleLocal := KnownConsoleLocalTableNames()
+	out := make([]string, 0, len(biz)+len(derived)+len(consoleLocal)+1)
 	out = append(out, InstallMetaTableName)
 	out = append(out, biz...)
 	out = append(out, derived...)
+	out = append(out, consoleLocal...)
 	return out
 }

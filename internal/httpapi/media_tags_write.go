@@ -11,6 +11,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -34,6 +35,7 @@ func (s *Server) handleMediaImageTagsSet(w http.ResponseWriter, r *http.Request)
 			status = http.StatusRequestEntityTooLarge
 			code = "request_too_large"
 		}
+		s.recordRejectedSyncAudit(r, identity, "gallery", "image_tags_set", "image", "", "", code, "设置图片标签请求格式错误")
 		s.writeGalleryError(w, r, status, code, err.Error(), nil)
 		return
 	}
@@ -47,11 +49,39 @@ func (s *Server) handleMediaImageTagsSet(w http.ResponseWriter, r *http.Request)
 	if identity != nil {
 		actor.ID = identity.ID
 	}
-	result, err := s.GalleryTags.SetTags(r.Context(), path, tags, meta, actor)
+	_, isSQL := s.GalleryTags.(*media.SQLGalleryTagDomain)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "gallery",
+		Action:         "image_tags_set",
+		TargetType:     "image",
+		TargetID:       path,
+		TargetLabel:    path,
+		ScopeKind:      ops.ScopeKindSingle,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("gallery", "image_tags_set", map[string]any{
+			"path": strings.TrimSpace(path),
+			"tags": media.NormalizeTags(tags),
+		}),
+		Summary: "设置图片标签 " + path,
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.GalleryTags.SetTags(auditCtx, path, tags, meta, actor)
 	if err != nil {
+		st, code := classifyGalleryWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "设置图片标签未完成")
 		s.writeGalleryWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                ops.OpStatusSucceeded,
+		TargetID:              path,
+		TargetLabel:           path,
+		Diff:                  map[string]any{"tags": append([]string{}, result.Tags...)},
+		Summary:               fmt.Sprintf("设置图片 %s 标签（%d 项）", path, len(result.Tags)),
+		ReleaseIdempotencyKey: result.Generation == result.PreviousGeneration,
+	})
 	payload := galleryResultPayload(result)
 	payload["ok"] = true
 	payload["tags"] = append([]string{}, result.Tags...)
@@ -69,6 +99,7 @@ func (s *Server) handleMediaImageTagByName(w http.ResponseWriter, r *http.Reques
 	if !ok {
 		return
 	}
+	tagName := r.PathValue("tag")
 	meta, err := parseGalleryDeleteMeta(r)
 	if err != nil {
 		status := http.StatusBadRequest
@@ -77,6 +108,7 @@ func (s *Server) handleMediaImageTagByName(w http.ResponseWriter, r *http.Reques
 			status = http.StatusRequestEntityTooLarge
 			code = "request_too_large"
 		}
+		s.recordRejectedSyncAudit(r, identity, "gallery", "image_tag_delete", "image_tag", tagName, tagName, code, "删除图片标签请求格式错误")
 		s.writeGalleryError(w, r, status, code, err.Error(), nil)
 		return
 	}
@@ -90,15 +122,78 @@ func (s *Server) handleMediaImageTagByName(w http.ResponseWriter, r *http.Reques
 	if identity != nil {
 		actor.ID = identity.ID
 	}
-	result, err := s.GalleryTags.DeleteTag(r.Context(), r.PathValue("tag"), meta, actor)
+	_, isSQL := s.GalleryTags.(*media.SQLGalleryTagDomain)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "gallery",
+		Action:             "image_tag_delete",
+		TargetType:         "image_tag",
+		TargetID:           tagName,
+		TargetLabel:        tagName,
+		ScopeKind:          ops.ScopeKindGlobal,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("gallery", "image_tag_delete", map[string]any{"tag": strings.TrimSpace(tagName)}),
+		Summary:            "全局删除图片标签 " + tagName,
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.GalleryTags.DeleteTag(auditCtx, tagName, meta, actor)
 	if err != nil {
+		st, code := classifyGalleryWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "全局删除图片标签未完成")
 		s.writeGalleryWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                ops.OpStatusSucceeded,
+		TargetID:              tagName,
+		TargetLabel:           tagName,
+		Diff:                  map[string]any{"tag": tagName, "removed_from": result.RemovedFrom},
+		Summary:               fmt.Sprintf("全局删除图片标签 %s（影响 %d 张图片）", tagName, result.RemovedFrom),
+		ReleaseIdempotencyKey: result.RemovedFrom == 0,
+	})
 	payload := galleryResultPayload(result)
 	payload["ok"] = true
 	payload["removed_from"] = result.RemovedFrom
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+func classifyGalleryWriteErr(err error) (status, code string) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var generation *media.GalleryGenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idem *media.GalleryIdempotencyConflictError
+	if errors.As(err, &idem) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var stale *media.StaleGalleryTagsError
+	if errors.As(err, &stale) {
+		return ops.OpStatusRejected, "stale_gallery_tags"
+	}
+	var notFound *media.GalleryNotFoundError
+	if errors.As(err, &notFound) {
+		return ops.OpStatusRejected, "not_found"
+	}
+	var validation *media.GalleryValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *media.GalleryUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "gallery_unavailable"
+	}
+	var disabled *media.GalleryWriteNotEnabledError
+	if errors.As(err, &disabled) {
+		return ops.OpStatusFailed, "write_not_enabled"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "gallery_write_failed"
 }
 
 // galleryTagsWriteReady 判断装配与后端能力。
@@ -121,6 +216,14 @@ func (s *Server) galleryTagsWriteReady(w http.ResponseWriter, r *http.Request) b
 }
 
 func (s *Server) writeGalleryWriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeGalleryError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var generation *media.GalleryGenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeGalleryError(w, r, http.StatusConflict, "generation_conflict", "Gallery 标签版本已变化，请刷新后重试", &generation.Current)

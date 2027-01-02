@@ -24,6 +24,8 @@ export interface SearchableSelectOption {
 }
 
 export interface SearchableSelectProps {
+  /** 可选 DOM id，供外部 `<label htmlFor>` 精确关联触发按钮 */
+  id?: string
   value: string
   onValueChange: (value: string) => void
   options: readonly SearchableSelectOption[]
@@ -148,6 +150,7 @@ function findLastEnabledIndex(items: readonly InternalSelectItem[]): number {
  * - 过滤剩 1 项或 0 项时永不撤回搜索框，输入过程绝不改动当前选中值，无匹配展示静默空态，关闭浮层清空临时搜索词。
  */
 export function SearchableSelect({
+  id,
   value,
   onValueChange,
   options,
@@ -337,6 +340,7 @@ export function SearchableSelect({
     <Popover open={effectiveOpen} onOpenChange={handleOpenChange}>
       <PopoverTrigger asChild>
         <button
+          id={id}
           type="button"
           role="combobox"
           data-slot="searchable-select-trigger"

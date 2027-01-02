@@ -2,6 +2,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { useForm, useWatch } from 'react-hook-form'
 import {
   AlertTriangle,
+  FileText,
+  History,
   Info,
   Loader2,
   RefreshCw,
@@ -81,6 +83,8 @@ export interface KeyFormDrawerProps {
     patchFields: ApiKeyPatchFields,
   ) => void
   onRefreshVerify: () => void
+  onViewHistory?: (item: ApiKeyRecord) => void
+  onViewCalls?: (item: ApiKeyRecord) => void
 }
 
 const ROUTE_OPTIONS: ReadonlyArray<{ value: KeyRouteMode; label: string }> = [
@@ -108,6 +112,8 @@ interface KeyFormDrawerBodyProps {
     patchFields: ApiKeyPatchFields,
   ) => void
   onRefreshVerify: () => void
+  onViewHistory?: (item: ApiKeyRecord) => void
+  onViewCalls?: (item: ApiKeyRecord) => void
 }
 
 function KeyFormDrawerBody({
@@ -125,6 +131,8 @@ function KeyFormDrawerBody({
   onSubmitCreate,
   onSubmitEdit,
   onRefreshVerify,
+  onViewHistory,
+  onViewCalls,
 }: KeyFormDrawerBodyProps) {
   const isCreate = session.mode === 'create'
   const baseItem = session.baseItem
@@ -437,6 +445,42 @@ function KeyFormDrawerBody({
                   </dd>
                 </div>
               </dl>
+              {(onViewCalls || onViewHistory) && (
+                <div className="flex flex-wrap justify-end gap-1.5 pt-1">
+                  {onViewCalls && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onViewCalls(baseItem)}
+                      className="h-7 gap-1 px-2.5 text-[12px]"
+                    >
+                      <FileText
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>查看请求</span>
+                    </Button>
+                  )}
+                  {onViewHistory && (
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => onViewHistory(baseItem)}
+                      className="h-7 gap-1 px-2.5 text-[12px]"
+                    >
+                      <History
+                        className="size-3.5"
+                        strokeWidth={1.75}
+                        aria-hidden="true"
+                      />
+                      <span>修改历史</span>
+                    </Button>
+                  )}
+                </div>
+              )}
             </section>
           )}
 
@@ -788,6 +832,8 @@ export function KeyFormDrawer({
   onSubmitCreate,
   onSubmitEdit,
   onRefreshVerify,
+  onViewHistory,
+  onViewCalls,
 }: KeyFormDrawerProps) {
   const open = session !== null
   const lastTargetIdRef = useRef<string | null>(null)
@@ -909,6 +955,8 @@ export function KeyFormDrawer({
             onSubmitCreate={onSubmitCreate}
             onSubmitEdit={onSubmitEdit}
             onRefreshVerify={onRefreshVerify}
+            onViewHistory={onViewHistory}
+            onViewCalls={onViewCalls}
           />
         )}
       </DialogContent>

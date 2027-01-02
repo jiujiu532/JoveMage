@@ -6,6 +6,11 @@ import { bootstrapRealConsoleServices } from './bootstrap'
 import { createRealAuthRuntime } from './authService'
 import { isAbortError, toConsoleErrorInfo } from './http'
 import {
+  isRedactedChangedMarker,
+  maskEmbeddedCredentials,
+  parseAdminOperationDetailResponse,
+} from './schemas'
+import {
   OVERVIEW_TREND_UNAVAILABLE_REASON,
   UNGROUPED_ACCOUNT_GROUP_ID,
   createRealDataSource,
@@ -511,7 +516,8 @@ describe('createRealDataSource.listAccounts', () => {
 
     const item = result.items[0]!
     expect(item.id).toBe('acc-vivify-01')
-    expect(item.identifier).toBe('vi***@example.test')
+    // C02 · A06：已认证管理员账号列表展示完整非凭据邮箱原文，同时仍 100% 剥离六类秘密与代理口令
+    expect(item.identifier).toBe('vivify.operator@example.test')
     expect(item.channel).toBe('vivify')
     expect(item.routeLine).toBe('vivify')
     expect(item.status).toBe('limited')
@@ -525,7 +531,7 @@ describe('createRealDataSource.listAccounts', () => {
     expect(item.lastCheckedAt).toBe('2026-12-29T08:00:00.000Z')
     expect(item.lastUsedAt).toBe('2026-12-29T08:10:00.000Z')
 
-    // 零凭据与零敏感字段断言
+    // 零凭据与零敏感字段断言（四类凭据 + 代理口令 + 原始错误/嵌套秘密全部剥离）
     const serialized = JSON.stringify(result)
     for (const forbidden of [
       SYNTHETIC_JWT,
@@ -538,7 +544,6 @@ describe('createRealDataSource.listAccounts', () => {
       'rawSecretInErr',
       'raw html secret reason',
       SYNTHETIC_NESTED,
-      'vivify.operator@example.test',
       'access_token',
       'refresh_token',
       'session_token',
@@ -4762,6 +4767,1781 @@ describe('F4 数据源契约与安全守卫（日志、图片任务、图库、�
       maskedProxy: 'direct',
       reason: '当前默认出口为直连模式，未配置代理地址',
       checkedAt: '2026-12-31T10:00:00Z',
+    })
+  })
+
+  it('C02 账号并行作业与管理操作 6 端点：严格校验范围/确认/脱敏并解析 202/200/409', async () => {
+    const sent: Array<{
+      url: string
+      method: string
+      csrf: string | null
+      body: unknown
+    }> = []
+
+    const sampleOpWire = {
+      operation_id: 'op-acc-001',
+      seq_id: 42,
+      kind: 'batch_job',
+      module: 'accounts',
+      action: 'probe',
+      scope_kind: 'filter',
+      scope_digest: 'sha256-scope',
+      target_type: 'account_batch',
+      target_id: 'grp-a',
+      target_label: 'A 组账号',
+      actor_type: 'admin',
+      actor_id: 'admin',
+      source_ip: '127.0.0.1',
+      status: 'running',
+      summary: '按筛选更新额度（120 个）',
+      can_cancel: true,
+      cancel_requested: false,
+      counts: {
+        total: 120,
+        queued: 100,
+        running: 5,
+        succeeded: 10,
+        skipped: 3,
+        failed: 2,
+        cancelled: 0,
+        unknown: 0,
+      },
+      revision: 4,
+      instance_generation: 2,
+      created_at_ms: 1735600000000,
+      updated_at_ms: 1735600010000,
+    }
+
+    let submitCount = 0
+    const rt = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = init?.method ?? 'GET'
+      const headers = new Headers(init?.headers)
+      const body = init?.body ? JSON.parse(String(init.body)) : undefined
+      sent.push({
+        url,
+        method,
+        csrf: headers.get('X-CSRF-Token'),
+        body,
+      })
+
+      if (url === '/api/account-jobs/preview' && method === 'POST') {
+        return jsonResponse({
+          accounts_generation: 18,
+          action: body.action,
+          eligible_count: 118,
+          is_unfiltered_all_pool: false,
+          matched_count: 120,
+          preview_digest: 'digest-120',
+          requires_confirm_delete: body.action === 'delete',
+          requires_confirm_phrase: false,
+          sample_targets: [
+            {
+              account_id: 'acc-1',
+              channel_id: 'chatgpt',
+              eligible: true,
+              group_id: 'grp-a',
+              label: 'alice@example.test',
+            },
+          ],
+          scope_kind: body.scope.kind,
+          scope_summary: 'filter[group_id=grp-a] (120)',
+          skip_reasons: { account_disabled: 2 },
+          skipped_count: 2,
+        })
+      }
+
+      if (url === '/api/account-jobs' && method === 'POST') {
+        submitCount += 1
+        if (submitCount === 2) {
+          return jsonResponse(
+            { detail: { code: 'scope_changed', error: 'scope changed' } },
+            409,
+          )
+        }
+        return jsonResponse(
+          { idempotent_replay: false, operation: sampleOpWire },
+          202,
+        )
+      }
+
+      if (url.startsWith('/api/admin-operations?')) {
+        return jsonResponse({
+          as_of: 1735600012000,
+          console_generation: 2,
+          items: [sampleOpWire],
+          page: 1,
+          page_size: 20,
+          total: 1,
+          summary: {
+            total: 1,
+            active: 1,
+            queued: 0,
+            running: 1,
+            cancel_requested: 0,
+            succeeded: 0,
+            partial: 0,
+            failed: 0,
+            cancelled: 0,
+            interrupted: 0,
+            rejected: 0,
+            uncertain: 0,
+          },
+        })
+      }
+
+      if (url === '/api/admin-operations/op-acc-001' && method === 'GET') {
+        return jsonResponse({
+          operation: sampleOpWire,
+          events: [
+            {
+              seq_id: 1,
+              operation_id: 'op-acc-001',
+              event_type: 'started',
+              level: 'info',
+              message:
+                'bearer token leaked Authorization: Bearer secret_ev_1234',
+              created_at_ms: 1735600001000,
+            },
+          ],
+        })
+      }
+
+      if (url.startsWith('/api/admin-operations/op-acc-001/items?')) {
+        return jsonResponse({
+          operation_id: 'op-acc-001',
+          revision: 5,
+          counts: sampleOpWire.counts,
+          items: [
+            {
+              seq_id: 10,
+              operation_id: 'op-acc-001',
+              target_index: 0,
+              target_type: 'account',
+              target_id: 'acc-1',
+              target_label: 'alice@example.test',
+              status: 'failed',
+              attempt_count: 1,
+              reason_code: 'proxy_unavailable',
+              error_message:
+                'proxy dial http://u:superSecretPwd@10.0.0.1:8080 failed',
+              updated_at_ms: 1735600011000,
+            },
+          ],
+          total: 2,
+          page: 1,
+          page_size: 50,
+        })
+      }
+
+      if (
+        url === '/api/admin-operations/op-acc-001/cancel' &&
+        method === 'POST'
+      ) {
+        return jsonResponse({
+          operation: {
+            ...sampleOpWire,
+            status: 'cancel_requested',
+            cancel_requested: true,
+            revision: 6,
+          },
+        })
+      }
+
+      return jsonResponse({ detail: { error: 'not found' } }, 404)
+    })
+
+    const ds = createRealDataSource(rt)
+
+    // 1. 本地安全门禁：空 ids、凭据搜索词、无 confirmDelete 删除全部 0 出站拦截
+    await expect(
+      ds.previewAccountJob!({
+        action: 'probe',
+        scope: { kind: 'ids', accountIds: [] },
+      }),
+    ).rejects.toMatchObject({ kind: 'validation', code: 'empty_account_ids' })
+
+    await expect(
+      ds.previewAccountJob!({
+        action: 'probe',
+        scope: {
+          kind: 'filter',
+          filter: {
+            keyword:
+              'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signatureValShouldBlock',
+          },
+        },
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'credential_search_forbidden',
+    })
+
+    await expect(
+      ds.submitAccountJob!({
+        action: 'delete',
+        scope: { kind: 'single', accountId: 'acc-1' },
+        previewDigest: 'digest-1',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'confirmation_required',
+    })
+
+    // NIT-5：全池空 filter 或仅 channel filter 删除缺少 DELETE 短语时在数据源层拦截，合法细分 filter 删除不误拒
+    await expect(
+      ds.submitAccountJob!({
+        action: 'delete',
+        scope: { kind: 'filter', filter: {} },
+        params: { confirmDelete: true },
+        previewDigest: 'digest-all-pool',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'confirmation_phrase_required',
+    })
+
+    await expect(
+      ds.submitAccountJob!({
+        action: 'delete',
+        scope: { kind: 'filter', filter: { channel: 'vivify' } },
+        params: { confirmDelete: true },
+        previewDigest: 'digest-ch-only',
+      }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+      code: 'confirmation_phrase_required',
+    })
+    expect(sent).toHaveLength(0)
+
+    // 2. 正常预览（filter）与提交（202）
+    const preview = await ds.previewAccountJob!({
+      action: 'probe',
+      scope: { kind: 'filter', filter: { groupId: 'grp-a', channel: 'all' } },
+    })
+    expect(preview.matchedCount).toBe(120)
+    expect(preview.eligibleCount).toBe(118)
+    expect(preview.skippedCount).toBe(2)
+    expect(preview.skipReasons).toEqual({ account_disabled: 2 })
+    expect(preview.previewDigest).toBe('digest-120')
+    expect(sent[0]?.csrf).toBeTruthy()
+    expect(sent[0]?.body).toEqual({
+      action: 'probe',
+      scope: {
+        kind: 'filter',
+        filter: { status_mode: 'effective', group_id: 'grp-a' },
+      },
+    })
+
+    const submitted = await ds.submitAccountJob!({
+      action: 'probe',
+      scope: { kind: 'filter', filter: { groupId: 'grp-a' } },
+      previewDigest: preview.previewDigest,
+      expectedGeneration: preview.accountsGeneration,
+      idempotencyKey: 'idem-key-1',
+    })
+    expect(submitted.idempotentReplay).toBe(false)
+    expect(submitted.operation.operationId).toBe('op-acc-001')
+    expect(submitted.operation.revision).toBe(4)
+
+    // 3. 409 scope_changed 正确归类 conflict
+    await expect(
+      ds.submitAccountJob!({
+        action: 'probe',
+        scope: { kind: 'filter', filter: { groupId: 'grp-a' } },
+        previewDigest: 'stale-digest',
+        expectedGeneration: 17,
+      }),
+    ).rejects.toMatchObject({
+      kind: 'conflict',
+      status: 409,
+      code: 'scope_changed',
+    })
+
+    // NIT-5：合法细分 filter 删除（带 groupId）不需要 DELETE 短语，不被误拒
+    const narrowedDelete = await ds.submitAccountJob!({
+      action: 'delete',
+      scope: { kind: 'filter', filter: { groupId: 'grp-a' } },
+      params: { confirmDelete: true },
+      previewDigest: 'digest-narrow',
+    })
+    expect(narrowedDelete.operation.operationId).toBe('op-acc-001')
+
+    // 4. 列表 / 详情 / 分页明细（仅异常 + 脱敏）/ 取消
+    const listRes = await ds.listAdminOperations!({
+      module: 'accounts',
+      page: 1,
+      pageSize: 20,
+    })
+    expect(listRes.items).toHaveLength(1)
+    expect(listRes.summary.active).toBe(1)
+
+    const detailRes = await ds.getAdminOperationDetail!('op-acc-001')
+    expect(detailRes.events[0]?.message).not.toContain('secret_ev_1234')
+    expect(detailRes.events[0]?.message).toContain('[REDACTED]')
+
+    const itemsRes = await ds.listAdminOperationItems!('op-acc-001', {
+      onlyAbnormal: true,
+      page: 1,
+      pageSize: 50,
+    })
+    expect(itemsRes.revision).toBe(5)
+    expect(itemsRes.items[0]?.errorMessage).not.toContain('superSecretPwd')
+    expect(itemsRes.items[0]?.errorMessage).toContain('[REDACTED]')
+
+    const cancelRes = await ds.cancelAdminOperation!('op-acc-001')
+    expect(cancelRes.operation.status).toBe('cancel_requested')
+    expect(cancelRes.operation.cancelRequested).toBe(true)
+    expect(cancelRes.operation.revision).toBe(6)
+  })
+
+  it('C03 listAdminOperations 透传 actor_type / operation_id / idempotency_key、解析 global_active、保留 {changed:true} 脱敏差异并拦截凭据与 jovemage_session= 泄露', async () => {
+    let capturedUrl = ''
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      capturedUrl = String(input)
+      return new Response(
+        JSON.stringify({
+          as_of: 1735600099000,
+          console_generation: 2,
+          global_active: 4,
+          page: 1,
+          page_size: 50,
+          total: 1,
+          summary: {
+            total: 1,
+            active: 0,
+            queued: 0,
+            running: 0,
+            cancel_requested: 0,
+            succeeded: 1,
+            partial: 0,
+            failed: 0,
+            cancelled: 0,
+            interrupted: 0,
+            rejected: 0,
+            uncertain: 0,
+          },
+          items: [
+            {
+              seq_id: 22,
+              operation_id: 'op-sync-c03',
+              instance_generation: 2,
+              module: 'keys',
+              action: 'rotate',
+              kind: 'sync',
+              status: 'succeeded',
+              actor_type: 'admin',
+              actor_id: 'admin',
+              source_ip: '198.51.100.12',
+              target_type: 'api_key',
+              target_id: 'key-prod-01',
+              target_label: '生产主密钥',
+              scope_kind: 'single',
+              scope_digest: 'd-sync',
+              revision: 1,
+              can_cancel: false,
+              cancel_requested: false,
+              counts: {
+                total: 1,
+                queued: 0,
+                running: 0,
+                succeeded: 1,
+                skipped: 0,
+                failed: 0,
+                cancelled: 0,
+                unknown: 0,
+              },
+              summary: '轮换完成 jovemage_session=secret_cookie_val',
+              diff: {
+                name: { before: '旧名', after: '新名' },
+                secret_access_key: { changed: true },
+                password: { changed: true },
+                access_token: 'eyJhbGciOiJIUzI1NiJ9.payload.sig',
+              },
+              created_at_ms: 1735600000000,
+              updated_at_ms: 1735600000500,
+              finished_at_ms: 1735600000500,
+            },
+          ],
+        }),
+        {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        },
+      )
+    })
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+    const res = await ds.listAdminOperations!({
+      module: 'keys',
+      actorType: 'admin',
+      operationId: 'op-sync-c03',
+      idempotencyKey: 'idem-safe-99',
+      page: 1,
+      pageSize: 50,
+    })
+
+    expect(capturedUrl).toContain('actor_type=admin')
+    expect(capturedUrl).toContain('operation_id=op-sync-c03')
+    expect(capturedUrl).toContain('idempotency_key=idem-safe-99')
+    expect(res.globalActive).toBe(4)
+    expect(res.items[0]?.summary).not.toContain('secret_cookie_val')
+    expect(res.items[0]?.summary).toContain('[REDACTED]')
+    // 保留纯布尔脱敏标记 { changed: true }，同时彻底剔除泄漏的 access_token 原文
+    expect(res.items[0]?.diff).toEqual({
+      name: { before: '旧名', after: '新名' },
+      secret_access_key: { changed: true },
+      password: { changed: true },
+    })
+
+    // 拒绝凭据形态作为 operationId / idempotencyKey / targetId
+    await expect(
+      ds.listAdminOperations!({ operationId: 'jm_live_plainsecret123' }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+    await expect(
+      ds.listAdminOperations!({ idempotencyKey: 'jovemage_session=rawcookie' }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+    await expect(
+      ds.listAdminOperations!({
+        targetId: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.signature123',
+      }),
+    ).rejects.toMatchObject({ kind: 'validation' })
+  })
+
+  it('C1 / W3：载荷脱敏键归一化（含连字符/后缀/二进制/原型污染）、拒收伪造 {changed:true,plaintext}、文本补全 rtok_/四段式代理/data:image 并拦截句子内嵌凭据搜索', async () => {
+    // 1. 严格 isRedactedChangedMarker 判定
+    expect(isRedactedChangedMarker({ changed: true })).toBe(true)
+    expect(isRedactedChangedMarker({ changed: true, redacted: true })).toBe(true)
+    expect(
+      isRedactedChangedMarker({ changed: true, plaintext: 'jm_live_leak' }),
+    ).toBe(false)
+    expect(
+      isRedactedChangedMarker({ changed: true, before: 'a', after: 'b' }),
+    ).toBe(false)
+    expect(isRedactedChangedMarker({ changed: false })).toBe(false)
+
+    // 2. maskEmbeddedCredentials 补齐 rtok_、四段式代理凭据与 data:image/...;base64,...（且不误伤已脱敏占位或 IPv6）
+    const maskedSentence = maskEmbeddedCredentials(
+      'err rtok_secret_999 via proxy.example.com:8080:alice:p4ssw0rd img=data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== keep=proxy.example.com:8080:alice:[REDACTED] ipv6=2001:0db8:85a3:0000:0000:8a2e:0370:7334',
+    )
+    expect(maskedSentence).not.toContain('rtok_secret_999')
+    expect(maskedSentence).not.toContain('p4ssw0rd')
+    expect(maskedSentence).not.toContain('iVBORw0KGgoAAAANSUhEUg==')
+    expect(maskedSentence).toContain('proxy.example.com:8080:[REDACTED]')
+    expect(maskedSentence).toContain('[REDACTED_BINARY]')
+    expect(maskedSentence).toContain('proxy.example.com:8080:alice:[REDACTED]')
+    expect(maskedSentence).toContain('2001:0db8:85a3:0000:0000:8a2e:0370:7334')
+
+    // 3. parseAdminOperationDetailResponse 全键归一化与伪造标记剔除（含原型污染、二进制键与安全键放行）
+    const wire = JSON.parse(`{
+      "operation": {
+        "seq_id": 88,
+        "operation_id": "op-c1-redact",
+        "instance_generation": 2,
+        "module": "keys",
+        "action": "update",
+        "kind": "sync",
+        "status": "succeeded",
+        "actor_type": "admin",
+        "actor_id": "admin",
+        "source_ip": "198.51.100.12",
+        "target_type": "api_key",
+        "target_id": "key-prod-01",
+        "target_label": "生产主密钥",
+        "scope_kind": "single",
+        "scope_digest": "d-c1",
+        "revision": 1,
+        "can_cancel": false,
+        "cancel_requested": false,
+        "counts": {
+          "total": 1, "queued": 0, "running": 0, "succeeded": 1,
+          "skipped": 0, "failed": 0, "cancelled": 0, "unknown": 0
+        },
+        "summary": "处理 rtok_leak_001 代理 10.0.0.9:3128:bob:topsecret data:image/jpeg;base64,/9j/4AAQSkZJRg==",
+        "diff": {
+          "__proto__": { "polluted": true },
+          "constructor": { "bad": true },
+          "prototype": { "bad": true },
+          "X-API-Key": { "changed": true, "plaintext": "jm_live_forged_secret_123" },
+          "api_key": { "changed": true, "redacted": true },
+          "apikey": "raw-apikey",
+          "raw_key": "raw-key-val",
+          "key_plaintext": "plain-key",
+          "credential": "cred-1",
+          "credentials": { "changed": true, "extra": "leak" },
+          "access_key": "ak-1",
+          "access_key_id": "akid-1",
+          "Authorization": "Bearer secret-auth",
+          "bearer": "bearer-raw",
+          "token": "raw-tok",
+          "id_token": "id-tok",
+          "auth_token": "auth-tok",
+          "resolution_token": "res-tok",
+          "custom_token": "suffix-tok",
+          "prompt": "secret user prompt",
+          "prompts": ["p1"],
+          "image_prompt": "draw secret",
+          "passwd": "pw1",
+          "cf_clearance": "cf-1",
+          "clearance": "cl-1",
+          "csrf": "csrf-1",
+          "X-Forwarded-For": "1.2.3.4",
+          "x_real_ip": "5.6.7.8",
+          "forwarded": "for=1.2.3.4",
+          "raw_headers": "Cookie: a=1",
+          "b64_json": "iVBORw0KGgo=",
+          "thumb_base64": "AAAA",
+          "has_passphrase": true,
+          "has_secret_access_key": false,
+          "has_refresh_token": "not-bool-secret",
+          "key_prefix": "jm_01",
+          "idempotency_key": "idem-safe-01",
+          "scope_kind": "single"
+        },
+        "created_at_ms": 1735600000000,
+        "updated_at_ms": 1735600000500,
+        "finished_at_ms": 1735600000500
+      },
+      "events": []
+    }`)
+
+    const detail = parseAdminOperationDetailResponse(wire)
+    expect(detail.operation.summary).not.toContain('rtok_leak_001')
+    expect(detail.operation.summary).not.toContain('topsecret')
+    expect(detail.operation.summary).not.toContain('/9j/4AAQSkZJRg==')
+    expect(detail.operation.summary).toContain('10.0.0.9:3128:[REDACTED]')
+    expect(detail.operation.summary).toContain('[REDACTED_BINARY]')
+
+    expect(detail.operation.diff).toEqual({
+      api_key: { changed: true },
+      has_passphrase: true,
+      has_secret_access_key: false,
+      key_prefix: 'jm_01',
+      idempotency_key: 'idem-safe-01',
+      scope_kind: 'single',
+    })
+    expect(Object.prototype.hasOwnProperty.call(detail.operation.diff, 'X-API-Key')).toBe(false)
+    expect(Object.prototype.hasOwnProperty.call(detail.operation.diff, 'has_refresh_token')).toBe(false)
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined()
+
+    // 4. W3：realDataSource 全部搜索与标识入口均拦截句子内嵌凭据（0 出站）
+    const fetchMock = vi.fn(async () => jsonResponse({}))
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+    fetchMock.mockClear()
+
+    for (const embedded of [
+      'search with Bearer sk-secret12345678',
+      'error rtok_secret_token_99',
+      'proxy 10.0.0.8:8080:alice:s3cr3t',
+      'cookie jovemage_session=rawval123',
+    ]) {
+      await expect(
+        ds.listAdminOperations!({ q: embedded }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'credential_search_forbidden' })
+      await expect(
+        ds.listAccounts({
+          channel: 'all',
+          status: 'all',
+          group: 'all',
+          search: embedded,
+          page: 1,
+          pageSize: 20,
+          filterRevision: 0,
+        }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'credential_search_forbidden' })
+      await expect(
+        ds.fetchOpaqueAccountIds!({ search: embedded }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'credential_search_forbidden' })
+      await expect(
+        ds.previewAccountJob!({
+          action: 'probe',
+          scope: { kind: 'filter', filter: { keyword: embedded } },
+        }),
+      ).rejects.toMatchObject({ kind: 'validation', code: 'credential_search_forbidden' })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+  })
+})
+
+describe('C04 调用日志 API 与深度脱敏解析（/api/calls*）', () => {
+  it('listCalls 严格按白名单拼装查询、拦截内嵌凭据搜索词（0 出站）并对返回字段深度脱敏', async () => {
+    const capturedUrls: string[] = []
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      capturedUrls.push(url)
+      if (url.startsWith('/api/calls')) {
+        return jsonResponse({
+          items: [
+            {
+              seq_id: 1,
+              call_id: 'call-c04-001',
+              instance_generation: 1,
+              request_id: 'req-c04-001',
+              trace_id: 'trace-c04-001',
+              caller_kind: 'api_key',
+              api_key_id: 'key-prod-1',
+              api_key_name: '生产应用密钥',
+              endpoint: '/v1/images/generations',
+              method: 'POST',
+              operation: 'generate',
+              channel_id: 'chatgpt',
+              line_id: 'web',
+              model: 'gpt-image-2.6',
+              account_id: 'acct-opaque-1',
+              account_label: 'user@example.com',
+              task_id: 'task-c04-001',
+              idempotency_outcome: 'created',
+              http_status: 200,
+              final_status: 'succeeded',
+              task_final_status: 'succeeded',
+              error_code: '',
+              error_stage: '',
+              summary:
+                'ok\u0007 Cookie: sid=secret123 Authorization: Bearer sk-leak99999999 proxy=http://alice:topsecret@10.0.0.1:8080 prompt="secret prompt" https://cdn.example.com/a.png?X-Amz-Signature=deadbeef data:image/png;base64,iVBORw0KGgo=',
+              started_at_ms: 1735600000000,
+              ended_at_ms: 1735600002100,
+              duration_ms: 2100,
+              requested_count: 1,
+              succeeded_count: 1,
+              outbound_attempts: 1,
+              has_images: true,
+              stages_truncated: false,
+              snapshot_truncated: false,
+            },
+          ],
+          total: 1,
+          page: 2,
+          page_size: 200,
+          summary: {
+            total: 1,
+            succeeded: 1,
+            partial: 0,
+            pending_verification: 0,
+            rate_limited: 0,
+            failed: 0,
+            cancelled: 0,
+            unknown: 0,
+          },
+          capture_health: {
+            enqueued: 100,
+            flushed: 95,
+            dropped_full: 5,
+            dropped_write_failed: 0,
+            dropped_paused: 0,
+            queue_depth: 2,
+            queue_capacity: 512,
+            degraded: true,
+            first_degraded_at_ms: 1735599000000,
+            last_degraded_at_ms: 1735600000000,
+          },
+          console_generation: 7,
+          as_of: 1735600005000,
+        })
+      }
+      return jsonResponse({})
+    })
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+    fetchMock.mockClear()
+    capturedUrls.length = 0
+
+    // 1. 疑似凭据 / 内嵌凭据搜索词在发包前直接拒绝（0 出站）
+    for (const secretQ of [
+      'Bearer sk-secret1234567890',
+      'rtok_live_leak_token_01',
+      'http://bob:pass123@10.0.0.2:8080',
+      'jovemage_session=rawcookie',
+    ]) {
+      await expect(ds.listCalls!({ q: secretQ })).rejects.toMatchObject({
+        kind: 'validation',
+        code: 'credential_search_forbidden',
+      })
+    }
+    expect(fetchMock).not.toHaveBeenCalled()
+
+    // 2. 合法参数查询 + 深度响应脱敏
+    const res = await ds.listCalls!({
+      operation: 'image',
+      channel: 'chatgpt',
+      line: 'web',
+      status: 'succeeded',
+      httpStatus: 200,
+      minDurationMs: 1000,
+      startMs: Date.parse('2026-12-01T00:00:00+08:00'),
+      endMs: Date.parse('2026-12-10T23:59:59+08:00'),
+      apiKeyId: 'key-prod-1',
+      accountId: 'acct-opaque-1',
+      q: 'gpt-image-2.6',
+      page: 2,
+      pageSize: 200,
+    })
+
+    expect(capturedUrls).toHaveLength(1)
+    const reqUrl = new URL(capturedUrls[0]!, 'http://localhost')
+    expect(reqUrl.pathname).toBe('/api/calls')
+    expect(reqUrl.searchParams.get('operation')).toBe('image')
+    expect(reqUrl.searchParams.get('channel')).toBe('chatgpt')
+    expect(reqUrl.searchParams.get('line')).toBe('web')
+    expect(reqUrl.searchParams.get('status')).toBe('succeeded')
+    expect(reqUrl.searchParams.get('http_status')).toBe('200')
+    expect(reqUrl.searchParams.get('min_duration_ms')).toBe('1000')
+    expect(reqUrl.searchParams.get('api_key_id')).toBe('key-prod-1')
+    expect(reqUrl.searchParams.get('account_id')).toBe('acct-opaque-1')
+    expect(reqUrl.searchParams.get('q')).toBe('gpt-image-2.6')
+    expect(reqUrl.searchParams.get('page')).toBe('2')
+    expect(reqUrl.searchParams.get('page_size')).toBe('200')
+
+    expect(res.captureHealth.degraded).toBe(true)
+    expect(res.captureHealth.droppedFull).toBe(5)
+    expect(res.items).toHaveLength(1)
+    const summary = res.items[0]!.summary
+    expect(summary).not.toContain('\u0007')
+    expect(summary).not.toContain('secret123')
+    expect(summary).not.toContain('sk-leak99999999')
+    expect(summary).not.toContain('topsecret')
+    expect(summary).not.toContain('deadbeef')
+    expect(summary).not.toContain('iVBORw0KGgo=')
+  })
+
+  it('getCallDetail 拒绝 callId 错配、conflict_rejected 时 fail-closed 置空 task、剥离敏感头与外链签名图', async () => {
+    let mode: 'mismatch' | 'conflict' | 'linked' = 'mismatch'
+    const fetchMock = vi.fn(async () => {
+      const baseCall = {
+        seq_id: 2,
+        call_id: mode === 'mismatch' ? 'call-other' : 'call-c04-detail',
+        instance_generation: 1,
+        request_id: 'req-d1',
+        trace_id: 'trace-d1',
+        caller_kind: 'api_key',
+        api_key_id: 'key-1',
+        api_key_name: '主密钥',
+        endpoint: '/v1/images/edits',
+        method: 'POST',
+        operation: 'edit',
+        channel_id: 'chatgpt',
+        line_id: 'codex',
+        model: 'gpt-image-2.6',
+        account_id: 'acct-1',
+        account_label: 'acct-1',
+        task_id: 'task-d1',
+        idempotency_outcome: 'created',
+        http_status: 200,
+        final_status: 'succeeded',
+        error_code: '',
+        error_stage: '',
+        summary: 'ok',
+        started_at_ms: 1735600000000,
+        ended_at_ms: 1735600001000,
+        duration_ms: 1000,
+        requested_count: 1,
+        succeeded_count: 1,
+        outbound_attempts: 1,
+        has_images: true,
+        stages_truncated: false,
+        snapshot_truncated: false,
+      }
+      return jsonResponse({
+        call: baseCall,
+        request: {
+          headers: {
+            'content-type': 'multipart/form-data; boundary=----SecretBoundary123',
+            accept: 'application/json',
+            'content-length': '512',
+            'retry-after': '15',
+            authorization: 'Bearer sk-must-drop',
+            cookie: 'session=must-drop',
+            'x-api-key': 'jm_must_drop',
+            'idempotency-key': 'idem-secret-must-drop',
+            'x-custom-secret-header': 'custom-val-must-drop',
+            'x-request-id': 'req-d1',
+            'x-trace-id': 'trace-d1',
+          },
+          client_category: 'openai-sdk',
+          idempotency_key_present: true,
+          params: {
+            model: 'gpt-image-2.6',
+            operation: 'edit',
+            input_image_count: 2,
+            has_mask: true,
+          },
+        },
+        response: {
+          http_status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'set-cookie': 'evil=must-drop',
+          },
+        },
+        trace: {
+          spans: [],
+          sub_events: [],
+          stages_truncated: false,
+        },
+        meta: {
+          proxy_source: 'http://user:pw@10.0.0.1:8080',
+          source: 'call_record',
+          snapshot_truncated: false,
+          stages_truncated: false,
+        },
+        task_correlation_status:
+          mode === 'conflict' ? 'conflict_rejected' : 'linked',
+        related_call_ids: ['call-peer-1'],
+        task: {
+          task_id: 'task-d1',
+          status: 'succeeded',
+          channel_id: 'chatgpt',
+          line_id: 'codex',
+          operation: 'edit',
+          model: 'gpt-image-2.6',
+          execution_duration_ms: 980,
+          requested_count: 1,
+          succeeded_count: 1,
+          pending_verification: false,
+          images: [
+            {
+              rel: '2026-12-30/safe.png',
+              url: 'https://signed.external.example/leak.png?X-Amz-Signature=123',
+              thumbnail_url: '/image-thumbnails/2026-12-30/safe.png',
+            },
+          ],
+          recovery_events: [],
+        },
+      })
+    })
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+
+    // 1. callId 错配拒绝
+    mode = 'mismatch'
+    await expect(ds.getCallDetail!('call-c04-detail')).rejects.toMatchObject({
+      kind: 'server_error',
+      code: 'call_id_mismatch',
+    })
+
+    // 2. conflict_rejected 时强制置空 task
+    mode = 'conflict'
+    const conflictDetail = await ds.getCallDetail!('call-c04-detail')
+    expect(conflictDetail.taskCorrelationStatus).toBe('conflict_rejected')
+    expect(conflictDetail.task).toBeNull()
+
+    // 3. linked 时剥离敏感头、multipart boundary、代理口令与外链签名图
+    mode = 'linked'
+    const linkedDetail = await ds.getCallDetail!('call-c04-detail')
+    expect(linkedDetail.request.headers['authorization']).toBeUndefined()
+    expect(linkedDetail.request.headers['cookie']).toBeUndefined()
+    expect(linkedDetail.request.headers['x-api-key']).toBeUndefined()
+    expect(linkedDetail.request.headers['idempotency-key']).toBeUndefined()
+    expect(
+      linkedDetail.request.headers['x-custom-secret-header'],
+    ).toBeUndefined()
+    expect(linkedDetail.request.headers).toEqual({
+      'content-type': 'multipart/form-data',
+      accept: 'application/json',
+      'content-length': '512',
+      'retry-after': '15',
+      'x-request-id': 'req-d1',
+      'x-trace-id': 'trace-d1',
+    })
+    expect(linkedDetail.response.headers['set-cookie']).toBeUndefined()
+    expect(linkedDetail.meta.proxySource).not.toContain('pw')
+    expect(linkedDetail.task?.images[0]?.url).toBe('')
+    expect(linkedDetail.task?.images[0]?.thumbnailUrl).toBe(
+      '/image-thumbnails/2026-12-30/safe.png',
+    )
+  })
+
+  it('deleteCalls 强制互斥范围校验、携带 CSRF、畸形响应标记 outcomeUnknown', async () => {
+    const calls: Array<{ url: string; csrf: string | null; body: unknown }> = []
+    let badResponse = false
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const headers = new Headers(init?.headers)
+      calls.push({
+        url: String(input),
+        csrf: headers.get('X-CSRF-Token'),
+        body: init?.body ? JSON.parse(String(init.body)) : null,
+      })
+      if (badResponse) {
+        return jsonResponse({ unexpected: true })
+      }
+      return jsonResponse({
+        removed: 2,
+        scope: 'selected',
+        untouched_domains: ['image_tasks', 'usage', 'images', 'admin_audit'],
+      })
+    })
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+    calls.length = 0
+
+    // 空范围与互斥冲突本地拦截（0 出站）
+    await expect(ds.deleteCalls!({})).rejects.toMatchObject({
+      kind: 'validation',
+    })
+    await expect(
+      ds.deleteCalls!({ callIds: ['c1'], beforeMs: 1735600000000 }),
+    ).rejects.toMatchObject({
+      kind: 'validation',
+    })
+    expect(calls).toHaveLength(0)
+
+    // 正常按勾选清理
+    const res = await ds.deleteCalls!({ callIds: ['call-1', 'call-2'] })
+    expect(res).toEqual({
+      removed: 2,
+      scope: 'selected',
+      untouchedDomains: ['image_tasks', 'usage', 'images', 'admin_audit'],
+    })
+    expect(calls[0]).toEqual({
+      url: '/api/calls/delete',
+      csrf: 'test-csrf-token',
+      body: { call_ids: ['call-1', 'call-2'] },
+    })
+
+    // 正常按时间清理
+    await ds.deleteCalls!({ beforeMs: 1735500000000 })
+    expect(calls[1]?.body).toEqual({ before_ms: 1735500000000 })
+
+    // 写接口响应畸形 → outcomeUnknown=true
+    badResponse = true
+    await expect(
+      ds.deleteCalls!({ callIds: ['call-3'] }),
+    ).rejects.toMatchObject({
+      outcomeUnknown: true,
+    })
+  })
+
+  it('W3：诊断脱敏严格白名单头、/ 开头与 Base64URL 长串、转义引号/无引号多词 prompt 与裸 token=', async () => {
+    const leadingSlashB64 = `/9j/${'A'.repeat(68)}==`
+    const base64UrlBlob = `${'aB0_-cD1'.repeat(9)}=`
+    const fetchMock = vi.fn(async () =>
+      jsonResponse({
+        items: [
+          {
+            seq_id: 9,
+            call_id: 'call-w3-redact',
+            instance_generation: 1,
+            request_id: 'req-w3',
+            trace_id: 'trace-w3',
+            caller_kind: 'api_key',
+            api_key_id: 'key-1',
+            api_key_name: '测试密钥',
+            endpoint: '/v1/images/generations',
+            method: 'POST',
+            operation: 'generate',
+            channel_id: 'chatgpt',
+            line_id: 'web',
+            model: 'gpt-image-2.6',
+            account_id: 'acct-1',
+            account_label: 'acct-1',
+            task_id: '',
+            idempotency_outcome: 'none',
+            http_status: 400,
+            final_status: 'failed',
+            error_code: 'bad_request',
+            error_stage: 'ingress',
+            summary: `escaped prompt="draw a \\"topsecret\\" dragon" unquoted prompt=draw a hidden castle in sky, token=bareSecretToken999 token: bareColonTok888 ${leadingSlashB64} img=${leadingSlashB64} urlb64=${base64UrlBlob}`,
+            started_at_ms: 1735600000000,
+            ended_at_ms: 1735600000500,
+            duration_ms: 500,
+            requested_count: 1,
+            succeeded_count: 0,
+            outbound_attempts: 0,
+            has_images: false,
+            stages_truncated: false,
+            snapshot_truncated: false,
+          },
+        ],
+        total: 1,
+        page: 1,
+        page_size: 50,
+        summary: {
+          total: 1,
+          succeeded: 0,
+          partial: 0,
+          pending_verification: 0,
+          rate_limited: 0,
+          failed: 1,
+          cancelled: 0,
+          unknown: 0,
+        },
+        capture_health: {
+          enqueued: 1,
+          flushed: 1,
+          dropped_full: 0,
+          dropped_write_failed: 0,
+          dropped_paused: 0,
+          queue_depth: 0,
+          queue_capacity: 512,
+          degraded: false,
+        },
+        console_generation: 1,
+        as_of: 1735600001000,
+      }),
+    )
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+    const res = await ds.listCalls!({ page: 1, pageSize: 50 })
+    const summary = res.items[0]!.summary
+
+    for (const leaked of [
+      'topsecret',
+      'dragon',
+      'hidden castle',
+      'bareSecretToken999',
+      'bareColonTok888',
+      '/9j/AAAA',
+      'aB0_-cD1',
+    ]) {
+      expect(summary).not.toContain(leaked)
+    }
+    expect(summary).toContain('prompt=[REDACTED]')
+    expect(summary).toContain('[AUTH_REDACTED]')
+    expect(summary).toContain('[BASE64_REDACTED]')
+  })
+
+  it('C05 独立存储管理：getStorageInfo / testWebdavNode / listMediaSyncJobs / get&updateImageStorageSettings（单域白名单 patch、剥离旧 webdav_* 与 has_password、解析 operationId）', async () => {
+    const sentRequests: Array<{
+      method: string
+      url: string
+      body?: Record<string, unknown>
+    }> = []
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const parsedBody =
+        typeof init?.body === 'string' && init.body.trim().length > 0
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined
+      sentRequests.push({ method, url, body: parsedBody })
+
+      if (url === '/api/storage/info' && method === 'GET') {
+        return jsonResponse({
+          backend: { type: 'postgres' },
+          health: {
+            ok: true,
+            status: 'healthy',
+            schema_version: 5,
+            server_version: 'PostgreSQL 16.4',
+            business_storage_ready: true,
+            maintenance: false,
+            pool: {
+              open_connections: 12,
+              in_use: 3,
+              idle: 9,
+              max_open_connections: 50,
+            },
+          },
+        })
+      }
+
+      if (url === '/api/storage/webdav/test' && method === 'POST') {
+        return jsonResponse({
+          ok: false,
+          status_code: 401,
+          root_exists: false,
+          latency_ms: 42,
+          message:
+            'unauthorized against https://admin:supersecret@dav.example.com/dav',
+        })
+      }
+
+      if (url.startsWith('/api/images/sync/jobs') && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              job_id: 'job-051',
+              rel: '2026-12-30/p2.png',
+              node_id: 'wd-main',
+              source_kind: 'staging',
+              batch_id: 'batch-b',
+              status: 'paused_node_disabled',
+              attempts: 1,
+              max_attempts: 5,
+              last_error: 'dial failed https://u:pw@dav.example.com/x',
+              created_at: 1735600000,
+              updated_at: 1735600100,
+            },
+          ],
+          total: 65,
+          page: 2,
+          page_size: 50,
+          has_more: false,
+          summary: {
+            total: 65,
+            pending: 2,
+            running: 0,
+            cleanup_staging: 0,
+            succeeded: 10,
+            failed: 51,
+            paused_node_disabled: 2,
+          },
+          batches: [
+            {
+              batch_id: 'batch-b',
+              node_id: 'wd-main',
+              total: 40,
+              pending: 2,
+              succeeded: 10,
+              failed: 26,
+              paused_node_disabled: 2,
+              latest_updated_at: 1735600100,
+            },
+          ],
+        })
+      }
+
+      if (url === '/api/settings' && method === 'GET') {
+        return jsonResponse({
+          generation: 11,
+          config: {
+            proxy: 'http://keep-proxy.example:8080',
+            fallback_proxy: 'direct',
+            backup: { r2_bucket: 'keep-bucket' },
+            image_storage: {
+              mode: 'both',
+              enabled: true,
+              default_node_id: 'wd-main',
+              public_base_url: 'https://img.example.com',
+              local_retention_days: 15,
+              webdav_retention_days: 30,
+              thumbnail_retention_days: 7,
+              webdav_auto_cleanup: false,
+              nodes: [
+                {
+                  id: 'wd-main',
+                  name: '主 WebDAV',
+                  url: 'https://dav.example.com/dav',
+                  root_path: 'jovemage/images',
+                  username: 'alice',
+                  password: 'LEAKED_IF_NOT_STRIPPED',
+                  has_password: true,
+                  enabled: true,
+                },
+              ],
+            },
+          },
+        })
+      }
+
+      if (url === '/api/settings' && method === 'POST') {
+        return jsonResponse({
+          generation: 12,
+          previous_generation: 11,
+          apply_mode: 'hot',
+          idempotent: false,
+          degraded: false,
+          config: {
+            image_storage: {
+              mode: 'local',
+              enabled: false,
+              default_node_id: 'wd-main',
+              public_base_url: '',
+              local_retention_days: 30,
+              webdav_retention_days: 0,
+              thumbnail_retention_days: 15,
+              webdav_auto_cleanup: false,
+              nodes: [
+                {
+                  id: 'wd-main',
+                  name: '主 WebDAV',
+                  url: 'https://dav.example.com/dav',
+                  root_path: 'jovemage/images',
+                  username: 'alice',
+                  has_password: true,
+                  enabled: true,
+                },
+              ],
+            },
+          },
+        })
+      }
+
+      if (url === '/api/images/sync/history' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          batch_id: 'batch-hist-1',
+          node_id: 'wd-main',
+          scanned: 100,
+          enqueued: 25,
+          skipped_already_synced: 50,
+          skipped_already_queued: 5,
+          skipped_no_local: 10,
+          skipped_unowned: 2,
+          skipped_expired: 3,
+          skipped_other_node: 5,
+          operation_id: 'op_sync_hist_001',
+        })
+      }
+
+      if (url === '/api/images/sync/retry' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          retried: 3,
+          operation_id: 'op_sync_retry_002',
+        })
+      }
+
+      return jsonResponse({})
+    })
+
+    const ds = createRealDataSource(await createAuthenticatedRuntime(fetchMock))
+
+    // 1. getStorageInfo
+    const info = await ds.getStorageInfo!()
+    expect(info.backendType).toBe('postgres')
+    expect(info.ok).toBe(true)
+    expect(info.schemaVersion).toBe(5)
+    expect(info.pool).toMatchObject({
+      openConnections: 12,
+      inUse: 3,
+      idle: 9,
+      maxOpenConnections: 50,
+    })
+
+    // 2. testWebdavNode：哨兵密码不发出、返回 message 脱敏
+    const testRes = await ds.testWebdavNode!({
+      nodeId: 'wd-main',
+      url: 'https://dav.example.com/dav/',
+      rootPath: '/jovemage/images/',
+      username: 'alice',
+      password: '********',
+    })
+    expect(testRes.ok).toBe(false)
+    expect(testRes.statusCode).toBe(401)
+    expect(testRes.message).not.toContain('supersecret')
+    const testReq = sentRequests.find((r) => r.url === '/api/storage/webdav/test')
+    expect(testReq?.body).toEqual({
+      node_id: 'wd-main',
+      url: 'https://dav.example.com/dav',
+      root_path: 'jovemage/images',
+      username: 'alice',
+    })
+    expect(testReq?.body).not.toHaveProperty('password')
+
+    // 3. listMediaSyncJobs：支持 >50 分页、batches、rel+node_id、脱敏 lastError、阻断凭据搜索
+    await expect(
+      ds.listMediaSyncJobs!({ q: 'eyJhbGciOiJIUzI1NiJ9.payload.sig' }),
+    ).rejects.toMatchObject({ code: 'credential_search_forbidden' })
+
+    const jobsRes = await ds.listMediaSyncJobs!({
+      status: 'failed',
+      nodeId: 'wd-main',
+      batchId: 'batch-b',
+      rel: '2026-12-30/p2.png',
+      sourceKind: 'staging',
+      page: 2,
+      pageSize: 50,
+    })
+    expect(jobsRes.total).toBe(65)
+    expect(jobsRes.page).toBe(2)
+    expect(jobsRes.summary.failed).toBe(51)
+    expect(jobsRes.summary.pausedNodeDisabled).toBe(2)
+    expect(jobsRes.batches).toHaveLength(1)
+    expect(jobsRes.items[0]!.lastError).not.toContain('u:pw')
+
+    // 4. getImageStorageSettings：彻底剔除服务端意外下发的明文 password
+    const imgSettings = await ds.getImageStorageSettings!()
+    expect(imgSettings.generation).toBe(11)
+    expect(imgSettings.nodes[0]!.hasPassword).toBe(true)
+    expect(JSON.stringify(imgSettings)).not.toContain('LEAKED_IF_NOT_STRIPPED')
+
+    // 5. updateImageStorageSettings：仅发送 { patch: { image_storage }, expected_generation, idempotency_key }，
+    //    绝不夹带 proxy / fallback_proxy / backup / 5 个旧 webdav_* 顶层键 / has_password / 哨兵密码
+    const updated = await ds.updateImageStorageSettings!({
+      mode: 'local',
+      enabled: false,
+      defaultNodeId: 'wd-main',
+      publicBaseUrl: '',
+      localRetentionDays: 30,
+      webdavRetentionDays: 0,
+      thumbnailRetentionDays: 15,
+      webdavAutoCleanup: false,
+      nodes: [
+        {
+          id: 'wd-main',
+          name: '主 WebDAV',
+          url: 'https://dav.example.com/dav/',
+          rootPath: '/jovemage/images/',
+          username: 'alice',
+          password: '[REDACTED]',
+          enabled: true,
+        },
+      ],
+      expectedGeneration: 11,
+      idempotencyKey: 'idem-storage-1',
+    })
+    expect(updated.generation).toBe(12)
+
+    const settingsPost = sentRequests.find(
+      (r) => r.url === '/api/settings' && r.method === 'POST',
+    )
+    expect(settingsPost?.body).toEqual({
+      patch: {
+        image_storage: {
+          mode: 'local',
+          enabled: false,
+          default_node_id: 'wd-main',
+          public_base_url: '',
+          local_retention_days: 30,
+          webdav_retention_days: 0,
+          thumbnail_retention_days: 15,
+          webdav_auto_cleanup: false,
+          nodes: [
+            {
+              id: 'wd-main',
+              name: '主 WebDAV',
+              url: 'https://dav.example.com/dav',
+              root_path: 'jovemage/images',
+              username: 'alice',
+              enabled: true,
+            },
+          ],
+        },
+      },
+      expected_generation: 11,
+      idempotency_key: 'idem-storage-1',
+    })
+    const patchObj = settingsPost?.body?.patch as Record<string, unknown>
+    expect(Object.keys(patchObj)).toEqual(['image_storage'])
+    const imgPatch = patchObj.image_storage as Record<string, unknown>
+    for (const legacyKey of [
+      'webdav_url',
+      'webdav_root_path',
+      'webdav_username',
+      'webdav_password',
+      'has_webdav_password',
+    ]) {
+      expect(imgPatch).not.toHaveProperty(legacyKey)
+    }
+    const wireNode = (imgPatch.nodes as Record<string, unknown>[])[0]!
+    expect(wireNode).not.toHaveProperty('has_password')
+    expect(wireNode).not.toHaveProperty('password')
+
+    // 6. startStorageSyncHistory & retryStorageSync 解析可选 operation_id -> operationId
+    const histRes = await ds.startStorageSyncHistory!({ nodeId: 'wd-main' })
+    expect(histRes.operationId).toBe('op_sync_hist_001')
+
+    const retryRes = await ds.retryStorageSync!({
+      mode: 'jobs',
+      jobIds: ['job-1', 'job-2'],
+    })
+    expect(retryRes.operationId).toBe('op_sync_retry_002')
+  })
+
+  it('C07 备份恢复数据源与受保护下载：覆盖列表、创建/上传、预检、恢复、二进制/JSON 分离与 R2 单域留空沿用', async () => {
+    const sent: Array<{
+      method: string
+      url: string
+      contentType: string | null
+      isFormData: boolean
+      body?: Record<string, unknown>
+    }> = []
+
+    const runtime = await createAuthenticatedRuntime(async (input, init) => {
+      const url = String(input)
+      const method = (init?.method ?? 'GET').toUpperCase()
+      const headers = new Headers(init?.headers)
+      const isFormData =
+        typeof FormData !== 'undefined' && init?.body instanceof FormData
+      const parsedBody =
+        typeof init?.body === 'string' && init.body.trim().length > 0
+          ? (JSON.parse(init.body) as Record<string, unknown>)
+          : undefined
+      sent.push({
+        method,
+        url,
+        contentType: headers.get('Content-Type'),
+        isFormData,
+        body: parsedBody,
+      })
+
+      if (url === '/api/backups' && method === 'GET') {
+        return jsonResponse({
+          items: [
+            {
+              id: 'bak-20261230-01',
+              file_name: 'bak-20261230-01.zip.age',
+              format_version: 'jovemage-v3',
+              created_at: '2026-12-30T08:00:00Z',
+              app_version: '1.0.0',
+              schema_version: 6,
+              source_backend: 'sqlite',
+              mode: 'full',
+              include_images: true,
+              encrypted: true,
+              size_bytes: 20480,
+              file_count: 14,
+              domain_counts: { accounts: 5, auth_keys: 2 },
+              domains: ['accounts', 'auth_keys'],
+              sha256: 'abc123def456',
+              is_safety_snapshot: false,
+            },
+          ],
+          total: 1,
+          format_version: 'jovemage-v3',
+          mode: 'logic',
+        })
+      }
+
+      if (url === '/api/backups' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          format_version: 'jovemage-v3',
+          operation_id: 'op_bak_create_01',
+          item: {
+            id: 'bak-20261230-02',
+            file_name: 'bak-20261230-02.zip.age',
+            format_version: 'jovemage-v3',
+            created_at: '2026-12-30T09:00:00Z',
+            include_images: true,
+            encrypted: true,
+            size_bytes: 4096,
+            domains: ['accounts'],
+          },
+        })
+      }
+
+      if (url === '/api/backups/upload' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          operation_id: 'op_bak_upload_01',
+          item: {
+            id: 'bak-uploaded-01',
+            file_name: 'bak-uploaded-01.zip',
+            format_version: 'jovemage-v3',
+            created_at: '2026-12-30T09:10:00Z',
+            include_images: false,
+            encrypted: false,
+            size_bytes: 1024,
+            domains: ['accounts'],
+          },
+        })
+      }
+
+      if (url === '/api/backups/inspect' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          archive_sha256: 'deadbeef0123456789',
+          target_instance_id: 'inst-target-01',
+          target_is_blank: false,
+          encrypted: true,
+          manifest: {
+            format_version: 'jovemage-v3',
+            backup_id: 'bak-20261230-01',
+            created_at: '2026-12-30T08:00:00Z',
+            app_version: '1.0.0',
+            schema_version: 6,
+            source_backend: 'sqlite',
+            mode: 'full',
+            include_images: true,
+            domain_counts: { accounts: 5 },
+          },
+          warnings: ['原地覆盖恢复将先创建安全快照'],
+          impact_summary: {
+            target_backend: 'sqlite',
+            overwrite_required: true,
+            will_create_safety_snapshot: true,
+          },
+          operation_id: 'op_bak_inspect_01',
+        })
+      }
+
+      if (url === '/api/backups/restore' && method === 'POST') {
+        return jsonResponse({
+          ok: true,
+          backup_id: 'bak-20261230-01',
+          format_version: 'jovemage-v3',
+          created_at: '2026-12-30T08:00:00Z',
+          app_version: '1.0.0',
+          mode: 'full',
+          include_images: true,
+          encrypted: true,
+          source_backend: 'sqlite',
+          target_backend: 'sqlite',
+          target_instance_id: 'inst-target-01',
+          was_blank_target: false,
+          archive_sha256: 'deadbeef0123456789',
+          safety_snapshot_id: 'safety-01',
+          safety_snapshot_file: 'safety-01.zip',
+          restored_counts: { accounts: 5 },
+          local_images_available: 3,
+          local_images_missing: 0,
+          operation_id: 'op_bak_restore_linked_02',
+        })
+      }
+
+      if (url === '/api/backups/bak-ok.zip/download' && method === 'GET') {
+        return new Response(new Uint8Array([0x50, 0x4b, 0x03, 0x04, 0xaa]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Disposition': 'attachment; filename="bak-ok.zip"',
+            'Content-Length': '5',
+            'Cache-Control': 'no-store',
+          },
+        })
+      }
+
+      if (url === '/api/backups/bak-missing.zip/download' && method === 'GET') {
+        return new Response(
+          JSON.stringify({
+            detail: { code: 'backup_not_found', error: 'missing' },
+          }),
+          {
+            status: 404,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )
+      }
+
+      if (url === '/api/backups/bak-json200.zip/download' && method === 'GET') {
+        return new Response(
+          JSON.stringify({ detail: { code: 'backup_download_failed' } }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          },
+        )
+      }
+
+      if (url === '/api/backups/bak-trunc.zip/download' && method === 'GET') {
+        return new Response(new Uint8Array([0x50, 0x4b]), {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/zip',
+            'Content-Length': '1024',
+          },
+        })
+      }
+
+      if (url === '/api/backups/bak-text200.zip/download' && method === 'GET') {
+        return new Response('reverse proxy error page', {
+          status: 200,
+          headers: {
+            'Content-Type': 'text/plain; charset=utf-8',
+          },
+        })
+      }
+
+      if (url === '/api/settings' && method === 'GET') {
+        return jsonResponse({
+          generation: 15,
+          config: {
+            backup: {
+              enabled: true,
+              provider: 'cloudflare_r2',
+              account_id: 'cf-acc-01',
+              access_key_id: '[REDACTED]',
+              has_access_key_id: true,
+              has_secret_access_key: true,
+              bucket: 'jm-bak',
+              prefix: 'daily',
+              interval_minutes: 360,
+              rotation_keep: 10,
+              encrypt: true,
+              has_passphrase: true,
+              include: {
+                config: true,
+                logs: true,
+                dashboard_metrics: true,
+                image_tasks: true,
+                accounts_snapshot: true,
+                auth_keys_snapshot: true,
+                images: false,
+              },
+            },
+          },
+        })
+      }
+
+      if (url === '/api/settings' && method === 'POST') {
+        return jsonResponse({
+          generation: 16,
+          previous_generation: 15,
+          apply_mode: 'hot',
+          idempotent: false,
+          degraded: false,
+          config: {
+            backup: {
+              enabled: true,
+              provider: 'cloudflare_r2',
+              account_id: 'cf-acc-01',
+              access_key_id: '',
+              has_access_key_id: true,
+              has_secret_access_key: true,
+              bucket: 'jm-bak',
+              prefix: 'daily',
+              interval_minutes: 120,
+              rotation_keep: 7,
+              encrypt: true,
+              has_passphrase: true,
+              include: {
+                config: true,
+                logs: true,
+                dashboard_metrics: true,
+                image_tasks: true,
+                accounts_snapshot: true,
+                auth_keys_snapshot: true,
+                images: false,
+              },
+            },
+          },
+        })
+      }
+
+      throw new Error(`unexpected ${method} ${url}`)
+    })
+
+    const ds = createRealDataSource(runtime)
+
+    // 1. 列表、创建与口令原值保护
+    const list = await ds.listBackups!()
+    expect(list.total).toBe(1)
+    expect(list.items[0]!.encrypted).toBe(true)
+
+    await expect(
+      ds.createBackup!({
+        includeImages: false,
+        encrypt: false,
+        passphrase: 'should-reject',
+      }),
+    ).rejects.toMatchObject({ code: 'validation_error' })
+
+    const created = await ds.createBackup!({
+      includeImages: true,
+      encrypt: true,
+      passphrase: '  raw pass  ',
+      confirmPassphrase: '  raw pass  ',
+    })
+    expect(created.operationId).toBe('op_bak_create_01')
+    expect(
+      sent.find((r) => r.url === '/api/backups' && r.method === 'POST')?.body,
+    ).toEqual({
+      include_images: true,
+      encrypt: true,
+      passphrase: '  raw pass  ',
+      confirm_passphrase: '  raw pass  ',
+    })
+
+    // 2. FormData 上传：不手设 Content-Type
+    const fakeFile = new File([new Uint8Array([1, 2, 3, 4])], 'upload.zip', {
+      type: 'application/zip',
+    })
+    const uploaded = await ds.uploadBackup!(fakeFile)
+    expect(uploaded.operationId).toBe('op_bak_upload_01')
+    const uploadReq = sent.find((r) => r.url === '/api/backups/upload')
+    expect(uploadReq?.isFormData).toBe(true)
+    expect(uploadReq?.contentType).toBeNull()
+
+    // 3. 预检与恢复（带绑定摘要与实例 ID）
+    const preview = await ds.inspectBackup!({
+      id: 'bak-20261230-01',
+      passphrase: '  raw pass  ',
+    })
+    expect(preview.archiveSha256).toBe('deadbeef0123456789')
+    expect(preview.operationId).toBe('op_bak_inspect_01')
+
+    const restored = await ds.restoreBackup!({
+      id: 'bak-20261230-01',
+      passphrase: '  raw pass  ',
+      confirmOverwrite: true,
+      expectedArchiveSha256: preview.archiveSha256,
+      expectedInstanceId: preview.targetInstanceId,
+    })
+    expect(restored.operationId).toBe('op_bak_restore_linked_02')
+    expect(restored.safetySnapshotFile).toBe('safety-01.zip')
+
+    // 4. 受保护下载：二进制成功 vs 路径非法 vs 404 JSON vs 200 JSON 冒充 vs Content-Length 截断
+    await expect(ds.downloadBackup!('../evil.zip')).rejects.toMatchObject({
+      code: 'archive_security_violation',
+    })
+    const dl = await ds.downloadBackup!('bak-ok.zip')
+    expect(dl.fileName).toBe('bak-ok.zip')
+    expect(dl.sizeBytes).toBe(5)
+
+    await expect(ds.downloadBackup!('bak-missing.zip')).rejects.toMatchObject({
+      status: 404,
+      code: 'backup_not_found',
+    })
+    await expect(ds.downloadBackup!('bak-json200.zip')).rejects.toMatchObject({
+      code: 'backup_download_failed',
+    })
+    await expect(ds.downloadBackup!('bak-trunc.zip')).rejects.toMatchObject({
+      code: 'backup_download_interrupted',
+    })
+    await expect(ds.downloadBackup!('bak-text200.zip')).rejects.toMatchObject({
+      code: 'unexpected_download_content_type',
+    })
+
+    // 5. R2 配置单域读写：access_key_id 脱敏按 hasAccessKeyId 建模、留空沿用、拒绝哨兵与纯空白
+    const bakSettings = await ds.getBackupSettings!()
+    expect(bakSettings.generation).toBe(15)
+    expect(bakSettings.config.accessKeyId).toBe('')
+    expect(bakSettings.config.hasAccessKeyId).toBe(true)
+    expect(bakSettings.config.hasSecretAccessKey).toBe(true)
+    expect(bakSettings.config.hasPassphrase).toBe(true)
+
+    await expect(
+      ds.updateBackupSettings!({
+        backup: {
+          ...bakSettings.config,
+          secretAccessKey: '  ********  ',
+        },
+        expectedGeneration: 15,
+      }),
+    ).rejects.toMatchObject({ code: 'masked_value_requires_full_replacement' })
+
+    await expect(
+      ds.updateBackupSettings!({
+        backup: {
+          ...bakSettings.config,
+          accessKeyId: '[REDACTED]',
+        },
+        expectedGeneration: 15,
+      }),
+    ).rejects.toMatchObject({ code: 'masked_value_requires_full_replacement' })
+
+    await expect(
+      ds.updateBackupSettings!({
+        backup: {
+          ...bakSettings.config,
+          passphrase: '   ',
+        },
+        expectedGeneration: 15,
+      }),
+    ).rejects.toMatchObject({ code: 'validation_error' })
+
+    const updatedBak = await ds.updateBackupSettings!({
+      backup: {
+        ...bakSettings.config,
+        intervalMinutes: 120,
+        rotationKeep: 7,
+        accessKeyId: '',
+        secretAccessKey: '',
+        passphrase: '',
+      },
+      expectedGeneration: 15,
+      idempotencyKey: 'idem-bak-cfg-1',
+    })
+    expect(updatedBak.generation).toBe(16)
+    const bakPost = sent.find(
+      (r) => r.url === '/api/settings' && r.method === 'POST',
+    )
+    expect(Object.keys((bakPost?.body?.patch as Record<string, unknown>) ?? {})).toEqual([
+      'backup',
+    ])
+    expect(
+      (bakPost?.body?.patch as { backup: Record<string, unknown> }).backup,
+    ).toMatchObject({
+      access_key_id: '',
+      has_access_key_id: true,
+      secret_access_key: '',
+      has_secret_access_key: true,
+      passphrase: '',
+      has_passphrase: true,
+      interval_minutes: 120,
+      rotation_keep: 7,
     })
   })
 })

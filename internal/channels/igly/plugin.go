@@ -12,9 +12,16 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
+
+func emitIglySubStage(fn channels.SubStageSink, subStage, status, reason string) {
+	if fn != nil {
+		fn(subStage, status, reason)
+	}
+}
 
 // Config 配置 igly 纯 Go 渠道适配器。
 type Config struct {
@@ -236,9 +243,9 @@ func (p Plugin) Generate(ctx context.Context, req channels.ImageRequest) (channe
 	client := p.Client()
 
 	if resolved.Queued {
-		return p.generateQueued(ctx, client, resolved, prompt, n, auth, egress, req.OnAccepted)
+		return p.generateQueued(ctx, client, resolved, prompt, n, auth, egress, req.OnAccepted, req.OnSubStage)
 	}
-	return p.generateSync(ctx, client, resolved, prompt, n, auth, egress)
+	return p.generateSync(ctx, client, resolved, prompt, n, auth, egress, req.OnSubStage)
 }
 
 // Edit 在出站前严格拒绝图片编辑与参考图请求（0 出站，绝不丢弃参考图降级为文生图，R13 / AC13）。
@@ -459,6 +466,7 @@ func (p Plugin) generateQueued(
 	auth AuthMaterial,
 	egress EgressConfig,
 	onAccepted channels.AcceptanceSink,
+	onSubStage channels.SubStageSink,
 ) (channels.MediaResult, error) {
 	secrets := mergeSecrets(auth.Secrets, egress.Secrets)
 	slots := make([]queuedSlot, 0, n)
@@ -469,14 +477,17 @@ func (p Plugin) generateQueued(
 	// 阶段 1：按序提交全部 n 张 StartQueued，严格仅凭 RawJobID（绝不回落 id）登记检查点。
 	for i := 0; i < n; i++ {
 		payload := GeneratePayload(resolved, prompt, newUUID())
+		emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusStarted, "")
 		node, err := client.StartQueued(ctx, auth, payload, egress)
 		if err != nil {
+			emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusFailed, "")
 			if acceptedCount == 0 {
 				return channels.MediaResult{}, err
 			}
 			joined := strings.Join(collectedJobIDs, ",")
 			return channels.MediaResult{UpstreamID: joined}, forceUncertainAcceptedError(err, media.StageSubmit, joined)
 		}
+		emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusOK, "")
 
 		// 若 startQueued 即时返回明确终态失败：
 		if node.Status != "" && isTerminalStatus(node.Status) && !isSuccessStatus(node.Status) {
@@ -585,7 +596,7 @@ func (p Plugin) generateQueued(
 	for i, slot := range slots {
 		node := slot.node
 		if !slot.directResult {
-			waited, waitErr := client.WaitQueued(ctx, auth, slot.rawJobID, egress)
+			waited, waitErr := client.waitQueuedWithSubStage(ctx, auth, slot.rawJobID, egress, onSubStage)
 			if waitErr != nil {
 				joined := joinSlotUpstreamIDs(slots, finalNodes)
 				return channels.MediaResult{UpstreamID: joined}, promoteIglyAcceptedPollError(waitErr, firstNonEmpty(slot.rawJobID, joined))
@@ -684,11 +695,14 @@ func (p Plugin) generateQueued(
 	var firstExt string
 	for i, node := range finalNodes {
 		uid := firstNonEmpty(node.ID, slots[i].rawJobID)
+		emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 		verified, downloadURL, fetchErr := client.FetchImage(ctx, node.ImageURL, auth, egress, uid)
 		if fetchErr != nil {
+			emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 			joined := joinSlotUpstreamIDs(slots, finalNodes)
 			return channels.MediaResult{UpstreamID: joined}, promoteIglyAcceptedPollError(fetchErr, firstNonEmpty(uid, joined))
 		}
+		emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 		if i == 0 {
 			firstExt = verified.Ext
 		}
@@ -723,6 +737,7 @@ func (p Plugin) generateSync(
 	n int,
 	auth AuthMaterial,
 	egress EgressConfig,
+	onSubStage channels.SubStageSink,
 ) (channels.MediaResult, error) {
 	secrets := mergeSecrets(auth.Secrets, egress.Secrets)
 	images := make([]channels.GeneratedImage, 0, n)
@@ -731,14 +746,17 @@ func (p Plugin) generateSync(
 
 	for i := 0; i < n; i++ {
 		payload := GeneratePayload(resolved, prompt, "")
+		emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusStarted, "")
 		node, err := client.Generate(ctx, auth, payload, egress)
 		if err != nil {
+			emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusFailed, "")
 			if len(images) > 0 {
 				joinedID := strings.Join(upstreamIDs, ",")
 				return channels.MediaResult{UpstreamID: joinedID}, forceUncertainAcceptedError(err, media.StageSubmit, joinedID)
 			}
 			return channels.MediaResult{}, err
 		}
+		emitIglySubStage(onSubStage, observability.SubStageSubmit, observability.StageStatusOK, "")
 
 		upstreamID := firstNonEmpty(node.ID, node.JobID)
 		if node.Status != "" && isTerminalStatus(node.Status) && !isSuccessStatus(node.Status) {
@@ -770,14 +788,17 @@ func (p Plugin) generateSync(
 			return channels.MediaResult{}, termErr
 		}
 
+		emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 		verified, downloadURL, fetchErr := client.FetchImage(ctx, node.ImageURL, auth, egress, upstreamID)
 		if fetchErr != nil {
+			emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 			if upstreamID != "" {
 				upstreamIDs = append(upstreamIDs, upstreamID)
 			}
 			joinedID := strings.Join(upstreamIDs, ",")
 			return channels.MediaResult{UpstreamID: joinedID}, promoteIglyAcceptedPollError(fetchErr, firstNonEmpty(upstreamID, joinedID))
 		}
+		emitIglySubStage(onSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 
 		if i == 0 {
 			firstExt = verified.Ext

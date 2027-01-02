@@ -126,8 +126,8 @@ func TestOpsP6_V4BackupExportsRecoveryColumnsAndDisablesExternalOnNormalImport(t
 	if err != nil {
 		t.Fatalf("CreateLogicBackup v4: %v", err)
 	}
-	if sum.SchemaVersion != storage.CurrentSchemaVersion || storage.CurrentSchemaVersion != 5 {
-		t.Fatalf("backup summary schema_version = %d (CurrentSchemaVersion=%d), want 5", sum.SchemaVersion, storage.CurrentSchemaVersion)
+	if sum.SchemaVersion != storage.CurrentSchemaVersion || storage.CurrentSchemaVersion != 6 {
+		t.Fatalf("backup summary schema_version = %d (CurrentSchemaVersion=%d), want 6", sum.SchemaVersion, storage.CurrentSchemaVersion)
 	}
 	archivePath := filepath.Join(src.backupDir, sum.FileName)
 

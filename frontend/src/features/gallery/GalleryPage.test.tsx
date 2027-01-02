@@ -1,3 +1,4 @@
+import * as React from 'react'
 import {
   act,
   fireEvent,
@@ -22,6 +23,14 @@ import {
   type StorageSyncStatusSnapshot,
 } from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
+import {
+  clearAllConsoleHandoffsAndReturnState,
+  clearConsoleHandoff,
+  consumeConsoleHandoff,
+  consumeConsoleReturnSnapshot,
+  hasPendingReturnSnapshot,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { clearOpsHandoff, setOpsHandoff } from '@/lib/opsHandoff'
 import {
   readGalleryPageSizePreference,
@@ -288,6 +297,9 @@ function renderGalleryPage(options?: {
     opts?: { replace?: boolean },
   ) => void
   onOpenTaskInPending?: (taskId: string) => void
+  onViewImageSource?: () => void
+  onOpenStorage?: () => void
+  onInspectStorageSync?: () => void
   dataSource?: ConsoleDataSource
   sessionEpoch?: number
 }) {
@@ -296,6 +308,9 @@ function renderGalleryPage(options?: {
   const dataSource = options?.dataSource ?? mock.dataSource
   const onUpdateUrlSearch = options?.onUpdateUrlSearch ?? vi.fn()
   const onOpenTaskInPending = options?.onOpenTaskInPending
+  const onViewImageSource = options?.onViewImageSource
+  const onOpenStorage = options?.onOpenStorage ?? vi.fn()
+  const onInspectStorageSync = options?.onInspectStorageSync ?? vi.fn()
   const initialSearch = options?.urlSearch ?? { page_size: 24 }
 
   const view = render(
@@ -309,6 +324,9 @@ function renderGalleryPage(options?: {
           urlSearch={initialSearch}
           onUpdateUrlSearch={onUpdateUrlSearch}
           onOpenTaskInPending={onOpenTaskInPending}
+          onViewImageSource={onViewImageSource}
+          onOpenStorage={onOpenStorage}
+          onInspectStorageSync={onInspectStorageSync}
         />
       </TooltipProvider>
     </ConsoleServicesProvider>,
@@ -321,6 +339,8 @@ function renderGalleryPage(options?: {
     dataSource,
     revokes: mock.revokes,
     onUpdateUrlSearch,
+    onOpenStorage,
+    onInspectStorageSync,
     rerenderWithSearch: (nextSearch: GalleryUrlSearch) =>
       view.rerender(
         <ConsoleServicesProvider value={{ auth, dataSource }}>
@@ -333,6 +353,9 @@ function renderGalleryPage(options?: {
               urlSearch={nextSearch}
               onUpdateUrlSearch={onUpdateUrlSearch}
               onOpenTaskInPending={onOpenTaskInPending}
+              onViewImageSource={onViewImageSource}
+              onOpenStorage={onOpenStorage}
+              onInspectStorageSync={onInspectStorageSync}
             />
           </TooltipProvider>
         </ConsoleServicesProvider>,
@@ -2198,5 +2221,279 @@ describe('GalleryPage', () => {
     expect(
       screen.getByRole('contentinfo', { name: '图库分页' }),
     ).toHaveTextContent('共 0 条')
+  })
+
+  it('C04 · J08：图库灯箱「查看来源」发布 J08 交接（优先 callId / 兼容 legacyTaskId）跳往 /logs 精确定位', async () => {
+    clearConsoleHandoff()
+    const onViewImageSource = vi.fn()
+    const { dataSource } = createMockDataSource({
+      listGalleryImages: vi.fn(async () =>
+        makeGalleryResponse([
+          makeGalleryItem({
+            rel: '2026-12-30/j08-src.png',
+            name: 'j08-src.png',
+            callId: 'call-j08-exact-1',
+            taskId: 'task-j08-exact-1',
+          }),
+        ]),
+      ),
+    })
+
+    renderGalleryPage({
+      urlSearch: { page_size: 24 },
+      dataSource,
+      onViewImageSource,
+      sessionEpoch: 1,
+    })
+
+    await screen.findByText('j08-src.png')
+    fireEvent.click(
+      screen.getByRole('button', { name: '打开灯箱预览 j08-src.png' }),
+    )
+    const lightbox = await screen.findByRole('dialog')
+    fireEvent.click(within(lightbox).getByRole('button', { name: '查看来源' }))
+
+    expect(onViewImageSource).toHaveBeenCalledTimes(1)
+    const handoff = consumeConsoleHandoff(['J08'], { sessionEpoch: 1 })
+    expect(handoff?.payload).toEqual({
+      flowId: 'J08',
+      callId: 'call-j08-exact-1',
+      legacyTaskId: 'task-j08-exact-1',
+      sourceKind: 'call',
+    })
+  })
+
+  it('W7：图库桌面端使用 [data-slot="table-scroll"] 保存并恢复滚动位，且返回门禁等待目标渠道与页码数据就绪', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+
+    // 1. 桌面端触发 J08 保存 [data-slot="table-scroll"] 的 scrollTop、筛选与页码
+    const onViewImageSource = vi.fn()
+    const { dataSource: dsSave } = createMockDataSource({
+      listGalleryImages: vi.fn(async () =>
+        makeGalleryResponse([
+          makeGalleryItem({
+            rel: '2026-12-30/scroll-card.png',
+            name: 'scroll-card.png',
+            callId: 'call-scroll-1',
+            taskId: 'task-scroll-1',
+          }),
+        ]),
+      ),
+    })
+
+    const v1 = renderGalleryPage({
+      urlSearch: { channel: 'chatgpt', page: 2, page_size: 24 },
+      dataSource: dsSave,
+      onViewImageSource,
+      sessionEpoch: 1,
+    })
+
+    await screen.findByText('scroll-card.png')
+    const scroller = document.querySelector<HTMLElement>(
+      '[data-slot="table-scroll"]',
+    )
+    expect(scroller).not.toBeNull()
+    scroller!.scrollTop = 260
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '查看来源 scroll-card.png' }),
+    )
+    expect(onViewImageSource).toHaveBeenCalledTimes(1)
+
+    const savedSnap = consumeConsoleReturnSnapshot('/gallery', {
+      sessionEpoch: 1,
+    })
+    expect(savedSnap).not.toBeNull()
+    expect(savedSnap?.scrollContainerSelector).toBe('[data-slot="table-scroll"]')
+    expect(savedSnap?.scrollTop).toBe(260)
+    expect(savedSnap?.page).toBe(2)
+    expect(savedSnap?.pageSize).toBe(24)
+    expect(savedSnap?.filters).toEqual({ channel: 'chatgpt' })
+    v1.unmount()
+
+    // 2. 返回 /gallery 时还原目标渠道与第 2 页，待第 2 页渲染后再恢复滚动位与焦点并释放恢复锁
+    saveConsoleReturnSnapshot(
+      '/gallery',
+      {
+        filters: { channel: 'chatgpt' },
+        page: 2,
+        pageSize: 24,
+        scrollTop: 260,
+        scrollContainerSelector: '[data-slot="table-scroll"]',
+        focusTargetId: 'gallery-source:call-scroll-p2',
+      },
+      { sessionEpoch: 1 },
+    )
+
+    const { dataSource: dsRestore } = createMockDataSource({
+      listGalleryImages: vi.fn(async (query) => {
+        if (query?.channel === 'chatgpt' && (query?.offset ?? 0) === 24) {
+          return makeGalleryResponse(
+            [
+              makeGalleryItem({
+                rel: '2026-12-30/p2-card.png',
+                name: 'p2-card.png',
+                callId: 'call-scroll-p2',
+                taskId: 'task-scroll-p2',
+              }),
+            ],
+            { total: 40, page: 2, pageSize: 24, pageCount: 2 },
+          )
+        }
+        return makeGalleryResponse(
+          [
+            makeGalleryItem({
+              rel: '2026-12-30/p1-card.png',
+              name: 'p1-card.png',
+              callId: 'call-scroll-p1',
+              taskId: 'task-scroll-p1',
+            }),
+          ],
+          { total: 40, page: 1, pageSize: 24, pageCount: 2 },
+        )
+      }),
+    })
+
+    const { auth } = createTestAuth(1)
+    function StatefulGalleryHarness() {
+      const [search, setSearch] = React.useState<GalleryUrlSearch>({})
+      return (
+        <GalleryPage
+          urlSearch={search}
+          onUpdateUrlSearch={(next) => setSearch(next)}
+          onViewImageSource={vi.fn()}
+        />
+      )
+    }
+
+    const v2 = render(
+      <ConsoleServicesProvider value={{ auth, dataSource: dsRestore }}>
+        <TooltipProvider delayDuration={0}>
+          <StatefulGalleryHarness />
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    const p2SourceBtn = await screen.findByRole('button', {
+      name: '查看来源 p2-card.png',
+    })
+    await waitFor(() => {
+      const restoredScroller = document.querySelector<HTMLElement>(
+        '[data-slot="table-scroll"]',
+      )
+      expect(restoredScroller?.scrollTop).toBe(260)
+      expect(document.activeElement).toBe(p2SourceBtn)
+      expect(hasPendingReturnSnapshot('/gallery', { sessionEpoch: 1 })).toBe(
+        false,
+      )
+    })
+
+    v2.unmount()
+    clearAllConsoleHandoffsAndReturnState()
+  })
+
+  it('C05 · A19 & J09：瘦身工具栏直达 /storage（不再弹旧大弹窗）、空 rel 严格零请求拦截补传、同步异常卡片与灯箱发布 J09 并保存滚动返回快照', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+    const onOpenStorage = vi.fn()
+    const onInspectStorageSync = vi.fn()
+    const retryStorageSync = vi.fn(async () => ({ ok: true as const, retried: 1 }))
+
+    const { dataSource } = createMockDataSource({
+      retryStorageSync,
+      listGalleryImages: vi.fn(async () =>
+        makeGalleryResponse([
+          makeGalleryItem({
+            rel: '2026-12-30/j09-fail.png',
+            name: 'j09-fail.png',
+            webdavNodeId: 'wd-main',
+            local: true,
+            webdav: false,
+            replicaStatus: 'sync_failed',
+            lastSyncError: 'upload timeout',
+          }),
+          makeGalleryItem({
+            rel: '',
+            path: '',
+            name: 'empty-rel-fail.png',
+            url: '/images/2026-12-30/empty-rel-fail.png',
+            thumbnailUrl: '/image-thumbnails/2026-12-30/empty-rel-fail.png',
+            local: true,
+            webdav: false,
+            replicaStatus: 'sync_failed',
+            lastSyncError: 'missing rel test',
+          }),
+        ]),
+      ),
+    })
+
+    renderGalleryPage({
+      urlSearch: { channel: 'chatgpt', page: 2, page_size: 24 },
+      dataSource,
+      onOpenStorage,
+      onInspectStorageSync,
+      sessionEpoch: 1,
+    })
+
+    expect(await screen.findByText('j09-fail.png')).toBeInTheDocument()
+    expect(screen.getByText('empty-rel-fail.png')).toBeInTheDocument()
+
+    // 1. 点击工具栏「存储管理」直达 /storage，绝不打开旧大弹窗
+    fireEvent.click(screen.getByRole('button', { name: '存储管理' }))
+    expect(onOpenStorage).toHaveBeenCalledTimes(1)
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+
+    // 2. 空 rel 图片的「重试补传」按钮禁用且点击零出站请求，且不渲染 J09 入口
+    const emptyRelCard = screen
+      .getByText('empty-rel-fail.png')
+      .closest('article') as HTMLElement
+    const emptyRetryBtn = within(emptyRelCard).getByRole('button', {
+      name: '重试补传',
+    })
+    expect(emptyRetryBtn).toBeDisabled()
+    fireEvent.click(emptyRetryBtn)
+    expect(retryStorageSync).not.toHaveBeenCalled()
+    expect(
+      within(emptyRelCard).queryByRole('button', { name: /查看同步队列/ }),
+    ).not.toBeInTheDocument()
+
+    // 3. 同步异常卡片点击「查看同步队列」发布 J09（含精确 rel + nodeId）并保存 [data-slot="table-scroll"] 返回快照
+    const scroller = document.querySelector<HTMLElement>(
+      '[data-slot="table-scroll"]',
+    )
+    expect(scroller).not.toBeNull()
+    scroller!.scrollTop = 180
+
+    fireEvent.click(
+      screen.getByRole('button', { name: '查看同步队列 j09-fail.png' }),
+    )
+    expect(onInspectStorageSync).toHaveBeenCalledTimes(1)
+
+    const j09 = consumeConsoleHandoff(['J09'], { sessionEpoch: 1 })
+    expect(j09?.payload).toEqual({
+      flowId: 'J09',
+      rel: '2026-12-30/j09-fail.png',
+      nodeId: 'wd-main',
+      taskId: 'task-001',
+    })
+
+    const snap = consumeConsoleReturnSnapshot('/gallery', { sessionEpoch: 1 })
+    expect(snap).not.toBeNull()
+    expect(snap?.scrollContainerSelector).toBe('[data-slot="table-scroll"]')
+    expect(snap?.scrollTop).toBe(180)
+    expect(snap?.page).toBe(2)
+    expect(snap?.filters).toEqual({ channel: 'chatgpt' })
+
+    // 4. 灯箱内同步异常图片也提供 J09「查看同步队列」入口
+    fireEvent.click(
+      screen.getByRole('button', { name: '打开灯箱预览 j09-fail.png' }),
+    )
+    const lightbox = await screen.findByRole('dialog')
+    fireEvent.click(
+      within(lightbox).getByTestId('gallery-lightbox-inspect-sync'),
+    )
+    expect(onInspectStorageSync).toHaveBeenCalledTimes(2)
+    const lightboxJ09 = consumeConsoleHandoff(['J09'], { sessionEpoch: 1 })
+    expect(lightboxJ09?.payload.rel).toBe('2026-12-30/j09-fail.png')
+    expect(lightboxJ09?.payload.nodeId).toBe('wd-main')
   })
 })

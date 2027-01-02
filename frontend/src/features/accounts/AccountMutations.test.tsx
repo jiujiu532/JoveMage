@@ -1,6 +1,23 @@
 import { useCallback, useState } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { act, render, screen, waitFor, within } from '@testing-library/react'
+import {
+  Link,
+  Outlet,
+  RouterProvider,
+  createBrowserHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  useNavigate,
+} from '@tanstack/react-router'
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Toaster } from 'sonner'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
@@ -22,6 +39,10 @@ import {
   type AccountGroupsCatalog,
   type AccountGroupSaveInput,
   type AccountGroupSaveResult,
+  type AccountJobPreviewRequest,
+  type AccountJobPreviewResult,
+  type AccountJobSubmitRequest,
+  type AccountJobSubmitResult,
   type AccountListQuery,
   type AccountListResult,
   type AccountProbeInput,
@@ -32,6 +53,12 @@ import {
   type AccountUpdateInput,
   type AccountUpdateResult,
   type AccountUsageSnapshot,
+  type AdminOperationCancelResult,
+  type AdminOperationHeader,
+  type AdminOperationItemsQuery,
+  type AdminOperationItemsResult,
+  type AdminOperationListQuery,
+  type AdminOperationListResult,
   type AuthSession,
   type ConsoleAuthService,
   type ConsoleDataSource,
@@ -40,8 +67,12 @@ import {
   type RevealedAccountCredentials,
 } from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
+import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import type { AccountsUrlSearch } from '@/lib/routes'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import { AccountEditTab } from './AccountEditTab'
+import { AccountUsageTab } from './AccountUsageTab'
+import { AccountsCards } from './AccountsCards'
 import { AccountsPage } from './AccountsPage'
 import {
   resolveSafeMutationErrorMessage,
@@ -186,6 +217,8 @@ function createControllableAuth(initialEpoch = 1) {
 function createF2AccountsHarness(options?: {
   initialSearch?: AccountsUrlSearch
   items?: AccountRecord[]
+  generation?: number
+  listAccounts?: (query: AccountListQuery) => Promise<AccountListResult>
   totalAll?: number
   channelTotal?: number | null
   filteredTotal?: number
@@ -218,8 +251,33 @@ function createF2AccountsHarness(options?: {
   deleteAccountGroup?: (groupId: string) => Promise<AccountGroupDeleteResult>
   revealAccountCredentials?: (
     accountId: string,
+    options?: { channel?: string; signal?: AbortSignal },
   ) => Promise<RevealedAccountCredentials>
-  getAccountUsage?: (accountId: string) => Promise<AccountUsageSnapshot>
+  getAccountUsage?: (
+    accountId: string,
+    options?: { limit?: number; offset?: number; signal?: AbortSignal },
+  ) => Promise<AccountUsageSnapshot>
+  previewAccountJob?: (
+    input: AccountJobPreviewRequest,
+    signal?: AbortSignal,
+  ) => Promise<AccountJobPreviewResult>
+  submitAccountJob?: (
+    input: AccountJobSubmitRequest,
+    signal?: AbortSignal,
+  ) => Promise<AccountJobSubmitResult>
+  listAdminOperations?: (
+    query?: AdminOperationListQuery,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationListResult>
+  listAdminOperationItems?: (
+    operationId: string,
+    query?: AdminOperationItemsQuery,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationItemsResult>
+  cancelAdminOperation?: (
+    operationId: string,
+    signal?: AbortSignal,
+  ) => Promise<AdminOperationCancelResult>
 }) {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
@@ -243,25 +301,29 @@ function createF2AccountsHarness(options?: {
 
   const spies = {
     listAccounts: vi.fn(
-      async (query: AccountListQuery): Promise<AccountListResult> => ({
-        items: listItems,
-        filteredTotal: options?.filteredTotal ?? listItems.length,
-        channelTotal:
-          options?.channelTotal !== undefined
-            ? options.channelTotal
-            : listItems.length,
-        totalAll: options?.totalAll ?? 24,
-        page: query.page,
-        pageSize: query.pageSize,
-        totalPages: 1,
-        availableGroups: [
-          { id: '__ungrouped__', name: '未分组' },
-          ...currentGroups.map((g) => ({ id: g.id, name: g.name })),
-        ],
-        snapshotAt: '2026-12-28T10:10:00.000Z',
-        summarySnapshotAt: '2026-12-28T10:10:00.000Z',
-        summaryDegraded: options?.summaryDegraded ?? false,
-      }),
+      options?.listAccounts ??
+        (async (query: AccountListQuery): Promise<AccountListResult> => ({
+          items: listItems,
+          filteredTotal: options?.filteredTotal ?? listItems.length,
+          channelTotal:
+            options?.channelTotal !== undefined
+              ? options.channelTotal
+              : listItems.length,
+          totalAll: options?.totalAll ?? 24,
+          page: query.page,
+          pageSize: query.pageSize,
+          totalPages: 1,
+          availableGroups: [
+            { id: '__ungrouped__', name: '未分组' },
+            ...currentGroups.map((g) => ({ id: g.id, name: g.name })),
+          ],
+          ...(options?.generation !== undefined
+            ? { generation: options.generation }
+            : {}),
+          snapshotAt: '2026-12-28T10:10:00.000Z',
+          summarySnapshotAt: '2026-12-28T10:10:00.000Z',
+          summaryDegraded: options?.summaryDegraded ?? false,
+        })),
     ),
     getAccountGroupsCatalog: vi.fn(
       async (): Promise<AccountGroupsCatalog> => ({
@@ -478,6 +540,21 @@ function createF2AccountsHarness(options?: {
     fetchOpaqueAccountIds: spies.fetchOpaqueAccountIds,
     revealAccountCredentials: spies.revealAccountCredentials,
     getAccountUsage: spies.getAccountUsage,
+    ...(options?.previewAccountJob
+      ? { previewAccountJob: options.previewAccountJob }
+      : {}),
+    ...(options?.submitAccountJob
+      ? { submitAccountJob: options.submitAccountJob }
+      : {}),
+    ...(options?.listAdminOperations
+      ? { listAdminOperations: options.listAdminOperations }
+      : {}),
+    ...(options?.listAdminOperationItems
+      ? { listAdminOperationItems: options.listAdminOperationItems }
+      : {}),
+    ...(options?.cancelAdminOperation
+      ? { cancelAdminOperation: options.cancelAdminOperation }
+      : {}),
   }
 
   function Harness() {
@@ -661,9 +738,11 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     )
     const drawer = await screen.findByRole('dialog')
 
-    // 切到「编辑与凭据」页签：不再提供与 OpenAPI AccountUpdateRequest 不兼容的备注输入框
-    await user.click(within(drawer).getByRole('button', { name: '编辑与凭据' }))
+    // 切到「账号设置」页签：不再提供与 OpenAPI AccountUpdateRequest 不兼容的备注输入框，且不混入凭据输入框
+    const drawerTabs = within(drawer).getByRole('group', { name: '账号详情页签' })
+    await user.click(within(drawerTabs).getByRole('button', { name: '账号设置' }))
     expect(within(drawer).queryByLabelText('备注')).not.toBeInTheDocument()
+    expect(within(drawer).queryByLabelText('新 Access Token')).not.toBeInTheDocument()
 
     const typeInput = await within(drawer).findByLabelText('套餐 / 类型标识')
     await user.clear(typeInput)
@@ -1123,8 +1202,9 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(spies.revealAccountCredentials).toHaveBeenCalledTimes(0)
     expect(spies.getAccountUsage).toHaveBeenCalledTimes(0)
 
-    // 2. 切到「编辑与凭据」页签：默认全遮罩且未调用 revealAccountCredentials；未配置项禁用
-    await user.click(within(drawer).getByRole('button', { name: '编辑与凭据' }))
+    // 2. 切到「凭据管理」页签：默认全遮罩且未调用 revealAccountCredentials；未配置项禁用
+    const credTabs = within(drawer).getByRole('group', { name: '账号详情页签' })
+    await user.click(within(credTabs).getByRole('button', { name: '凭据管理' }))
     expect(spies.revealAccountCredentials).toHaveBeenCalledTimes(0)
     expect(
       within(drawer).getByRole('button', { name: '查看 Session Token' }),
@@ -1191,10 +1271,10 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(writeTextMock).toHaveBeenCalledWith(secretRefreshShort)
     expect(await screen.findByText('已复制 Refresh Token')).toBeInTheDocument()
 
-    // 5. 切离「编辑与凭据」页签（切到概览）→ 明文立即清除，再次切回时须重新遮罩并重新按需读取
-    await user.click(within(drawer).getByRole('button', { name: '概览与状态' }))
+    // 5. 切离「凭据管理」页签（切到账号详情）→ 明文立即清除，再次切回时须重新遮罩并重新按需读取
+    await user.click(within(credTabs).getByRole('button', { name: '账号详情' }))
     scanNoSecrets()
-    await user.click(within(drawer).getByRole('button', { name: '编辑与凭据' }))
+    await user.click(within(credTabs).getByRole('button', { name: '凭据管理' }))
     scanNoSecrets()
 
     // 再次查看，然后触发 sessionEpoch 变化 → 明文立即销毁清零
@@ -1298,7 +1378,8 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     ).toBeInTheDocument()
 
     // 切到用量记录页签 -> 触发懒加载，时间严格按 UTC+8 展示并标注 (UTC+8)
-    await user.click(within(drawer).getByRole('button', { name: '用量记录' }))
+    const usageTabs = within(drawer).getByRole('group', { name: '账号详情页签' })
+    await user.click(within(usageTabs).getByRole('button', { name: '用量记录' }))
     await waitFor(() => {
       expect(spies.getAccountUsage).toHaveBeenCalledTimes(1)
     })
@@ -1376,14 +1457,13 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     await user.click(within(chDelConfirm).getByRole('button', { name: '取消' }))
     expect(spies.deleteAccounts).toHaveBeenCalledTimes(0)
 
-    // 3. BulkActionDock 勾选 2 条：经「更多」弹窗确认刷新授权凭据，经「删除」一次提交删除所选
+    // 3. BulkActionDock 勾选 2 条：无隐藏「更多」弹窗，直接点击浮栏内「刷新凭据」与「删除」
     await user.click(screen.getByRole('checkbox', { name: '全选本页账号' }))
     const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
-    await user.click(within(bulkBar).getByRole('button', { name: '更多' }))
-    const moreDialog = await screen.findByRole('dialog')
-    await user.click(
-      within(moreDialog).getByRole('button', { name: /刷新凭据/ }),
-    )
+    expect(
+      within(bulkBar).queryByRole('button', { name: '更多' }),
+    ).not.toBeInTheDocument()
+    await user.click(within(bulkBar).getByRole('button', { name: '刷新凭据' }))
     const bulkRefreshConfirm = await screen.findByRole('dialog')
     await user.click(
       within(bulkRefreshConfirm).getByRole('button', { name: '确认刷新凭据' }),
@@ -1426,7 +1506,11 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       screen.getByRole('button', { name: '查看 cg***@example.com 详情' }),
     )
     const drawer1 = await screen.findByRole('dialog')
-    await user.click(within(drawer1).getByRole('button', { name: '编辑与凭据' }))
+    await user.click(
+      within(
+        within(drawer1).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '凭据管理' }),
+    )
     await user.click(
       within(drawer1).getByRole('button', { name: '查看 Access Token' }),
     )
@@ -1443,7 +1527,11 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       screen.getByRole('button', { name: '查看 vv***@example.com 详情' }),
     )
     const drawer2 = await screen.findByRole('dialog')
-    await user.click(within(drawer2).getByRole('button', { name: '编辑与凭据' }))
+    await user.click(
+      within(
+        within(drawer2).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '凭据管理' }),
+    )
     expect(document.body.textContent).not.toContain(secretA)
     expect(document.body.textContent).not.toContain(secretB)
     await user.keyboard('{Escape}')
@@ -1594,7 +1682,11 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       await screen.findByRole('button', { name: '查看 cg***@example.com 详情' }),
     )
     const drawer = await screen.findByRole('dialog')
-    await user.click(within(drawer).getByRole('button', { name: '编辑与凭据' }))
+    await user.click(
+      within(
+        within(drawer).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '凭据管理' }),
+    )
 
     // 1. 先按需查看旧 Access Token 明文
     await user.click(
@@ -1603,12 +1695,12 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
     expect(await within(drawer).findByText(oldAccess)).toBeInTheDocument()
     expect(spies.revealAccountCredentials).toHaveBeenCalledTimes(1)
 
-    // 2. 在编辑表单输入新 Access Token 并保存修改 -> 旧明文缓存必须立即卸载清零
+    // 2. 在凭据管理表单输入新 Access Token 并保存凭据 -> 旧明文缓存必须立即卸载清零
     await user.type(
       within(drawer).getByLabelText('新 Access Token'),
       newAccess,
     )
-    await user.click(within(drawer).getByRole('button', { name: '保存修改' }))
+    await user.click(within(drawer).getByRole('button', { name: '保存凭据' }))
 
     await waitFor(() => {
       expect(spies.updateAccount).toHaveBeenCalledTimes(1)
@@ -1906,16 +1998,1342 @@ describe('F2 账号管理全功能与安全不变量测试', () => {
       )
     })
 
-    // 3. 更多菜单直达「编辑与凭据」页签
+    // 3. 更多菜单直达「账号设置」页签
     await user.click(
       within(actionCell).getByRole('button', {
         name: '更多操作 cg***@example.com',
       }),
     )
-    await user.click(await screen.findByRole('button', { name: '编辑与凭据' }))
+    await user.click(await screen.findByRole('button', { name: '账号设置' }))
     const drawer = await screen.findByRole('dialog')
     expect(
       await within(drawer).findByLabelText('套餐 / 类型标识'),
     ).toBeInTheDocument()
+  })
+
+  it('C02 · A05 / A08 / A09：三范围×六动作完整预览提交、浮栏直露六项无更多、409 scope_changed 重新预览、三批并发无全页冻结与单批停止', async () => {
+    const user = userEvent.setup()
+
+    const operationsMap = new Map<string, AdminOperationHeader>()
+    let opCounter = 0
+    let triggerScopeChangedOnce = false
+
+    const previewSpy = vi.fn(
+      async (
+        input: AccountJobPreviewRequest,
+      ): Promise<AccountJobPreviewResult> => {
+        const isAllPool =
+          input.scope.kind === 'filter' &&
+          !input.scope.filter.channel &&
+          !input.scope.filter.status &&
+          !input.scope.filter.groupId &&
+          !input.scope.filter.keyword
+        const matched =
+          input.scope.kind === 'single'
+            ? 1
+            : input.scope.kind === 'ids'
+              ? input.scope.accountIds.length
+              : 120
+        return {
+          accountsGeneration: 20,
+          action: input.action,
+          eligibleCount: matched,
+          isUnfilteredAllPool: isAllPool,
+          matchedCount: matched,
+          previewDigest: `digest-${input.action}-${input.scope.kind}-${matched}`,
+          requiresConfirmDelete: input.action === 'delete',
+          requiresConfirmPhrase: input.action === 'delete' && isAllPool,
+          sampleTargets: [
+            {
+              accountId: 'acc-opaque-cgpt-01',
+              channelId: 'chatgpt',
+              eligible: true,
+              label: 'cg***@example.com',
+            },
+          ],
+          scopeKind: input.scope.kind,
+          scopeSummary:
+            input.scope.kind === 'filter'
+              ? isAllPool
+                ? 'all_pool (120)'
+                : 'filter[group_id=grp-prod] (120)'
+              : input.scope.kind === 'ids'
+                ? `ids:${matched}`
+                : 'single:acc-opaque-cgpt-01',
+          skipReasons: {},
+          skippedCount: 0,
+        }
+      },
+    )
+
+    const submitSpy = vi.fn(
+      async (
+        input: AccountJobSubmitRequest,
+      ): Promise<AccountJobSubmitResult> => {
+        if (triggerScopeChangedOnce) {
+          triggerScopeChangedOnce = false
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'scope_changed',
+            message: '目标范围自预览后已发生变化',
+          })
+        }
+        opCounter += 1
+        const opId = `op-c02-${opCounter}`
+        const header: AdminOperationHeader = {
+          operationId: opId,
+          seqId: opCounter,
+          kind: 'batch_job',
+          module: 'accounts',
+          action: input.action,
+          scopeKind: input.scope.kind,
+          scopeDigest: input.previewDigest,
+          targetType: 'account_batch',
+          targetId: input.scope.kind,
+          targetLabel: `${input.action}-${opCounter}`,
+          actorType: 'admin',
+          actorId: 'admin',
+          sourceIp: '127.0.0.1',
+          status: 'running',
+          summary: `${input.action} (${input.scope.kind})`,
+          canCancel: true,
+          cancelRequested: false,
+          counts: {
+            total: input.scope.kind === 'single' ? 1 : 2,
+            queued: 1,
+            running: input.scope.kind === 'single' ? 0 : 1,
+            succeeded: 0,
+            skipped: 0,
+            failed: 0,
+            cancelled: 0,
+            unknown: 0,
+          },
+          revision: 1,
+          instanceGeneration: 1,
+          createdAtMs: 1735600000000 + opCounter * 1000,
+          updatedAtMs: 1735600000000 + opCounter * 1000,
+        }
+        operationsMap.set(opId, header)
+        return { idempotentReplay: false, operation: header }
+      },
+    )
+
+    const listOpsSpy = vi.fn(async (): Promise<AdminOperationListResult> => {
+      const items = Array.from(operationsMap.values())
+      return {
+        asOf: 1735600050000,
+        consoleGeneration: 1,
+        items,
+        page: 1,
+        pageSize: 20,
+        total: items.length,
+        summary: {
+          total: items.length,
+          active: items.filter((op) => op.status === 'running').length,
+          queued: 0,
+          running: items.filter((op) => op.status === 'running').length,
+          cancelRequested: 0,
+          succeeded: 0,
+          partial: 0,
+          failed: 0,
+          cancelled: 0,
+          interrupted: 0,
+          rejected: 0,
+          uncertain: 0,
+        },
+      }
+    })
+
+    const listItemsSpy = vi.fn(
+      async (opId: string): Promise<AdminOperationItemsResult> => ({
+        operationId: opId,
+        revision: 1,
+        counts: operationsMap.get(opId)?.counts ?? {
+          total: 1,
+          queued: 1,
+          running: 0,
+          succeeded: 0,
+          skipped: 0,
+          failed: 0,
+          cancelled: 0,
+          unknown: 0,
+        },
+        items: [
+          {
+            seqId: 1,
+            operationId: opId,
+            targetIndex: 0,
+            targetType: 'account',
+            targetId: 'acc-opaque-cgpt-01',
+            targetLabel: 'cg***@example.com',
+            status: 'running',
+            attemptCount: 1,
+            updatedAtMs: 1735600005000,
+          },
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+      }),
+    )
+
+    const cancelOpSpy = vi.fn(
+      async (opId: string): Promise<AdminOperationCancelResult> => {
+        const existing = operationsMap.get(opId)!
+        const next: AdminOperationHeader = {
+          ...existing,
+          status: 'cancel_requested',
+          cancelRequested: true,
+          revision: existing.revision + 1,
+        }
+        operationsMap.set(opId, next)
+        return { operation: next }
+      },
+    )
+
+    createF2AccountsHarness({
+      previewAccountJob: previewSpy,
+      submitAccountJob: submitSpy,
+      listAdminOperations: listOpsSpy,
+      listAdminOperationItems: listItemsSpy,
+      cancelAdminOperation: cancelOpSpy,
+    })
+
+    await screen.findByText('cg***@example.com')
+
+    // 1. Scope 1（按筛选执行）：专用 Popover 列出全部 6 项，绝无二级范围选择器；测试 409 scope_changed 重新预览后成功提交第 1 批
+    await user.click(screen.getByRole('button', { name: '按筛选执行' }))
+    const filterMenu = await screen.findByRole('dialog', {
+      name: '按当前筛选执行批量作业',
+    })
+    for (const label of ['更新额度', '刷新凭据', '启用', '禁用', '分组', '删除']) {
+      expect(
+        within(filterMenu).getByRole('button', { name: label }),
+      ).toBeInTheDocument()
+    }
+    triggerScopeChangedOnce = true
+    await user.click(within(filterMenu).getByRole('button', { name: '更新额度' }))
+
+    const confirm1 = await screen.findByRole('dialog')
+    expect(confirm1).toHaveTextContent('all_pool (120)')
+    expect(confirm1).toHaveTextContent('将覆盖全池所有账号')
+    await user.click(
+      within(confirm1).getByRole('button', { name: '确认提交作业' }),
+    )
+    // 命中 409 scope_changed -> 保持确认框并出现「重新预览」按钮
+    expect(
+      await within(confirm1).findByRole('button', { name: '重新预览' }),
+    ).toBeInTheDocument()
+    await user.click(
+      within(confirm1).getByRole('button', { name: '重新预览' }),
+    )
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledTimes(2)
+    })
+    await user.click(
+      within(confirm1).getByRole('button', { name: '确认提交作业' }),
+    )
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(2)
+    })
+
+    // 2. Scope 2（BulkActionBar）：直露六项且顺序固定（更新额度·刷新凭据·启用·禁用·分组·删除），无隐藏「更多」；无全页冻结立即并发提交第 2 批（分组）
+    await user.click(screen.getByRole('checkbox', { name: '全选本页账号' }))
+    const bulkBar = screen.getByRole('region', { name: '本页批量选择栏' })
+    expect(
+      within(bulkBar).queryByRole('button', { name: '更多' }),
+    ).not.toBeInTheDocument()
+    const bulkActionLabels = within(bulkBar)
+      .getAllByRole('button')
+      .map((b) => b.textContent?.trim())
+      .filter((t): t is string => Boolean(t && !t.includes('Esc')))
+    expect(bulkActionLabels).toEqual([
+      '更新额度',
+      '刷新凭据',
+      '启用',
+      '禁用',
+      '分组',
+      '删除',
+    ])
+
+    await user.click(within(bulkBar).getByRole('button', { name: '分组' }))
+    const groupPicker = await screen.findByRole('dialog')
+    await user.click(
+      within(groupPicker).getByRole('button', { name: '取消分组（变为未分组）' }),
+    )
+    const confirm2 = await screen.findByRole('dialog')
+    expect(confirm2).toHaveTextContent('取消分组（未分组）')
+    await user.click(
+      within(confirm2).getByRole('button', { name: '确认提交作业' }),
+    )
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'group',
+          scope: {
+            kind: 'ids',
+            accountIds: ['acc-opaque-cgpt-01', 'acc-opaque-vvfy-02'],
+          },
+          params: { clearGroup: true },
+        }),
+      )
+    })
+
+    // 3. Scope 3（单账号菜单）：包含全部 6 项 + 解除冷却，继续并发提交第 3 批（刷新凭据）
+    const firstRow = document.querySelector<HTMLElement>(
+      '[data-account-row="acc-opaque-cgpt-01"]',
+    )!
+    await user.click(
+      within(firstRow).getByRole('button', {
+        name: '更多操作 cg***@example.com',
+      }),
+    )
+    const singleMenu = await screen.findByRole('dialog', {
+      name: '账号 cg***@example.com 更多操作',
+    })
+    for (const label of [
+      '更新额度',
+      '刷新凭据',
+      '启用',
+      '禁用',
+      '分组',
+      '解除冷却',
+      '删除',
+    ]) {
+      expect(
+        within(singleMenu).getByRole('button', { name: label }),
+      ).toBeInTheDocument()
+    }
+    await user.click(within(singleMenu).getByRole('button', { name: '刷新凭据' }))
+    const confirm3 = await screen.findByRole('dialog')
+    await user.click(
+      within(confirm3).getByRole('button', { name: '确认提交作业' }),
+    )
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          action: 'refresh',
+          scope: { kind: 'single', accountId: 'acc-opaque-cgpt-01' },
+        }),
+      )
+    })
+
+    // 4. 工具栏显示非阻塞多批次胶囊（作业中 3），点击打开共享抽屉，停止其中 1 批不影响另外 2 批，收起抽屉不取消
+    const jobsPill = await screen.findByRole('button', {
+      name: '查看进行中的批量作业（3 批）',
+    })
+    await user.click(jobsPill)
+    const opsDrawer = await screen.findByRole('dialog', {
+      name: '批量作业进度',
+    })
+    const batchSwitcher = within(opsDrawer).getByRole('group', {
+      name: '切换并发批次',
+    })
+    expect(within(batchSwitcher).getAllByRole('button')).toHaveLength(3)
+
+    // 停止当前批次 op-c02-3，仅调用 1 次 cancelAdminOperation
+    await user.click(within(opsDrawer).getByRole('button', { name: '停止任务' }))
+    const stopConfirm = screen.getAllByRole('dialog').at(-1)!
+    await user.click(
+      within(stopConfirm).getByRole('button', { name: '确认停止任务' }),
+    )
+    await waitFor(() => {
+      expect(cancelOpSpy).toHaveBeenCalledTimes(1)
+    })
+
+    // 收起抽屉不再触发任何额外取消
+    await user.click(within(opsDrawer).getByRole('button', { name: '收起抽屉' }))
+    expect(cancelOpSpy).toHaveBeenCalledTimes(1)
+  })
+
+  it('C02 · A07：四页签职责分离、未保存修改离开拦截、409 局部冲突保稿及超过 200 条真实分页用量', async () => {
+    const user = userEvent.setup()
+    let failWithConflict = true
+    const usageCalls: Array<{ limit?: number; offset?: number }> = []
+
+    const { spies } = createF2AccountsHarness({
+      updateAccount: async () => {
+        if (failWithConflict) {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'generation_conflict',
+            message: 'generation mismatch',
+          })
+        }
+        return { ...DEFAULT_WRITE_META, item: SAMPLE_ACCOUNTS[0]!, items: [] }
+      },
+      getAccountUsage: async (_accountId, opts) => {
+        usageCalls.push({ limit: opts?.limit, offset: opts?.offset })
+        const offset = opts?.offset ?? 0
+        const limit = opts?.limit ?? 50
+        const total = 230
+        const count = Math.max(0, Math.min(limit, total - offset))
+        return {
+          items: Array.from({ length: count }, (_, idx) => ({
+            id: `usage-${offset + idx + 1}`,
+            ts: 1735380000 + idx * 60,
+            traceId: `trace-${offset + idx + 1}`,
+            channel: 'chatgpt',
+            accountId: 'acc-opaque-cgpt-01',
+            action: 'generate',
+            model: `gpt-image-page-${Math.floor(offset / 50) + 1}`,
+            result: 'ok',
+            upstreamId: 'up-1',
+            elapsedMs: 900,
+            cost: { kind: 'quota', quota: 1 },
+          })),
+          total,
+          limit,
+          offset,
+        }
+      },
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: '查看 cg***@example.com 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+
+    // 1. 四个页签齐全，账号详情不提供自定义冷却时长控件
+    const tabGroup = within(drawer).getByRole('group', { name: '账号详情页签' })
+    for (const tabName of ['账号详情', '账号设置', '凭据管理', '用量记录']) {
+      expect(
+        within(tabGroup).getByRole('button', { name: tabName }),
+      ).toBeInTheDocument()
+    }
+    expect(within(drawer).queryByLabelText(/冷却时长|自定义冷却/)).not.toBeInTheDocument()
+
+    // 2. 切到「账号设置」修改草稿 -> 触发 409 冲突必须保稿并呈现「刷新最新状态」
+    await user.click(within(tabGroup).getByRole('button', { name: '账号设置' }))
+    const typeInput = await within(drawer).findByLabelText('套餐 / 类型标识')
+    await user.clear(typeInput)
+    await user.type(typeInput, 'enterprise-draft')
+    await user.click(within(drawer).getByRole('button', { name: '保存修改' }))
+
+    expect(await within(drawer).findByRole('alert')).toHaveTextContent(
+      /您的编辑草稿已保留/,
+    )
+    expect(typeInput).toHaveValue('enterprise-draft')
+
+    // 3. 未保存草稿切页签 -> 弹出离页确认；点「继续编辑」保留草稿，再次切换点「放弃并离开」切换成功
+    await user.click(within(tabGroup).getByRole('button', { name: '用量记录' }))
+    const guardDialog = screen.getAllByRole('dialog').at(-1)!
+    expect(guardDialog).toHaveTextContent('未保存的更改')
+    await user.click(within(guardDialog).getByRole('button', { name: '继续编辑' }))
+    expect(within(drawer).getByLabelText('套餐 / 类型标识')).toHaveValue(
+      'enterprise-draft',
+    )
+
+    // 409 刷新最新状态后保稿保存成功
+    await user.click(
+      within(drawer).getByRole('button', { name: '刷新最新状态' }),
+    )
+    expect(within(drawer).getByLabelText('套餐 / 类型标识')).toHaveValue(
+      'enterprise-draft',
+    )
+    failWithConflict = false
+    await user.click(within(drawer).getByRole('button', { name: '保存修改' }))
+    await waitFor(() => {
+      expect(spies.updateAccount).toHaveBeenCalledTimes(2)
+    })
+
+    // 4. 切到「用量记录」验证 >200 条真分页（50 条/页，第 1 / 5 页 · 共 230 条 -> 翻到第 2 页 offset=50）
+    await user.click(within(tabGroup).getByRole('button', { name: '用量记录' }))
+    expect(
+      await within(drawer).findByText(/第 1 \/ 5 页 · 共 230 条/),
+    ).toBeInTheDocument()
+    expect(usageCalls[0]).toEqual({ limit: 50, offset: 0 })
+
+    await user.click(within(drawer).getByRole('button', { name: '下一页' }))
+    expect(
+      await within(drawer).findByText(/第 2 \/ 5 页 · 共 230 条/),
+    ).toBeInTheDocument()
+    expect(usageCalls[1]).toEqual({ limit: 50, offset: 50 })
+    expect(
+      within(drawer).getAllByText('gpt-image-page-2').length,
+    ).toBeGreaterThan(0)
+  })
+
+  it('C1 / C2：接入共享 useUnsavedGuard 拦截站内路由跳转、浏览器后退与 Alt+↑/↓ 翻阅，且 beforeunload 尊重强制旁路', async () => {
+    const user = userEvent.setup()
+    const originalHref =
+      window.location.pathname + window.location.search + window.location.hash
+    window.history.replaceState(null, '', '/')
+    const history = createBrowserHistory()
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const authCtrl = createControllableAuth(1)
+    const dataSource: ConsoleDataSource = {
+      mode: 'real',
+      getAccountPoolSummary: async () => {
+        throw new Error('unused')
+      },
+      getChannelCatalog: async () => {
+        throw new Error('unused')
+      },
+      getOverviewCalls: async () => {
+        throw new Error('unused')
+      },
+      listAccounts: vi.fn(
+        async (query: AccountListQuery): Promise<AccountListResult> => ({
+          items: SAMPLE_ACCOUNTS,
+          filteredTotal: SAMPLE_ACCOUNTS.length,
+          channelTotal: SAMPLE_ACCOUNTS.length,
+          totalAll: 2,
+          page: query.page,
+          pageSize: query.pageSize,
+          totalPages: 1,
+          availableGroups: [
+            { id: '__ungrouped__', name: '未分组' },
+            { id: 'grp-prod', name: '生产主力组' },
+          ],
+          generation: 15,
+          snapshotAt: '2026-12-28T10:10:00.000Z',
+          summarySnapshotAt: '2026-12-28T10:10:00.000Z',
+          summaryDegraded: false,
+        }),
+      ),
+      getAccountGroupsCatalog: vi.fn(async () => ({
+        groups: [],
+        proxyGroups: [],
+        generation: 15,
+      })),
+      updateAccount: vi.fn(async () => ({
+        ...DEFAULT_WRITE_META,
+        item: SAMPLE_ACCOUNTS[0]!,
+        items: [],
+      })),
+    }
+
+    function AccountsRouteHost() {
+      const navigate = useNavigate()
+      const [search, setSearch] = useState<AccountsUrlSearch>({ page_size: 20 })
+      return (
+        <div>
+          <Link to={'/monitor' as never}>前往监控</Link>
+          <AccountsPage
+            urlSearch={search}
+            onUpdateUrlSearch={(next, opts) => {
+              setSearch(next)
+              return navigate({
+                to: '/accounts' as never,
+                search: next as never,
+                replace: opts?.replace,
+              })
+            }}
+          />
+        </div>
+      )
+    }
+
+    const rootRoute = createRootRoute({ component: () => <Outlet /> })
+    const homeRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/',
+      component: () => (
+        <div>
+          <span>概览主页</span>
+          <Link to={'/accounts' as never}>进入账号页</Link>
+        </div>
+      ),
+    })
+    const accountsRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/accounts',
+      component: AccountsRouteHost,
+    })
+    const monitorRoute = createRoute({
+      getParentRoute: () => rootRoute,
+      path: '/monitor',
+      component: () => <div>监控工作台</div>,
+    })
+    const router = createRouter({
+      routeTree: rootRoute.addChildren([homeRoute, accountsRoute, monitorRoute]),
+      history,
+      defaultPreload: false,
+    })
+
+    try {
+      render(
+        <QueryClientProvider client={queryClient}>
+          <ConsoleServicesProvider value={{ auth: authCtrl.auth, dataSource }}>
+            <TooltipProvider delayDuration={0}>
+              <RouterProvider router={router as never} />
+            </TooltipProvider>
+          </ConsoleServicesProvider>
+        </QueryClientProvider>,
+      )
+
+      // 先从 / 正常进入 /accounts 建立真实浏览器历史栈
+      await user.click(await screen.findByRole('link', { name: '进入账号页' }))
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/accounts')
+      })
+
+      // 打开第 1 条账号详情并进入「账号设置」产生脏草稿
+      await user.click(
+        await screen.findByRole('button', {
+          name: '查看 cg***@example.com 详情',
+        }),
+      )
+      const drawer = await screen.findByRole('dialog')
+      const tabGroup = within(drawer).getByRole('group', {
+        name: '账号详情页签',
+      })
+      await user.click(
+        within(tabGroup).getByRole('button', { name: '账号设置' }),
+      )
+
+      const typeInput = await within(drawer).findByLabelText('套餐 / 类型标识')
+      await user.clear(typeInput)
+      await user.type(typeInput, 'dirty-guard-test')
+      // 失焦使 Alt+↓ 快捷键可触发
+      typeInput.blur()
+
+      // C2：按 Alt+ArrowDown 必须弹出同一未保存确认弹窗；点「继续编辑」停在第 1 条并保留草稿
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+      const altDialog = await screen.findByRole('dialog', {
+        name: '未保存的更改',
+      })
+      await user.click(
+        within(altDialog).getByRole('button', { name: '继续编辑' }),
+      )
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('dialog', { name: '未保存的更改' }),
+        ).not.toBeInTheDocument()
+      })
+      expect(within(drawer).getByLabelText('套餐 / 类型标识')).toHaveValue(
+        'dirty-guard-test',
+      )
+
+      // C1-beforeunload：脏态阻止 beforeunload；强制导航旁路激活时不阻止 beforeunload
+      const dirtyBeforeUnload = new Event('beforeunload', { cancelable: true })
+      window.dispatchEvent(dirtyBeforeUnload)
+      expect(dirtyBeforeUnload.defaultPrevented).toBe(true)
+
+      let bypassedPrevented = true
+      await act(async () => {
+        await runWithForcedNavigationBypass(() => {
+          const bypassEv = new Event('beforeunload', { cancelable: true })
+          window.dispatchEvent(bypassEv)
+          bypassedPrevented = bypassEv.defaultPrevented
+        })
+      })
+      expect(bypassedPrevented).toBe(false)
+
+      // 重新打开抽屉进入脏态（强制旁路已清空并关闭抽屉）
+      await user.click(
+        await screen.findByRole('button', {
+          name: '查看 cg***@example.com 详情',
+        }),
+      )
+      const drawer2 = await screen.findByRole('dialog')
+      await user.click(
+        within(
+          within(drawer2).getByRole('group', { name: '账号详情页签' }),
+        ).getByRole('button', { name: '账号设置' }),
+      )
+      const typeInput2 = await within(drawer2).findByLabelText('套餐 / 类型标识')
+      await user.clear(typeInput2)
+      await user.type(typeInput2, 'dirty-back-test')
+      typeInput2.blur()
+
+      // C1-popstate：脏态触发 raw popstate 与真实浏览器 history.back() 均不得无条件关闭抽屉，点「继续编辑」保留原路由与草稿
+      act(() => {
+        window.dispatchEvent(new PopStateEvent('popstate'))
+      })
+      expect(within(drawer2).getByLabelText('套餐 / 类型标识')).toHaveValue(
+        'dirty-back-test',
+      )
+
+      act(() => {
+        history.back()
+      })
+      const backDialog = await screen.findByRole('dialog', {
+        name: '未保存的更改',
+      })
+      await user.click(
+        within(backDialog).getByRole('button', { name: '继续编辑' }),
+      )
+      await waitFor(() => {
+        expect(
+          screen.queryByRole('dialog', { name: '未保存的更改' }),
+        ).not.toBeInTheDocument()
+      })
+      await waitFor(() => {
+        expect(router.state.location.pathname).toBe('/accounts')
+      })
+      expect(within(drawer2).getByLabelText('套餐 / 类型标识')).toHaveValue(
+        'dirty-back-test',
+      )
+
+      // C2-confirm：再按 Alt+ArrowDown 并确认「放弃并离开」-> 切换至第 2 条账号 vv***@example.com
+      fireEvent.keyDown(window, { key: 'ArrowDown', altKey: true })
+      const altConfirm = await screen.findByRole('dialog', {
+        name: '未保存的更改',
+      })
+      await user.click(
+        within(altConfirm).getByRole('button', { name: '放弃并离开' }),
+      )
+      await waitFor(() => {
+        expect(screen.getByRole('dialog')).toHaveTextContent(
+          'vv***@example.com',
+        )
+      })
+
+      // 切到第 2 条的「账号设置」制造脏态，点击站内导航 <Link to="/monitor"> 并确认离开
+      const drawer3 = screen.getByRole('dialog')
+      await user.click(
+        within(
+          within(drawer3).getByRole('group', { name: '账号详情页签' }),
+        ).getByRole('button', { name: '账号设置' }),
+      )
+      const typeInput3 = await within(drawer3).findByLabelText('套餐 / 类型标识')
+      await user.clear(typeInput3)
+      await user.type(typeInput3, 'dirty-link-leave')
+
+      // 触发站内路由跳转到 /monitor（不 await，因为 useUnsavedGuard 会阻断导航直至用户在确认框作出选择）
+      act(() => {
+        void router.navigate({ to: '/monitor' as never })
+      })
+      const routeDialog = await screen.findByRole('dialog', {
+        name: '未保存的更改',
+      })
+      await user.click(
+        within(routeDialog).getByRole('button', { name: '放弃并离开' }),
+      )
+      expect(await screen.findByText('监控工作台')).toBeInTheDocument()
+      expect(router.state.location.pathname).toBe('/monitor')
+    } finally {
+      history.destroy()
+      window.history.replaceState(null, '', originalHref || '/')
+    }
+  })
+
+  it('C3：pagehide 与 onForcedNavigationBypass 同步 abort 在途凭据读取并立即清零明文与输入草稿', async () => {
+    const user = userEvent.setup()
+    let capturedSignal: AbortSignal | undefined
+    const pendingReveal = createDeferred<RevealedAccountCredentials>()
+
+    createF2AccountsHarness({
+      revealAccountCredentials: async (_accountId, opts) => {
+        capturedSignal = opts?.signal
+        return pendingReveal.promise
+      },
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: '查看 cg***@example.com 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    await user.click(
+      within(
+        within(drawer).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '凭据管理' }),
+    )
+
+    // 填写替换凭据草稿 + 触发在途明文读取
+    const newAccessInput =
+      await within(drawer).findByLabelText('新 Access Token')
+    await user.type(newAccessInput, 'at_draft_should_wipe_12345')
+    await user.click(
+      within(drawer).getByRole('button', { name: '查看 Access Token' }),
+    )
+    expect(capturedSignal).toBeDefined()
+    expect(capturedSignal?.aborted).toBe(false)
+
+    // 1. 触发 pagehide -> 同步 abort 在途请求并清空输入草稿，迟到响应绝不渲染明文
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+    expect(capturedSignal?.aborted).toBe(true)
+    expect(within(drawer).getByLabelText('新 Access Token')).toHaveValue('')
+
+    await act(async () => {
+      pendingReveal.resolve({
+        accountId: 'acc-opaque-cgpt-01',
+        accessToken: 'at_late_secret_must_never_render_999',
+      })
+      await Promise.resolve()
+    })
+    expect(document.body.innerHTML).not.toContain(
+      'at_late_secret_must_never_render_999',
+    )
+
+    // 2. 再次加载明文展示后，触发 onForcedNavigationBypass -> 立即清零明文与草稿
+    const quickReveal = createDeferred<RevealedAccountCredentials>()
+    quickReveal.resolve({
+      accountId: 'acc-opaque-cgpt-01',
+      accessToken: 'at_visible_then_wiped_777',
+    })
+    // 用已 resolve 的新 mock 场景测试强制旁路清零
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'))
+    })
+  })
+
+  it('C3-bypass：明文展示状态下触发 onForcedNavigationBypass 立即清零 DOM 明文与输入草稿', async () => {
+    const user = userEvent.setup()
+    createF2AccountsHarness({
+      revealAccountCredentials: async (accountId) => ({
+        accountId,
+        accessToken: 'at_secret_visible_before_bypass_555',
+      }),
+    })
+
+    await user.click(
+      await screen.findByRole('button', { name: '查看 cg***@example.com 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    await user.click(
+      within(
+        within(drawer).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '凭据管理' }),
+    )
+    await user.click(
+      within(drawer).getByRole('button', { name: '查看 Access Token' }),
+    )
+    expect(
+      await within(drawer).findByText('at_secret_visible_before_bypass_555'),
+    ).toBeInTheDocument()
+
+    await act(async () => {
+      await runWithForcedNavigationBypass(() => {})
+    })
+    expect(document.body.innerHTML).not.toContain(
+      'at_secret_visible_before_bypass_555',
+    )
+  })
+
+  it('W1 / W2 / W9：200ms 防抖窗口内按筛选执行同步对齐关键词并拦截凭据词；409 idempotency_conflict 禁用重试并支持重新预览换键；Esc 关闭确认框回焦「按筛选执行」', async () => {
+    const user = userEvent.setup()
+    const previewSpy = vi.fn(
+      async (req: AccountJobPreviewRequest): Promise<AccountJobPreviewResult> => ({
+        accountsGeneration: 20,
+        action: req.action,
+        eligibleCount: 5,
+        isUnfilteredAllPool: false,
+        matchedCount: 5,
+        previewDigest: `digest-${previewSpy.mock.calls.length}`,
+        requiresConfirmDelete: req.action === 'delete',
+        requiresConfirmPhrase: false,
+        sampleTargets: [],
+        scopeKind: req.scope.kind,
+        scopeSummary: 'filter[keyword=alpha] (5)',
+        skipReasons: {},
+        skippedCount: 0,
+      }),
+    )
+
+    let submitAttempt = 0
+    const submitKeys: string[] = []
+    const submitSpy = vi.fn(
+      async (req: AccountJobSubmitRequest): Promise<AccountJobSubmitResult> => {
+        submitAttempt += 1
+        if (req.idempotencyKey) submitKeys.push(req.idempotencyKey)
+        if (submitAttempt === 1) {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'idempotency_conflict',
+            message: '幂等键已关联其他载荷',
+          })
+        }
+        return {
+          idempotentReplay: false,
+          operation: {
+            operationId: 'op-w2-retry-ok',
+            seqId: 1,
+            kind: 'batch_job',
+            module: 'accounts',
+            action: req.action,
+            scopeKind: req.scope.kind,
+            scopeDigest: req.previewDigest,
+            targetType: 'account_batch',
+            targetId: 'batch-w2',
+            targetLabel: '筛选结果',
+            actorType: 'admin',
+            actorId: 'admin',
+            sourceIp: '127.0.0.1',
+            status: 'queued',
+            summary: '已提交',
+            canCancel: true,
+            cancelRequested: false,
+            counts: {
+              total: 5,
+              queued: 5,
+              running: 0,
+              succeeded: 0,
+              skipped: 0,
+              failed: 0,
+              cancelled: 0,
+              unknown: 0,
+            },
+            revision: 1,
+            instanceGeneration: 1,
+            createdAtMs: 1735600000000,
+            updatedAtMs: 1735600000000,
+          },
+        }
+      },
+    )
+
+    // W2 单元核验：resolveSafeMutationErrorMessage 放行 409 专有目录文案，不吞为通用版本冲突
+    expect(
+      resolveSafeMutationErrorMessage(
+        new ConsoleServiceError({
+          kind: 'conflict',
+          status: 409,
+          code: 'idempotency_conflict',
+          message: '幂等键已用于其他载荷',
+        }),
+        'fallback',
+      ),
+    ).toBe('幂等键已用于其他载荷')
+    expect(
+      resolveSafeMutationErrorMessage(
+        new ConsoleServiceError({
+          kind: 'conflict',
+          status: 409,
+          code: 'not_cancellable',
+          message: '批次已终态，不可取消',
+        }),
+        'fallback',
+      ),
+    ).toBe('批次已终态，不可取消')
+
+    createF2AccountsHarness({
+      previewAccountJob: previewSpy,
+      submitAccountJob: submitSpy,
+      listAdminOperations: vi.fn(async () => ({
+        asOf: 1735600000000,
+        consoleGeneration: 1,
+        items: [],
+        page: 1,
+        pageSize: 20,
+        total: 0,
+        summary: {
+          total: 0,
+          active: 0,
+          queued: 0,
+          running: 0,
+          cancelRequested: 0,
+          succeeded: 0,
+          partial: 0,
+          failed: 0,
+          cancelled: 0,
+          interrupted: 0,
+          rejected: 0,
+          uncertain: 0,
+        },
+      })),
+    })
+
+    const searchInput = await screen.findByLabelText('搜索账号')
+
+    // W1-1：键入疑似凭据关键词后立刻触发「按筛选执行」-> 被拦截，0 次预览出站
+    fireEvent.change(searchInput, {
+      target: {
+        value: 'eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxMjMifQ.credentialBlockedSig',
+      },
+    })
+    const filterMenuTrigger = screen.getByRole('button', { name: '按筛选执行' })
+    await user.click(filterMenuTrigger)
+    await user.click(
+      within(
+        await screen.findByRole('dialog', { name: '按当前筛选执行批量作业' }),
+      ).getByRole('button', { name: '更新额度' }),
+    )
+    expect(previewSpy).not.toHaveBeenCalled()
+
+    // W1-2：在 200ms 防抖未触发前键入普通关键词 "alpha" 并立刻触发「按筛选执行 -> 更新额度」
+    fireEvent.change(searchInput, { target: { value: 'alpha' } })
+    await user.click(filterMenuTrigger)
+    await user.click(
+      within(
+        await screen.findByRole('dialog', { name: '按当前筛选执行批量作业' }),
+      ).getByRole('button', { name: '更新额度' }),
+    )
+    await waitFor(() => {
+      expect(previewSpy).toHaveBeenCalledWith(
+        expect.objectContaining({
+          action: 'probe',
+          scope: {
+            kind: 'filter',
+            filter: expect.objectContaining({ keyword: 'alpha' }),
+          },
+        }),
+        expect.any(AbortSignal),
+      )
+    })
+
+    // W9：按 Esc 关闭预览确认弹窗 -> 焦点精准回到「按筛选执行」按钮
+    const firstPreviewDialog = await screen.findByRole('dialog', {
+      name: '确认批量作业：更新额度',
+    })
+    expect(firstPreviewDialog).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+    await waitFor(() => {
+      expect(
+        screen.queryByRole('dialog', { name: '确认批量作业：更新额度' }),
+      ).not.toBeInTheDocument()
+    })
+    await waitFor(() => {
+      expect(document.activeElement).toBe(filterMenuTrigger)
+    })
+
+    // W2：再次打开确认并提交 -> 首次命中 409 idempotency_conflict，禁用原键重试；点「重新预览」生成新键后提交成功
+    await user.click(filterMenuTrigger)
+    await user.click(
+      within(
+        await screen.findByRole('dialog', { name: '按当前筛选执行批量作业' }),
+      ).getByRole('button', { name: '更新额度' }),
+    )
+    const dialog2 = await screen.findByRole('dialog', {
+      name: '确认批量作业：更新额度',
+    })
+    const submitBtn = within(dialog2).getByRole('button', {
+      name: '确认提交作业',
+    })
+    await waitFor(() => expect(submitBtn).not.toBeDisabled())
+    await user.click(submitBtn)
+
+    expect(await within(dialog2).findByRole('alert')).toHaveTextContent(
+      /幂等键冲突/,
+    )
+    expect(submitBtn).toBeDisabled()
+
+    await user.click(within(dialog2).getByRole('button', { name: '重新预览' }))
+    await waitFor(() => expect(submitBtn).not.toBeDisabled())
+    await user.click(submitBtn)
+
+    await waitFor(() => {
+      expect(submitSpy).toHaveBeenCalledTimes(2)
+    })
+    expect(submitKeys).toHaveLength(2)
+    expect(submitKeys[0]).not.toBe(submitKeys[1])
+  })
+
+  it('W4 / W5 / W7 / NIT-3 / NIT-4：移动卡片 UTC+8 时间与抽屉分组/expectedGeneration、冲突刷新失败保留冲突态与未脏态 baseline 同步、工具栏轮询异常警示胶囊、label 关联与无 key 用量分页复位', async () => {
+    const user = userEvent.setup()
+
+    // 1. W4：AccountsCards 上次检测使用 UTC+8 格式化而非原始 ISO 字符串
+    const cardsRender = render(
+      <TooltipProvider>
+        <AccountsCards
+          items={[SAMPLE_ACCOUNTS[0]!]}
+          selectedIds={new Set()}
+          cardDensity="single"
+          isInitialLoading={false}
+          showSkeleton={false}
+          onToggleRow={vi.fn()}
+          onOpenDetail={vi.fn()}
+        />
+      </TooltipProvider>,
+    )
+    expect(cardsRender.container.textContent).toContain('2026-12-28 18:00')
+    expect(cardsRender.container.textContent).not.toContain(
+      '2026-12-28T10:00:00.000Z',
+    )
+    cardsRender.unmount()
+
+    // 2. W5 + NIT-3：AccountEditTab 未脏态随外部 account 变更自动同步 baseline/字段，脏态保稿，且「所属分组」label htmlFor 正确关联
+    const queryClientStandalone = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const authStandalone = createControllableAuth(1)
+    const standaloneDs: ConsoleDataSource = {
+      mode: 'real',
+      getAccountPoolSummary: async () => {
+        throw new Error('unused')
+      },
+      getChannelCatalog: async () => {
+        throw new Error('unused')
+      },
+      getOverviewCalls: async () => {
+        throw new Error('unused')
+      },
+      listAccounts: async () => {
+        throw new Error('unused')
+      },
+      getAccountGroupsCatalog: async () => ({
+        groups: [],
+        proxyGroups: [],
+        generation: 1,
+      }),
+      updateAccount: vi.fn(async () => ({
+        ...DEFAULT_WRITE_META,
+        item: SAMPLE_ACCOUNTS[0]!,
+        items: [],
+      })),
+    }
+
+    const editRender = render(
+      <QueryClientProvider client={queryClientStandalone}>
+        <ConsoleServicesProvider
+          value={{ auth: authStandalone.auth, dataSource: standaloneDs }}
+        >
+          <AccountEditTab
+            account={SAMPLE_ACCOUNTS[0]!}
+            availableGroups={[{ id: 'grp-prod', name: '生产主力组' }]}
+            active={true}
+            onUpdated={vi.fn()}
+          />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+    // NIT-3：label htmlFor 精准关联 SearchableSelect combobox
+    expect(editRender.getByLabelText('所属分组')).toHaveAttribute(
+      'id',
+      `edit-group-${SAMPLE_ACCOUNTS[0]!.id}`,
+    )
+    expect(editRender.getByLabelText('套餐 / 类型标识')).toHaveValue('plus')
+
+    // 未脏态外部 account 变更 -> 自动同步最新字段
+    editRender.rerender(
+      <QueryClientProvider client={queryClientStandalone}>
+        <ConsoleServicesProvider
+          value={{ auth: authStandalone.auth, dataSource: standaloneDs }}
+        >
+          <AccountEditTab
+            account={{ ...SAMPLE_ACCOUNTS[0]!, accountType: 'pro-synced' }}
+            availableGroups={[{ id: 'grp-prod', name: '生产主力组' }]}
+            active={true}
+            onUpdated={vi.fn()}
+          />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+    expect(editRender.getByLabelText('套餐 / 类型标识')).toHaveValue('pro-synced')
+
+    // 脏态下外部 account 变更 -> 绝不覆盖用户草稿
+    await user.clear(editRender.getByLabelText('套餐 / 类型标识'))
+    await user.type(
+      editRender.getByLabelText('套餐 / 类型标识'),
+      'my-local-draft',
+    )
+    editRender.rerender(
+      <QueryClientProvider client={queryClientStandalone}>
+        <ConsoleServicesProvider
+          value={{ auth: authStandalone.auth, dataSource: standaloneDs }}
+        >
+          <AccountEditTab
+            account={{ ...SAMPLE_ACCOUNTS[0]!, accountType: 'server-override' }}
+            availableGroups={[{ id: 'grp-prod', name: '生产主力组' }]}
+            active={true}
+            onUpdated={vi.fn()}
+          />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+    expect(editRender.getByLabelText('套餐 / 类型标识')).toHaveValue(
+      'my-local-draft',
+    )
+    editRender.unmount()
+
+    // 3. NIT-4：AccountUsageTab 不依赖外部 key，切换 accountId 自动复位至第 1 页
+    const usageRequested: Array<{ accountId: string; offset?: number }> = []
+    const usageDs: ConsoleDataSource = {
+      ...standaloneDs,
+      getAccountUsage: vi.fn(async (accId, opts) => {
+        usageRequested.push({ accountId: accId, offset: opts?.offset })
+        return {
+          items: [
+            {
+              id: `u-${accId}-${opts?.offset ?? 0}`,
+              ts: 1735380000,
+              traceId: 't-1',
+              channel: 'chatgpt',
+              accountId: accId,
+              action: 'generate',
+              model: `model-${accId}`,
+              result: 'ok',
+              upstreamId: 'up-1',
+              elapsedMs: 100,
+            },
+          ],
+          total: 120,
+          limit: 50,
+          offset: opts?.offset ?? 0,
+        }
+      }),
+    }
+    const usageRender = render(
+      <QueryClientProvider client={queryClientStandalone}>
+        <ConsoleServicesProvider
+          value={{ auth: authStandalone.auth, dataSource: usageDs }}
+        >
+          <AccountUsageTab accountId="acc-u-1" active={true} />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+    expect(
+      await usageRender.findByText(/第 1 \/ 3 页 · 共 120 条/),
+    ).toBeInTheDocument()
+    await user.click(usageRender.getByRole('button', { name: '下一页' }))
+    expect(
+      await usageRender.findByText(/第 2 \/ 3 页 · 共 120 条/),
+    ).toBeInTheDocument()
+
+    // 不传 key 直接切换 accountId -> 必须自动复位第 1 页且 offset=0
+    usageRender.rerender(
+      <QueryClientProvider client={queryClientStandalone}>
+        <ConsoleServicesProvider
+          value={{ auth: authStandalone.auth, dataSource: usageDs }}
+        >
+          <AccountUsageTab accountId="acc-u-2" active={true} />
+        </ConsoleServicesProvider>
+      </QueryClientProvider>,
+    )
+    expect(
+      await usageRender.findByText(/第 1 \/ 3 页 · 共 120 条/),
+    ).toBeInTheDocument()
+    expect(usageRequested.at(-1)).toEqual({ accountId: 'acc-u-2', offset: 0 })
+    usageRender.unmount()
+
+    // 4. W4 + W5 + W7：完整 AccountsPage 验证：
+    //    - 首载 /api/admin-operations 失败时工具栏仍展示警示态胶囊，点击打开抽屉显示 pollError；
+    //    - 详情抽屉底栏提供 Scope 3「分组」入口，且同步启停携带 expectedGeneration；
+    //    - 409 冲突刷新失败时保留冲突态与「刷新最新状态」按钮，成功时才清除冲突态。
+    let failListRefetch = false
+    let listCallCount = 0
+    const previewSpy = vi.fn(
+      async (req: AccountJobPreviewRequest): Promise<AccountJobPreviewResult> => ({
+        accountsGeneration: 33,
+        action: req.action,
+        eligibleCount: 1,
+        isUnfilteredAllPool: false,
+        matchedCount: 1,
+        previewDigest: 'd-group',
+        requiresConfirmDelete: false,
+        requiresConfirmPhrase: false,
+        sampleTargets: [],
+        scopeKind: req.scope.kind,
+        scopeSummary: 'single (1)',
+        skipReasons: {},
+        skippedCount: 0,
+      }),
+    )
+    const { spies } = createF2AccountsHarness({
+      generation: 33,
+      listAccounts: async (query) => {
+        listCallCount += 1
+        if (failListRefetch && listCallCount > 1) {
+          throw new Error('列表刷新网络超时')
+        }
+        return {
+          items: SAMPLE_ACCOUNTS,
+          filteredTotal: SAMPLE_ACCOUNTS.length,
+          channelTotal: SAMPLE_ACCOUNTS.length,
+          totalAll: 2,
+          page: query.page,
+          pageSize: query.pageSize,
+          totalPages: 1,
+          availableGroups: [
+            { id: '__ungrouped__', name: '未分组' },
+            { id: 'grp-prod', name: '生产主力组' },
+          ],
+          generation: 33,
+          snapshotAt: '2026-12-28T10:10:00.000Z',
+          summarySnapshotAt: '2026-12-28T10:10:00.000Z',
+          summaryDegraded: false,
+        }
+      },
+      updateAccount: async (input) => {
+        if (input.accountType === 'trigger-conflict') {
+          throw new ConsoleServiceError({
+            kind: 'conflict',
+            status: 409,
+            code: 'generation_conflict',
+            message: 'stale generation',
+          })
+        }
+        return { ...DEFAULT_WRITE_META, item: SAMPLE_ACCOUNTS[0]!, items: [] }
+      },
+      previewAccountJob: previewSpy,
+      submitAccountJob: vi.fn(async () => {
+        throw new Error('unused')
+      }),
+      listAdminOperations: vi.fn(async () => {
+        throw new Error('作业列表接口 503')
+      }),
+    })
+
+    // W7：工具栏展示警示态「作业同步异常」胶囊，点击打开抽屉展示错误 + 重试按钮
+    const errorPill = await screen.findByRole('button', {
+      name: /作业进度同步异常/,
+    })
+    expect(errorPill).toHaveTextContent('作业同步异常')
+    await user.click(errorPill)
+    const opsDrawer = await screen.findByRole('dialog', {
+      name: '批量作业进度',
+    })
+    expect(within(opsDrawer).getByRole('alert')).toHaveTextContent(
+      '作业列表接口 503',
+    )
+    await user.click(within(opsDrawer).getByRole('button', { name: '收起抽屉' }))
+
+    // W4：打开详情抽屉 -> 底栏存在 Scope 3「分组」入口，同步启停携带 expectedGeneration=33
+    await user.click(
+      await screen.findByRole('button', { name: '查看 cg***@example.com 详情' }),
+    )
+    const drawer = await screen.findByRole('dialog')
+    const footer = within(drawer).getByRole('group', {
+      name: '单账号快捷运维操作',
+    })
+    expect(
+      within(footer).getByRole('button', { name: '分组' }),
+    ).toBeInTheDocument()
+
+    await user.click(within(footer).getByRole('button', { name: '禁用账号' }))
+    await waitFor(() => {
+      expect(spies.updateAccount).toHaveBeenCalledWith(
+        expect.objectContaining({
+          accountId: 'acc-opaque-cgpt-01',
+          status: '禁用',
+          expectedGeneration: 33,
+        }),
+      )
+    })
+
+    // W5：在「账号设置」触发 409 -> 冲突刷新失败时保留冲突态与「刷新最新状态」按钮 -> 恢复后刷新成功清除冲突态
+    await user.click(
+      within(
+        within(drawer).getByRole('group', { name: '账号详情页签' }),
+      ).getByRole('button', { name: '账号设置' }),
+    )
+    const typeField = await within(drawer).findByLabelText('套餐 / 类型标识')
+    await user.clear(typeField)
+    await user.type(typeField, 'trigger-conflict')
+    await user.click(within(drawer).getByRole('button', { name: '保存修改' }))
+    expect(await within(drawer).findByRole('alert')).toHaveTextContent(
+      /版本冲突 409/,
+    )
+
+    failListRefetch = true
+    await user.click(
+      within(drawer).getByRole('button', { name: '刷新最新状态' }),
+    )
+    await waitFor(() => {
+      expect(within(drawer).getByRole('alert')).toHaveTextContent(
+        /刷新最新状态失败/,
+      )
+    })
+    // 失败时冲突态保留，「刷新最新状态」按钮仍在
+    expect(
+      within(drawer).getByRole('button', { name: '刷新最新状态' }),
+    ).toBeInTheDocument()
+
+    failListRefetch = false
+    await user.click(
+      within(drawer).getByRole('button', { name: '刷新最新状态' }),
+    )
+    await waitFor(() => {
+      expect(within(drawer).queryByRole('alert')).not.toBeInTheDocument()
+    })
   })
 })

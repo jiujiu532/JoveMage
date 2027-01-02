@@ -32,6 +32,12 @@ import {
   useIsMobileViewport,
 } from '@/hooks/useMediaQuery'
 import { useUnsavedGuard } from '@/hooks/useUnsavedGuard'
+import {
+  canTriggerConsoleHandoff,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+  useConsoleReturnRestore,
+} from '@/lib/consoleHandoff'
 import { isValidGeneration } from '@/lib/ipPolicyValidation'
 import {
   ALLOWED_KEYS_PAGE_SIZES,
@@ -106,6 +112,10 @@ export interface KeysPageProps {
     next: KeysUrlSearch,
     options?: { replace?: boolean },
   ) => void | Promise<unknown>
+  /** C03 J07 跨页跳转回调：查看密钥修改历史（仅传稳定密钥 ID，严禁传明文） */
+  onViewKeyHistory?: (keyId: string) => void | Promise<unknown>
+  /** C04 J06 跨页跳转回调：按稳定密钥 ID 跳转调用日志查看该密钥请求（严禁传明文） */
+  onViewKeyCalls?: (keyId: string) => void | Promise<unknown>
 }
 
 interface ScopedState<T> {
@@ -190,7 +200,12 @@ const KEYS_COLUMN_OPTIONS: readonly TableColumnMenuOption[] = [
   { id: 'actions', label: '操作', locked: true },
 ]
 
-export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
+export function KeysPage({
+  urlSearch,
+  onUpdateUrlSearch,
+  onViewKeyHistory,
+  onViewKeyCalls,
+}: KeysPageProps) {
   const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
   const queryClient = useQueryClient()
@@ -758,6 +773,161 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
     setConflictScoped(null)
     currentDraftRef.current = null
   }, [])
+
+  const canTriggerJ07 =
+    Boolean(onViewKeyHistory) && canTriggerConsoleHandoff('J07')
+  const canTriggerJ06 =
+    Boolean(onViewKeyCalls) && canTriggerConsoleHandoff('J06')
+
+  const [pendingReturnTarget, setPendingReturnTarget] = useState<{
+    epoch: number
+    status: KeysStatusFilter
+    page: number
+    pageSize: KeysPageSize
+  } | null>(null)
+
+  const handleViewKeyHistory = useCallback(
+    (item: ApiKeyRecord) => {
+      if (!onViewKeyHistory || !canTriggerConsoleHandoff('J07')) return
+      const runJump = () => {
+        const scrollContainerSelector = isMobile
+          ? '[data-slot="app-canvas"]'
+          : '[data-slot="table-scroll"]'
+        const scrollTop = isMobile
+          ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+              ?.scrollTop ?? 0)
+          : (listScrollRef.current?.scrollTop ?? 0)
+        saveConsoleReturnSnapshot(
+          '/keys',
+          {
+            filters: { status },
+            page: urlPage,
+            pageSize,
+            scrollTop,
+            scrollContainerSelector,
+            focusTargetId: `key-history-trigger:${item.id}`,
+          },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        // J07 严禁传递密钥明文或前缀，仅传递稳定不透明 key.id
+        const published = publishConsoleHandoff(
+          { flowId: 'J07', targetType: 'api_key', targetId: item.id },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        if (!published) return
+        closeDrawerImmediate()
+        void onViewKeyHistory(item.id)
+      }
+      guard.requestGuardedAction(runJump)
+    },
+    [
+      onViewKeyHistory,
+      status,
+      urlPage,
+      pageSize,
+      isMobile,
+      closeDrawerImmediate,
+      guard,
+    ],
+  )
+
+  const handleViewKeyCalls = useCallback(
+    (item: ApiKeyRecord) => {
+      if (!onViewKeyCalls || !canTriggerConsoleHandoff('J06')) return
+      const runJump = () => {
+        const scrollContainerSelector = isMobile
+          ? '[data-slot="app-canvas"]'
+          : '[data-slot="table-scroll"]'
+        const scrollTop = isMobile
+          ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+              ?.scrollTop ?? 0)
+          : (listScrollRef.current?.scrollTop ?? 0)
+        saveConsoleReturnSnapshot(
+          '/keys',
+          {
+            filters: { status },
+            page: urlPage,
+            pageSize,
+            scrollTop,
+            scrollContainerSelector,
+            focusTargetId: isMobile
+              ? `key-calls-trigger:${item.id}`
+              : `key-history-trigger:${item.id}`,
+          },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        // J06 严禁传递密钥明文或前缀，仅传递稳定不透明 key.id（轮换后历史归属不变）
+        const published = publishConsoleHandoff(
+          { flowId: 'J06', keyId: item.id },
+          { sessionEpoch: sessionEpochRef.current },
+        )
+        if (!published) return
+        closeDrawerImmediate()
+        void onViewKeyCalls(item.id)
+      }
+      guard.requestGuardedAction(runJump)
+    },
+    [
+      onViewKeyCalls,
+      status,
+      urlPage,
+      pageSize,
+      isMobile,
+      closeDrawerImmediate,
+      guard,
+    ],
+  )
+
+  const activeReturnTarget =
+    pendingReturnTarget && pendingReturnTarget.epoch === session.sessionEpoch
+      ? pendingReturnTarget
+      : null
+  const keysReturnPageMatched =
+    !activeReturnTarget ||
+    urlPage === activeReturnTarget.page ||
+    (activeReturnTarget.page > statusTotalPages &&
+      urlPage === statusTotalPages)
+  const keysReturnTargetMatched =
+    !activeReturnTarget ||
+    (status === activeReturnTarget.status &&
+      pageSize === activeReturnTarget.pageSize &&
+      keysReturnPageMatched)
+  const keysReturnDomReady =
+    Boolean(keysQuery.data) && !keysQuery.isFetching && keysReturnTargetMatched
+
+  useConsoleReturnRestore('/keys', {
+    sessionEpoch: session.sessionEpoch,
+    ready: session.authenticated,
+    domReady: keysReturnDomReady,
+    onRestoreSnapshot: (snapshot) => {
+      const nextStatus: KeysStatusFilter =
+        snapshot.filters.status === 'enabled' ||
+        snapshot.filters.status === 'disabled'
+          ? snapshot.filters.status
+          : 'all'
+      const nextPageSize = parseKeysPageSize(snapshot.pageSize) ?? pageSize
+      const nextPage =
+        typeof snapshot.page === 'number' && snapshot.page >= 1
+          ? snapshot.page
+          : 1
+      setPendingReturnTarget({
+        epoch: sessionEpochRef.current,
+        status: nextStatus,
+        page: nextPage,
+        pageSize: nextPageSize,
+      })
+      void runWithoutGuardRef.current(() =>
+        onUpdateUrlSearch(
+          buildKeysSearch({
+            status: nextStatus,
+            page: nextPage,
+            pageSize: nextPageSize,
+          }),
+          { replace: true },
+        ),
+      )
+    },
+  })
 
   const handleOpenCreate = () => {
     guard.requestGuardedAction(openCreateDrawerImmediate)
@@ -1896,7 +2066,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
               </Button>
             </div>
 
-            <div role="status" aria-live="polite">
+            <div role="status" aria-live="polite" className="min-w-0 max-w-full">
               <StatPills
                 ariaLabel="应用密钥统计"
                 items={statPillItems}
@@ -1993,7 +2163,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
 
             {/* DawmUI 四象限工具栏 Row 2：无横线，左独立 28px 竖条只读统计胶囊（150ms 延迟骨架），右 28px 维护簇（刷新 + 视图） */}
             <div className="flex flex-wrap items-center justify-between gap-2">
-              <div role="status" aria-live="polite">
+              <div role="status" aria-live="polite" className="min-w-0 max-w-full">
                 <StatPills
                   ariaLabel="应用密钥统计"
                   items={statPillItems}
@@ -2166,6 +2336,7 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
       >
         <div
           ref={listScrollRef}
+          data-slot="table-scroll"
           role="region"
           aria-label="应用密钥列表"
           aria-busy={isInitialLoading}
@@ -2233,6 +2404,10 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                 onRequestToggle={handleRequestToggle}
                 onRequestRotate={handleRequestRotate}
                 onRequestDelete={handleRequestDelete}
+                onViewHistory={
+                  canTriggerJ07 ? handleViewKeyHistory : undefined
+                }
+                onViewCalls={canTriggerJ06 ? handleViewKeyCalls : undefined}
               />
             )
           ) : (
@@ -2250,6 +2425,10 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
                 onRequestToggle={handleRequestToggle}
                 onRequestRotate={handleRequestRotate}
                 onRequestDelete={handleRequestDelete}
+                onViewHistory={
+                  canTriggerJ07 ? handleViewKeyHistory : undefined
+                }
+                onViewCalls={canTriggerJ06 ? handleViewKeyCalls : undefined}
               />
               {isEmpty && (
                 <EmptyState
@@ -2309,6 +2488,8 @@ export function KeysPage({ urlSearch, onUpdateUrlSearch }: KeysPageProps) {
           void handleSubmitEdit(baseItem, baseGen, patchFields)
         }
         onRefreshVerify={handleRefreshVerifyFromDrawer}
+        onViewHistory={canTriggerJ07 ? handleViewKeyHistory : undefined}
+        onViewCalls={canTriggerJ06 ? handleViewKeyCalls : undefined}
       />
 
       {/* 一次性明文密钥展示弹窗（纯局部状态，关闭/切会话/离页/pagehide/BFCache 即清） */}

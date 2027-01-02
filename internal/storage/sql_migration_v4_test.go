@@ -39,8 +39,8 @@ func TestOpsP6_SchemaV4FreshInitColumnsIndexesAndExplainPlans(t *testing.T) {
 	}
 	defer func() { _ = store.Close() }()
 
-	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-		t.Fatalf("schema_version = %d, want 5", store.SchemaVersion())
+	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+		t.Fatalf("schema_version = %d, want 6", store.SchemaVersion())
 	}
 	if store.MaintenanceEpoch() != 1 {
 		t.Fatalf("initial MaintenanceEpoch = %d, want 1", store.MaintenanceEpoch())
@@ -272,8 +272,8 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-			t.Fatalf("v1->current schema_version = %d, want 5", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+			t.Fatalf("v1->current schema_version = %d, want 6", store.SchemaVersion())
 		}
 		if err := verifyRequiredSchemaColumns(ctx, store.DB(), BackendSQLite); err != nil {
 			t.Fatalf("v1->v4 missing columns: %v", err)
@@ -300,8 +300,8 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-			t.Fatalf("v2->current schema_version = %d, want 5", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+			t.Fatalf("v2->current schema_version = %d, want 6", store.SchemaVersion())
 		}
 		var task ImageTaskRow
 		if err := store.DB().Where("task_id = ?", "legacy_v2_task_01").First(&task).Error; err != nil {
@@ -357,9 +357,9 @@ func TestOpsP6_SchemaV1V2V3ToV4UpgradesPreserveExistingTasksAndSurviveCrash(t *t
 		if err != nil {
 			t.Fatalf("resume v3->v4 upgrade failed: %v", err)
 		}
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
 			_ = store.Close()
-			t.Fatalf("resumed v3->current schema_version = %d, want 5", store.SchemaVersion())
+			t.Fatalf("resumed v3->current schema_version = %d, want 6", store.SchemaVersion())
 		}
 		if err := verifyRequiredSchemaColumns(ctx, store.DB(), BackendSQLite); err != nil {
 			_ = store.Close()
@@ -782,6 +782,11 @@ func seedLegacyV3SQLiteWithTasks(t *testing.T, dbPath, instID string) {
 	}
 	defer func() { _ = rawDB.Close() }()
 	stmts := []string{
+		`DROP TABLE IF EXISTS jm_admin_operations`,
+		`DROP TABLE IF EXISTS jm_admin_operation_items`,
+		`DROP TABLE IF EXISTS jm_admin_operation_events`,
+		`DROP TABLE IF EXISTS jm_call_records`,
+		`ALTER TABLE jm_restore_state DROP COLUMN console_generation`,
 		`DROP TABLE IF EXISTS jm_call_stats`,
 		`DROP TABLE IF EXISTS jm_call_stats_state`,
 		`DROP INDEX IF EXISTS idx_jm_image_tasks_recovery_due`,
@@ -992,6 +997,7 @@ func TestOpsP6_BatchSchemaMetadataDialectSQLAndMigrationTimeout(t *testing.T) {
 		expected := map[string][]string{
 			TableGalleryItems: requiredGalleryV3Columns,
 			TableImageTasks:   requiredImageTasksV4Columns,
+			TableRestoreState: requiredRestoreStateV6Columns,
 		}
 		for _, spec := range businessSchemaSpecs() {
 			if len(spec.AdditiveColumns) == 0 {

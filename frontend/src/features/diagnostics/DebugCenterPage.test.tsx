@@ -29,6 +29,14 @@ import {
   type ResolvePendingVerificationResult,
 } from '@/contracts/console'
 import { ConsoleServicesProvider } from '@/contracts/context'
+import {
+  clearAllConsoleHandoffsAndReturnState,
+  clearConsoleHandoff,
+  consumeConsoleHandoff,
+  consumeConsoleReturnSnapshot,
+  hasPendingReturnSnapshot,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { clearOpsHandoff, setOpsHandoff } from '@/lib/opsHandoff'
 import {
   readPendingVerificationsPageSizePreference,
@@ -2410,5 +2418,228 @@ describe('DebugCenterPage（单图检测与待核验二段页签工作台）', (
         within(header).getByRole('button', { name: '待核验 1' }),
       ).toBeInTheDocument()
     })
+  })
+
+  it('C04 · J13：待核验行操作与裁决完成后均可经 J13 跳往 /task-logs 定位裁决审计记录，且绝不泄露 resolution_token', async () => {
+    clearConsoleHandoff()
+    const user = userEvent.setup()
+    const onViewResolutionHistory = vi.fn()
+    let resolved = false
+
+    renderDebugCenter({
+      session: { sessionEpoch: 1 },
+      pageProps: {
+        onViewResolutionHistory,
+      },
+      listPendingVerifications: async () => ({
+        items: resolved
+          ? []
+          : [
+              makePendingRow({
+                taskId: 'task-j13-audit-01',
+                resolutionToken: 'RTOK_J13_MUST_NOT_LEAK',
+              }),
+            ],
+        total: resolved ? 0 : 1,
+        page: 1,
+        pageSize: 50,
+        asOf: '2026-12-30T09:00:00Z',
+      }),
+      resolvePendingVerification: async (input) => {
+        resolved = true
+        return {
+          item: {
+            taskId: input.taskId,
+            source: 'image_task',
+            callerKind: 'admin_diagnostic',
+            callerLabel: '管理员单图诊断',
+            operation: 'generate',
+            channelId: 'chatgpt',
+            lineId: 'codex',
+            model: 'gpt-image-2.6',
+            accountAlias: 'ops***@example.com',
+            requestedCount: 1,
+            outboundCount: 1,
+            succeededCount: 0,
+            status: 'failed',
+            usageRecorded: false,
+            errorHttpStatus: null,
+            errorCode: '',
+            errorType: '',
+            errorMessage: '',
+            createdAt: 1798521164,
+            updatedAt: 1798521264,
+            elapsedMs: 18500,
+          },
+        }
+      },
+    })
+
+    await user.click(await screen.findByRole('button', { name: /^待核验/ }))
+    const workspace = await screen.findByTestId(
+      'pending-verifications-workspace',
+    )
+
+    // 1. 行操作「查看裁决历史」发布 J13（仅含 targetType + targetId，不含 resolution_token）
+    const rowHistoryBtn = await within(workspace).findByRole('button', {
+      name: '查看裁决历史 task-j13-audit-01',
+    })
+    await user.click(rowHistoryBtn)
+    expect(onViewResolutionHistory).toHaveBeenCalledTimes(1)
+    expect(onViewResolutionHistory).toHaveBeenLastCalledWith('task-j13-audit-01')
+    const rowHandoff = consumeConsoleHandoff(['J13'], { sessionEpoch: 1 })
+    expect(rowHandoff?.payload).toEqual({
+      flowId: 'J13',
+      targetType: 'pending_verification',
+      targetId: 'task-j13-audit-01',
+    })
+    expect(JSON.stringify(rowHandoff)).not.toContain('RTOK_J13_MUST_NOT_LEAK')
+
+    // 2. 提交「确认失败」裁决后，反馈横幅中「查看裁决审计记录」同样发布 J13
+    await user.click(
+      within(workspace).getByRole('button', {
+        name: '确认失败 task-j13-audit-01',
+      }),
+    )
+    const confirmDialog = await screen.findByRole('dialog')
+    await user.click(
+      within(confirmDialog).getByRole('button', { name: '确认闭合为失败' }),
+    )
+
+    const bannerAuditBtn = await within(workspace).findByRole('button', {
+      name: /查看裁决审计记录/,
+    })
+    await user.click(bannerAuditBtn)
+    expect(onViewResolutionHistory).toHaveBeenCalledTimes(2)
+    expect(onViewResolutionHistory).toHaveBeenLastCalledWith('task-j13-audit-01')
+    const bannerHandoff = consumeConsoleHandoff(['J13'], { sessionEpoch: 1 })
+    expect(bannerHandoff?.payload).toEqual({
+      flowId: 'J13',
+      targetType: 'pending_verification',
+      targetId: 'task-j13-audit-01',
+    })
+    expect(JSON.stringify(bannerHandoff)).not.toContain('RTOK_J13_MUST_NOT_LEAK')
+  })
+
+  it('W7：J13 保存快照附带 filters.tab="pending"，返回 /debug 自动切回待核验页签并在列表就绪后恢复滚动与焦点', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+    const user = userEvent.setup()
+
+    // 1. 点击 J13「查看裁决历史」时，返回快照包含 filters.tab = 'pending'
+    const v1 = renderDebugCenter({
+      session: { sessionEpoch: 1 },
+      pageProps: { onViewResolutionHistory: vi.fn() },
+      listPendingVerifications: async () => ({
+        items: [
+          makePendingRow({
+            taskId: 'task-j13-return-01',
+            resolutionToken: 'RTOK_RETURN_SECRET',
+          }),
+        ],
+        total: 1,
+        page: 1,
+        pageSize: 50,
+        asOf: '2026-12-30T09:00:00Z',
+      }),
+    })
+
+    await user.click(await screen.findByRole('button', { name: /^待核验/ }))
+    const ws1 = await screen.findByTestId('pending-verifications-workspace')
+    await user.click(
+      await within(ws1).findByRole('button', {
+        name: '查看裁决历史 task-j13-return-01',
+      }),
+    )
+
+    const saved = consumeConsoleReturnSnapshot('/debug', { sessionEpoch: 1 })
+    expect(saved).not.toBeNull()
+    expect(saved?.filters).toEqual({ tab: 'pending' })
+    expect(saved?.focusTargetId).toBe(
+      'pending-history-trigger:task-j13-return-01',
+    )
+    expect(JSON.stringify(saved)).not.toContain('RTOK_RETURN_SECRET')
+    v1.unmount()
+
+    // 2. 携带 filters.tab='pending' 返回 /debug：默认从单图检测页签启动，自动切回待核验并在数据就绪后恢复滚动与焦点
+    saveConsoleReturnSnapshot(
+      '/debug',
+      {
+        filters: { tab: 'pending' },
+        page: 1,
+        pageSize: 50,
+        scrollTop: 215,
+        scrollContainerSelector: '[data-slot="app-canvas"]',
+        focusTargetId: 'pending-history-trigger:task-j13-return-01',
+      },
+      { sessionEpoch: 1 },
+    )
+
+    const authMock = createAuthMock({ sessionEpoch: 1 })
+    const dataSource: ConsoleDataSource = {
+      mode: 'real',
+      getAccountPoolSummary: vi.fn(),
+      getChannelCatalog: vi.fn(async () => DEFAULT_CHANNEL_CATALOG),
+      getOverviewCalls: vi.fn(),
+      listAccounts: vi.fn(),
+      getModelCatalog: vi.fn(async () => DEFAULT_MODEL_CATALOG),
+      runDiagnosticImage: vi.fn(),
+      listPendingVerifications: vi.fn(
+        async (): Promise<PendingVerificationsResponse> => ({
+          items: [
+            makePendingRow({
+              taskId: 'task-j13-return-01',
+              resolutionToken: 'RTOK_RETURN_FRESH',
+            }),
+          ],
+          total: 1,
+          page: 1,
+          pageSize: 50 as const,
+          asOf: '2026-12-30T09:05:00Z',
+        }),
+      ),
+      resolvePendingVerification: vi.fn(),
+      fetchPrivateMediaBlob: vi.fn(),
+    }
+
+    function ControlledDebugReturnHarness() {
+      const [activeTab, setActiveTab] =
+        React.useState<DebugActiveTab>('diagnose')
+      return (
+        <div data-slot="app-canvas">
+          <DebugCenterPage
+            activeTab={activeTab}
+            onTabChange={setActiveTab}
+            onViewResolutionHistory={vi.fn()}
+          />
+        </div>
+      )
+    }
+
+    const v2 = render(
+      <ConsoleServicesProvider value={{ auth: authMock.auth, dataSource }}>
+        <TooltipProvider delayDuration={0}>
+          <ControlledDebugReturnHarness />
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+
+    const ws2 = await screen.findByTestId('pending-verifications-workspace')
+    const historyBtn = await within(ws2).findByRole('button', {
+      name: '查看裁决历史 task-j13-return-01',
+    })
+
+    await waitFor(() => {
+      const canvas = document.querySelector<HTMLElement>(
+        '[data-slot="app-canvas"]',
+      )
+      expect(canvas?.scrollTop).toBe(215)
+      expect(document.activeElement).toBe(historyBtn)
+      expect(hasPendingReturnSnapshot('/debug', { sessionEpoch: 1 })).toBe(
+        false,
+      )
+    })
+
+    v2.unmount()
+    clearAllConsoleHandoffsAndReturnState()
   })
 })

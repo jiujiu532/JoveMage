@@ -3,6 +3,7 @@ package config
 import (
 	"encoding/json"
 	"fmt"
+	"net/url"
 	"strings"
 	"unicode"
 )
@@ -656,14 +657,209 @@ func normalizeSettingsSections(current, nextData map[string]any) error {
 		}
 		nextData["proxy_runtime"] = normalizeProxyRuntimeSettings(mapOf(runtimeSection), prevClearance)
 	}
+	if err := normalizeAndValidateC06Settings(nextData); err != nil {
+		return err
+	}
+	return nil
+}
+
+func validateOptionalHTTPBaseURL(field string, raw any) (string, error) {
+	if raw == nil {
+		return "", nil
+	}
+	text, ok := raw.(string)
+	if !ok {
+		return "", &SettingsValidationError{Message: field + " 必须是字符串"}
+	}
+	for _, r := range text {
+		if unicode.IsControl(r) {
+			return "", &SettingsValidationError{Message: field + " 不能包含非法控制字符"}
+		}
+	}
+	trimmed := strings.TrimSpace(text)
+	if trimmed == "" {
+		return "", nil
+	}
+	if containsSpaceOrControl(trimmed) {
+		return "", &SettingsValidationError{Message: field + " 不能包含空白字符"}
+	}
+	if strings.ContainsAny(trimmed, "?#") {
+		return "", &SettingsValidationError{Message: field + " 不能包含查询参数或片段"}
+	}
+	parsed, err := url.Parse(trimmed)
+	if err != nil {
+		return "", &SettingsValidationError{Message: field + " 必须是合法的 http:// 或 https:// 地址"}
+	}
+	scheme := strings.ToLower(parsed.Scheme)
+	if (scheme != "http" && scheme != "https") || strings.TrimSpace(parsed.Hostname()) == "" {
+		return "", &SettingsValidationError{Message: field + " 仅支持包含有效主机名的 http:// 或 https:// 地址"}
+	}
+	if parsed.User != nil {
+		return "", &SettingsValidationError{Message: field + " 不允许内嵌用户名或密码"}
+	}
+	return strings.TrimRight(trimmed, "/"), nil
+}
+
+func validateStrictMinInt(field string, raw any, minVal int) (int, error) {
+	n, ok := parseFlexibleInt(raw)
+	if !ok {
+		return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 必须是整数", field)}
+	}
+	if n < minVal {
+		return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 不能小于 %d", field, minVal)}
+	}
+	return n, nil
+}
+
+func validateStrictMinFloat(field string, raw any, minVal float64) (float64, error) {
+	var f float64
+	switch typed := raw.(type) {
+	case float64:
+		f = typed
+	case int:
+		f = float64(typed)
+	case int64:
+		f = float64(typed)
+	case json.Number:
+		parsed, err := typed.Float64()
+		if err != nil {
+			return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 必须是有效数值", field)}
+		}
+		f = parsed
+	case string:
+		parsed, err := json.Number(strings.TrimSpace(typed)).Float64()
+		if err != nil {
+			return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 必须是有效数值", field)}
+		}
+		f = parsed
+	default:
+		return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 必须是有效数值", field)}
+	}
+	if f < minVal {
+		return 0, &SettingsValidationError{Message: fmt.Sprintf("%s 不能小于 %.1f", field, minVal)}
+	}
+	return f, nil
+}
+
+func validateNullableBool(field string, raw any) (any, error) {
+	if raw == nil {
+		return nil, nil
+	}
+	b, ok := raw.(bool)
+	if !ok {
+		return nil, &SettingsValidationError{Message: field + " 必须是布尔值或 null"}
+	}
+	return b, nil
+}
+
+// normalizeAndValidateC06Settings 对 C06 顶层及 channels.{chatgpt,vivify,igly} 关键边界做服务端硬校验，
+// 防止绕过前端校验将非法类型、越界数值或带 userinfo 的 base_url 写入 config.json。
+func normalizeAndValidateC06Settings(nextData map[string]any) error {
+	if rawBase, ok := nextData["base_url"]; ok {
+		normalized, err := validateOptionalHTTPBaseURL("base_url", rawBase)
+		if err != nil {
+			return err
+		}
+		nextData["base_url"] = normalized
+	}
+	if rawRetry, ok := nextData["image_timeout_retry_secs"]; ok && rawRetry != nil {
+		v, err := validateStrictMinInt("image_timeout_retry_secs", rawRetry, 1)
+		if err != nil {
+			return err
+		}
+		nextData["image_timeout_retry_secs"] = v
+	}
+	if rawSettle, ok := nextData["image_settle_secs"]; ok && rawSettle != nil {
+		v, err := validateStrictMinFloat("image_settle_secs", rawSettle, 0.5)
+		if err != nil {
+			return err
+		}
+		nextData["image_settle_secs"] = v
+	}
+	if rawEnabled, ok := nextData["image_settle_enabled"]; ok && rawEnabled != nil {
+		if _, isBool := rawEnabled.(bool); !isBool {
+			return &SettingsValidationError{Message: "image_settle_enabled 必须是布尔值"}
+		}
+	}
+	if rawVivifyBase, ok := nextData["vivify_base_url"]; ok {
+		normalized, err := validateOptionalHTTPBaseURL("vivify_base_url", rawVivifyBase)
+		if err != nil {
+			return err
+		}
+		nextData["vivify_base_url"] = normalized
+	}
+	channelsMap := mapOf(nextData["channels"])
+	if channelsMap == nil {
+		return nil
+	}
+	for _, cid := range []string{"chatgpt", "vivify", "igly"} {
+		section := mapOf(channelsMap[cid])
+		if section == nil {
+			continue
+		}
+		if rawProbe, ok := section["probe_interval_minutes"]; ok && rawProbe != nil {
+			v, err := validateStrictMinInt("channels."+cid+".probe_interval_minutes", rawProbe, 1)
+			if err != nil {
+				return err
+			}
+			section["probe_interval_minutes"] = v
+		}
+		for _, triKey := range []string{"auto_remove_invalid", "auto_remove_exhausted"} {
+			if rawTri, ok := section[triKey]; ok {
+				v, err := validateNullableBool("channels."+cid+"."+triKey, rawTri)
+				if err != nil {
+					return err
+				}
+				section[triKey] = v
+			}
+		}
+		if cid == "vivify" || cid == "igly" {
+			if rawPoll, ok := section["poll_interval_sec"]; ok && rawPoll != nil {
+				v, err := validateStrictMinFloat("channels."+cid+".poll_interval_sec", rawPoll, 0.001)
+				if err != nil {
+					return err
+				}
+				section["poll_interval_sec"] = v
+			}
+			for _, intKey := range []string{"gen_timeout_sec", "retry_max_attempts", "credits_ttl_minutes"} {
+				if rawInt, ok := section[intKey]; ok && rawInt != nil {
+					v, err := validateStrictMinInt("channels."+cid+"."+intKey, rawInt, 1)
+					if err != nil {
+						return err
+					}
+					section[intKey] = v
+				}
+			}
+			if rawChBase, ok := section["base_url"]; ok {
+				normalized, err := validateOptionalHTTPBaseURL("channels."+cid+".base_url", rawChBase)
+				if err != nil {
+					return err
+				}
+				section["base_url"] = normalized
+			}
+		}
+	}
 	return nil
 }
 
 // ---- masked secret 保留（Python _preserve_masked_secrets）----
 
-func maskedSecretKeepPrevious(incoming, hasFlag any, previous string) string {
+// maskedSecretKeepPrevious 统一处理受保护秘密字段的增量回写：
+// - 键缺失或提交脱敏哨兵（"********" / "[REDACTED]"）：沿用旧值（首次写入时旧值为 ""，自动净化不落盘）；
+// - 提交空串 ""：若显式携带 has_* == false 则执行清空，否则留空沿用旧值；
+// - 提交非空非哨兵新值：直接覆盖旧值（即使携带 has_* == true 也不吞掉新值）。
+func maskedSecretKeepPrevious(incoming any, incomingExists bool, hasFlag any, hasFlagExists bool, previous string) string {
+	if !incomingExists {
+		return previous
+	}
 	text := strings.TrimSpace(asString(incoming))
-	if text == "" || text == SecretSentinel || asBool(hasFlag, false) {
+	if text == SecretSentinel || text == "[REDACTED]" {
+		return previous
+	}
+	if text == "" {
+		if hasFlagExists && !asBool(hasFlag, true) {
+			return ""
+		}
 		return previous
 	}
 	return text
@@ -719,11 +915,29 @@ func preserveMaskedSecrets(previousData, nextData map[string]any) {
 	if nextBackup, ok := nextData["backup"]; ok {
 		next := mapOf(nextBackup)
 		prev := mapOf(previousData["backup"])
-		if next != nil && prev != nil {
+		if next != nil {
 			next = cloneMap(next)
-			next["secret_access_key"] = maskedSecretKeepPrevious(next["secret_access_key"], next["has_secret_access_key"], strings.TrimSpace(asString(prev["secret_access_key"])))
+			prevAccessKeyID := ""
+			prevSecret := ""
+			prevPassphrase := ""
+			if prev != nil {
+				prevAccessKeyID = strings.TrimSpace(asString(prev["access_key_id"]))
+				prevSecret = strings.TrimSpace(asString(prev["secret_access_key"]))
+				prevPassphrase = strings.TrimSpace(asString(prev["passphrase"]))
+			}
+			inAccessKey, hasInAccessKey := next["access_key_id"]
+			flagAccessKey, hasFlagAccessKey := next["has_access_key_id"]
+			next["access_key_id"] = maskedSecretKeepPrevious(inAccessKey, hasInAccessKey, flagAccessKey, hasFlagAccessKey, prevAccessKeyID)
+			delete(next, "has_access_key_id")
+
+			inSecret, hasInSecret := next["secret_access_key"]
+			flagSecret, hasFlagSecret := next["has_secret_access_key"]
+			next["secret_access_key"] = maskedSecretKeepPrevious(inSecret, hasInSecret, flagSecret, hasFlagSecret, prevSecret)
 			delete(next, "has_secret_access_key")
-			next["passphrase"] = maskedSecretKeepPrevious(next["passphrase"], next["has_passphrase"], strings.TrimSpace(asString(prev["passphrase"])))
+
+			inPass, hasInPass := next["passphrase"]
+			flagPass, hasFlagPass := next["has_passphrase"]
+			next["passphrase"] = maskedSecretKeepPrevious(inPass, hasInPass, flagPass, hasFlagPass, prevPassphrase)
 			delete(next, "has_passphrase")
 			nextData["backup"] = next
 		}
@@ -740,9 +954,15 @@ func preserveMaskedSecrets(previousData, nextData map[string]any) {
 	if nextReview, ok := nextData["ai_review"]; ok {
 		next := mapOf(nextReview)
 		prev := mapOf(previousData["ai_review"])
-		if next != nil && prev != nil {
+		if next != nil {
 			next = cloneMap(next)
-			next["api_key"] = maskedSecretKeepPrevious(next["api_key"], next["has_api_key"], strings.TrimSpace(asString(prev["api_key"])))
+			prevAPIKey := ""
+			if prev != nil {
+				prevAPIKey = strings.TrimSpace(asString(prev["api_key"]))
+			}
+			inKey, hasInKey := next["api_key"]
+			flagKey, hasFlagKey := next["has_api_key"]
+			next["api_key"] = maskedSecretKeepPrevious(inKey, hasInKey, flagKey, hasFlagKey, prevAPIKey)
 			delete(next, "has_api_key")
 			nextData["ai_review"] = next
 		}
@@ -889,7 +1109,7 @@ func (s *Store) publicSettingsDefaults(public map[string]any) {
 	rawImageStorage := mapOf(public["image_storage"])
 	rawTopRetention, hasRawTopRetention := public["image_retention_days"]
 
-	public["refresh_account_interval_minute"] = asInt(public["refresh_account_interval_minute"], 5)
+	public["refresh_account_interval_minute"] = maxInt(1, asInt(public["refresh_account_interval_minute"], 5))
 	public["image_retention_days"] = maxInt(1, asInt(public["image_retention_days"], 30))
 	public["log_retention_days"] = maxInt(1, asInt(public["log_retention_days"], 30))
 	public["image_poll_timeout_secs"] = normalizeImagePollTimeoutSecs(public["image_poll_timeout_secs"])

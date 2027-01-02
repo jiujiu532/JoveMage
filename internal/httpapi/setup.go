@@ -12,6 +12,7 @@ import (
 	"github.com/gin-gonic/gin"
 
 	"github.com/jiujiu532/jovemage/internal/auth"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -178,7 +179,8 @@ func (s *Server) handleAuthSetupPost(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthEndpointError(w, r, http.StatusConflict, "already_installed", "实例已完成安装，首次安装入口已永久关闭")
 		return
 	}
-	if s.Setup.Status().Interrupted {
+	preSetupStatus := s.Setup.Status()
+	if preSetupStatus.Interrupted {
 		s.writeAuthEndpointError(w, r, http.StatusConflict, "setup_interrupted", "首次安装在中途中断，已锁定已写入凭据禁止覆写；请重启服务自动续办或检查数据库与配置状态")
 		return
 	}
@@ -213,6 +215,37 @@ func (s *Server) handleAuthSetupPost(w http.ResponseWriter, r *http.Request) {
 		s.writeAuthEndpointError(w, r, http.StatusInternalServerError, "setup_failed", "初始化失败，请检查数据目录与数据库配置后重试")
 		return
 	}
+
+	// 首装激活运行态后尽力记录安装完成审计：仅记录数据库后端类型与环境变量接管标记，严禁记录密码与 DSN。
+	backendName := strings.ToLower(strings.TrimSpace(req.Database.Backend))
+	backendManagedByEnv := false
+	dsnManagedByEnv := false
+	if preSetupStatus.Database != nil {
+		backendManagedByEnv = preSetupStatus.Database.BackendManagedByEnv
+		dsnManagedByEnv = preSetupStatus.Database.DSNManagedByEnv
+		if backendName == "" || backendManagedByEnv {
+			backendName = strings.ToLower(strings.TrimSpace(preSetupStatus.Database.Backend))
+		}
+	}
+	if backendName == "" {
+		backendName = storage.BackendSQLite
+	}
+	s.recordBestEffortSyncAudit(r, nil, ops.SyncOperationInput{
+		Module:      "auth",
+		Action:      "setup_complete",
+		ActorType:   "admin",
+		ActorID:     "admin",
+		TargetType:  "instance",
+		TargetID:    "setup",
+		TargetLabel: "首次安装初始化",
+		ScopeKind:   ops.ScopeKindGlobal,
+		Diff: map[string]any{
+			"backend":                backendName,
+			"backend_managed_by_env": backendManagedByEnv,
+			"dsn_managed_by_env":     dsnManagedByEnv,
+		},
+		Summary: "完成首次安装初始化（backend=" + backendName + "）",
+	})
 
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"ok":          true,

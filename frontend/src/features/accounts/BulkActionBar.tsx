@@ -1,18 +1,18 @@
 import { useMemo, useState } from 'react'
 import {
+  Activity,
   Ban,
   CheckCircle2,
   FolderInput,
   Loader2,
-  MoreHorizontal,
   RefreshCw,
-  RotateCcw,
   Trash2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import type {
   AccountBatchUpdateAction,
   AccountGroupOption,
+  AccountJobAction,
   AccountRecord,
 } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
@@ -38,21 +38,27 @@ export interface BulkActionBarProps {
   availableGroups?: readonly AccountGroupOption[]
   canManage?: boolean
   busy?: boolean
+  /** C02 Scope 2（ids）统一批量作业入口：启用时六项动作全部直走预览 → 确认 → 并行提交 */
+  onRequestJobAction?: (
+    action: AccountJobAction,
+    selectedItems: readonly AccountRecord[],
+  ) => void
   onClearSelection: () => void
   onMutated?: (options?: { clearSelection?: boolean }) => Promise<void> | void
 }
 
 /**
- * 账号台账批量浮栏：
- * 直接复用 DawmUI v4.4 `BulkActionDock`（44px fixed 居中微磨砂浮岛、22×22 实色计数块、
- * 精炼正向动词 + 1px 竖线隔离危险删除 + × [Esc]），将分组选择与低频动作（重置 / 刷新凭据）
- * 收纳至轻弹窗，彻底淘汰旧版 7 按钮方块堆叠条与橙底「核对范围」废钮。
+ * 账号台账 Scope 2（当前页已勾选）浮岛批量栏（C02 · A05）：
+ * - 直接平铺露出全部六项动作，固定顺序：更新额度 · 刷新凭据 · 启用 · 禁用 · 分组 · 删除；
+ * - 彻底移除隐藏「更多」二级弹窗；窄屏支持自适应换行或横向滚动，绝不隐藏任何动作；
+ * - 优先接入 C02 统一并行作业流（preview -> confirm -> submit），仅在旧数据源未装配时保留同步回退。
  */
 export function BulkActionBar({
   selectedItems,
   availableGroups = [],
   canManage = false,
   busy = false,
+  onRequestJobAction,
   onClearSelection,
   onMutated,
 }: BulkActionBarProps) {
@@ -60,7 +66,6 @@ export function BulkActionBar({
 
   const [pendingOp, setPendingOp] = useState<string | null>(null)
   const [groupDialogOpen, setGroupDialogOpen] = useState(false)
-  const [moreDialogOpen, setMoreDialogOpen] = useState(false)
   const [confirmRefreshOpen, setConfirmRefreshOpen] = useState(false)
   const [confirmDeleteOpen, setConfirmDeleteOpen] = useState(false)
 
@@ -70,7 +75,7 @@ export function BulkActionBar({
   )
   const isLocked = busy || pendingOp !== null
 
-  const runBatchStatusAction = async (
+  const runLegacyBatchStatusAction = async (
     action: AccountBatchUpdateAction,
     status: string,
     label: string,
@@ -106,7 +111,10 @@ export function BulkActionBar({
     }
   }
 
-  const runBindGroup = async (targetGroupId: string, groupLabel: string) => {
+  const runLegacyBindGroup = async (
+    targetGroupId: string,
+    groupLabel: string,
+  ) => {
     if (
       isLocked ||
       selectedIds.length === 0 ||
@@ -141,7 +149,7 @@ export function BulkActionBar({
     }
   }
 
-  const runRefreshSelected = async () => {
+  const runLegacyRefreshSelected = async () => {
     if (
       isLocked ||
       selectedIds.length === 0 ||
@@ -175,7 +183,7 @@ export function BulkActionBar({
     }
   }
 
-  const runDeleteSelected = async () => {
+  const runLegacyDeleteSelected = async () => {
     if (
       isLocked ||
       selectedIds.length === 0 ||
@@ -206,6 +214,7 @@ export function BulkActionBar({
     return null
   }
 
+  const useJobFlow = Boolean(canManage && onRequestJobAction)
   const hasBatchUpdate =
     canManage && typeof dataSource.batchUpdateAccounts === 'function'
   const hasBindGroup =
@@ -214,74 +223,126 @@ export function BulkActionBar({
     canManage && typeof dataSource.refreshAccounts === 'function'
   const hasDelete =
     canManage && typeof dataSource.deleteAccounts === 'function'
-  const hasMoreOps = hasBatchUpdate || hasRefresh
 
+  // 严格固定顺序：更新额度 · 刷新凭据 · 启用 · 禁用 · 分组 · 删除（无隐藏「更多」）
   const dockActions: BulkDockAction[] = []
-  if (hasBatchUpdate) {
+
+  if (useJobFlow && onRequestJobAction) {
     dockActions.push(
+      {
+        key: 'probe',
+        label: '更新额度',
+        icon: <Activity className="size-3.5" strokeWidth={1.75} />,
+        disabled: isLocked,
+        onClick: () => onRequestJobAction('probe', selectedItems),
+      },
+      {
+        key: 'refresh',
+        label: '刷新凭据',
+        icon: <RefreshCw className="size-3.5" strokeWidth={1.75} />,
+        disabled: isLocked,
+        onClick: () => onRequestJobAction('refresh', selectedItems),
+      },
       {
         key: 'enable',
         label: '启用',
-        icon:
-          pendingOp === 'enable' ? (
-            <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
-          ) : (
-            <CheckCircle2 className="size-3.5" strokeWidth={1.75} />
-          ),
+        icon: <CheckCircle2 className="size-3.5" strokeWidth={1.75} />,
         disabled: isLocked,
-        onClick: () => void runBatchStatusAction('enable', '正常', '启用'),
+        onClick: () => onRequestJobAction('enable', selectedItems),
       },
       {
         key: 'disable',
         label: '禁用',
-        icon:
-          pendingOp === 'disable' ? (
-            <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
-          ) : (
-            <Ban className="size-3.5" strokeWidth={1.75} />
-          ),
+        icon: <Ban className="size-3.5" strokeWidth={1.75} />,
         disabled: isLocked,
-        onClick: () => void runBatchStatusAction('disable', '禁用', '禁用'),
+        onClick: () => onRequestJobAction('disable', selectedItems),
+      },
+      {
+        key: 'group',
+        label: '分组',
+        icon: <FolderInput className="size-3.5" strokeWidth={1.75} />,
+        disabled: isLocked,
+        onClick: () => onRequestJobAction('group', selectedItems),
+      },
+      {
+        key: 'delete',
+        label: '删除',
+        icon: <Trash2 className="size-3.5" strokeWidth={1.75} />,
+        danger: true,
+        disabled: isLocked,
+        onClick: () => onRequestJobAction('delete', selectedItems),
       },
     )
-  }
-  if (hasBindGroup) {
-    dockActions.push({
-      key: 'group',
-      label: '分组',
-      icon:
-        pendingOp === 'group' ? (
-          <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
-        ) : (
-          <FolderInput className="size-3.5" strokeWidth={1.75} />
-        ),
-      disabled: isLocked,
-      onClick: () => setGroupDialogOpen(true),
-    })
-  }
-  if (hasMoreOps) {
-    dockActions.push({
-      key: 'more',
-      label: '更多',
-      icon:
-        pendingOp === 'reset' || pendingOp === 'refresh' ? (
-          <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
-        ) : (
-          <MoreHorizontal className="size-3.5" strokeWidth={1.75} />
-        ),
-      disabled: isLocked,
-      onClick: () => setMoreDialogOpen(true),
-    })
-  }
-  if (hasDelete) {
-    dockActions.push({
-      key: 'delete',
-      label: '删除',
-      icon: <Trash2 className="size-3.5" strokeWidth={1.75} />,
-      danger: true,
-      disabled: isLocked,
-      onClick: () => setConfirmDeleteOpen(true),
-    })
+  } else {
+    // 兼容同步旧数据源回退：同样平铺直露可用动作，绝不隐藏进「更多」
+    if (hasRefresh) {
+      dockActions.push({
+        key: 'refresh',
+        label: '刷新凭据',
+        icon:
+          pendingOp === 'refresh' ? (
+            <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
+          ) : (
+            <RefreshCw className="size-3.5" strokeWidth={1.75} />
+          ),
+        disabled: isLocked,
+        onClick: () => setConfirmRefreshOpen(true),
+      })
+    }
+    if (hasBatchUpdate) {
+      dockActions.push(
+        {
+          key: 'enable',
+          label: '启用',
+          icon:
+            pendingOp === 'enable' ? (
+              <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
+            ) : (
+              <CheckCircle2 className="size-3.5" strokeWidth={1.75} />
+            ),
+          disabled: isLocked,
+          onClick: () =>
+            void runLegacyBatchStatusAction('enable', '正常', '启用'),
+        },
+        {
+          key: 'disable',
+          label: '禁用',
+          icon:
+            pendingOp === 'disable' ? (
+              <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
+            ) : (
+              <Ban className="size-3.5" strokeWidth={1.75} />
+            ),
+          disabled: isLocked,
+          onClick: () =>
+            void runLegacyBatchStatusAction('disable', '禁用', '禁用'),
+        },
+      )
+    }
+    if (hasBindGroup) {
+      dockActions.push({
+        key: 'group',
+        label: '分组',
+        icon:
+          pendingOp === 'group' ? (
+            <Loader2 className="size-3.5 animate-spin" strokeWidth={1.75} />
+          ) : (
+            <FolderInput className="size-3.5" strokeWidth={1.75} />
+          ),
+        disabled: isLocked,
+        onClick: () => setGroupDialogOpen(true),
+      })
+    }
+    if (hasDelete) {
+      dockActions.push({
+        key: 'delete',
+        label: '删除',
+        icon: <Trash2 className="size-3.5" strokeWidth={1.75} />,
+        danger: true,
+        disabled: isLocked,
+        onClick: () => setConfirmDeleteOpen(true),
+      })
+    }
   }
 
   const namedGroups = availableGroups.filter(
@@ -297,16 +358,21 @@ export function BulkActionBar({
         ariaLabel="本页批量选择栏"
         onClear={onClearSelection}
         actions={dockActions}
+        className="max-md:flex-wrap max-md:justify-center max-md:py-1.5 md:flex-nowrap md:overflow-x-auto"
       />
 
-      {/* 绑定目标分组轻弹窗 */}
-      {hasBindGroup && (
+      {/* 兼容旧同步数据源的分组绑定轻弹窗 */}
+      {!useJobFlow && hasBindGroup && (
         <Dialog open={groupDialogOpen} onOpenChange={setGroupDialogOpen}>
-          <DialogContent side="center" className="w-[min(400px,calc(100vw-24px))] space-y-3.5">
+          <DialogContent
+            side="center"
+            className="w-[min(400px,calc(100vw-24px))] space-y-3.5"
+          >
             <div className="pr-8">
               <DialogTitle>绑定账号分组</DialogTitle>
               <DialogDescription className="mt-1">
-                将当前页已选 {selectedItems.length} 条账号归入指定分组或解除分组。
+                将当前页已选 {selectedItems.length}{' '}
+                条账号归入指定分组或解除分组。
               </DialogDescription>
             </div>
 
@@ -321,7 +387,7 @@ export function BulkActionBar({
                     key={opt.id}
                     type="button"
                     disabled={isLocked}
-                    onClick={() => void runBindGroup(opt.id, opt.name)}
+                    onClick={() => void runLegacyBindGroup(opt.id, opt.name)}
                     className="flex w-full cursor-pointer items-center justify-between rounded-lg border border-transparent px-3 py-2 text-left text-[13px] text-[var(--foreground)] transition-colors hover:border-[var(--border)] hover:bg-[var(--elevated)] disabled:opacity-50"
                   >
                     <span className="truncate font-medium">{opt.name}</span>
@@ -334,7 +400,7 @@ export function BulkActionBar({
                 type="button"
                 disabled={isLocked}
                 onClick={() =>
-                  void runBindGroup(UNGROUPED_OPTION_VALUE, '未分组')
+                  void runLegacyBindGroup(UNGROUPED_OPTION_VALUE, '未分组')
                 }
                 className="flex w-full cursor-pointer items-center rounded-lg px-3 py-2 text-left text-[12.5px] text-[var(--status-limited)] transition-colors hover:bg-[var(--elevated)] disabled:opacity-50"
               >
@@ -355,86 +421,8 @@ export function BulkActionBar({
         </Dialog>
       )}
 
-      {/* 低频批量操作轻弹窗（重置状态 / 刷新凭据） */}
-      {hasMoreOps && (
-        <Dialog open={moreDialogOpen} onOpenChange={setMoreDialogOpen}>
-          <DialogContent side="center" className="w-[min(420px,calc(100vw-24px))] space-y-3.5">
-            <div className="pr-8">
-              <DialogTitle>更多批量操作（已选 {selectedItems.length} 条）</DialogTitle>
-              <DialogDescription className="mt-1">
-                仅作用于当前页已勾选账号，不会扩大到同渠道其他页或全池。
-              </DialogDescription>
-            </div>
-
-            <div className="space-y-2">
-              {hasBatchUpdate && (
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => {
-                    setMoreDialogOpen(false)
-                    void runBatchStatusAction('reset', '正常', '重置')
-                  }}
-                  className="flex w-full cursor-pointer items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--elevated)]/60 disabled:opacity-50"
-                >
-                  <RotateCcw
-                    className="mt-0.5 size-4 shrink-0 text-[var(--muted-foreground)]"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-[13px] font-medium text-[var(--foreground)]">
-                      重置状态
-                    </div>
-                    <div className="text-[12px] text-[var(--muted-foreground)]">
-                      将所选账号状态重置为正常，清除限流或异常标记
-                    </div>
-                  </div>
-                </button>
-              )}
-
-              {hasRefresh && (
-                <button
-                  type="button"
-                  disabled={isLocked}
-                  onClick={() => {
-                    setMoreDialogOpen(false)
-                    setConfirmRefreshOpen(true)
-                  }}
-                  className="flex w-full cursor-pointer items-start gap-3 rounded-xl border border-[var(--border)] bg-[var(--card)] px-3.5 py-2.5 text-left transition-colors hover:border-[var(--border-strong)] hover:bg-[var(--elevated)]/60 disabled:opacity-50"
-                >
-                  <RefreshCw
-                    className="mt-0.5 size-4 shrink-0 text-[var(--primary-text)]"
-                    strokeWidth={1.75}
-                    aria-hidden="true"
-                  />
-                  <div className="min-w-0 space-y-0.5">
-                    <div className="text-[13px] font-medium text-[var(--foreground)]">
-                      刷新凭据
-                    </div>
-                    <div className="text-[12px] text-[var(--muted-foreground)]">
-                      对所选账号发起 OAuth / 会话续期（需二次确认）
-                    </div>
-                  </div>
-                </button>
-              )}
-            </div>
-
-            <div className="flex justify-end border-t border-[var(--border)] pt-3">
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setMoreDialogOpen(false)}
-              >
-                取消
-              </Button>
-            </div>
-          </DialogContent>
-        </Dialog>
-      )}
-
-      {/* 底栏已选刷新授权凭据与删除二次确认 */}
-      {canManage && (
+      {/* 兼容旧同步数据源的刷新与删除确认弹窗 */}
+      {!useJobFlow && canManage && (
         <>
           <ConfirmActionDialog
             open={confirmRefreshOpen}
@@ -447,7 +435,7 @@ export function BulkActionBar({
             ]}
             confirmLabel="确认刷新凭据"
             submitting={pendingOp === 'refresh'}
-            onConfirm={runRefreshSelected}
+            onConfirm={runLegacyRefreshSelected}
           />
 
           <ConfirmActionDialog
@@ -467,7 +455,7 @@ export function BulkActionBar({
             confirmVariant="destructive"
             confirmLabel="确认删除所选"
             submitting={pendingOp === 'delete'}
-            onConfirm={runDeleteSelected}
+            onConfirm={runLegacyDeleteSelected}
           />
         </>
       )}

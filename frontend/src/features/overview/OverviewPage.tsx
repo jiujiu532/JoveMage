@@ -1,4 +1,4 @@
-import { Suspense, lazy, useMemo, useRef, useState } from 'react'
+import { Suspense, lazy, useCallback, useMemo, useRef, useState } from 'react'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowRight, Info } from 'lucide-react'
 import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
@@ -20,6 +20,7 @@ import type {
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
+import { useConsoleReturnRestore } from '@/lib/consoleHandoff'
 import type { AccountChannel, AccountEffectiveStatus } from '@/lib/routes'
 import { ChannelDetails } from './ChannelDetails'
 import {
@@ -215,6 +216,28 @@ export function OverviewPage({
 
   const activeAnalyticsQuery = useDerivedStats ? statsQuery : callsQuery
   const hasAnalyticsData = Boolean(stats || calls)
+
+  const hasRecentOpsCapability =
+    typeof dataSource.getMonitorRealtime === 'function' ||
+    typeof dataSource.listImageTasks === 'function'
+  const [recentOpsSettledEpoch, setRecentOpsSettledEpoch] = useState<
+    number | null
+  >(null)
+  const handleRecentOpsSettled = useCallback(() => {
+    setRecentOpsSettledEpoch(session.sessionEpoch)
+  }, [session.sessionEpoch])
+  const recentOpsReady =
+    !hasRecentOpsCapability || recentOpsSettledEpoch === session.sessionEpoch
+  const overviewReturnDomReady =
+    !poolQuery.isPending &&
+    !activeAnalyticsQuery.isPending &&
+    (!pool || recentOpsReady)
+
+  useConsoleReturnRestore('/', {
+    sessionEpoch: session.sessionEpoch,
+    ready: session.authenticated,
+    domReady: overviewReturnDomReady,
+  })
 
   const mergedChannels = useMemo<ChannelOverviewItem[]>(() => {
     if (!pool) return []
@@ -546,6 +569,7 @@ export function OverviewPage({
               calls={calls}
               onDrilldownAccounts={onDrilldownAccounts}
               onNavigate={onNavigate}
+              onRecentOpsSettled={handleRecentOpsSettled}
             />
           )}
         </>

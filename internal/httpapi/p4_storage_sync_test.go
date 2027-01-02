@@ -127,6 +127,26 @@ func (m *stubMediaSyncController) GetSyncStatus(_ context.Context, batchID strin
 	}, nil
 }
 
+func (m *stubMediaSyncController) ListSyncJobs(_ context.Context, filter media.SyncJobsFilter) (media.SyncJobsPage, error) {
+	page := filter.Page
+	if page < 1 {
+		page = 1
+	}
+	pageSize := filter.PageSize
+	if pageSize <= 0 {
+		pageSize = media.DefaultSyncJobsPageSize
+	}
+	return media.SyncJobsPage{
+		Items:    []media.SyncJobItem{},
+		Total:    0,
+		Page:     page,
+		PageSize: pageSize,
+		HasMore:  false,
+		Summary:  media.SyncJobsSummary{},
+		Batches:  []media.SyncJobBatchSummary{},
+	}, nil
+}
+
 func (m *stubMediaSyncController) RetryFailedJobs(_ context.Context, jobIDs []string) (int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()

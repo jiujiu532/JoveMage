@@ -45,6 +45,8 @@ export interface LightboxMediaItem {
   readonly model: string
   readonly operation: string
   readonly taskId: string
+  readonly callId: string
+  readonly sourceKind?: 'call' | 'legacy_task' | 'admin_diagnostic'
   readonly tags: string[]
   readonly replica: ReplicaDisplayState
   readonly expiresInSeconds: number | null
@@ -330,6 +332,12 @@ export function galleryItemToLightboxMedia(
     model: item.model,
     operation: item.operation,
     taskId: item.taskId,
+    callId: item.callId || '',
+    sourceKind: item.callId
+      ? 'call'
+      : item.taskId
+        ? 'legacy_task'
+        : undefined,
     tags: item.tags,
     replica: resolveReplicaState(item),
     expiresInSeconds: item.expiresInSeconds,
@@ -349,10 +357,18 @@ export function taskArtifactToLightboxMedia(
 ): LightboxMediaItem {
   if (matchedFullItem) {
     const base = galleryItemToLightboxMedia(matchedFullItem)
+    const isAdminDiag = taskItem.callerKind === 'admin_diagnostic'
     return {
       ...base,
       lineId: taskItem.lineId || base.lineId,
       taskId: taskItem.taskId || base.taskId,
+      sourceKind: isAdminDiag
+        ? 'admin_diagnostic'
+        : base.callId
+          ? 'call'
+          : taskItem.taskId || base.taskId
+            ? 'legacy_task'
+            : undefined,
       artifactImageIndex: artifact.imageIndex,
     }
   }
@@ -379,6 +395,13 @@ export function taskArtifactToLightboxMedia(
     model: taskItem.model,
     operation: taskItem.operation,
     taskId: taskItem.taskId,
+    callId: '',
+    sourceKind:
+      taskItem.callerKind === 'admin_diagnostic'
+        ? 'admin_diagnostic'
+        : taskItem.taskId
+          ? 'legacy_task'
+          : undefined,
     tags: [],
     replica: resolveReplicaState(artifact),
     expiresInSeconds: null,

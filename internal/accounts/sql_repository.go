@@ -483,6 +483,8 @@ func (r *SQLAccountsRepository) Create(ctx context.Context, input AccountCreateI
 		nextItems := make([]map[string]any, len(existingItems), len(existingItems)+len(entries))
 		copy(nextItems, existingItems)
 		addedEntries = make([]createPayloadEntry, 0, len(entries))
+		addedIDs := make([]string, 0, min(len(entries), 50))
+		addedLabels := make([]string, 0, min(len(entries), 50))
 
 		for _, entry := range entries {
 			if accountExistsInItems(nextItems, entry) {
@@ -504,14 +506,47 @@ func (r *SQLAccountsRepository) Create(ctx context.Context, input AccountCreateI
 			existingIDs[row.AccountID] = struct{}{}
 			nextItems = append(nextItems, itemCopy)
 			addedEntries = append(addedEntries, entry)
+			if len(addedIDs) < 50 {
+				addedIDs = append(addedIDs, row.AccountID)
+				addedLabels = append(addedLabels, safeAccountAuditLabel(itemCopy, row.AccountID))
+			}
 			added++
 		}
 		allItems = nextItems
-		if added == 0 {
-			return nil
+		if added > 0 {
+			prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
+			if err != nil {
+				return err
+			}
 		}
-		prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
-		return err
+		targetID := ""
+		targetLabel := ""
+		scopeKind := "ids"
+		if added == 1 && len(addedIDs) == 1 {
+			targetID = addedIDs[0]
+			targetLabel = addedLabels[0]
+			scopeKind = "single"
+		} else {
+			targetLabel = fmt.Sprintf("导入账号 %d 新增 / %d 跳过", added, skipped)
+		}
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetID:    targetID,
+			TargetLabel: targetLabel,
+			ScopeKind:   scopeKind,
+			Scope: map[string]any{
+				"requested_count":   len(entries),
+				"added_count":       added,
+				"skipped_count":     skipped,
+				"added_account_ids": addedIDs,
+			},
+			Diff: map[string]any{
+				"added":   added,
+				"skipped": skipped,
+			},
+			Summary:            fmt.Sprintf("导入账号：新增 %d，跳过 %d", added, skipped),
+			SkipIdempotencyKey: added == 0,
+		})
 	})
 	if txErr != nil {
 		return AccountResult{}, unwrapSQLAccountErr(txErr)
@@ -647,8 +682,20 @@ func (r *SQLAccountsRepository) Update(ctx context.Context, input AccountUpdateI
 		if err != nil {
 			return err
 		}
+		stableID := row.AccountID
+		if sID := StableOpaqueAccountID(candidate, nil); sID != "" {
+			stableID = sID
+		}
 		if !itemChanged {
-			return nil
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:         "account",
+				TargetID:           stableID,
+				TargetLabel:        safeAccountAuditLabel(current, stableID),
+				ScopeKind:          "single",
+				Diff:               map[string]any{"unchanged": true},
+				Summary:            fmt.Sprintf("更新账号 %s（无字段变化）", safeAccountAuditLabel(current, stableID)),
+				SkipIdempotencyKey: true,
+			})
 		}
 		candidate["updated_at"] = now.Format(time.RFC3339Nano)
 		if _, err := updateAccountRowOptimisticTx(tx, row, candidate, nowMs); err != nil {
@@ -660,7 +707,15 @@ func (r *SQLAccountsRepository) Update(ctx context.Context, input AccountUpdateI
 		}
 		nextItem = candidate
 		changed = true
-		return nil
+		label := safeAccountAuditLabel(candidate, stableID)
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetID:    stableID,
+			TargetLabel: label,
+			ScopeKind:   "single",
+			Diff:        buildAccountUpdateAuditDiff(current, candidate, input),
+			Summary:     fmt.Sprintf("更新账号 %s", label),
+		})
 	})
 	if txErr != nil {
 		return AccountResult{}, unwrapSQLAccountErr(txErr)
@@ -776,6 +831,7 @@ func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteI
 			return err
 		}
 		deleteIDs := make([]uint64, 0)
+		deletedSnapshots := make([]map[string]any, 0, min(len(targets), 50))
 		remainingItems = make([]map[string]any, 0, len(items))
 		for i, item := range items {
 			var matched bool
@@ -795,19 +851,56 @@ func (r *SQLAccountsRepository) Delete(ctx context.Context, input AccountDeleteI
 			}
 			if matched {
 				deleteIDs = append(deleteIDs, rows[i].SeqID)
+				if len(deletedSnapshots) < 50 {
+					opaqueID := rows[i].AccountID
+					if sID := StableOpaqueAccountID(item, nil); sID != "" {
+						opaqueID = sID
+					}
+					deletedSnapshots = append(deletedSnapshots, map[string]any{
+						"id":         opaqueID,
+						"label":      safeAccountAuditLabel(item, opaqueID),
+						"channel_id": rows[i].ChannelID,
+						"group_id":   rows[i].GroupID,
+					})
+				}
 				removed++
 				continue
 			}
 			remainingItems = append(remainingItems, item)
 		}
-		if removed == 0 {
-			return nil
+		if removed > 0 {
+			if err := tx.Where("seq_id IN ?", deleteIDs).Delete(&storage.AccountRow{}).Error; err != nil {
+				return err
+			}
+			prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
+			if err != nil {
+				return err
+			}
 		}
-		if err := tx.Where("seq_id IN ?", deleteIDs).Delete(&storage.AccountRow{}).Error; err != nil {
-			return err
+		targetID := ""
+		targetLabel := fmt.Sprintf("删除账号 %d 个", removed)
+		scopeKind := "ids"
+		if removed == 1 && len(deletedSnapshots) == 1 {
+			targetID = cleanAccountString(deletedSnapshots[0]["id"])
+			targetLabel = cleanAccountString(deletedSnapshots[0]["label"])
+			scopeKind = "single"
 		}
-		prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
-		return err
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetID:    targetID,
+			TargetLabel: targetLabel,
+			ScopeKind:   scopeKind,
+			Scope: map[string]any{
+				"requested_count": len(targets),
+				"removed_count":   removed,
+				"deleted_targets": deletedSnapshots,
+			},
+			Diff: map[string]any{
+				"removed": removed,
+			},
+			Summary:            fmt.Sprintf("删除账号：移除 %d 个", removed),
+			SkipIdempotencyKey: removed == 0,
+		})
 	})
 	if txErr != nil {
 		return AccountResult{}, unwrapSQLAccountErr(txErr)
@@ -901,6 +994,7 @@ func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBa
 		if err != nil {
 			return err
 		}
+		updatedIDs := make([]string, 0, min(len(targets), 50))
 		for _, tok := range targets {
 			var idx int
 			if strictIDMode {
@@ -933,14 +1027,46 @@ func (r *SQLAccountsRepository) BatchUpdate(ctx context.Context, input AccountBa
 			}
 			rows[idx] = updatedRow
 			items[idx] = nextItem
+			if len(updatedIDs) < 50 {
+				updatedIDs = append(updatedIDs, updatedRow.AccountID)
+			}
 			updated++
 		}
 		allItems = items
-		if updated == 0 {
-			return nil
+		if updated > 0 {
+			prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
+			if err != nil {
+				return err
+			}
 		}
-		prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
-		return err
+		auditStatus := "succeeded"
+		reasonCode := ""
+		if updated > 0 && len(errs) > 0 {
+			auditStatus = "partial"
+			reasonCode = "partial_not_found"
+		} else if updated == 0 && len(errs) > 0 {
+			auditStatus = "failed"
+			reasonCode = "targets_not_found"
+		}
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetLabel: fmt.Sprintf("批量更新账号状态 -> %s (%d)", status, updated),
+			ScopeKind:   "ids",
+			Scope: map[string]any{
+				"requested_count":     len(targets),
+				"updated_count":       updated,
+				"error_count":         len(errs),
+				"updated_account_ids": updatedIDs,
+			},
+			Diff: map[string]any{
+				"status":  status,
+				"updated": updated,
+			},
+			Status:             auditStatus,
+			ReasonCode:         reasonCode,
+			Summary:            fmt.Sprintf("批量更新账号状态为 %s：更新 %d，未命中 %d", status, updated, len(errs)),
+			SkipIdempotencyKey: updated == 0,
+		})
 	})
 	if txErr != nil {
 		return AccountResult{}, unwrapSQLAccountErr(txErr)
@@ -1079,19 +1205,29 @@ func (r *SQLAccountsRepository) ClearCooldown(ctx context.Context, accountID str
 		}
 
 		latestItem = current
-		if !clearedDisk {
-			return nil
+		if clearedDisk {
+			nextItem["updated_at"] = now.Format(time.RFC3339Nano)
+			if _, err := updateAccountRowOptimisticTx(tx, row, nextItem, nowMs); err != nil {
+				return err
+			}
+			prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
+			if err != nil {
+				return err
+			}
+			latestItem = nextItem
 		}
-		nextItem["updated_at"] = now.Format(time.RFC3339Nano)
-		if _, err := updateAccountRowOptimisticTx(tx, row, nextItem, nowMs); err != nil {
-			return err
-		}
-		prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
-		if err != nil {
-			return err
-		}
-		latestItem = nextItem
-		return nil
+		label := safeAccountAuditLabel(latestItem, canonicalID)
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetID:    canonicalID,
+			TargetLabel: label,
+			ScopeKind:   "single",
+			Diff: map[string]any{
+				"cleared_disk": clearedDisk,
+				"channel_id":   channelID,
+			},
+			Summary: fmt.Sprintf("解除账号 %s 冷却/限流状态", label),
+		})
 	})
 	if txErr != nil {
 		return zero, unwrapSQLAccountErr(txErr)
@@ -1615,7 +1751,28 @@ func (r *SQLAccountGroupsRepository) Upsert(ctx context.Context, input AccountGr
 				break
 			}
 		}
-		return nil
+		diffMap := map[string]any{
+			"name":    name,
+			"enabled": input.Enabled,
+			"proxy":   proxy.MaskProxyCredentials(proxyRef),
+		}
+		summaryPrefix := "创建账号分组"
+		if existingPtr != nil {
+			summaryPrefix = "更新账号分组"
+			diffMap = map[string]any{
+				"name":    map[string]any{"before": existingPtr.Name, "after": name},
+				"enabled": map[string]any{"before": existingPtr.Enabled, "after": input.Enabled},
+				"proxy":   map[string]any{"before": proxy.MaskProxyCredentials(existingPtr.Proxy), "after": proxy.MaskProxyCredentials(proxyRef)},
+			}
+		}
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account_group",
+			TargetID:    id,
+			TargetLabel: name,
+			ScopeKind:   "single",
+			Diff:        diffMap,
+			Summary:     fmt.Sprintf("%s %s", summaryPrefix, name),
+		})
 	})
 	if txErr != nil {
 		return AccountGroupResult{}, unwrapSQLAccountErr(txErr)
@@ -1733,7 +1890,25 @@ func (r *SQLAccountGroupsRepository) Delete(ctx context.Context, groupID string,
 			return err
 		}
 		_, allItems, err = loadAllAccountRowsTx(tx)
-		return err
+		if err != nil {
+			return err
+		}
+		groupLabel := firstNonEmptyTrim(groupRow.Name, groupID)
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account_group",
+			TargetID:    groupID,
+			TargetLabel: groupLabel,
+			ScopeKind:   "single",
+			Scope: map[string]any{
+				"group_name":       groupLabel,
+				"unbound_accounts": len(boundRows),
+			},
+			Diff: map[string]any{
+				"deleted":          true,
+				"unbound_accounts": len(boundRows),
+			},
+			Summary: fmt.Sprintf("删除账号分组 %s（解绑 %d 个账号）", groupLabel, len(boundRows)),
+		})
 	})
 	if txErr != nil {
 		return AccountGroupResult{}, unwrapSQLAccountErr(txErr)
@@ -1838,6 +2013,7 @@ func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGrou
 		if err != nil {
 			return err
 		}
+		updatedIDs := make([]string, 0, min(len(targets), 50))
 		for _, tok := range targets {
 			var idx int
 			if strictIDMode {
@@ -1870,14 +2046,52 @@ func (r *SQLAccountGroupsRepository) Bind(ctx context.Context, input AccountGrou
 			}
 			rows[idx] = updatedRow
 			items[idx] = nextItem
+			if len(updatedIDs) < 50 {
+				updatedIDs = append(updatedIDs, updatedRow.AccountID)
+			}
 			updated++
 		}
 		allItems = items
-		if updated == 0 {
-			return nil
+		if updated > 0 {
+			prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
+			if err != nil {
+				return err
+			}
 		}
-		prevGen, newGen, err = r.store.NextDomainGeneration(tx, storage.DomainAccounts, nowMs)
-		return err
+		auditStatus := "succeeded"
+		reasonCode := ""
+		if updated > 0 && len(errs) > 0 {
+			auditStatus = "partial"
+			reasonCode = "partial_not_found"
+		} else if updated == 0 && len(errs) > 0 {
+			auditStatus = "failed"
+			reasonCode = "targets_not_found"
+		}
+		groupLabel := targetGroupID
+		if groupLabel == "" {
+			groupLabel = "__ungrouped__"
+		}
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "account",
+			TargetID:    targetGroupID,
+			TargetLabel: groupLabel,
+			ScopeKind:   "ids",
+			Scope: map[string]any{
+				"group_id":            targetGroupID,
+				"requested_count":     len(targets),
+				"updated_count":       updated,
+				"error_count":         len(errs),
+				"updated_account_ids": updatedIDs,
+			},
+			Diff: map[string]any{
+				"group_id": targetGroupID,
+				"updated":  updated,
+			},
+			Status:             auditStatus,
+			ReasonCode:         reasonCode,
+			Summary:            fmt.Sprintf("绑定账号至分组 %s：更新 %d，未命中 %d", groupLabel, updated, len(errs)),
+			SkipIdempotencyKey: updated == 0,
+		})
 	})
 	if txErr != nil {
 		return AccountGroupResult{}, unwrapSQLAccountErr(txErr)
@@ -2993,6 +3207,14 @@ func unwrapSQLAccountErr(err error) error {
 	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 		return err
 	}
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		safe := observability.RedactAuth(proxy.MaskProxyCredentials(storage.SanitizeDBError(err)), 300)
+		return fmt.Errorf("%w: %s", storage.ErrAuditIdempotencyConflict, safe)
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		safe := observability.RedactAuth(proxy.MaskProxyCredentials(storage.SanitizeDBError(err)), 300)
+		return fmt.Errorf("%w: %s", storage.ErrAuditUnavailable, safe)
+	}
 	var genErr *GenerationConflictError
 	if errors.As(err, &genErr) {
 		return genErr
@@ -3014,6 +3236,55 @@ func unwrapSQLAccountErr(err error) error {
 		return unavailErr
 	}
 	return sanitizeSQLAccountErr(err)
+}
+
+func safeAccountAuditLabel(item map[string]any, fallbackID string) string {
+	if item != nil {
+		if email := cleanAccountString(item["email"]); email != "" {
+			return observability.RedactAuth(email, 200)
+		}
+		if uid := cleanAccountString(item["user_id"]); uid != "" && !looksLikeCredentialID(uid) {
+			return observability.RedactAuth(uid, 200)
+		}
+	}
+	return fallbackID
+}
+
+func buildAccountUpdateAuditDiff(before, after map[string]any, input AccountUpdateInput) map[string]any {
+	diff := make(map[string]any)
+	compareStr := func(field string, maskProxy bool) {
+		b := cleanAccountString(before[field])
+		a := cleanAccountString(after[field])
+		if b == a {
+			return
+		}
+		if maskProxy {
+			b = proxy.MaskProxyCredentials(b)
+			a = proxy.MaskProxyCredentials(a)
+		}
+		diff[field] = map[string]any{"before": b, "after": a}
+	}
+	compareStr("type", false)
+	compareStr("source_type", false)
+	compareStr("channel_id", false)
+	compareStr("status", false)
+	compareStr("group_id", false)
+	compareStr("email", false)
+	compareStr("notes", false)
+	compareStr("proxy", true)
+	if asInt(before["quota"]) != asInt(after["quota"]) {
+		diff["quota"] = map[string]any{"before": asInt(before["quota"]), "after": asInt(after["quota"])}
+	}
+	// 凭据类字段一律只记 {"changed": true}，严禁保留前后原值。
+	for _, secretField := range []string{"access_token", "refresh_token", "cookie", "session_token", "id_token"} {
+		if cleanAccountString(before[secretField]) != cleanAccountString(after[secretField]) {
+			diff[secretField] = map[string]any{"changed": true}
+		}
+	}
+	if len(diff) == 0 && input.hasAnyField() {
+		diff["updated"] = true
+	}
+	return diff
 }
 
 func sanitizeSQLAccountErr(err error) error {

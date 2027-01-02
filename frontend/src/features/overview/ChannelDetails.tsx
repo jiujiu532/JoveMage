@@ -29,6 +29,7 @@ interface ChannelDetailsProps extends OverviewPageProps {
   channels: ChannelOverviewItem[]
   stats?: OverviewStatsSnapshot
   calls?: OverviewCallsSnapshot
+  onRecentOpsSettled?: () => void
 }
 
 const HEALTH_META: Record<
@@ -82,6 +83,7 @@ export function ChannelDetails({
   calls,
   onDrilldownAccounts,
   onNavigate,
+  onRecentOpsSettled,
 }: ChannelDetailsProps) {
   const [activeTab, setActiveTab] = useState<ChannelStatusTab>('accounts')
   const [search, setSearch] = useState('')
@@ -508,6 +510,7 @@ export function ChannelDetails({
       <RecentOpsCard
         onNavigate={onNavigate}
         onDrilldownAccounts={onDrilldownAccounts}
+        onSettled={onRecentOpsSettled}
       />
     </section>
   )

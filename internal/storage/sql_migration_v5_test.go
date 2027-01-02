@@ -56,15 +56,16 @@ func TestF2_SchemaV5FreshInitTablesColumnsIndexesAndBoolPersistence(t *testing.T
 	t.Parallel()
 	ctx := context.Background()
 
-	if P2SchemaVersion != 1 || P3SchemaVersion != 2 || P4SchemaVersion != 3 || P6SchemaVersion != 4 || CurrentSchemaVersion != 5 {
-		t.Fatalf("unexpected schema version constants: P2=%d P3=%d P4=%d P6=%d Current=%d",
-			P2SchemaVersion, P3SchemaVersion, P4SchemaVersion, P6SchemaVersion, CurrentSchemaVersion)
+	if P2SchemaVersion != 1 || P3SchemaVersion != 2 || P4SchemaVersion != 3 || P6SchemaVersion != 4 || F2SchemaVersion != 5 || CurrentSchemaVersion != 6 {
+		t.Fatalf("unexpected schema version constants: P2=%d P3=%d P4=%d P6=%d F2=%d Current=%d",
+			P2SchemaVersion, P3SchemaVersion, P4SchemaVersion, P6SchemaVersion, F2SchemaVersion, CurrentSchemaVersion)
 	}
 
 	derived := KnownDerivedTableNames()
 	if !slices.Equal(derived, []string{TableCallStats, TableCallStatsState}) {
 		t.Fatalf("KnownDerivedTableNames = %v, want [%s %s]", derived, TableCallStats, TableCallStatsState)
 	}
+	consoleLocal := KnownConsoleLocalTableNames()
 	biz := KnownBusinessTableNames()
 	for _, d := range derived {
 		if slices.Contains(biz, d) {
@@ -72,8 +73,8 @@ func TestF2_SchemaV5FreshInitTablesColumnsIndexesAndBoolPersistence(t *testing.T
 		}
 	}
 	managed := KnownSchemaTableNames()
-	if len(managed) != 1+len(biz)+len(derived) {
-		t.Fatalf("KnownSchemaTableNames len=%d, want %d (1 + %d + %d)", len(managed), 1+len(biz)+len(derived), len(biz), len(derived))
+	if len(managed) != 1+len(biz)+len(derived)+len(consoleLocal) {
+		t.Fatalf("KnownSchemaTableNames len=%d, want %d (1 + %d + %d + %d)", len(managed), 1+len(biz)+len(derived)+len(consoleLocal), len(biz), len(derived), len(consoleLocal))
 	}
 
 	dbPath := filepath.Join(t.TempDir(), DefaultSQLiteFileName)
@@ -89,8 +90,8 @@ func TestF2_SchemaV5FreshInitTablesColumnsIndexesAndBoolPersistence(t *testing.T
 	}
 	defer func() { _ = store.Close() }()
 
-	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-		t.Fatalf("schema_version = %d, want 5", store.SchemaVersion())
+	if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+		t.Fatalf("schema_version = %d, want 6", store.SchemaVersion())
 	}
 
 	tables, err := ListUserTables(ctx, store.DB(), BackendSQLite)
@@ -245,8 +246,8 @@ func TestF2_SchemaV1V2V3V4ToV5UpgradesAndInterruptResume(t *testing.T) {
 				}
 				defer func() { _ = store.Close() }()
 
-				if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-					t.Fatalf("%s->v5 schema_version = %d, want 5", tc.name, store.SchemaVersion())
+				if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+					t.Fatalf("%s->current schema_version = %d, want 6", tc.name, store.SchemaVersion())
 				}
 				if err := verifyRequiredSchemaColumns(ctx, store.DB(), BackendSQLite); err != nil {
 					t.Fatalf("%s->v5 missing columns: %v", tc.name, err)
@@ -313,8 +314,8 @@ func TestF2_SchemaV1V2V3V4ToV5UpgradesAndInterruptResume(t *testing.T) {
 		}
 		defer func() { _ = store.Close() }()
 
-		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 5 {
-			t.Fatalf("resumed v4->v5 schema_version = %d, want 5", store.SchemaVersion())
+		if store.SchemaVersion() != CurrentSchemaVersion || store.SchemaVersion() != 6 {
+			t.Fatalf("resumed v4->current schema_version = %d, want 6", store.SchemaVersion())
 		}
 		checkV5IndexColumns(t, store)
 
@@ -406,7 +407,7 @@ func TestF2_SchemaV5FailClosedGuardsAndFutureV6Reject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if _, err := rawDB.Exec("UPDATE jovemage_install_meta SET schema_version = 6 WHERE id = 1"); err != nil {
+		if _, err := rawDB.Exec("UPDATE jovemage_install_meta SET schema_version = ? WHERE id = 1", CurrentSchemaVersion+1); err != nil {
 			_ = rawDB.Close()
 			t.Fatal(err)
 		}
@@ -741,6 +742,11 @@ func seedLegacyV4SQLiteWithLogs(t *testing.T, dbPath, instID string, withForeign
 	nowMs := time.Now().UTC().UnixMilli()
 	stmts := []string{
 		`PRAGMA journal_mode=DELETE`,
+		`DROP TABLE IF EXISTS jm_admin_operations`,
+		`DROP TABLE IF EXISTS jm_admin_operation_items`,
+		`DROP TABLE IF EXISTS jm_admin_operation_events`,
+		`DROP TABLE IF EXISTS jm_call_records`,
+		`ALTER TABLE jm_restore_state DROP COLUMN console_generation`,
 		`DROP TABLE IF EXISTS jm_call_stats`,
 		`DROP TABLE IF EXISTS jm_call_stats_state`,
 		`UPDATE jovemage_install_meta SET schema_version = 4 WHERE id = 1`,

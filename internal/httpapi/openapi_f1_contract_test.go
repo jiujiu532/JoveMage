@@ -32,16 +32,21 @@ import (
 )
 
 const (
-	f1ExpectedAdminPaths      = 64
-	f1ExpectedAdminOperations = 112
-	f1ExpectedCoveredPaths    = 56
-	f1ExpectedCoveredOps      = 98
+	f1ExpectedAdminPaths      = 74
+	f1ExpectedAdminOperations = 128
+	f1ExpectedCoveredPaths    = 74
+	f1ExpectedCoveredOps      = 128
 	f1ExpectedCoveredF1Ops    = 18
 	f1ExpectedCoveredF2Ops    = 30
 	f1ExpectedCoveredF3Ops    = 23
 	f1ExpectedCoveredF4Ops    = 27
-	f1ExpectedCoveredHeadOps  = 30
-	f1ExpectedPendingOps      = 14
+	f1ExpectedCoveredC02Ops   = 9
+	f1ExpectedCoveredC04Ops   = 5
+	f1ExpectedCoveredC05Ops   = 5
+	f1ExpectedCoveredC06Ops   = 3
+	f1ExpectedCoveredC07Ops   = 8
+	f1ExpectedCoveredHeadOps  = 40
+	f1ExpectedPendingOps      = 0
 )
 
 type openAPIOperationKey struct {
@@ -107,8 +112,8 @@ var f1OpenAPIPathItemMeta = map[string]bool{
 }
 
 // TestF1OpenAPIAdminRouteParityAndPartition 校验真实 Gin 管理端路由表与 frontend/openapi/{admin,pending}.json
-// 的完整划分一致性（64 路径 / 112 操作，F1 18 + F2 30 + F3 23 + F4 27 = 98 已迁 / 14 待迁，30 个无体 HEAD，
-// 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止 F1/F2/F3/F4 覆盖退回 pending 且 pending 仅允许 F5），
+// 的完整划分一致性（74 路径 / 128 操作，F1 18 + F2 30 + F3 23 + F4 27 + C02 9 + C04 5 + C05 5 + C06 3 + C07 8 = 128 已迁 / 0 待迁，
+// 零交叠、零遗漏、零虚构、尾斜杠按组配对、禁止已迁覆盖退回 pending 且 pending 仅允许 F5），
 // 并对校验函数本身执行负向内存变异单测确保每条不变量均可捕获漂移。
 func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	srv := NewServer(Options{})
@@ -117,7 +122,7 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		t.Fatalf("extractCanonicalAdminRoutes failed: %v", err)
 	}
 
-	// 1. 核对真实 Gin 管理端路由基线：64 路径、112 操作（GET 34 / HEAD 34 / POST 37 / PATCH 1 / DELETE 6）。
+	// 1. 核对真实 Gin 管理端路由基线：74 路径、128 操作（GET 40 / HEAD 40 / POST 41 / PATCH 1 / DELETE 6）。
 	if len(actualPaths) != f1ExpectedAdminPaths {
 		t.Fatalf("actual admin path count = %d, want %d", len(actualPaths), f1ExpectedAdminPaths)
 	}
@@ -129,9 +134,9 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		methodCounts[op.Method]++
 	}
 	wantMethodCounts := map[string]int{
-		http.MethodGet:    34,
-		http.MethodHead:   34,
-		http.MethodPost:   37,
+		http.MethodGet:    40,
+		http.MethodHead:   40,
+		http.MethodPost:   41,
 		http.MethodPatch:  1,
 		http.MethodDelete: 6,
 	}
@@ -328,11 +333,137 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 		}
 	})
 
+	t.Run("negative_mutations/regress_c02_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 POST /api/account-jobs 从 admin.json 静默退回 pending，验证禁止 C02 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		jobsItem := paths["/api/account-jobs"].(map[string]any)
+		delete(jobsItem, "post")
+		if len(jobsItem) == 0 {
+			delete(paths, "/api/account-jobs")
+		}
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodPost,
+			"path":   "/api/account-jobs",
+			"phase":  "F5",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.C02") {
+			t.Fatalf("expected covered_phases.C02 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_c04_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/calls 从 admin.json 静默退回 pending，验证禁止 C04 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		callsItem := paths["/api/calls"].(map[string]any)
+		delete(callsItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/calls",
+			"phase":  "F5",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.C04") {
+			t.Fatalf("expected covered_phases.C04 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_c05_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/images/sync/jobs 从 admin.json 静默退回 pending，验证禁止 C05 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		jobsItem := paths["/api/images/sync/jobs"].(map[string]any)
+		delete(jobsItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/images/sync/jobs",
+			"phase":  "F5",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.C05") {
+			t.Fatalf("expected covered_phases.C05 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_c06_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/security/ip-policy 从 admin.json 静默退回 pending，验证禁止 C06 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		ipPolicyItem := paths["/api/security/ip-policy"].(map[string]any)
+		delete(ipPolicyItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/security/ip-policy",
+			"phase":  "F5",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.C06") {
+			t.Fatalf("expected covered_phases.C06 regression error, got: %v", err)
+		}
+	})
+
+	t.Run("negative_mutations/regress_c07_op_to_pending", func(t *testing.T) {
+		adminDoc := mustUnmarshalMap(t, adminRaw)
+		pendingDoc := mustUnmarshalMap(t, pendingRaw)
+
+		// 把 GET /api/backups 从 admin.json 静默退回 pending，验证禁止 C07 覆盖操作退回 pending。
+		paths := adminDoc["paths"].(map[string]any)
+		backupsItem := paths["/api/backups"].(map[string]any)
+		delete(backupsItem, "get")
+
+		pendingList := pendingDoc["pending"].([]any)
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/backups",
+			"phase":  "F5",
+		})
+		pendingDoc["covered_operations_count"] = float64(f1ExpectedCoveredOps - 1)
+		pendingDoc["pending_operations_count"] = float64(f1ExpectedPendingOps + 1)
+
+		err := validateF1OpenAPIContract(actualOps, mustMarshalJSON(t, adminDoc), mustMarshalJSON(t, pendingDoc))
+		if err == nil || !strings.Contains(err.Error(), "covered_phases.C07") {
+			t.Fatalf("expected covered_phases.C07 regression error, got: %v", err)
+		}
+	})
+
 	t.Run("negative_mutations/pending_with_f2_phase", func(t *testing.T) {
 		pendingDoc := mustUnmarshalMap(t, pendingRaw)
 		pendingList := pendingDoc["pending"].([]any)
-		first := pendingList[0].(map[string]any)
-		first["phase"] = "F2"
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/legacy-probe",
+			"phase":  "F2",
+		})
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
@@ -343,8 +474,11 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	t.Run("negative_mutations/pending_with_f3_phase", func(t *testing.T) {
 		pendingDoc := mustUnmarshalMap(t, pendingRaw)
 		pendingList := pendingDoc["pending"].([]any)
-		first := pendingList[0].(map[string]any)
-		first["phase"] = "F3"
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/legacy-probe",
+			"phase":  "F3",
+		})
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
@@ -355,8 +489,11 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 	t.Run("negative_mutations/pending_with_f4_phase", func(t *testing.T) {
 		pendingDoc := mustUnmarshalMap(t, pendingRaw)
 		pendingList := pendingDoc["pending"].([]any)
-		first := pendingList[0].(map[string]any)
-		first["phase"] = "F4"
+		pendingDoc["pending"] = append(pendingList, map[string]any{
+			"method": http.MethodGet,
+			"path":   "/api/legacy-probe",
+			"phase":  "F4",
+		})
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "invalid phase") {
@@ -416,8 +553,15 @@ func TestF1OpenAPIAdminRouteParityAndPartition(t *testing.T) {
 
 	t.Run("negative_mutations/duplicate_pending_entry", func(t *testing.T) {
 		pendingDoc := mustUnmarshalMap(t, pendingRaw)
-		pendingList := pendingDoc["pending"].([]any)
-		pendingDoc["pending"] = append(pendingList, pendingList[0])
+		pendingList, _ := pendingDoc["pending"].([]any)
+		// C07 收口后 pending 清单已为空（0 条），注入两条相同的合成条目验证重复检测仍有效。
+		dupEntry := map[string]any{
+			"method": "GET",
+			"path":   "/api/dup-pending-synthetic",
+			"phase":  "F5",
+			"reason": "synthetic duplicate test entry",
+		}
+		pendingDoc["pending"] = append(pendingList, dupEntry, dupEntry)
 
 		err := validateF1OpenAPIContract(actualOps, adminRaw, mustMarshalJSON(t, pendingDoc))
 		if err == nil || !strings.Contains(err.Error(), "duplicate") {
@@ -631,6 +775,11 @@ func validateF1OpenAPIContract(actualOps map[openAPIOperationKey]struct{}, admin
 		{name: "F2", wantCount: f1ExpectedCoveredF2Ops},
 		{name: "F3", wantCount: f1ExpectedCoveredF3Ops},
 		{name: "F4", wantCount: f1ExpectedCoveredF4Ops},
+		{name: "C02", wantCount: f1ExpectedCoveredC02Ops},
+		{name: "C04", wantCount: f1ExpectedCoveredC04Ops},
+		{name: "C05", wantCount: f1ExpectedCoveredC05Ops},
+		{name: "C06", wantCount: f1ExpectedCoveredC06Ops},
+		{name: "C07", wantCount: f1ExpectedCoveredC07Ops},
 	}
 	coveredAll := make(map[openAPIOperationKey]struct{}, f1ExpectedCoveredOps)
 	coveredByPhase := make(map[string]map[openAPIOperationKey]struct{}, len(requiredCoveredPhases))

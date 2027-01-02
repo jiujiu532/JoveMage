@@ -20,6 +20,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/media"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
@@ -66,6 +67,8 @@ type Server struct {
 	GalleryTags media.GalleryTagRepository
 	// LogsRepo 是 logs.jsonl 管理删除写端口；nil 时写路径返回 503 write_not_enabled。
 	LogsRepo logs.LogRepository
+	// CallRecords 是 C04 外部 `/v1` 请求级调用日志有界异步仓库；nil 时 /api/calls* 返回 503 calls_unavailable。
+	CallRecords *logs.SQLCallRecordsDomain
 	// OverviewStats 提供 F2 持久化派生调用统计只读聚合查询（/api/overview/stats）；nil 时返回 503。
 	OverviewStats OverviewStatsProvider
 	// LogsPath 是 logs.jsonl 的明确只读路径。空值时 /api/logs 仅使用内存 CallRecorder。
@@ -86,6 +89,10 @@ type Server struct {
 	TokenRefresher *accounts.TokenRefresher
 	// ProbeRefresher 是账号额度与新鲜度探活写端口；nil 时 HTTP handler 返回 503。
 	ProbeRefresher *accounts.ProbeRefresher
+	// OpsStore 是 C02 统一管理操作头/分项/事件持久化仓库；nil 时 /api/admin-operations* 返回 503。
+	OpsStore *ops.Store
+	// AccountJobs 是 C02 账号并行作业引擎；nil 时 /api/account-jobs* 返回 503。
+	AccountJobs *ops.AccountJobEngine
 	// SnapshotCoordinator 协调在线备份与跨文件业务结算落盘（防止撕裂快照）。
 	SnapshotCoordinator *backup.SnapshotCoordinator
 	// LogicBackup 提供 P3 SQL 跨库逻辑备份（jovemage-v3）导出、上传、下载、预检与恢复能力。
@@ -122,6 +129,8 @@ type Server struct {
 	defaultSessions      *auth.SessionManager
 	resolutionSignerOnce sync.Once
 	defaultResSigner     *media.ResolutionTokenSigner
+	securityLimiterOnce  sync.Once
+	securityLimiter      *ops.SecurityEventLimiter
 	runtimeMu            sync.RWMutex
 	setupRequired        atomic.Bool
 }
@@ -149,6 +158,7 @@ type Options struct {
 	AccountsRepo     accounts.AccountRepository
 	GalleryTags      media.GalleryTagRepository
 	LogsRepo         logs.LogRepository
+	CallRecords      *logs.SQLCallRecordsDomain
 	OverviewStats    OverviewStatsProvider
 	LogsPath         string
 	UsageRepo        usage.UsageRepository
@@ -159,6 +169,8 @@ type Options struct {
 	WiredChannels    map[string]bool
 	TokenRefresher      *accounts.TokenRefresher
 	ProbeRefresher      *accounts.ProbeRefresher
+	OpsStore            *ops.Store
+	AccountJobs         *ops.AccountJobEngine
 	SnapshotCoordinator *backup.SnapshotCoordinator
 	LogicBackup         LogicBackupController
 	MediaSync           MediaSyncController
@@ -248,6 +260,7 @@ func NewServer(opts Options) *Server {
 		AccountsRepo:     opts.AccountsRepo,
 		GalleryTags:      opts.GalleryTags,
 		LogsRepo:         opts.LogsRepo,
+		CallRecords:      opts.CallRecords,
 		OverviewStats:    opts.OverviewStats,
 		LogsPath:         strings.TrimSpace(opts.LogsPath),
 		UsageRepo:        opts.UsageRepo,
@@ -258,6 +271,8 @@ func NewServer(opts Options) *Server {
 		WiredChannels:       opts.WiredChannels,
 		TokenRefresher:      opts.TokenRefresher,
 		ProbeRefresher:      opts.ProbeRefresher,
+		OpsStore:            opts.OpsStore,
+		AccountJobs:         opts.AccountJobs,
 		SnapshotCoordinator: opts.SnapshotCoordinator,
 		LogicBackup:         opts.LogicBackup,
 		MediaSync:           opts.MediaSync,
@@ -304,6 +319,7 @@ type SQLRuntimeActivation struct {
 	AccountsRepo   accounts.AccountRepository
 	UsageRepo      usage.UsageRepository
 	LogsRepo         logs.LogRepository
+	CallRecords      *logs.SQLCallRecordsDomain
 	OverviewStats    OverviewStatsProvider
 	ImageService     *media.ImageService
 	ImageTasks       media.ImageTaskReader
@@ -312,6 +328,8 @@ type SQLRuntimeActivation struct {
 	WiredChannels    map[string]bool
 	TokenRefresher *accounts.TokenRefresher
 	ProbeRefresher *accounts.ProbeRefresher
+	OpsStore       *ops.Store
+	AccountJobs    *ops.AccountJobEngine
 	IPPolicyStore  IPPolicyAdminStore
 	IPAccessPolicy IPAccessPolicyProvider
 	TrustedProxies []string
@@ -376,6 +394,9 @@ func (s *Server) ActivateSQLRuntime(act SQLRuntimeActivation) {
 	if act.LogsRepo != nil {
 		s.LogsRepo = act.LogsRepo
 	}
+	if act.CallRecords != nil {
+		s.CallRecords = act.CallRecords
+	}
 	if act.OverviewStats != nil {
 		s.OverviewStats = act.OverviewStats
 	}
@@ -399,6 +420,12 @@ func (s *Server) ActivateSQLRuntime(act SQLRuntimeActivation) {
 	}
 	if act.ProbeRefresher != nil {
 		s.ProbeRefresher = act.ProbeRefresher
+	}
+	if act.OpsStore != nil {
+		s.OpsStore = act.OpsStore
+	}
+	if act.AccountJobs != nil {
+		s.AccountJobs = act.AccountJobs
 	}
 	if act.IPPolicyStore != nil {
 		s.IPPolicyStore = act.IPPolicyStore
@@ -468,6 +495,7 @@ func (s *Server) handleV1Models(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
+	capture := v1CallCaptureFromContext(r.Context())
 	if s.Keys == nil && s.domainNotReady(storage.DomainAuthKeys) {
 		s.writeBusinessStorageNotReady(w, r, storage.DomainAuthKeys)
 		return
@@ -477,6 +505,7 @@ func (s *Server) handleV1Models(w http.ResponseWriter, r *http.Request) {
 		protocol.WriteError(w, r, err.Status, err.Detail)
 		return
 	}
+	capture.SetCallerAPIKey(identity.ID, identity.Name)
 	if !s.enforceBusinessIPAccess(w, r, identity, true) {
 		return
 	}
@@ -629,6 +658,16 @@ func (s *Server) calls() *observability.CallRecorder {
 		return observability.NewCallRecorder()
 	}
 	return s.Calls
+}
+
+func (s *Server) callRecords() *logs.SQLCallRecordsDomain {
+	if s == nil {
+		return nil
+	}
+	s.runtimeMu.RLock()
+	repo := s.CallRecords
+	s.runtimeMu.RUnlock()
+	return repo
 }
 
 // rootFallbackHandler 保留供同包测试或直接复用，底层统一委托至 serveRootFallback。

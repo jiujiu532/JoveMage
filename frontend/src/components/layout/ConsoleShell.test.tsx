@@ -20,6 +20,10 @@ import {
 } from '@/contracts/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
 import { FONT_PRESET_STORAGE_KEY, resetFontPresetForTest } from '@/lib/font'
+import {
+  createConsoleNavRegistry,
+  createFullV1ConsoleNavRegistry,
+} from '@/lib/navRegistry'
 import { resetThemeForTest } from '@/lib/theme'
 import { ConsoleShell, type ConsoleNavPath } from './ConsoleShell'
 
@@ -149,7 +153,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     vi.unstubAllGlobals()
   })
 
-  it('桌面端渲染品牌、版本号、3 组 8 条导航、纯文本页头与面包屑，且无任何模拟预览入口', async () => {
+  it('桌面端渲染品牌、版本号、按新 IA 全量开放的 5 组 13 条导航、纯文本页头与面包屑，且无任何模拟预览或空壳入口', async () => {
     const user = userEvent.setup()
     const onNavigate = vi.fn()
     const onLogout = vi.fn()
@@ -180,7 +184,9 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     const nav = screen.getByRole('navigation', { name: '控制台导航' })
     const monitorGroup = within(nav).getByRole('group', { name: '监控' })
     const resourceGroup = within(nav).getByRole('group', { name: '资源' })
+    const mediaGroup = within(nav).getByRole('group', { name: '图片' })
     const opsGroup = within(nav).getByRole('group', { name: '运维' })
+    const systemGroup = within(nav).getByRole('group', { name: '系统' })
 
     expect(
       within(monitorGroup)
@@ -193,22 +199,37 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
         .map((el) => el.getAttribute('aria-label')),
     ).toEqual(['账号管理', 'API 密钥', '代理管理'])
     expect(
+      within(mediaGroup)
+        .getAllByRole('link')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['图片管理', '存储管理'])
+    expect(
       within(opsGroup)
         .getAllByRole('link')
         .map((el) => el.getAttribute('aria-label')),
-    ).toEqual(['日志管理', '图片管理', '单图检测'])
+    ).toEqual(['调用日志', '任务日志', '单图检测'])
+    expect(
+      within(systemGroup)
+        .getAllByRole('link')
+        .map((el) => el.getAttribute('aria-label')),
+    ).toEqual(['系统设置', '备份恢复', '接口文档'])
 
     const links = within(nav).getAllByRole('link')
-    expect(links).toHaveLength(8)
+    expect(links).toHaveLength(13)
     expect(links[0]).toHaveAttribute('aria-current', 'page')
     expect(links[0]).toHaveAttribute('href', '/jovemage/')
     expect(links[1]).toHaveAttribute('href', '/jovemage/monitor')
     expect(links[2]).toHaveAttribute('href', '/jovemage/accounts')
     expect(links[3]).toHaveAttribute('href', '/jovemage/keys')
     expect(links[4]).toHaveAttribute('href', '/jovemage/proxy')
-    expect(links[5]).toHaveAttribute('href', '/jovemage/logs')
-    expect(links[6]).toHaveAttribute('href', '/jovemage/gallery')
-    expect(links[7]).toHaveAttribute('href', '/jovemage/debug')
+    expect(links[5]).toHaveAttribute('href', '/jovemage/gallery')
+    expect(links[6]).toHaveAttribute('href', '/jovemage/storage')
+    expect(links[7]).toHaveAttribute('href', '/jovemage/logs')
+    expect(links[8]).toHaveAttribute('href', '/jovemage/task-logs')
+    expect(links[9]).toHaveAttribute('href', '/jovemage/debug')
+    expect(links[10]).toHaveAttribute('href', '/jovemage/settings')
+    expect(links[11]).toHaveAttribute('href', '/jovemage/backups')
+    expect(links[12]).toHaveAttribute('href', '/jovemage/docs')
 
     const heading = screen.getByRole('heading', { level: 1, name: '概览' })
     expect(heading).toHaveAttribute('id', 'console-page-heading')
@@ -223,7 +244,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     )
 
     // 日志管理导航使用 FileText 图标且全壳层 Lucide 图标线宽为 1.75
-    const logsLink = links[5]!
+    const logsLink = links[7]!
     const logsSvg = logsLink.querySelector('svg')
     expect(logsSvg).not.toBeNull()
     expect(logsSvg?.classList.contains('lucide-file-text')).toBe(true)
@@ -242,13 +263,28 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     expect(onNavigate).toHaveBeenCalledWith('/proxy')
 
     await user.click(links[5]!)
-    expect(onNavigate).toHaveBeenCalledWith('/logs')
-
-    await user.click(links[6]!)
     expect(onNavigate).toHaveBeenCalledWith('/gallery')
 
+    await user.click(links[6]!)
+    expect(onNavigate).toHaveBeenCalledWith('/storage')
+
     await user.click(links[7]!)
+    expect(onNavigate).toHaveBeenCalledWith('/logs')
+
+    await user.click(links[8]!)
+    expect(onNavigate).toHaveBeenCalledWith('/task-logs')
+
+    await user.click(links[9]!)
     expect(onNavigate).toHaveBeenCalledWith('/debug')
+
+    await user.click(links[10]!)
+    expect(onNavigate).toHaveBeenCalledWith('/settings')
+
+    await user.click(links[11]!)
+    expect(onNavigate).toHaveBeenCalledWith('/backups')
+
+    await user.click(links[12]!)
+    expect(onNavigate).toHaveBeenCalledWith('/docs')
 
     expect(
       screen.queryByRole('button', { name: '退出登录' }),
@@ -334,17 +370,17 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       expect(pill).toHaveAttribute('data-animate', 'true')
       expect(pill!.style.transform).toBe('translate3d(0px, 174px, 0px)')
 
-      // 切换路由到 /logs/tasks -> 滑到「日志管理」对应位置 286px
+      // 切换路由到 /logs -> 滑到「调用日志」对应位置 286px
       rerender(
         <ConsoleServicesProvider value={services}>
           <TooltipProvider delayDuration={0}>
             <ConsoleShell
-              currentPath="/logs/tasks"
-              pageTitle="图片任务"
+              currentPath="/logs"
+              pageTitle="调用日志"
               onNavigate={vi.fn()}
               onLogout={vi.fn()}
             >
-              <div>任务页</div>
+              <div>调用日志页</div>
             </ConsoleShell>
           </TooltipProvider>
         </ConsoleServicesProvider>,
@@ -358,7 +394,7 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
     }
   })
 
-  it('顶栏 ⌘K 命令面板支持按钮点击与 Ctrl+K 快捷键打开，过滤并跳转至 /keys 与 /logs/tasks，无匹配时展示静默空态', async () => {
+  it('顶栏 ⌘K 命令面板支持按钮点击与 Ctrl+K 快捷键打开，过滤并跳转至 /keys 与 /logs（不含已退场的 /logs/tasks），无匹配时展示静默空态', async () => {
     const user = userEvent.setup()
     const onNavigate = vi.fn<(to: ConsoleNavPath) => void>()
     const { services } = createMockServices()
@@ -412,14 +448,15 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       ).not.toBeInTheDocument()
     })
 
-    // 2. 全局 Ctrl+K 打开命令面板，搜索「图片任务」跳转至 /logs/tasks
+    // 2. 全局 Ctrl+K 打开命令面板，搜索「调用日志」跳转至 /logs，且已移除旧「图片任务」条目
     fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
     const searchInput2 = await screen.findByRole('combobox', {
       name: '搜索页面或命令',
     })
-    await user.type(searchInput2, '图片任务')
-    await user.click(screen.getByRole('option', { name: /图片任务/ }))
-    expect(onNavigate).toHaveBeenLastCalledWith('/logs/tasks')
+    expect(screen.queryByRole('option', { name: /图片任务/ })).not.toBeInTheDocument()
+    await user.type(searchInput2, '调用日志')
+    await user.click(screen.getByRole('option', { name: /调用日志/ }))
+    expect(onNavigate).toHaveBeenLastCalledWith('/logs')
     await waitFor(() => {
       expect(
         screen.queryByRole('combobox', { name: '搜索页面或命令' }),
@@ -647,112 +684,35 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
       'page',
     )
 
-    // /logs 系统日志与运行日志统一渲染三级面包屑「运维 > 日志管理 > 系统日志/运行日志」
+    // /logs（C04 调用日志）渲染二级面包屑「运维 > 调用日志」，不堆重复父标题
     const onNavigateLogs = vi.fn()
     rerender(
       <ConsoleServicesProvider value={services}>
         <TooltipProvider delayDuration={0}>
           <ConsoleShell
             currentPath="/logs"
-            pageTitle="系统日志"
+            pageTitle="调用日志"
             onNavigate={onNavigateLogs}
             onLogout={vi.fn()}
           >
-            <section>系统日志列表</section>
+            <section>调用日志列表</section>
           </ConsoleShell>
         </TooltipProvider>
       </ConsoleServicesProvider>,
     )
-    const sysLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(sysLogsCrumb).getByText('运维')).toBeInTheDocument()
+    const callsCrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(callsCrumb).getByText('运维')).toBeInTheDocument()
+    expect(within(callsCrumb).queryByText('日志管理')).not.toBeInTheDocument()
+    expect(within(callsCrumb).getByText('调用日志')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+    const callsNav = screen.getByRole('navigation', { name: '控制台导航' })
+    expect(within(callsNav).getAllByRole('link')).toHaveLength(13)
     expect(
-      within(sysLogsCrumb).getByRole('link', { name: '日志管理' }),
-    ).toBeInTheDocument()
-    expect(within(sysLogsCrumb).getByText('系统日志')).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
-
-    rerender(
-      <ConsoleServicesProvider value={services}>
-        <TooltipProvider delayDuration={0}>
-          <ConsoleShell
-            currentPath="/logs"
-            pageTitle="运行日志"
-            onNavigate={onNavigateLogs}
-            onLogout={vi.fn()}
-          >
-            <section>运行日志终端</section>
-          </ConsoleShell>
-        </TooltipProvider>
-      </ConsoleServicesProvider>,
-    )
-    const rtLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(rtLogsCrumb).getByText('运维')).toBeInTheDocument()
-    const rtLogsParentLink = within(rtLogsCrumb).getByRole('link', {
-      name: '日志管理',
-    })
-    expect(within(rtLogsCrumb).getByText('运行日志')).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
-    fireEvent.click(rtLogsParentLink)
-    expect(onNavigateLogs).toHaveBeenCalledWith('/logs')
-
-    // /logs 当 pageTitle 为「日志管理」或空时兜底「系统日志」
-    rerender(
-      <ConsoleServicesProvider value={services}>
-        <TooltipProvider delayDuration={0}>
-          <ConsoleShell
-            currentPath="/logs"
-            pageTitle="日志管理"
-            onNavigate={onNavigateLogs}
-            onLogout={vi.fn()}
-          >
-            <section>系统日志兜底</section>
-          </ConsoleShell>
-        </TooltipProvider>
-      </ConsoleServicesProvider>,
-    )
-    const fallbackLogsCrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(fallbackLogsCrumb).getByText('系统日志')).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
-
-    // /logs/tasks 高亮「日志管理」且渲染三级面包屑「运维 > 日志管理 > 图片任务」，中间「日志管理」可点击跳回 /logs
-    const onNavigateTasks = vi.fn()
-    rerender(
-      <ConsoleServicesProvider value={services}>
-        <TooltipProvider delayDuration={0}>
-          <ConsoleShell
-            currentPath="/logs/tasks"
-            pageTitle="图片任务"
-            onNavigate={onNavigateTasks}
-            onLogout={vi.fn()}
-          >
-            <section>任务表体和分页</section>
-          </ConsoleShell>
-        </TooltipProvider>
-      </ConsoleServicesProvider>,
-    )
-    const tasksNav = screen.getByRole('navigation', { name: '控制台导航' })
-    expect(within(tasksNav).getAllByRole('link')).toHaveLength(8)
-    expect(
-      within(tasksNav).getByRole('link', { name: '日志管理' }),
+      within(callsNav).getByRole('link', { name: '调用日志' }),
     ).toHaveAttribute('aria-current', 'page')
     expect(screen.getByRole('main')).toHaveClass('overflow-hidden')
-    const tasksCrumb = screen.getByRole('navigation', { name: '面包屑' })
-    expect(within(tasksCrumb).getByText('运维')).toBeInTheDocument()
-    const logsCrumbLink = within(tasksCrumb).getByRole('link', {
-      name: '日志管理',
-    })
-    expect(within(tasksCrumb).getByText('图片任务')).toHaveAttribute(
-      'aria-current',
-      'page',
-    )
-    fireEvent.click(logsCrumbLink)
-    expect(onNavigateTasks).toHaveBeenCalledWith('/logs')
 
     // /gallery 桌面端采用固定画布壳（与账号/密钥/日志一致，底部分页常驻视口底边）
     rerender(
@@ -1521,5 +1481,185 @@ describe('ConsoleShell / ThemeControl / CommandPalette / ShortcutsHelp', () => {
         screen.queryByRole('combobox', { name: '搜索页面或命令' }),
       ).not.toBeInTheDocument()
     })
+  })
+
+  it('A01：全开放 5 组 13 项注册表在桌面展开/折叠、移动抽屉与命令面板中顺序完全一致、仅一处 aria-current 且短屏自动滚动可见', async () => {
+    const user = userEvent.setup()
+    const viewport = createViewportController(false)
+    const fullRegistry = createFullV1ConsoleNavRegistry()
+    const onNavigate = vi.fn<(to: ConsoleNavPath) => void>()
+    const { services } = createMockServices()
+    const scrollIntoViewMock = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', {
+      configurable: true,
+      writable: true,
+      value: scrollIntoViewMock,
+    })
+
+    const { rerender } = renderShell(
+      <ConsoleShell
+        currentPath="/settings/security"
+        pageTitle="访问控制"
+        registry={fullRegistry}
+        onNavigate={onNavigate}
+        onLogout={vi.fn()}
+      >
+        <div>访问控制正文</div>
+      </ConsoleShell>,
+      services,
+    )
+
+    // 1. 桌面展开：5 组 13 项，分组为纯文本不可点击不可折叠
+    const nav = screen.getByRole('navigation', { name: '控制台导航' })
+    const groups = within(nav).getAllByRole('group')
+    expect(groups.map((g) => g.getAttribute('aria-label'))).toEqual([
+      '监控',
+      '资源',
+      '图片',
+      '运维',
+      '系统',
+    ])
+    for (const label of ['监控', '资源', '图片', '运维', '系统']) {
+      expect(
+        within(nav).queryByRole('button', { name: label }),
+      ).not.toBeInTheDocument()
+    }
+
+    const desktopLinks = within(nav).getAllByRole('link')
+    expect(desktopLinks).toHaveLength(13)
+    expect(desktopLinks.map((l) => l.getAttribute('aria-label'))).toEqual([
+      '概览',
+      '实时监控',
+      '账号管理',
+      'API 密钥',
+      '代理管理',
+      '图片管理',
+      '存储管理',
+      '调用日志',
+      '任务日志',
+      '单图检测',
+      '系统设置',
+      '备份恢复',
+      '接口文档',
+    ])
+    // 只有一处 aria-current="page"，/settings/security 归属「系统设置」
+    const activeLinks = desktopLinks.filter(
+      (l) => l.getAttribute('aria-current') === 'page',
+    )
+    expect(activeLinks).toHaveLength(1)
+    expect(activeLinks[0]).toHaveAttribute('aria-label', '系统设置')
+    expect(scrollIntoViewMock).toHaveBeenCalledWith({ block: 'nearest' })
+
+    // 面包屑同步为 系统 > 系统设置 > 访问控制
+    const breadcrumb = screen.getByRole('navigation', { name: '面包屑' })
+    expect(within(breadcrumb).getByText('系统')).toBeInTheDocument()
+    expect(
+      within(breadcrumb).getByRole('link', { name: '系统设置' }),
+    ).toBeInTheDocument()
+    expect(within(breadcrumb).getByText('访问控制')).toHaveAttribute(
+      'aria-current',
+      'page',
+    )
+
+    // 2. 桌面折叠态：13 项与 4 条分组分割线完整存在，仍仅 1 处 aria-current
+    await user.click(screen.getByRole('button', { name: '收起侧栏' }))
+    expect(
+      nav.querySelectorAll('[data-slot="sidebar-group-divider"]'),
+    ).toHaveLength(4)
+    const collapsedLinks = within(nav).getAllByRole('link')
+    expect(collapsedLinks).toHaveLength(13)
+    expect(
+      collapsedLinks.filter((l) => l.getAttribute('aria-current') === 'page'),
+    ).toHaveLength(1)
+
+    // 3. 命令面板仅列 13 项，两种日志独立，不含旧日志管理或 /logs/tasks，且子路由 /settings/security 正确高亮「系统设置」
+    fireEvent.keyDown(window, { key: 'k', ctrlKey: true })
+    await screen.findByRole('combobox', { name: '搜索页面或命令' })
+    expect(
+      screen.getByRole('option', { name: /系统设置/ }),
+    ).toHaveAttribute('aria-current', 'true')
+    expect(
+      screen.getByRole('option', { name: /调用日志/ }),
+    ).toBeInTheDocument()
+    expect(
+      screen.getByRole('option', { name: /任务日志/ }),
+    ).toBeInTheDocument()
+    expect(screen.queryByText('日志管理')).not.toBeInTheDocument()
+    expect(screen.queryByText('图片任务')).not.toBeInTheDocument()
+    await user.click(screen.getByRole('option', { name: /任务日志/ }))
+    expect(onNavigate).toHaveBeenCalledWith('/task-logs')
+
+    // 3b. 头像菜单直达「快捷键与帮助」
+    await user.click(screen.getByRole('button', { name: '管理员菜单' }))
+    const adminDialog = screen.getByRole('dialog', { name: '管理员菜单' })
+    await user.click(
+      within(adminDialog).getByRole('button', { name: '快捷键与帮助' }),
+    )
+    expect(
+      await screen.findByRole('heading', { name: '快捷键与帮助' }),
+    ).toBeInTheDocument()
+    await user.keyboard('{Escape}')
+
+    // 4. 窄屏抽屉同序 5 组 13 项
+    viewport.setDrawerViewport(true)
+    await user.click(screen.getByRole('button', { name: '打开导航菜单' }))
+    const mobileNav = await screen.findByRole('navigation', {
+      name: '移动导航',
+    })
+    expect(
+      within(mobileNav)
+        .getAllByRole('link')
+        .map((l) => l.getAttribute('aria-label')),
+    ).toEqual([
+      '概览',
+      '实时监控',
+      '账号管理',
+      'API 密钥',
+      '代理管理',
+      '图片管理',
+      '存储管理',
+      '调用日志',
+      '任务日志',
+      '单图检测',
+      '系统设置',
+      '备份恢复',
+      '接口文档',
+    ])
+
+    // 5. 部分未交付注册表（仅开放 C03 任务日志，尚未开放存储/设置/备份/文档）自动裁剪空组，不渲染空壳
+    viewport.setDrawerViewport(false)
+    const partialRegistry = createConsoleNavRegistry({
+      availabilityOverrides: {
+        operations: 'available',
+        storage: 'pending',
+        settings: 'pending',
+        backups: 'pending',
+        docs: 'pending',
+      },
+      legacyLogsSubrouteActive: true,
+    })
+    rerender(
+      <ConsoleServicesProvider value={services}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleShell
+            currentPath="/task-logs"
+            pageTitle="任务日志"
+            registry={partialRegistry}
+            onNavigate={onNavigate}
+            onLogout={vi.fn()}
+          >
+            <div>任务日志正文</div>
+          </ConsoleShell>
+        </TooltipProvider>
+      </ConsoleServicesProvider>,
+    )
+    const partialNav = screen.getByRole('navigation', { name: '控制台导航' })
+    expect(within(partialNav).getAllByRole('link')).toHaveLength(9)
+    expect(
+      within(partialNav).getByRole('link', { name: '任务日志' }),
+    ).toHaveAttribute('aria-current', 'page')
+    expect(
+      within(partialNav).queryByRole('link', { name: '系统设置' }),
+    ).not.toBeInTheDocument()
   })
 })

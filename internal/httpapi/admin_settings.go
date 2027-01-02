@@ -13,6 +13,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -41,6 +42,7 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 
 	req, parseErr := parseSettingsUpdate(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "settings", "settings_update", "settings", "global", "系统配置", "invalid_request", "更新系统配置请求格式错误")
 		s.writeSettingsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -59,6 +61,7 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 		if ipValidationErr {
 			code = "validation_error"
 		}
+		s.recordRejectedSyncAudit(r, identity, "settings", "settings_update", "settings", "global", "系统配置", code, "更新系统配置参数校验失败")
 		s.writeSettingsError(w, r, http.StatusBadRequest, code, ipParseErr.Error(), nil)
 		return
 	}
@@ -73,12 +76,48 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 	}
 
 	filteredSettings := config.FilterSettingsPatch(req.Patch)
+	changedKeys := buildSettingsChangedKeysSummary(req.Patch, ipUpdate)
+	safeDiff := buildSanitizedSettingsPatchDiff(req.Patch, ipUpdate)
+
+	// 计算单向 SHA-256 请求指纹（零秘密落库），仅在真实有变更字段时绑定 idempotency_key，避免空 patch 占用键。
+	auditIdemKey := ""
+	auditFP := ""
+	if strings.TrimSpace(req.IdempotencyKey) != "" && (len(filteredSettings) > 0 || ipUpdate.hasAnyPolicyField()) {
+		auditIdemKey = strings.TrimSpace(req.IdempotencyKey)
+		if fpBytes, err := json.Marshal(req.Patch); err == nil {
+			auditFP = storage.HashKeySHA256(string(fpBytes))
+		}
+	}
+	// 前置校验已删四渠道与非法 channels 命名空间，防止复合写（如仅含已删渠道键 + IP 策略键）绕过拒绝校验。
+	if chanErr := config.ValidateSettingsPatchChannels(req.Patch); chanErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "settings", "settings_update", "settings", "global", "系统配置", "validation_error", "更新系统配置被拒绝：包含已移除或不支持的渠道字段")
+		s.writeSettingsUpdateError(w, r, chanErr)
+		return
+	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:             "settings",
+		Action:             "settings_update",
+		TargetType:         "settings",
+		TargetID:           "global",
+		TargetLabel:        "系统配置",
+		ScopeKind:          ops.ScopeKindGlobal,
+		Scope:              map[string]any{"changed_fields": changedKeys},
+		Diff:               safeDiff,
+		IdempotencyKey:     auditIdemKey,
+		RequestFingerprint: auditFP,
+		Summary:            formatAuditChangedFieldsSummary("更新系统配置", changedKeys),
+	})
+	if !auditOK {
+		return
+	}
+
 	var prevImageStorage config.ImageStorageConfig
 	_, hasImageStoragePatch := filteredSettings["image_storage"]
 	if hasImageStoragePatch {
 		prevImageStorage = cfg.ImageStorageConfig()
 	}
 
+	settingsCommitted := false
 	var result config.SettingsUpdateResult
 	if len(filteredSettings) > 0 || !ipUpdate.hasAnyPolicyField() {
 		var updateErr error
@@ -108,19 +147,41 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 		}
 		if updateErr != nil {
 			if errors.Is(updateErr, media.ErrNodeHasReferences) {
+				auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+					Status:                ops.OpStatusRejected,
+					ReasonCode:            "node_in_use",
+					Summary:               "更新系统配置被拒绝：WebDAV 节点存在关联引用",
+					ReleaseIdempotencyKey: true,
+				})
 				s.writeSettingsError(w, r, http.StatusConflict, "node_in_use", updateErr.Error(), nil)
 				return
 			}
 			var checkErr *nodeMutationCheckError
 			if errors.As(updateErr, &checkErr) {
+				auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+					Status:                ops.OpStatusFailed,
+					ReasonCode:            "node_reference_check_failed",
+					Summary:               "更新系统配置失败：WebDAV 节点关联检查失败",
+					ReleaseIdempotencyKey: true,
+				})
 				s.writeSettingsError(w, r, http.StatusServiceUnavailable, "node_reference_check_failed", "WebDAV 节点关联检查失败，请检查数据库连接后重试", nil)
 				return
 			}
+			st, code := classifySettingsWriteErr(updateErr)
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:                st,
+				ReasonCode:            code,
+				Summary:               formatAuditChangedFieldsSummary("更新系统配置未完成", changedKeys),
+				ReleaseIdempotencyKey: true,
+			})
 			s.writeSettingsUpdateError(w, r, updateErr)
 			return
 		}
 		if len(filteredSettings) > 0 {
 			s.reloadProxyRegistry()
+			if !result.Idempotent {
+				settingsCommitted = true
+			}
 		}
 		// 若管理员重新启用了曾被禁用的 WebDAV 节点，自动唤醒该节点下处于 paused_node_disabled 的补传任务。
 		if hasImageStoragePatch && !result.Idempotent {
@@ -138,6 +199,21 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 		}
 	} else {
 		pubCfg, gen := cfg.PublicWithGeneration()
+		if req.ExpectedGeneration != nil && *req.ExpectedGeneration != gen {
+			conflictErr := &config.GenerationConflictError{
+				Domain:   "settings",
+				Expected: *req.ExpectedGeneration,
+				Current:  gen,
+			}
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:                ops.OpStatusRejected,
+				ReasonCode:            "generation_conflict",
+				Summary:               formatAuditChangedFieldsSummary("更新系统配置被拒绝：配置版本已过期", changedKeys),
+				ReleaseIdempotencyKey: true,
+			})
+			s.writeSettingsUpdateError(w, r, conflictErr)
+			return
+		}
 		result = config.SettingsUpdateResult{
 			Config:             pubCfg,
 			Generation:         gen,
@@ -149,6 +225,27 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 	if ipUpdate.hasAnyPolicyField() {
 		savedRule, _, savedProxies, _, err := s.applyParsedIPPolicyUpdate(r.Context(), s.ipPolicyStore(), ipUpdate)
 		if err != nil {
+			if settingsCommitted {
+				// 复合写部分成功：config.json 已提交但 SQL IP 策略失败，如实记 partial。
+				auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+					Status:     ops.OpStatusPartial,
+					ReasonCode: "partial_ip_policy_failed",
+					Diff: map[string]any{
+						"settings_committed":  true,
+						"ip_policy_committed": false,
+						"fields":              safeDiff,
+					},
+					Summary: "复合设置更新部分成功：配置文件已提交，IP 访问控制策略写入失败",
+				})
+			} else {
+				st, code := classifyIPPolicyErr(err)
+				auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+					Status:                st,
+					ReasonCode:            code,
+					Summary:               "更新访问控制策略失败",
+					ReleaseIdempotencyKey: true,
+				})
+			}
 			s.writeIPPolicyStoreError(w, r, err)
 			return
 		}
@@ -160,10 +257,73 @@ func (s *Server) handleAPISettingsPost(w http.ResponseWriter, r *http.Request) {
 			result.Config["trusted_proxies"] = nonNilStrings(savedProxies)
 		}
 	} else if err := s.enrichSettingsWithIPPolicy(r.Context(), result.Config); err != nil {
+		if settingsCommitted {
+			auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+				Status:     ops.OpStatusPartial,
+				ReasonCode: "ip_policy_read_failed",
+				Diff:       safeDiff,
+				Summary:    "系统配置已提交，但回读 IP 访问控制策略失败",
+			})
+		} else {
+			auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+				Status:                ops.OpStatusFailed,
+				ReasonCode:            "access_policy_unavailable",
+				Summary:               "回读 IP 访问控制策略失败",
+				ReleaseIdempotencyKey: true,
+			})
+		}
 		s.writeIPPolicyStoreError(w, r, err)
 		return
 	}
+
+	if !result.Idempotent {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status: ops.OpStatusSucceeded,
+			Scope: map[string]any{
+				"changed_fields": changedKeys,
+				"apply_mode":     result.ApplyMode,
+				"generation":     result.Generation,
+			},
+			Diff:    safeDiff,
+			Summary: formatAuditChangedFieldsSummary("已更新系统配置", changedKeys),
+		})
+	} else if !auditSess.alreadyTerminal {
+		auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+			Status: ops.OpStatusSucceeded,
+			Scope: map[string]any{
+				"changed_fields": changedKeys,
+				"apply_mode":     result.ApplyMode,
+				"generation":     result.Generation,
+				"idempotent":     true,
+			},
+			Diff:    safeDiff,
+			Summary: "幂等重放系统配置更新（无新增变更）",
+		})
+	}
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, result)
+}
+
+func classifySettingsWriteErr(err error) (status, code string) {
+	var generation *config.GenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idemConflict *config.IdempotencyConflictError
+	if errors.As(err, &idemConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var validation *config.SettingsValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *config.ConfigUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "settings_unavailable"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "settings_write_failed"
 }
 
 // writeSettingsUpdateError 把 Store.Update 返回的错误映射为 HTTP 语义：
@@ -202,7 +362,7 @@ func (s *Server) writeSettingsUpdateError(w http.ResponseWriter, r *http.Request
 }
 
 // writeSettingsError 输出非 /v1 的 {"detail": {...}} 错误体（对齐 Python
-// HTTPException detail 语义），可携带 generation 观察信息。
+// HTTPException detail 语义），冲突时同时携带 generation 与 current_generation 观察信息。
 func (s *Server) writeSettingsError(w http.ResponseWriter, r *http.Request, status int, code, message string, generation *uint64) {
 	detail := map[string]any{
 		"error": message,
@@ -210,6 +370,7 @@ func (s *Server) writeSettingsError(w http.ResponseWriter, r *http.Request, stat
 	}
 	if generation != nil {
 		detail["generation"] = *generation
+		detail["current_generation"] = *generation
 	}
 	protocol.WriteJSONFor(w, r.Method, status, map[string]any{"detail": detail})
 }
@@ -222,9 +383,13 @@ func (s *Server) writeSettingsError(w http.ResponseWriter, r *http.Request, stat
 //
 // expected_generation 只接受非负整数（JSON number 或字符串）。
 func parseSettingsUpdate(r *http.Request) (*config.SettingsUpdateRequest, error) {
-	body, err := io.ReadAll(io.LimitReader(r.Body, 4<<20))
+	const maxSettingsBodyBytes = 4 << 20
+	body, err := io.ReadAll(io.LimitReader(r.Body, maxSettingsBodyBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取请求体失败：%v", err)
+	}
+	if len(body) > maxSettingsBodyBytes {
+		return nil, fmt.Errorf("请求体超过大小限制")
 	}
 	if len(strings.TrimSpace(string(body))) == 0 {
 		return &config.SettingsUpdateRequest{Patch: map[string]any{}}, nil
@@ -248,7 +413,7 @@ func parseSettingsUpdate(r *http.Request) (*config.SettingsUpdateRequest, error)
 		if genValue, ok := raw["expected_generation"]; ok {
 			gen, parseErr := parseUint64(genValue)
 			if parseErr != nil {
-				return nil, fmt.Errorf("expected_generation 必须是正整数：%v", parseErr)
+				return nil, fmt.Errorf("expected_generation 必须是非负整数：%v", parseErr)
 			}
 			req.ExpectedGeneration = &gen
 		}

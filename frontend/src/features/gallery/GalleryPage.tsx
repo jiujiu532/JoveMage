@@ -13,6 +13,7 @@ import {
   Download,
   ExternalLink,
   Eye,
+  FileText,
   Image as ImageIcon,
   Loader2,
   RotateCcw,
@@ -35,7 +36,14 @@ import { useAuthSession } from '@/hooks/useAuthSession'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import { onForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
-import type { F4ChannelFilter } from '@/lib/f4Query'
+import {
+  canTriggerConsoleHandoff,
+  hasPendingReturnSnapshot,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+  useConsoleReturnRestore,
+} from '@/lib/consoleHandoff'
+import { isValidCalendarDate, type F4ChannelFilter } from '@/lib/f4Query'
 import { formatUtc8DateTime } from '@/lib/formatters'
 import { buildPrivateMediaLogicalPathFromRel } from '@/lib/mediaPaths'
 import {
@@ -113,7 +121,6 @@ import {
   type LightboxMediaItem,
 } from './galleryHelpers'
 import { GalleryLightboxModal } from './GalleryLightboxModal'
-import { GalleryStorageModal } from './GalleryStorageModal'
 import {
   GalleryTagEditorModal,
   type TagSaveFollowUpOutcome,
@@ -126,6 +133,12 @@ export interface GalleryPageProps {
     options?: { replace?: boolean },
   ) => void
   onOpenTaskInPending?: (taskId: string) => void
+  /** C04 J08：图片查看来源，发布 J08 交接并跳转 `/logs` 精确定位 */
+  onViewImageSource?: () => void | Promise<unknown>
+  /** C05：图库瘦身后的「存储管理」一级页直达入口（跳转 `/storage`，不再打开旧大弹窗） */
+  onOpenStorage?: () => void | Promise<unknown>
+  /** C05 J09：图片存储异常/同步状态查看，发布 J09 交接并跳转 `/storage/sync` */
+  onInspectStorageSync?: () => void | Promise<unknown>
 }
 
 interface MemoryFilterState {
@@ -199,12 +212,19 @@ export function GalleryPage({
   urlSearch,
   onUpdateUrlSearch,
   onOpenTaskInPending,
+  onViewImageSource,
+  onOpenStorage,
+  onInspectStorageSync,
 }: GalleryPageProps) {
   const { auth, dataSource } = useConsoleServices()
   const session = useAuthSession()
   const isMobile = useIsMobileViewport()
 
   const canRetrySync = typeof dataSource.retryStorageSync === 'function'
+  const canTriggerJ08 =
+    Boolean(onViewImageSource) && canTriggerConsoleHandoff('J08')
+  const canTriggerJ09 =
+    Boolean(onInspectStorageSync) && canTriggerConsoleHandoff('J09')
 
   // 1. URL 白名单参数与页长偏好规范化（仅主动修改页长才写偏好；分享链与前进后退绝不覆写）
   const channel: F4ChannelFilter = urlSearch.channel ?? 'all'
@@ -292,14 +312,13 @@ export function GalleryPage({
   const [focusedTaskError, setFocusedTaskError] = useState('')
   const [focusedPreviewNotice, setFocusedPreviewNotice] = useState('')
 
-  // 5. 灯箱、单图标签弹窗、多副本存储弹层与单图快捷操作状态
+  // 5. 灯箱、单图标签弹窗与单图快捷操作状态（旧大弹窗入口已迁往独立 `/storage`）
   const [lightboxSelection, setLightboxSelection] =
     useState<LightboxSelection | null>(null)
   const [tagEditorTarget, setTagEditorTarget] = useState<{
     readonly item: GalleryImageItem
     readonly scopeKey: string
   } | null>(null)
-  const [storageModalOpen, setStorageModalOpen] = useState(false)
   const [mobileFilterSheetOpen, setMobileFilterSheetOpen] = useState(false)
   const [retryingRelMap, setRetryingRelMap] = useState<Record<string, boolean>>(
     {},
@@ -330,6 +349,7 @@ export function GalleryPage({
   const searchTimerRef = useRef<number | null>(null)
   const copyTimerRef = useRef<number | null>(null)
   const searchInputRef = useRef<HTMLInputElement | null>(null)
+  const gridScrollRef = useRef<HTMLDivElement | null>(null)
   const isComposingRef = useRef(false)
   const lastNormalizedSigRef = useRef<string | null>(null)
   const lastLoadedScopeKeyRef = useRef('')
@@ -380,39 +400,6 @@ export function GalleryPage({
     [onUpdateUrlSearch],
   )
 
-  // 首次裸进或未显式带 page_size 时，用 replace: true 补齐规范 page_size（不覆写用户偏好）
-  useEffect(() => {
-    if (urlSearch.page_size !== undefined) {
-      lastNormalizedSigRef.current = null
-      return
-    }
-    const sig = `${urlSearch.channel ?? ''}|${urlSearch.start_date ?? ''}|${urlSearch.end_date ?? ''}|${urlSearch.page ?? ''}`
-    if (lastNormalizedSigRef.current === sig) return
-    const { normalized, needsReplace } =
-      resolveNormalizedGallerySearch(urlSearch)
-    if (needsReplace) {
-      lastNormalizedSigRef.current = sig
-      onUpdateUrlSearch(normalized, { replace: true })
-    }
-  }, [urlSearch, onUpdateUrlSearch])
-
-  // 监听真实浏览器 popstate：同步取消防抖计时并复位内存搜索与标签筛选
-  useEffect(() => {
-    if (typeof window === 'undefined') return
-    const handlePopState = () => {
-      cancelSearchTimer()
-      setMemoryFilters((prev) => ({
-        ...prev,
-        expectedOwnSig: null,
-        searchInput: '',
-        committedSearch: '',
-        tagFilter: 'all',
-      }))
-    }
-    window.addEventListener('popstate', handlePopState)
-    return () => window.removeEventListener('popstate', handlePopState)
-  }, [cancelSearchTimer])
-
   const scopeKey = useMemo(
     () =>
       [
@@ -436,6 +423,259 @@ export function GalleryPage({
       pageSize,
     ],
   )
+
+  const [pendingReturnTarget, setPendingReturnTarget] = useState<{
+    epoch: number
+    channel: F4ChannelFilter
+    startDate: string
+    endDate: string
+    page: number
+    pageSize: GalleryPageSize
+  } | null>(null)
+
+  const activeReturnTarget =
+    pendingReturnTarget && pendingReturnTarget.epoch === session.sessionEpoch
+      ? pendingReturnTarget
+      : null
+  const maxAvailableGalleryPageForReturn = galleryData
+    ? Math.max(
+        1,
+        galleryData.pageCount ||
+          Math.ceil(galleryData.total / Math.max(1, pageSize)),
+      )
+    : null
+  const isCurrentGalleryPageOutOfBounds =
+    maxAvailableGalleryPageForReturn !== null &&
+    urlPage > maxAvailableGalleryPageForReturn
+  const galleryReturnPageMatched =
+    !activeReturnTarget ||
+    (!isCurrentGalleryPageOutOfBounds &&
+      (urlPage === activeReturnTarget.page ||
+        (maxAvailableGalleryPageForReturn !== null &&
+          activeReturnTarget.page > maxAvailableGalleryPageForReturn &&
+          urlPage === maxAvailableGalleryPageForReturn)))
+  const galleryReturnTargetMatched =
+    !activeReturnTarget ||
+    (channel === activeReturnTarget.channel &&
+      startDate === activeReturnTarget.startDate &&
+      endDate === activeReturnTarget.endDate &&
+      pageSize === activeReturnTarget.pageSize &&
+      galleryReturnPageMatched)
+  const galleryReturnDomReady =
+    Boolean(galleryData) &&
+    galleryDataScopeKey === scopeKey &&
+    !galleryLoading &&
+    galleryReturnTargetMatched
+
+  useConsoleReturnRestore('/gallery', {
+    sessionEpoch: session.sessionEpoch,
+    ready: session.authenticated,
+    domReady: galleryReturnDomReady,
+    onRestoreSnapshot: (snapshot) => {
+      const nextChannel: F4ChannelFilter =
+        snapshot.filters.channel === 'chatgpt' ||
+        snapshot.filters.channel === 'vivify' ||
+        snapshot.filters.channel === 'igly'
+          ? snapshot.filters.channel
+          : 'all'
+      const rawStart =
+        typeof snapshot.filters.start_date === 'string' &&
+        isValidCalendarDate(snapshot.filters.start_date)
+          ? snapshot.filters.start_date
+          : ''
+      const rawEnd =
+        typeof snapshot.filters.end_date === 'string' &&
+        isValidCalendarDate(snapshot.filters.end_date)
+          ? snapshot.filters.end_date
+          : ''
+      const safeStart = rawStart && rawEnd && rawStart > rawEnd ? '' : rawStart
+      const safeEnd = rawStart && rawEnd && rawStart > rawEnd ? '' : rawEnd
+      const nextPageSize =
+        snapshot.pageSize !== undefined
+          ? (parseGalleryPageSize(snapshot.pageSize) ??
+            currentUrlParamsRef.current.pageSize)
+          : currentUrlParamsRef.current.pageSize
+      const nextPage =
+        typeof snapshot.page === 'number' && snapshot.page >= 1
+          ? snapshot.page
+          : 1
+      const targetSearch = buildGalleryUrlSearch({
+        channel: nextChannel,
+        startDate: safeStart,
+        endDate: safeEnd,
+        page: nextPage,
+        pageSize: nextPageSize,
+      })
+      setPendingReturnTarget({
+        epoch: sessionEpochRef.current,
+        channel: targetSearch.channel ?? 'all',
+        startDate: targetSearch.start_date ?? '',
+        endDate: targetSearch.end_date ?? '',
+        page: targetSearch.page ?? 1,
+        pageSize: targetSearch.page_size ?? nextPageSize,
+      })
+      if (serializeGalleryUrlSig(targetSearch) !== urlSig) {
+        updateUrlAsOwn(targetSearch, { replace: true })
+      }
+    },
+  })
+
+  useEffect(() => {
+    if (!activeReturnTarget || !galleryReturnDomReady) return
+    let cancelled = false
+    void Promise.resolve().then(() => {
+      if (!cancelled) setPendingReturnTarget(null)
+    })
+    return () => {
+      cancelled = true
+    }
+  }, [activeReturnTarget, galleryReturnDomReady])
+
+  const handleViewImageSource = useCallback(
+    (
+      source: {
+        callId?: string
+        legacyTaskId?: string
+        sourceKind?: 'call' | 'legacy_task' | 'admin_diagnostic'
+      },
+      focusKey?: string,
+    ) => {
+      if (!onViewImageSource || !canTriggerConsoleHandoff('J08')) return
+      if (!source.callId && !source.legacyTaskId) return
+      const scrollContainerSelector = isMobile
+        ? '[data-slot="app-canvas"]'
+        : '[data-slot="table-scroll"]'
+      const scrollTop = isMobile
+        ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+            ?.scrollTop ?? 0)
+        : (gridScrollRef.current?.scrollTop ?? 0)
+      const params = currentUrlParamsRef.current
+      saveConsoleReturnSnapshot(
+        '/gallery',
+        {
+          filters: {
+            ...(params.channel !== 'all' ? { channel: params.channel } : {}),
+            ...(params.startDate ? { start_date: params.startDate } : {}),
+            ...(params.endDate ? { end_date: params.endDate } : {}),
+          },
+          page: params.urlPage,
+          pageSize: params.pageSize,
+          scrollTop,
+          scrollContainerSelector,
+          ...(focusKey ? { focusTargetId: focusKey } : {}),
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      const published = publishConsoleHandoff(
+        {
+          flowId: 'J08',
+          ...(source.callId ? { callId: source.callId } : {}),
+          ...(source.legacyTaskId
+            ? { legacyTaskId: source.legacyTaskId }
+            : {}),
+          ...(source.sourceKind ? { sourceKind: source.sourceKind } : {}),
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      if (!published) return
+      setLightboxSelection(null)
+      void onViewImageSource()
+    },
+    [isMobile, onViewImageSource],
+  )
+
+  // C05 J09：将存在同步失败/暂停/异常副本的图片精确定位至 `/storage/sync`（严格要求非空 rel，且保存图库返回快照）
+  const handleInspectStorageSync = useCallback(
+    (
+      target: {
+        rel: string
+        nodeId?: string
+        taskId?: string
+      },
+      focusKey?: string,
+    ) => {
+      if (!onInspectStorageSync || !canTriggerConsoleHandoff('J09')) return
+      const cleanRel = target.rel.trim()
+      if (!cleanRel) return
+      const scrollContainerSelector = isMobile
+        ? '[data-slot="app-canvas"]'
+        : '[data-slot="table-scroll"]'
+      const scrollTop = isMobile
+        ? (document.querySelector<HTMLElement>('[data-slot="app-canvas"]')
+            ?.scrollTop ?? 0)
+        : (gridScrollRef.current?.scrollTop ?? 0)
+      const params = currentUrlParamsRef.current
+      saveConsoleReturnSnapshot(
+        '/gallery',
+        {
+          filters: {
+            ...(params.channel !== 'all' ? { channel: params.channel } : {}),
+            ...(params.startDate ? { start_date: params.startDate } : {}),
+            ...(params.endDate ? { end_date: params.endDate } : {}),
+          },
+          page: params.urlPage,
+          pageSize: params.pageSize,
+          scrollTop,
+          scrollContainerSelector,
+          ...(focusKey ? { focusTargetId: focusKey } : {}),
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      const published = publishConsoleHandoff(
+        {
+          flowId: 'J09',
+          rel: cleanRel,
+          ...(target.nodeId?.trim() ? { nodeId: target.nodeId.trim() } : {}),
+          ...(target.taskId?.trim() ? { taskId: target.taskId.trim() } : {}),
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      if (!published) return
+      setLightboxSelection(null)
+      void onInspectStorageSync()
+    },
+    [isMobile, onInspectStorageSync],
+  )
+
+  // 首次裸进或未显式带 page_size 时，用 replace: true 补齐规范 page_size（不覆写用户偏好）
+  useEffect(() => {
+    if (urlSearch.page_size !== undefined) {
+      lastNormalizedSigRef.current = null
+      return
+    }
+    if (
+      hasPendingReturnSnapshot('/gallery', {
+        sessionEpoch: session.sessionEpoch,
+      })
+    ) {
+      return
+    }
+    const sig = `${urlSearch.channel ?? ''}|${urlSearch.start_date ?? ''}|${urlSearch.end_date ?? ''}|${urlSearch.page ?? ''}`
+    if (lastNormalizedSigRef.current === sig) return
+    const { normalized, needsReplace } =
+      resolveNormalizedGallerySearch(urlSearch)
+    if (needsReplace) {
+      lastNormalizedSigRef.current = sig
+      onUpdateUrlSearch(normalized, { replace: true })
+    }
+  }, [urlSearch, onUpdateUrlSearch, session.sessionEpoch])
+
+  // 监听真实浏览器 popstate：同步取消防抖计时并复位内存搜索与标签筛选
+  useEffect(() => {
+    if (typeof window === 'undefined') return
+    const handlePopState = () => {
+      cancelSearchTimer()
+      setMemoryFilters((prev) => ({
+        ...prev,
+        expectedOwnSig: null,
+        searchInput: '',
+        committedSearch: '',
+        tagFilter: 'all',
+      }))
+    }
+    window.addEventListener('popstate', handlePopState)
+    return () => window.removeEventListener('popstate', handlePopState)
+  }, [cancelSearchTimer])
 
   // 换页/换筛选（scopeKey 变化）时自动清空旧标签编辑目标，避免跨范围沿用旧卡片对象
   if (tagEditorTarget !== null && tagEditorTarget.scopeKey !== scopeKey) {
@@ -1066,8 +1306,8 @@ export function GalleryPage({
         setFocusedTaskError('')
         setFocusedPreviewNotice('')
         setLightboxSelection(null)
+        setPendingReturnTarget(null)
         setTagEditorTarget(null)
-        setStorageModalOpen(false)
         setMobileFilterSheetOpen(false)
         setRetryingRelMap({})
         setCopiedKey('')
@@ -2028,7 +2268,8 @@ export function GalleryPage({
                 <Button
                   variant="primary"
                   size="sm"
-                  onClick={() => setStorageModalOpen(true)}
+                  disabled={!onOpenStorage}
+                  onClick={() => void onOpenStorage?.()}
                   aria-label={storageButtonAriaLabel}
                   className="h-8 shrink-0 gap-1.5 px-2.5 text-[12px]"
                 >
@@ -2150,7 +2391,8 @@ export function GalleryPage({
                   <Button
                     variant="primary"
                     size="sm"
-                    onClick={() => setStorageModalOpen(true)}
+                    disabled={!onOpenStorage}
+                    onClick={() => void onOpenStorage?.()}
                     aria-label={storageButtonAriaLabel}
                     className="h-8 gap-1.5 px-3 text-[12.5px]"
                   >
@@ -2680,7 +2922,11 @@ export function GalleryPage({
             className="min-h-[320px] flex-1"
           />
         ) : galleryItems.length > 0 ? (
-          <div className="console-scroll grid min-h-0 flex-1 content-start grid-cols-1 gap-3.5 overflow-y-auto p-3.5 sm:grid-cols-2 sm:p-4 lg:grid-cols-3 xl:grid-cols-4">
+          <div
+            ref={gridScrollRef}
+            data-slot="table-scroll"
+            className="console-scroll grid min-h-0 flex-1 content-start grid-cols-1 gap-3.5 overflow-y-auto p-3.5 sm:grid-cols-2 sm:p-4 lg:grid-cols-3 xl:grid-cols-4"
+          >
             {galleryItems.map((item, idx) => {
                 const replica = resolveReplicaState(item)
                 const cleanRel = item.rel.trim()
@@ -2770,6 +3016,37 @@ export function GalleryPage({
                         data-slot="gallery-card-hover-actions"
                         className="absolute top-2 right-2 flex items-center gap-0.5 rounded-lg border border-white/15 bg-[#14171d]/75 p-0.5 text-white opacity-0 shadow-sm backdrop-blur-md transition-opacity duration-150 group-hover/card:opacity-100 group-focus-within/card:opacity-100 [@media(pointer:coarse)]:opacity-100"
                       >
+                        {canTriggerJ08 && (item.callId || item.taskId) && (
+                          <button
+                            type="button"
+                            data-return-focus-id={`gallery-source:${item.callId || item.taskId}`}
+                            aria-label={`查看来源 ${displayName}`}
+                            title="查看调用来源"
+                            onClick={() =>
+                              handleViewImageSource(
+                                {
+                                  ...(item.callId
+                                    ? { callId: item.callId }
+                                    : {}),
+                                  ...(item.taskId
+                                    ? { legacyTaskId: item.taskId }
+                                    : {}),
+                                  sourceKind: item.callId
+                                    ? 'call'
+                                    : 'legacy_task',
+                                },
+                                `gallery-source:${item.callId || item.taskId}`,
+                              )
+                            }
+                            className="inline-flex size-7 cursor-pointer items-center justify-center rounded-md text-white/90 transition-colors outline-none hover:bg-white/15 hover:text-white focus-visible:ring-2 focus-visible:ring-white/80"
+                          >
+                            <FileText
+                              className="size-3.5"
+                              strokeWidth={1.75}
+                              aria-hidden="true"
+                            />
+                          </button>
+                        )}
                         <button
                           type="button"
                           disabled={!cleanRel || isRefreshError}
@@ -2916,55 +3193,105 @@ export function GalleryPage({
                         </div>
                       )}
 
-                      {replica.canRetry && (
-                        <div className="mt-auto flex items-center justify-between gap-2 border-t border-[var(--border)]/70 pt-2">
+                      {(replica.canRetry ||
+                        (canTriggerJ09 &&
+                          cleanRel.length > 0 &&
+                          (replica.state === 'sync_failed' ||
+                            replica.state === 'node_disabled' ||
+                            replica.state === 'pending_sync' ||
+                            replica.isUnavailable))) && (
+                        <div className="mt-auto flex flex-wrap items-center justify-between gap-1.5 border-t border-[var(--border)]/70 pt-2">
                           <p
-                            className="min-w-0 flex-1 truncate text-[11px] text-[var(--status-abnormal)]"
+                            className={cn(
+                              'min-w-0 flex-1 truncate text-[11px]',
+                              replica.state === 'node_disabled'
+                                ? 'text-[var(--status-limited)]'
+                                : 'text-[var(--status-abnormal)]',
+                            )}
                             title={replica.sanitizedError || replica.tooltip}
                           >
-                            {replica.sanitizedError || '远端补传失败'}
+                            {replica.sanitizedError ||
+                              (replica.state === 'node_disabled'
+                                ? '绑定节点已停用暂停'
+                                : replica.state === 'pending_sync'
+                                  ? '等待后台补传'
+                                  : '远端补传异常')}
                           </p>
-                          <Button
-                            variant="outline"
-                            size="xs"
-                            disabled={
-                              !cleanRel ||
-                              !canRetrySync ||
-                              isRetrying ||
-                              maintenanceMode ||
-                              isRefreshError
-                            }
-                            title={
-                              !cleanRel
-                                ? '缺少图库索引路径，禁止单图补传重试'
-                                : !canRetrySync
-                                  ? '当前数据源不支持重试补传'
-                                  : isRefreshError
-                                    ? '当前页刷新失败，快照已陈旧，已锁定单图补传重试'
-                                    : undefined
-                            }
-                            onClick={() => {
-                              if (cleanRel && !isRefreshError) {
-                                void handleRetrySingleRel(cleanRel)
-                              }
-                            }}
-                            className="shrink-0"
-                          >
-                            {isRetrying ? (
-                              <Loader2
-                                className="size-3 animate-spin"
-                                strokeWidth={1.75}
-                                aria-hidden="true"
-                              />
-                            ) : (
-                              <RotateCcw
-                                className="size-3"
-                                strokeWidth={1.75}
-                                aria-hidden="true"
-                              />
+                          <div className="flex shrink-0 items-center gap-1">
+                            {canTriggerJ09 && cleanRel.length > 0 && (
+                              <Button
+                                variant="ghost"
+                                size="xs"
+                                data-return-focus-id={`gallery-sync:${cleanRel}`}
+                                aria-label={`查看同步队列 ${displayName}`}
+                                onClick={() =>
+                                  handleInspectStorageSync(
+                                    {
+                                      rel: cleanRel,
+                                      ...(item.webdavNodeId
+                                        ? { nodeId: item.webdavNodeId }
+                                        : {}),
+                                      ...(item.taskId
+                                        ? { taskId: item.taskId }
+                                        : {}),
+                                    },
+                                    `gallery-sync:${cleanRel}`,
+                                  )
+                                }
+                                className="shrink-0"
+                              >
+                                <ExternalLink
+                                  className="size-3"
+                                  strokeWidth={1.75}
+                                  aria-hidden="true"
+                                />
+                                <span>查看同步队列</span>
+                              </Button>
                             )}
-                            <span>{isRetrying ? '提交中…' : '重试补传'}</span>
-                          </Button>
+                            {replica.canRetry && (
+                              <Button
+                                variant="outline"
+                                size="xs"
+                                disabled={
+                                  !cleanRel ||
+                                  !canRetrySync ||
+                                  isRetrying ||
+                                  maintenanceMode ||
+                                  isRefreshError
+                                }
+                                title={
+                                  !cleanRel
+                                    ? '缺少图库索引路径，禁止单图补传重试'
+                                    : !canRetrySync
+                                      ? '当前数据源不支持重试补传'
+                                      : isRefreshError
+                                        ? '当前页刷新失败，快照已陈旧，已锁定单图补传重试'
+                                        : undefined
+                                }
+                                onClick={() => {
+                                  if (cleanRel && !isRefreshError) {
+                                    void handleRetrySingleRel(cleanRel)
+                                  }
+                                }}
+                                className="shrink-0"
+                              >
+                                {isRetrying ? (
+                                  <Loader2
+                                    className="size-3 animate-spin"
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                ) : (
+                                  <RotateCcw
+                                    className="size-3"
+                                    strokeWidth={1.75}
+                                    aria-hidden="true"
+                                  />
+                                )}
+                                <span>{isRetrying ? '提交中…' : '重试补传'}</span>
+                              </Button>
+                            )}
+                          </div>
                         </div>
                       )}
                     </div>
@@ -3021,6 +3348,26 @@ export function GalleryPage({
           focusedTaskDetail?.item.status === 'pending_verification' &&
           focusedTaskDetail.item.taskId === lightboxSelection.taskId
             ? onOpenTaskInPending
+            : undefined
+        }
+        onViewSource={
+          canTriggerJ08
+            ? (source) =>
+                handleViewImageSource(
+                  source,
+                  source.callId || source.legacyTaskId
+                    ? `gallery-source:${source.callId || source.legacyTaskId}`
+                    : undefined,
+                )
+            : undefined
+        }
+        onInspectStorageSync={
+          canTriggerJ09
+            ? (target) =>
+                handleInspectStorageSync(
+                  target,
+                  target.rel ? `gallery-sync:${target.rel}` : undefined,
+                )
             : undefined
         }
       />
@@ -3131,21 +3478,6 @@ export function GalleryPage({
           </div>
         </DialogContent>
       </Dialog>
-
-      {/* 多副本存储与同步运维弹层 */}
-      <GalleryStorageModal
-        open={storageModalOpen}
-        onOpenChange={setStorageModalOpen}
-        storageSummary={storageSummary}
-        filteredTotal={filteredTotal}
-        filteredTotalSize={filteredTotalSize}
-        onStorageSummaryUpdated={setStorageSummary}
-        onSyncStatusUpdated={setSyncStatusSummary}
-        onGalleryChanged={async () => {
-          await loadGalleryList()
-        }}
-        onMaintenanceDetected={() => setMaintenanceMode(true)}
-      />
     </div>
   )
 }

@@ -1,25 +1,18 @@
 import * as React from 'react'
 import {
-  Activity,
   Check,
   ChevronRight,
-  FileText,
-  FlaskConical,
   HelpCircle,
-  Images,
   KeyRound,
-  LayoutDashboard,
   LogOut,
   Monitor,
   Moon,
-  Network,
   PanelLeft,
   PanelLeftClose,
   PanelLeftOpen,
   Search,
   Sun,
   UserRound,
-  Users,
 } from 'lucide-react'
 import { BrandMark } from '@/components/ui/brand-mark'
 import { Popover, PopoverContent, PopoverTrigger } from '@/components/ui/popover'
@@ -36,7 +29,19 @@ import { ChangePasswordDialog } from '@/features/auth/ChangePasswordDialog'
 import { useAuthSession } from '@/hooks/useAuthSession'
 import { useIsDrawerViewport, useIsMobileViewport } from '@/hooks/useMediaQuery'
 import { useTheme } from '@/hooks/useTheme'
+import { hasPendingReturnSnapshot } from '@/lib/consoleHandoff'
 import { FONT_PRESETS, setFontPreset, useFontPreset } from '@/lib/font'
+import {
+  ACTIVE_CONSOLE_NAV_REGISTRY,
+  CONSOLE_ICON_MAP,
+  getVisibleSidebarGroups,
+  isFixedListConsolePath,
+  resolveActiveNavPage,
+  resolveConsoleBreadcrumbs,
+  type ConsoleKnownNavPath,
+  type ConsoleNavRegistry,
+  type ConsolePrimaryPath,
+} from '@/lib/navRegistry'
 import {
   readSidebarCollapsedPreference,
   writeSidebarCollapsedPreference,
@@ -48,16 +53,7 @@ import { CommandPaletteDialog } from './CommandPaletteDialog'
 import { ShortcutsHelpDialog } from './ShortcutsHelpDialog'
 import { ThemeControl } from './ThemeControl'
 
-export type ConsoleNavPath =
-  | '/'
-  | '/monitor'
-  | '/accounts'
-  | '/keys'
-  | '/proxy'
-  | '/logs'
-  | '/logs/tasks'
-  | '/gallery'
-  | '/debug'
+export type ConsoleNavPath = ConsoleKnownNavPath
 
 export type ConsoleShellCurrentPath = ConsoleNavPath
 
@@ -66,6 +62,8 @@ export interface ConsoleShellProps {
   pageTitle: string
   /** 多 Tab 页面专用吸顶页头右侧槽（仅放页面级 .dk-seg-page，严禁塞入普通按钮） */
   headerRight?: React.ReactNode
+  /** 可选覆盖静态导航注册表（默认采用全局唯一静态注册表，供测试验证部分/全开放状态） */
+  registry?: ConsoleNavRegistry
   onNavigate: (to: ConsoleNavPath) => void
   onLogout: () => void | Promise<void>
   onPasswordChanged?: () => void
@@ -73,62 +71,12 @@ export interface ConsoleShellProps {
   children: React.ReactNode
 }
 
-type SidebarNavPath = Exclude<ConsoleNavPath, '/logs/tasks'>
+type SidebarNavPath = ConsolePrimaryPath
 
 type LucideIconComponent = React.ComponentType<{
   className?: string
   strokeWidth?: number
 }>
-
-interface SidebarNavItem {
-  readonly to: SidebarNavPath
-  readonly label: string
-  readonly icon: LucideIconComponent
-}
-
-interface SidebarNavGroup {
-  readonly id: string
-  readonly label: string
-  readonly items: readonly SidebarNavItem[]
-}
-
-interface BreadcrumbSegment {
-  readonly label: string
-  readonly to?: ConsoleNavPath
-}
-
-const NAV_GROUPS: readonly SidebarNavGroup[] = [
-  {
-    id: 'monitoring',
-    label: '监控',
-    items: [
-      { to: '/', label: '概览', icon: LayoutDashboard },
-      { to: '/monitor', label: '实时监控', icon: Activity },
-    ],
-  },
-  {
-    id: 'resources',
-    label: '资源',
-    items: [
-      { to: '/accounts', label: '账号管理', icon: Users },
-      { to: '/keys', label: 'API 密钥', icon: KeyRound },
-      { to: '/proxy', label: '代理管理', icon: Network },
-    ],
-  },
-  {
-    id: 'operations',
-    label: '运维',
-    items: [
-      { to: '/logs', label: '日志管理', icon: FileText },
-      { to: '/gallery', label: '图片管理', icon: Images },
-      { to: '/debug', label: '单图检测', icon: FlaskConical },
-    ],
-  },
-] as const
-
-const ALL_SIDEBAR_ITEMS: readonly SidebarNavItem[] = NAV_GROUPS.flatMap(
-  (group) => group.items,
-)
 
 const THEME_OPTIONS: readonly {
   readonly mode: ThemeMode
@@ -144,46 +92,6 @@ function defaultResolveHref(to: ConsoleNavPath): string {
   const basePath = getRouterBasePath()
   if (basePath === '/') return to
   return to === '/' ? `${basePath}/` : `${basePath}${to}`
-}
-
-function isNavItemActive(
-  currentPath: ConsoleShellCurrentPath,
-  navTo: SidebarNavPath,
-): boolean {
-  if (currentPath === navTo) return true
-  // `/logs/tasks` 属日志管理视图，侧栏高亮「日志管理」且不另增导航项
-  if (navTo === '/logs' && currentPath === '/logs/tasks') return true
-  return false
-}
-
-function resolveBreadcrumbs(
-  currentPath: ConsoleShellCurrentPath,
-  pageTitle: string,
-): readonly BreadcrumbSegment[] {
-  if (currentPath === '/logs') {
-    const trimmedTitle = pageTitle.trim()
-    const leafLabel =
-      !trimmedTitle || trimmedTitle === '日志管理' ? '系统日志' : trimmedTitle
-    return [
-      { label: '运维' },
-      { label: '日志管理', to: '/logs' },
-      { label: leafLabel },
-    ]
-  }
-  if (currentPath === '/logs/tasks') {
-    return [
-      { label: '运维' },
-      { label: '日志管理', to: '/logs' },
-      { label: '图片任务' },
-    ]
-  }
-  for (const group of NAV_GROUPS) {
-    const matched = group.items.find((item) => item.to === currentPath)
-    if (matched) {
-      return [{ label: group.label }, { label: matched.label }]
-    }
-  }
-  return [{ label: pageTitle }]
 }
 
 function isMacPlatform(): boolean {
@@ -241,12 +149,14 @@ function SidebarNav({
   currentPath,
   collapsed,
   isDrawerViewport,
+  registry,
   resolveHref,
   onNavClick,
 }: {
   currentPath: ConsoleShellCurrentPath
   collapsed: boolean
   isDrawerViewport: boolean
+  registry: ConsoleNavRegistry
   resolveHref: (to: ConsoleNavPath) => string
   onNavClick: (
     event: React.MouseEvent<HTMLAnchorElement>,
@@ -265,9 +175,12 @@ function SidebarNav({
     null,
   )
 
+  const visibleGroups = React.useMemo(
+    () => getVisibleSidebarGroups(registry),
+    [registry],
+  )
   const activeNavTo: SidebarNavPath | null =
-    ALL_SIDEBAR_ITEMS.find((item) => isNavItemActive(currentPath, item.to))
-      ?.to ?? null
+    resolveActiveNavPage(currentPath, registry)?.path ?? null
 
   const syncPill = React.useCallback(
     (animate: boolean) => {
@@ -360,7 +273,16 @@ function SidebarNav({
     observer.observe(track)
     linkRefs.current.forEach((link) => observer.observe(link))
     return () => observer.disconnect()
-  }, [isDrawerViewport])
+  }, [isDrawerViewport, visibleGroups])
+
+  // 短屏下 13 项可独立滚动，确保当前激活导航项自动可见
+  React.useEffect(() => {
+    if (!activeNavTo) return
+    const activeLink = linkRefs.current.get(activeNavTo)
+    if (activeLink && typeof activeLink.scrollIntoView === 'function') {
+      activeLink.scrollIntoView({ block: 'nearest' })
+    }
+  }, [activeNavTo, collapsed, isDrawerViewport])
 
   return (
     <nav
@@ -381,7 +303,7 @@ function SidebarNav({
           className="dk-nav-pill"
           style={{ opacity: 0 }}
         />
-        {NAV_GROUPS.map((group, groupIndex) => (
+        {visibleGroups.map((group, groupIndex) => (
           <div
             key={group.id}
             role="group"
@@ -404,7 +326,8 @@ function SidebarNav({
               </div>
             )}
             <div className="flex flex-col gap-0.5">
-              {group.items.map(({ to, label, icon: Icon }) => {
+              {group.items.map(({ to, label, icon: iconKey }) => {
+                const Icon = CONSOLE_ICON_MAP[iconKey]
                 const active = activeNavTo === to
                 const link = (
                   <a
@@ -465,10 +388,12 @@ function SidebarNav({
 
 function AdminMenu({
   versionLabel,
+  onOpenShortcutsHelp,
   onLogout,
   onPasswordChanged,
 }: {
   versionLabel: string
+  onOpenShortcutsHelp: () => void
   onLogout: ConsoleShellProps['onLogout']
   onPasswordChanged?: ConsoleShellProps['onPasswordChanged']
 }) {
@@ -610,6 +535,21 @@ function AdminMenu({
           </div>
 
           <div className="border-t border-[var(--border)] pt-1">
+            <button
+              type="button"
+              className={rowClass}
+              onClick={() => {
+                setOpen(false)
+                onOpenShortcutsHelp()
+              }}
+            >
+              <HelpCircle
+                className="size-4"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+              快捷键与帮助
+            </button>
             {supportsPasswordChange && (
               <button
                 type="button"
@@ -665,19 +605,18 @@ function PageCanvas({
   currentPath,
   pageTitle,
   headerRight,
+  registry,
+  sessionEpoch,
   children,
 }: Pick<
   ConsoleShellProps,
   'currentPath' | 'pageTitle' | 'headerRight' | 'children'
->) {
+> & {
+  registry: ConsoleNavRegistry
+  sessionEpoch: number
+}) {
   const mobile = useIsMobileViewport()
-  const fixedList =
-    (currentPath === '/accounts' ||
-      currentPath === '/keys' ||
-      currentPath === '/logs' ||
-      currentPath === '/logs/tasks' ||
-      currentPath === '/gallery') &&
-    !mobile
+  const fixedList = isFixedListConsolePath(currentPath, registry) && !mobile
   const canvasRef = React.useRef<HTMLElement>(null)
   const contentRef = React.useRef<HTMLDivElement>(null)
   const [longPage, setLongPage] = React.useState(false)
@@ -690,13 +629,14 @@ function PageCanvas({
     scrolledState.path === currentPath &&
     scrolledState.scrolled
 
-  // 路由切换在绘制前归零主画布滚动位，避免从已滚动页面切换时页头底线闪现。
+  // 路由切换在绘制前归零主画布滚动位，避免从已滚动页面切换时页头底线闪现；
+  // 若当前路由存在待恢复的同会话返回快照，交由返回恢复钩子定位，不抢先归零。
   React.useLayoutEffect(() => {
     const canvas = canvasRef.current
-    if (canvas) {
+    if (canvas && !hasPendingReturnSnapshot(currentPath, { sessionEpoch })) {
       canvas.scrollTop = 0
     }
-  }, [currentPath])
+  }, [currentPath, sessionEpoch])
 
   // 分别观察视口和自然高度正文，异步快照、折叠换行和窗口缩放都会改变 1.6 屏阈值状态。
   React.useLayoutEffect(() => {
@@ -761,7 +701,11 @@ function PageCanvas({
         >
           {pageTitle}
         </h1>
-        {headerRight && <div className="shrink-0">{headerRight}</div>}
+        {headerRight && (
+          <div className="dk-no-scrollbar max-w-full min-w-0 shrink-0 overflow-x-auto">
+            {headerRight}
+          </div>
+        )}
       </div>
       <div
         ref={contentRef}
@@ -782,6 +726,7 @@ export function ConsoleShell({
   currentPath,
   pageTitle,
   headerRight,
+  registry = ACTIVE_CONSOLE_NAV_REGISTRY,
   onNavigate,
   onLogout,
   onPasswordChanged,
@@ -801,7 +746,7 @@ export function ConsoleShell({
   const rawVersion = (session.version || __APP_VERSION__).replace(/^v/i, '')
   const versionLabel = `v${rawVersion}`
   const sidebarInset = isDrawerViewport ? '0px' : collapsed ? '60px' : '228px'
-  const breadcrumbs = resolveBreadcrumbs(currentPath, pageTitle)
+  const breadcrumbs = resolveConsoleBreadcrumbs(currentPath, pageTitle, registry)
   const shortcutHint = isMacPlatform() ? '⌘K' : 'Ctrl K'
 
   const toggleDesktopSidebar = React.useCallback(() => {
@@ -987,6 +932,7 @@ export function ConsoleShell({
             currentPath={currentPath}
             collapsed={collapsed}
             isDrawerViewport={false}
+            registry={registry}
             resolveHref={resolveHref}
             onNavClick={handleNavClick}
           />
@@ -1031,6 +977,7 @@ export function ConsoleShell({
                     currentPath={currentPath}
                     collapsed={false}
                     isDrawerViewport
+                    registry={registry}
                     resolveHref={resolveHref}
                     onNavClick={handleNavClick}
                   />
@@ -1124,6 +1071,10 @@ export function ConsoleShell({
             <ThemeControl />
             <AdminMenu
               versionLabel={versionLabel}
+              onOpenShortcutsHelp={() => {
+                setCommandOpen(false)
+                setHelpOpen(true)
+              }}
               onLogout={onLogout}
               onPasswordChanged={onPasswordChanged}
             />
@@ -1133,6 +1084,8 @@ export function ConsoleShell({
           currentPath={currentPath}
           pageTitle={pageTitle}
           headerRight={headerRight}
+          registry={registry}
+          sessionEpoch={session.sessionEpoch}
         >
           {children}
         </PageCanvas>
@@ -1142,6 +1095,7 @@ export function ConsoleShell({
         open={commandOpen}
         onOpenChange={setCommandOpen}
         currentPath={currentPath}
+        registry={registry}
         onNavigate={onNavigate}
         onOpenShortcutsHelp={() => setHelpOpen(true)}
       />

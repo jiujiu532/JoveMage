@@ -313,6 +313,244 @@ func (r *ProbeRefresher) Refresh(ctx context.Context, opts ProbeOptions) (ProbeR
 	return r.Commit(ctx, plan)
 }
 
+// SingleProbeOutcome 描述单账号精确探活的逐项执行结果（不回退到全池或渠道抽样）。
+type SingleProbeOutcome struct {
+	Identity   string
+	Status     string // "succeeded" | "skipped" | "failed"
+	Result     string // "ok" | "exhausted" | "invalid" | "unreachable" | "skipped" | "not_found" | "conflict"
+	ReasonCode string
+	Message    string
+	Quota      *int
+	RestoreAt  string
+}
+
+// ProbeSingleByIdentity 仅对指定不透明 identity 的单个账号执行精确远端额度探活并落盘，
+// 绝不回落到渠道抽样或全池巡检；显式单号探活绕过新鲜度窗口跳过，但严格保留禁用拦截、
+// 强制代理（通过 ProbeFor 注入）与凭据指纹 CAS 防覆盖校验。
+func (r *ProbeRefresher) ProbeSingleByIdentity(ctx context.Context, identity string) (SingleProbeOutcome, error) {
+	var zero SingleProbeOutcome
+	if r == nil || r.Pool == nil {
+		return zero, errors.New("accounts: nil ProbeRefresher")
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return zero, err
+	}
+	targetID := strings.TrimSpace(identity)
+	if targetID == "" {
+		return SingleProbeOutcome{
+			Identity:   "",
+			Status:     "skipped",
+			Result:     "not_found",
+			ReasonCode: "account_not_found",
+			Message:    "account identity is required",
+		}, nil
+	}
+
+	account, found := r.Pool.GetAccountByStrictID(targetID)
+	if !found {
+		return SingleProbeOutcome{
+			Identity:   targetID,
+			Status:     "skipped",
+			Result:     "not_found",
+			ReasonCode: "account_not_found",
+			Message:    "account not found",
+		}, nil
+	}
+	if IsDisabledAccount(account) {
+		return SingleProbeOutcome{
+			Identity:   targetID,
+			Status:     "skipped",
+			Result:     "skipped",
+			ReasonCode: "account_disabled",
+			Message:    "account is disabled",
+		}, nil
+	}
+	if r.ProbeFor == nil {
+		return SingleProbeOutcome{
+			Identity:   targetID,
+			Status:     "skipped",
+			Result:     "skipped",
+			ReasonCode: "probe_unsupported",
+			Message:    "probe is not supported for this account",
+		}, nil
+	}
+	probe, ok := r.ProbeFor(account)
+	if !ok || probe == nil {
+		return SingleProbeOutcome{
+			Identity:   targetID,
+			Status:     "skipped",
+			Result:     "skipped",
+			ReasonCode: "probe_unsupported",
+			Message:    "probe is not supported for this account",
+		}, nil
+	}
+
+	// 网络探活在任何号池/数据库写锁之外执行。
+	now := r.now()
+	apply, completed := r.probeWith(ctx, account, probe, now)
+	if !completed {
+		return zero, ctx.Err()
+	}
+	if strings.TrimSpace(apply.Identity) == "" {
+		apply.Identity = targetID
+	}
+
+	transition := apply.Transition
+	if transition.RestoreAt == "" && strings.TrimSpace(apply.RestoreAt) != "" {
+		transition.RestoreAt = strings.TrimSpace(apply.RestoreAt)
+	}
+
+	if r.Durable != nil {
+		commit, err := r.Durable.ApplyProbeResults(ctx, []ProbeApply{apply}, WriteMeta{}, Actor{}, now)
+		if err != nil {
+			return zero, err
+		}
+		if containsIdentity(commit.SkippedStale, apply.Identity) || len(commit.SkippedStale) > 0 {
+			return SingleProbeOutcome{
+				Identity:   targetID,
+				Status:     "failed",
+				Result:     "conflict",
+				ReasonCode: "stale_credential_conflict",
+				Message:    "account credentials changed during probe",
+			}, nil
+		}
+		if containsIdentity(commit.NotFound, apply.Identity) || len(commit.NotFound) > 0 {
+			return SingleProbeOutcome{
+				Identity:   targetID,
+				Status:     "skipped",
+				Result:     "not_found",
+				ReasonCode: "account_deleted",
+				Message:    "account deleted during probe",
+			}, nil
+		}
+		if commit.Updated == 0 && !containsIdentity(commit.AppliedIdentities, apply.Identity) {
+			return SingleProbeOutcome{
+				Identity:   targetID,
+				Status:     "failed",
+				Result:     "conflict",
+				ReasonCode: "stale_credential_conflict",
+				Message:    "probe result was not applied",
+			}, nil
+		}
+		// 持久仓库已成功应用后，按同指纹安全同步内存号池（兼容未自动 reconcile 的自定义仓库实现）。
+		_ = r.Pool.ApplyProbeResultIfMatch(apply.Identity, apply.ExpectedCredDigest, transition)
+	} else {
+		if !r.Pool.ApplyProbeResultIfMatch(apply.Identity, apply.ExpectedCredDigest, transition) {
+			_, stillExists := r.Pool.GetAccountByStrictID(apply.Identity)
+			if !stillExists {
+				return SingleProbeOutcome{
+					Identity:   targetID,
+					Status:     "skipped",
+					Result:     "not_found",
+					ReasonCode: "account_deleted",
+					Message:    "account deleted during probe",
+				}, nil
+			}
+			return SingleProbeOutcome{
+				Identity:   targetID,
+				Status:     "failed",
+				Result:     "conflict",
+				ReasonCode: "stale_credential_conflict",
+				Message:    "account credentials changed during probe",
+			}, nil
+		}
+	}
+
+	return singleProbeOutcomeFromApply(targetID, apply), nil
+}
+
+func (r *ProbeRefresher) probeWith(ctx context.Context, account AccountSnapshot, probe channels.QuotaProbe, now time.Time) (ProbeApply, bool) {
+	if err := ctx.Err(); err != nil {
+		return ProbeApply{}, false
+	}
+	effectiveAccount := account
+	var (
+		result channels.QuotaProbeResult
+		err    error
+	)
+	if rp, ok := probe.(RefreshedSnapshotProbe); ok {
+		var latest *AccountSnapshot
+		result, latest, err = rp.ProbeWithLatestSnapshot(ctx, account.ProbeView())
+		if latest != nil && strings.TrimSpace(latest.Identity()) != "" {
+			effectiveAccount = *latest
+		}
+	} else {
+		result, err = probe.Probe(ctx, account.ProbeView())
+	}
+	if err != nil {
+		if ctx.Err() != nil {
+			return ProbeApply{}, false
+		}
+		effective := resolveProbeErrorResult(result, err)
+		return probeApplyFromResult(effectiveAccount, effective, now, redactProbeError(err)), true
+	}
+	return probeApplyFromResult(effectiveAccount, result, now, ""), true
+}
+
+func singleProbeOutcomeFromApply(identity string, apply ProbeApply) SingleProbeOutcome {
+	var msg string
+	if apply.LastError != nil && strings.TrimSpace(*apply.LastError) != "" {
+		msg = observability.RedactAuth(*apply.LastError, 300)
+	}
+	restoreAt := firstNonEmptyTrim(apply.Transition.RestoreAt, apply.RestoreAt)
+	var quotaCopy *int
+	if apply.Quota != nil {
+		v := *apply.Quota
+		quotaCopy = &v
+	}
+
+	switch apply.LastResult {
+	case "ok":
+		return SingleProbeOutcome{
+			Identity:  identity,
+			Status:    "succeeded",
+			Result:    "ok",
+			Message:   msg,
+			Quota:     quotaCopy,
+			RestoreAt: restoreAt,
+		}
+	case "exhausted":
+		return SingleProbeOutcome{
+			Identity:   identity,
+			Status:     "succeeded",
+			Result:     "exhausted",
+			ReasonCode: "quota_exhausted",
+			Message:    msg,
+			Quota:      quotaCopy,
+			RestoreAt:  restoreAt,
+		}
+	case "invalid":
+		return SingleProbeOutcome{
+			Identity:   identity,
+			Status:     "succeeded",
+			Result:     "invalid",
+			ReasonCode: "credential_invalid",
+			Message:    msg,
+			Quota:      quotaCopy,
+		}
+	default:
+		return SingleProbeOutcome{
+			Identity:   identity,
+			Status:     "failed",
+			Result:     "unreachable",
+			ReasonCode: "upstream_unreachable",
+			Message:    msg,
+		}
+	}
+}
+
+func containsIdentity(list []string, target string) bool {
+	for _, item := range list {
+		if item == target {
+			return true
+		}
+	}
+	return false
+}
+
 // RefreshedSnapshotProbe 可选接口：当探活实现（如 ChatGPT 自动 OAuth 续期探活）在本次探活期间
 // 自行完成了合法续期并使用新凭据完成最终探测时，返回本次探测实际使用的最新账号快照，
 // 使 Commit 阶段按该最新快照的凭据指纹做乐观并发校验——既允许本轮自动续期结果正常落盘，

@@ -1,13 +1,15 @@
-FROM node:22-alpine AS web-build
+FROM --platform=$BUILDPLATFORM node:24-alpine AS web-build
 
-WORKDIR /app/web-vue
+WORKDIR /app/frontend
 
-COPY web-vue/package.json web-vue/package-lock.json ./
-RUN npm ci
+RUN npm install -g pnpm@12.28.0
 
-COPY VERSION /app/VERSION
-COPY web-vue ./
-RUN npm run build
+COPY frontend/package.json frontend/pnpm-lock.yaml frontend/pnpm-workspace.yaml ./
+RUN pnpm install --frozen-lockfile
+
+COPY frontend ./
+RUN pnpm run build --base / --outDir /app/frontend/dist \
+    && pnpm run build:check-isolation /app/frontend/dist --expect-mode=real
 
 
 FROM golang:1.24-alpine AS go-build
@@ -38,7 +40,7 @@ WORKDIR /app
 RUN mkdir -p /app/config /app/data
 
 COPY --from=go-build /out/jovemage /app/jovemage
-COPY --from=web-build /app/web-vue/dist /app/web_dist
+COPY --from=web-build /app/frontend/dist /app/web_dist
 COPY VERSION /app/VERSION
 
 EXPOSE 80

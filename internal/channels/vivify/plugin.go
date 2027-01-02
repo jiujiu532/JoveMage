@@ -12,9 +12,16 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
+
+func emitVivifySubStage(fn channels.SubStageSink, subStage, status, reason string) {
+	if fn != nil {
+		fn(subStage, status, reason)
+	}
+}
 
 var sharedDefaultTransport = sync.OnceValue(func() transport.Transport {
 	return transport.NewGoTransport()
@@ -268,10 +275,13 @@ func (p Plugin) Generate(ctx context.Context, req channels.ImageRequest) (channe
 	skipSSLVerify := req.SkipSSLVerify || accSkipSSL
 
 	// 5. 提交生图任务（StageSubmit）
+	emitVivifySubStage(req.OnSubStage, observability.SubStageSubmit, observability.StageStatusStarted, "")
 	submitted, submitErr := p.postBiz(ctx, media.StageSubmit, "/api/ai/generate", payload, cred, proxyURL, requireProxy, skipSSLVerify, "", secrets)
 	if submitErr != nil {
+		emitVivifySubStage(req.OnSubStage, observability.SubStageSubmit, observability.StageStatusFailed, "")
 		return channels.MediaResult{}, submitErr
 	}
+	emitVivifySubStage(req.OnSubStage, observability.SubStageSubmit, observability.StageStatusOK, "")
 
 	taskID, taskIDConflict := extractConsistentTaskID(submitted)
 	if taskIDConflict {
@@ -312,7 +322,7 @@ func (p Plugin) Generate(ctx context.Context, req channels.ImageRequest) (channe
 		finalTask = submitted
 		status = "success"
 	case taskID != "":
-		polled, pollErr := p.waitTask(ctx, taskID, cred, proxyURL, requireProxy, skipSSLVerify, secrets)
+		polled, pollErr := p.waitTask(ctx, taskID, cred, proxyURL, requireProxy, skipSSLVerify, secrets, req.OnSubStage)
 		if pollErr != nil {
 			return channels.MediaResult{}, promoteVivifyAcceptedError(pollErr, taskID)
 		}
@@ -373,6 +383,7 @@ func (p Plugin) Generate(ctx context.Context, req channels.ImageRequest) (channe
 	images := make([]channels.GeneratedImage, 0, len(rawURLs))
 	var firstExt string
 	for idx, rawImgURL := range rawURLs {
+		emitVivifySubStage(req.OnSubStage, observability.SubStageDownload, observability.StageStatusStarted, "")
 		imgBytes, mimeType, ext, resolvedURL, dlErr := p.downloadAndValidateImage(
 			ctx,
 			rawImgURL,
@@ -384,8 +395,10 @@ func (p Plugin) Generate(ctx context.Context, req channels.ImageRequest) (channe
 			secrets,
 		)
 		if dlErr != nil {
+			emitVivifySubStage(req.OnSubStage, observability.SubStageDownload, observability.StageStatusFailed, "")
 			return channels.MediaResult{}, promoteVivifyAcceptedError(dlErr, upstreamID)
 		}
+		emitVivifySubStage(req.OnSubStage, observability.SubStageDownload, observability.StageStatusOK, "")
 		if idx == 0 {
 			firstExt = ext
 		}
@@ -805,6 +818,7 @@ func (p Plugin) waitTask(
 	requireProxy bool,
 	skipSSLVerify bool,
 	secrets []string,
+	onSubStage channels.SubStageSink,
 ) (map[string]any, error) {
 	interval := p.pollInterval()
 	timeout := p.pollTimeout()
@@ -824,6 +838,7 @@ func (p Plugin) waitTask(
 			}
 		}
 
+		emitVivifySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusStarted, "")
 		task, err := p.postBiz(
 			ctx,
 			media.StagePoll,
@@ -837,8 +852,10 @@ func (p Plugin) waitTask(
 			secrets,
 		)
 		if err != nil {
+			emitVivifySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusFailed, "")
 			return nil, err
 		}
+		emitVivifySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusOK, "")
 
 		if !matchesRequestedTaskID(task, taskID) {
 			return nil, &media.ProviderError{

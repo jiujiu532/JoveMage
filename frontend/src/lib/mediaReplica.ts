@@ -176,7 +176,7 @@ export function resolveReplicaState(
       state: 'node_disabled',
       label: '节点已停用',
       tone: 'warning',
-      tooltip: `绑定的 WebDAV 节点${nodeSuffix}已停用，当前无本地可读副本；请在「系统设置 → 图片存储」重新启用该节点后恢复读取`,
+      tooltip: `绑定的 WebDAV 节点${nodeSuffix}已停用，当前无本地可读副本；请在「存储管理 → 节点配置」重新启用该节点后恢复读取`,
       isUnavailable: true,
       isNodeDisabled: true,
       canRetry: false,
@@ -334,7 +334,7 @@ export function resolveReplicaState(
     status === 'expired' || expired || localExpiredRaw || remoteExpiredRaw
       ? '本地与远端副本均已过期或缺失，保留图库索引与归属记录'
       : status === 'missing_local'
-        ? '本地原图缺失且无可用远端副本；如已恢复文件可点击「存储管理 → 核验副本」'
+        ? '本地原图缺失且无可用远端副本；如已恢复文件可点击「存储管理 → 清理与核验」'
         : '当前无可用本地或远端副本（返回 503 不可用，不自动重新生成）'
 
   return {

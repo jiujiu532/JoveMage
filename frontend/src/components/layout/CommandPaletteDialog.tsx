@@ -1,21 +1,12 @@
 import * as React from 'react'
 import {
-  Activity,
   Check,
-  FileText,
-  FlaskConical,
   HelpCircle,
-  Images,
-  KeyRound,
-  LayoutDashboard,
-  ListChecks,
   Monitor,
   Moon,
-  Network,
   Search,
   Sun,
   Type,
-  Users,
   X,
 } from 'lucide-react'
 import {
@@ -26,6 +17,13 @@ import {
 } from '@/components/ui/dialog'
 import { useTheme } from '@/hooks/useTheme'
 import { FONT_PRESETS, setFontPreset, useFontPreset } from '@/lib/font'
+import {
+  ACTIVE_CONSOLE_NAV_REGISTRY,
+  CONSOLE_ICON_MAP,
+  getCommandPaletteNavEntries,
+  resolveActiveNavPage,
+  type ConsoleNavRegistry,
+} from '@/lib/navRegistry'
 import type { ThemeMode } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
 import type { ConsoleNavPath, ConsoleShellCurrentPath } from './ConsoleShell'
@@ -34,6 +32,7 @@ export interface CommandPaletteDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   currentPath: ConsoleShellCurrentPath
+  registry?: ConsoleNavRegistry
   onNavigate: (to: ConsoleNavPath) => void
   onOpenShortcutsHelp: () => void
 }
@@ -55,78 +54,6 @@ interface CommandItem {
   active?: boolean
   onSelect: () => void
 }
-
-const ROUTE_COMMANDS: readonly {
-  to: ConsoleNavPath
-  label: string
-  subtitle: string
-  keywords: string
-  icon: CommandIcon
-}[] = [
-  {
-    to: '/',
-    label: '概览',
-    subtitle: '号池健康、调用趋势与渠道余额总览',
-    keywords: 'overview home dashboard 首页 仪表盘 统计 概览 /',
-    icon: LayoutDashboard,
-  },
-  {
-    to: '/monitor',
-    label: '实时监控',
-    subtitle: '活跃请求、阶段耗时与慢调用观察',
-    keywords: 'monitor realtime latency 实时 监控 延迟 阶段 /monitor',
-    icon: Activity,
-  },
-  {
-    to: '/accounts',
-    label: '账号管理',
-    subtitle: '账号池状态、分组、冷却与额度探测',
-    keywords: 'accounts pool quota cooldown 账号 号池 分组 探活 /accounts',
-    icon: Users,
-  },
-  {
-    to: '/keys',
-    label: 'API 密钥',
-    subtitle: '独立应用密钥、渠道授权与访问策略',
-    keywords: 'keys api token secret 密钥 令牌 鉴权 /keys',
-    icon: KeyRound,
-  },
-  {
-    to: '/proxy',
-    label: '代理管理',
-    subtitle: '代理配置、代理组与出口运行态',
-    keywords: 'proxy group profile egress 代理 代理组 出口 /proxy',
-    icon: Network,
-  },
-  {
-    to: '/logs',
-    label: '日志管理',
-    subtitle: '系统调用日志与内存运行日志窗口',
-    keywords: 'logs system runtime 日志 系统日志 运行日志 /logs',
-    icon: FileText,
-  },
-  {
-    to: '/logs/tasks',
-    label: '图片任务',
-    subtitle: '生图任务追踪、计量结算与恢复状态',
-    keywords: 'tasks image-tasks logs 图片任务 任务 追踪 恢复 /logs/tasks',
-    icon: ListChecks,
-  },
-  {
-    to: '/gallery',
-    label: '图片管理',
-    subtitle: '私图图库、标签维护与多副本存储运维',
-    keywords: 'gallery images storage webdav 图库 图片 副本 存储 /gallery',
-    icon: Images,
-  },
-  {
-    to: '/debug',
-    label: '单图检测',
-    subtitle: '管理员单图诊断与待核验记录裁决',
-    keywords: 'debug diagnostics pending verify 单图 检测 诊断 核验 /debug',
-    icon: FlaskConical,
-  },
-] as const
 
 const THEME_COMMANDS: readonly {
   mode: ThemeMode
@@ -167,6 +94,7 @@ function matchesQuery(item: CommandItem, tokens: readonly string[]): boolean {
 
 function CommandPaletteContent({
   currentPath,
+  registry = ACTIVE_CONSOLE_NAV_REGISTRY,
   onOpenChange,
   onNavigate,
   onOpenShortcutsHelp,
@@ -179,23 +107,38 @@ function CommandPaletteContent({
   const optionRefs = React.useRef<Map<string, HTMLButtonElement>>(new Map())
   const listboxId = React.useId()
 
+  const navEntries = React.useMemo(
+    () => getCommandPaletteNavEntries(registry),
+    [registry],
+  )
+  const activeNavPage = React.useMemo(
+    () => resolveActiveNavPage(currentPath, registry),
+    [currentPath, registry],
+  )
+
   const allItems = React.useMemo<CommandItem[]>(() => {
     const closeAnd = (fn: () => void) => () => {
       onOpenChange(false)
       fn()
     }
 
-    const navItems: CommandItem[] = ROUTE_COMMANDS.map((route) => ({
-      id: `nav:${route.to}`,
-      group: 'navigation',
-      label: route.label,
-      subtitle: route.subtitle,
-      pathHint: route.to,
-      keywords: route.keywords,
-      icon: route.icon,
-      active: currentPath === route.to,
-      onSelect: closeAnd(() => onNavigate(route.to)),
-    }))
+    const navItems: CommandItem[] = navEntries.map((route) => {
+      const active =
+        registry.legacyLogsSubrouteActive && currentPath === '/logs/tasks'
+          ? route.pageId === 'image-tasks'
+          : activeNavPage?.pageId === route.pageId
+      return {
+        id: route.id,
+        group: 'navigation',
+        label: route.label,
+        subtitle: route.subtitle,
+        pathHint: route.to,
+        keywords: route.keywords,
+        icon: CONSOLE_ICON_MAP[route.icon],
+        active,
+        onSelect: closeAnd(() => onNavigate(route.to)),
+      }
+    })
 
     const actionItems: CommandItem[] = [
       ...THEME_COMMANDS.map<CommandItem>((opt) => ({
@@ -232,12 +175,15 @@ function CommandPaletteContent({
 
     return [...navItems, ...actionItems]
   }, [
+    activeNavPage,
     currentPath,
     fontPreset,
     mode,
+    navEntries,
     onNavigate,
     onOpenChange,
     onOpenShortcutsHelp,
+    registry.legacyLogsSubrouteActive,
     setMode,
   ])
 
@@ -481,6 +427,7 @@ export function CommandPaletteDialog({
   open,
   onOpenChange,
   currentPath,
+  registry = ACTIVE_CONSOLE_NAV_REGISTRY,
   onNavigate,
   onOpenShortcutsHelp,
 }: CommandPaletteDialogProps) {
@@ -493,6 +440,7 @@ export function CommandPaletteDialog({
         {open && (
           <CommandPaletteContent
             currentPath={currentPath}
+            registry={registry}
             onOpenChange={onOpenChange}
             onNavigate={onNavigate}
             onOpenShortcutsHelp={onOpenShortcutsHelp}

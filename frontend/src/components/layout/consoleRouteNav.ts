@@ -1,6 +1,7 @@
 import { redirect, type useNavigate } from '@tanstack/react-router'
 import { revokeAllActivePrivateMediaUrls } from '@/api/mediaBinary'
 import { onForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
+import { clearAllConsoleHandoffsAndReturnState } from '@/lib/consoleHandoff'
 import { clearOpsHandoff } from '@/lib/opsHandoff'
 import {
   resolveConsoleNavDestination,
@@ -21,6 +22,18 @@ interface StoredPendingLogsSubTab {
   readonly expiresAtMs: number
 }
 
+export interface LegacyTasksRedirectNotice {
+  readonly unmappedParams: readonly string[]
+  readonly normalizedNotes: readonly string[]
+  readonly strippedSensitiveCount: number
+}
+
+interface StoredLegacyTasksRedirectNotice {
+  readonly notice: LegacyTasksRedirectNotice
+  readonly sessionEpoch: number
+  readonly expiresAtMs: number
+}
+
 const DEFAULT_PENDING_LOGS_EPOCH_READER: PendingLogsSessionEpochReader = () => 0
 
 /**
@@ -28,6 +41,8 @@ const DEFAULT_PENDING_LOGS_EPOCH_READER: PendingLogsSessionEpochReader = () => 0
  * 绑定 `sessionEpoch` 与短 TTL（15s），严禁将运行日志参数写入页面 URL 或任何持久化存储。
  */
 let pendingLogsSubTab: StoredPendingLogsSubTab | null = null
+let pendingLegacyTasksRedirectNotice: StoredLegacyTasksRedirectNotice | null =
+  null
 let pendingLogsSessionEpochReader: PendingLogsSessionEpochReader =
   DEFAULT_PENDING_LOGS_EPOCH_READER
 
@@ -93,25 +108,82 @@ export function consumePendingLogsSubTab(
 }
 
 /**
- * 若导航目标路径不是 `/logs`，立即清除挂起的运行日志瞬态子页签。
+ * 若导航目标路径不是 `/logs`，立即清除挂起的运行日志瞬态子页签与旧 `/logs/tasks` 迁移提示。
  */
 export function clearPendingLogsSubTabIfNotTargeting(
   pathname: string | null | undefined,
 ): void {
-  if (!pendingLogsSubTab) return
-  if (normalizeRoutePath(pathname) !== PENDING_LOGS_TARGET_PATH) {
+  const normalized = normalizeRoutePath(pathname)
+  if (pendingLogsSubTab && normalized !== PENDING_LOGS_TARGET_PATH) {
     pendingLogsSubTab = null
+  }
+  if (
+    pendingLegacyTasksRedirectNotice &&
+    normalized !== PENDING_LOGS_TARGET_PATH &&
+    normalized !== '/logs/tasks'
+  ) {
+    pendingLegacyTasksRedirectNotice = null
   }
 }
 
-// 订阅全局强制导航旁路（401 / 退出 / 改密）与浏览器 pagehide，自动清空瞬态子页签
+/**
+ * 写入一次性的旧 `/logs/tasks` → `/logs` 兼容重定向参数归一化提示（仅驻留内存，绝不携带敏感值）。
+ */
+export function setLegacyTasksRedirectNotice(
+  notice: LegacyTasksRedirectNotice | null,
+  sessionEpoch?: number,
+): void {
+  if (!notice) {
+    pendingLegacyTasksRedirectNotice = null
+    return
+  }
+  const resolvedEpoch =
+    typeof sessionEpoch === 'number' && Number.isInteger(sessionEpoch)
+      ? sessionEpoch
+      : readCurrentPendingLogsSessionEpoch()
+  pendingLegacyTasksRedirectNotice = {
+    notice: {
+      unmappedParams: [...notice.unmappedParams],
+      normalizedNotes: [...notice.normalizedNotes],
+      strippedSensitiveCount: Math.max(
+        0,
+        Math.trunc(notice.strippedSensitiveCount),
+      ),
+    },
+    sessionEpoch: resolvedEpoch,
+    expiresAtMs: Date.now() + PENDING_LOGS_SUB_TAB_TTL_MS,
+  }
+}
+
+/**
+ * 一次性消费旧 `/logs/tasks` 兼容重定向提示（绑定 sessionEpoch 与 15s TTL）。
+ */
+export function consumeLegacyTasksRedirectNotice(
+  currentEpoch?: number,
+): LegacyTasksRedirectNotice | null {
+  const entry = pendingLegacyTasksRedirectNotice
+  if (!entry) return null
+  const resolvedEpoch =
+    typeof currentEpoch === 'number' && Number.isInteger(currentEpoch)
+      ? currentEpoch
+      : readCurrentPendingLogsSessionEpoch()
+  pendingLegacyTasksRedirectNotice = null
+  if (Date.now() > entry.expiresAtMs || entry.sessionEpoch !== resolvedEpoch) {
+    return null
+  }
+  return entry.notice
+}
+
+// 订阅全局强制导航旁路（401 / 退出 / 改密）与浏览器 pagehide，自动清空瞬态子页签与重定向提示
 onForcedNavigationBypass(() => {
   pendingLogsSubTab = null
+  pendingLegacyTasksRedirectNotice = null
 })
 
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', () => {
     pendingLogsSubTab = null
+    pendingLegacyTasksRedirectNotice = null
   })
 }
 
@@ -142,11 +214,50 @@ export async function navigateToTrustedDestination(
     case '/logs/tasks':
       await navigate({ to: '/logs/tasks', search: dest.search, replace })
       return
+    case '/task-logs':
+      await navigate({ to: '/task-logs', search: dest.search, replace })
+      return
     case '/gallery':
       await navigate({ to: '/gallery', search: dest.search, replace })
       return
+    case '/storage':
+      await navigate({ to: '/storage', replace })
+      return
+    case '/storage/sync':
+      await navigate({ to: '/storage/sync', search: dest.search, replace })
+      return
+    case '/storage/maintenance':
+      await navigate({ to: '/storage/maintenance', replace })
+      return
     case '/debug':
       await navigate({ to: '/debug', replace })
+      return
+    case '/settings/basic':
+      await navigate({ to: '/settings/basic', replace })
+      return
+    case '/settings/channels/chatgpt':
+      await navigate({ to: '/settings/channels/chatgpt', replace })
+      return
+    case '/settings/channels/vivify':
+      await navigate({ to: '/settings/channels/vivify', replace })
+      return
+    case '/settings/channels/igly':
+      await navigate({ to: '/settings/channels/igly', replace })
+      return
+    case '/settings/api-docs':
+      await navigate({ to: '/settings/api-docs', replace })
+      return
+    case '/settings/image-errors':
+      await navigate({ to: '/settings/image-errors', replace })
+      return
+    case '/settings/security':
+      await navigate({ to: '/settings/security', replace })
+      return
+    case '/backups':
+      await navigate({ to: '/backups', replace })
+      return
+    case '/docs':
+      await navigate({ to: '/docs', replace })
       return
     default:
       await navigate({ to: '/', replace })
@@ -170,10 +281,36 @@ export function throwTrustedRedirect(dest: TrustedRouterDestination): never {
       throw redirect({ to: '/logs', search: dest.search, replace: true })
     case '/logs/tasks':
       throw redirect({ to: '/logs/tasks', search: dest.search, replace: true })
+    case '/task-logs':
+      throw redirect({ to: '/task-logs', search: dest.search, replace: true })
     case '/gallery':
       throw redirect({ to: '/gallery', search: dest.search, replace: true })
+    case '/storage':
+      throw redirect({ to: '/storage', replace: true })
+    case '/storage/sync':
+      throw redirect({ to: '/storage/sync', search: dest.search, replace: true })
+    case '/storage/maintenance':
+      throw redirect({ to: '/storage/maintenance', replace: true })
     case '/debug':
       throw redirect({ to: '/debug', replace: true })
+    case '/settings/basic':
+      throw redirect({ to: '/settings/basic', replace: true })
+    case '/settings/channels/chatgpt':
+      throw redirect({ to: '/settings/channels/chatgpt', replace: true })
+    case '/settings/channels/vivify':
+      throw redirect({ to: '/settings/channels/vivify', replace: true })
+    case '/settings/channels/igly':
+      throw redirect({ to: '/settings/channels/igly', replace: true })
+    case '/settings/api-docs':
+      throw redirect({ to: '/settings/api-docs', replace: true })
+    case '/settings/image-errors':
+      throw redirect({ to: '/settings/image-errors', replace: true })
+    case '/settings/security':
+      throw redirect({ to: '/settings/security', replace: true })
+    case '/backups':
+      throw redirect({ to: '/backups', replace: true })
+    case '/docs':
+      throw redirect({ to: '/docs', replace: true })
     default:
       throw redirect({ to: '/', replace: true })
   }
@@ -192,10 +329,12 @@ export function navigateFromConsoleNav(
 }
 
 /**
- * 退出或改密切代时的统一前端敏感内存清理（清交接槽、释放私图 Blob URL、清瞬态子页签）。
+ * 退出或改密切代时的统一前端敏感内存清理（清交接槽、返回快照、释放私图 Blob URL、清瞬态子页签）。
  */
 export function clearConsoleSessionEphemeralState(): void {
   pendingLogsSubTab = null
+  pendingLegacyTasksRedirectNotice = null
   clearOpsHandoff()
+  clearAllConsoleHandoffsAndReturnState()
   revokeAllActivePrivateMediaUrls()
 }

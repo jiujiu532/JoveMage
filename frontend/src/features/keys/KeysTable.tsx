@@ -4,6 +4,8 @@ import {
   CheckCircle2,
   CircleDashed,
   Eye,
+  FileText,
+  History,
   KeyRound,
   MoreHorizontal,
   Pencil,
@@ -50,6 +52,8 @@ export interface KeysTableProps {
   onRequestToggle: (item: ApiKeyRecord) => void
   onRequestRotate: (item: ApiKeyRecord) => void
   onRequestDelete: (item: ApiKeyRecord) => void
+  onViewHistory?: (item: ApiKeyRecord) => void
+  onViewCalls?: (item: ApiKeyRecord) => void
 }
 
 function KeyStatusBadge({ enabled }: { enabled: boolean }) {
@@ -160,15 +164,20 @@ function KeyRowMoreMenu({
   disabled,
   onRequestRotate,
   onRequestDelete,
+  onViewHistory,
+  onViewCalls,
 }: {
   item: ApiKeyRecord
   disabled: boolean
   onRequestRotate: (item: ApiKeyRecord) => void
   onRequestDelete: (item: ApiKeyRecord) => void
+  onViewHistory?: (item: ApiKeyRecord) => void
+  onViewCalls?: (item: ApiKeyRecord) => void
 }) {
   const [open, setOpen] = useState(false)
   const triggerRef = useRef<HTMLButtonElement | null>(null)
   const openingModalRef = useRef(false)
+  const triggerDisabled = disabled && !onViewHistory && !onViewCalls
 
   const handleOpenConfirmAction = (action: (record: ApiKeyRecord) => void) => {
     openingModalRef.current = true
@@ -194,8 +203,9 @@ function KeyRowMoreMenu({
           ref={triggerRef}
           variant="ghost"
           size="icon-sm"
-          disabled={disabled}
+          disabled={triggerDisabled}
           data-key-more-trigger={item.id}
+          data-return-focus-id={`key-history-trigger:${item.id}`}
           title="更多操作"
           aria-label={`更多操作 ${item.name}`}
           className="size-7 hover:text-[var(--foreground)]"
@@ -219,6 +229,46 @@ function KeyRowMoreMenu({
           }
         }}
       >
+        {(onViewCalls || onViewHistory) && (
+          <>
+            {onViewCalls && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  onViewCalls(item)
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)]"
+              >
+                <FileText
+                  className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>查看请求</span>
+              </button>
+            )}
+            {onViewHistory && (
+              <button
+                type="button"
+                onClick={() => {
+                  setOpen(false)
+                  onViewHistory(item)
+                }}
+                className="flex w-full cursor-pointer items-center gap-2 rounded-lg px-2.5 py-1.5 text-left text-[12.5px] text-[var(--foreground)] transition-colors hover:bg-[var(--elevated)]"
+              >
+                <History
+                  className="size-3.5 shrink-0 text-[var(--muted-foreground)]"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>修改历史</span>
+              </button>
+            )}
+            <div className="my-1 border-t border-[var(--border)]" />
+          </>
+        )}
+
         <button
           type="button"
           disabled={disabled}
@@ -266,6 +316,8 @@ export function KeysTable({
   onRequestToggle,
   onRequestRotate,
   onRequestDelete,
+  onViewHistory,
+  onViewCalls,
 }: KeysTableProps) {
   const showAuth = columnVisibility?.auth !== false
   const showIp = columnVisibility?.ip !== false
@@ -531,6 +583,8 @@ export function KeysTable({
                         disabled={!canManage || writeLocked}
                         onRequestRotate={onRequestRotate}
                         onRequestDelete={onRequestDelete}
+                        onViewHistory={onViewHistory}
+                        onViewCalls={onViewCalls}
                       />
                     </div>
                   </td>

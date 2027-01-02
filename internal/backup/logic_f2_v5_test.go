@@ -81,8 +81,8 @@ func TestF2_V5BackupExcludesDerivedStatsAndRecordsSchemaVersion5(t *testing.T) {
 	if sum.FormatVersion != LogicFormatVersion {
 		t.Fatalf("format_version = %q, want %q", sum.FormatVersion, LogicFormatVersion)
 	}
-	if sum.SchemaVersion != storage.CurrentSchemaVersion || storage.CurrentSchemaVersion != 5 {
-		t.Fatalf("schema_version = %d (CurrentSchemaVersion=%d), want 5", sum.SchemaVersion, storage.CurrentSchemaVersion)
+	if sum.SchemaVersion != storage.CurrentSchemaVersion || storage.CurrentSchemaVersion != 6 {
+		t.Fatalf("schema_version = %d (CurrentSchemaVersion=%d), want 6", sum.SchemaVersion, storage.CurrentSchemaVersion)
 	}
 	for _, forbidden := range []string{"call_stats", "call_stats_state", storage.TableCallStats, storage.TableCallStatsState} {
 		if _, exists := sum.DomainCounts[forbidden]; exists {
@@ -146,9 +146,10 @@ func TestF2_V5ArchiveCompatibilityMatrix_V2V3V4ImportAndV6Reject(t *testing.T) {
 		schemaVersion        int
 		includeMediaSyncJobs bool
 	}{
-		{name: "v2_into_v5", schemaVersion: storage.P3SchemaVersion, includeMediaSyncJobs: false},
-		{name: "v3_into_v5", schemaVersion: storage.P4SchemaVersion, includeMediaSyncJobs: true},
-		{name: "v4_into_v5", schemaVersion: storage.P6SchemaVersion, includeMediaSyncJobs: true},
+		{name: "v2_into_current", schemaVersion: storage.P3SchemaVersion, includeMediaSyncJobs: false},
+		{name: "v3_into_current", schemaVersion: storage.P4SchemaVersion, includeMediaSyncJobs: true},
+		{name: "v4_into_current", schemaVersion: storage.P6SchemaVersion, includeMediaSyncJobs: true},
+		{name: "v5_into_current", schemaVersion: storage.F2SchemaVersion, includeMediaSyncJobs: true},
 	} {
 		tc := tc
 		t.Run(tc.name, func(t *testing.T) {
@@ -226,9 +227,9 @@ func TestF2_V5ArchiveCompatibilityMatrix_V2V3V4ImportAndV6Reject(t *testing.T) {
 		}
 	})
 
-	t.Run("v6_future_archive_rejected", func(t *testing.T) {
-		dst := newTestLogicInstance(t, "dst-v6-rej", "admin-v6", "0.9.1", nil)
-		archivePath := buildSyntheticLogicArchive(t, t.TempDir(), 6, true, map[string]string{
+	t.Run("future_schema_archive_rejected", func(t *testing.T) {
+		dst := newTestLogicInstance(t, "dst-future-rej", "admin-future", "0.9.1", nil)
+		archivePath := buildSyntheticLogicArchive(t, t.TempDir(), storage.CurrentSchemaVersion+1, true, map[string]string{
 			"call_logs": logLine,
 		})
 		if _, err := InspectLogicArchive(ctx, LogicInspectOptions{
@@ -237,7 +238,7 @@ func TestF2_V5ArchiveCompatibilityMatrix_V2V3V4ImportAndV6Reject(t *testing.T) {
 			ExpectedAppVersion: "0.9.1",
 			StagingBaseDir:     dst.dataDir,
 		}); !errors.Is(err, ErrIncompatibleFormat) {
-			t.Fatalf("v6 archive inspect = %v, want ErrIncompatibleFormat", err)
+			t.Fatalf("future schema archive inspect = %v, want ErrIncompatibleFormat", err)
 		}
 	})
 }
@@ -790,6 +791,373 @@ func TestF2_V5RestoreAndRollbackInvalidateCallStatsAndEnforceHookOrder(t *testin
 	})
 }
 
+// TestConsoleV6_BackupIsolationAndRestoreHooks 验证 Schema v6 实例本地控制台旁表的备份隔离与恢复钩子：
+//  1. jovemage-v3 归档严格排除 4 张控制台旁表（仅保留 12 张业务表），夹带任一控制台表均被 ErrIntegrityCheck 拒绝；
+//  2. 空白导入、原地覆盖、覆盖失败安全回滚与空白目标失败回滚均原子推进 jm_restore_state.console_generation，
+//     原实例本地控制台历史行不被删除且按旧代次自然隔离；
+//  3. PauseAndDrainAdminJobs / ResumeAdminJobs / PauseAndDrainCallRecords / ResumeCallRecords 在正常路径、
+//     失败回滚、排空超时未锁中止及锁定/清锁失败路径严格对称执行。
+func TestConsoleV6_BackupIsolationAndRestoreHooks(t *testing.T) {
+	ctx := context.Background()
+	src := newTestLogicInstance(t, "src-v6-console", "admin-src-v6", "1.0.0", nil)
+	nowMs := time.Now().UTC().UnixMilli()
+
+	// 在源实例写入业务日志 + 4 张控制台旁表记录。
+	if err := src.store.DB().Create(&storage.CallLogRow{
+		LogID:        "src_v6_log_1",
+		LogIDHash:    storage.HashKeySHA256("src_v6_log_1"),
+		LogType:      "call",
+		TimeStr:      "2026-12-30 10:00:00",
+		DateStr:      "2026-12-30",
+		CreatedAtMs:  nowMs,
+		StatusCode:   200,
+		StatusBucket: "success",
+		Endpoint:     "/v1/images/generations",
+		Model:        "gpt-image-2.6",
+		ChannelID:    "chatgpt",
+		DetailJSON:   `{"duration_ms":900}`,
+	}).Error; err != nil {
+		t.Fatalf("seed src call_log: %v", err)
+	}
+	if err := src.store.DB().Create(&storage.AdminOperationRow{
+		OperationID:        "op_src_local_1",
+		InstanceGeneration: 1,
+		Module:             "accounts",
+		Action:             "probe",
+		Kind:               "async",
+		Status:             "succeeded",
+		ScopeJSON:          `{}`,
+		DiffJSON:           `{}`,
+		CreatedAtMs:        nowMs,
+		UpdatedAtMs:        nowMs,
+	}).Error; err != nil {
+		t.Fatalf("seed src admin_operation: %v", err)
+	}
+	if err := src.store.DB().Create(&storage.CallRecordRow{
+		CallID:             "call_src_local_1",
+		InstanceGeneration: 1,
+		Endpoint:           "/v1/images/generations",
+		Method:             "POST",
+		FinalStatus:        "succeeded",
+		StartedAtMs:        nowMs,
+		DetailJSON:         `{}`,
+	}).Error; err != nil {
+		t.Fatalf("seed src call_record: %v", err)
+	}
+
+	// 1. 导出逻辑备份：确认仅 12 张业务表，绝不含 4 张控制台旁表。
+	sum, err := CreateLogicBackup(ctx, LogicCreateOptions{
+		Store:         src.store,
+		ConfigStore:   src.cfgStore,
+		BackupDir:     src.backupDir,
+		ImagesDir:     src.imagesDir,
+		AppVersion:    "1.0.0",
+		IncludeImages: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateLogicBackup v6: %v", err)
+	}
+	if sum.SchemaVersion != storage.CurrentSchemaVersion || len(sum.DomainCounts) != 12 {
+		t.Fatalf("unexpected v6 backup summary: ver=%d domainCounts=%d", sum.SchemaVersion, len(sum.DomainCounts))
+	}
+	archivePath := filepath.Join(src.backupDir, sum.FileName)
+	zr, err := zip.OpenReader(archivePath)
+	if err != nil {
+		t.Fatalf("open backup zip: %v", err)
+	}
+	for _, f := range zr.File {
+		for _, forbidden := range []string{"admin_operations", "admin_operation_items", "admin_operation_events", "call_records"} {
+			if strings.Contains(f.Name, forbidden) {
+				_ = zr.Close()
+				t.Fatalf("backup archive must NOT contain console local table entry %s", f.Name)
+			}
+		}
+	}
+	_ = zr.Close()
+
+	// 夹带 4 张控制台旁表任一 NDJSON 均被严格拒绝。
+	for _, smuggled := range []string{
+		"tables/admin_operations.ndjson",
+		"tables/admin_operation_items.ndjson",
+		"tables/admin_operation_events.ndjson",
+		"tables/call_records.ndjson",
+	} {
+		dst := newTestLogicInstance(t, "dst-v6-smuggle", "admin-smg", "1.0.0", nil)
+		tampered := buildTamperedLogicArchiveWithExtraEntry(t, t.TempDir(), storage.CurrentSchemaVersion, smuggled, "{}\n")
+		if _, err := InspectLogicArchive(ctx, LogicInspectOptions{
+			ArchivePath:        tampered,
+			Store:              dst.store,
+			ExpectedAppVersion: "1.0.0",
+			StagingBaseDir:     dst.dataDir,
+		}); !errors.Is(err, ErrIntegrityCheck) {
+			t.Fatalf("smuggled %s inspect = %v, want ErrIntegrityCheck", smuggled, err)
+		}
+	}
+
+	// 2. 空白导入：验证全部新钩子顺序、恢复后非维护态、以及 console_generation 1 -> 2 且旧旁表记录保留隔离。
+	t.Run("blank_import_bumps_console_generation_and_runs_hooks", func(t *testing.T) {
+		dst := newTestLogicInstance(t, "dst-v6-blank", "admin-b6", "1.0.0", nil)
+		if gen, err := dst.store.CurrentConsoleGeneration(ctx); err != nil || gen != 1 {
+			t.Fatalf("initial console_generation = (%d, %v), want (1, nil)", gen, err)
+		}
+		// 写入目标已有控制台本地记录（业务表仍为空）。
+		if err := dst.store.DB().Create(&storage.AdminOperationRow{
+			OperationID:        "op_pre_restore_1",
+			InstanceGeneration: 1,
+			Module:             "accounts",
+			Action:             "enable",
+			Kind:               "sync",
+			Status:             "succeeded",
+			ScopeJSON:          `{}`,
+			DiffJSON:           `{}`,
+			CreatedAtMs:        nowMs,
+			UpdatedAtMs:        nowMs,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+		if err := dst.store.DB().Create(&storage.CallRecordRow{
+			CallID:             "call_pre_restore_1",
+			InstanceGeneration: 1,
+			Endpoint:           "/v1/models",
+			Method:             "GET",
+			FinalStatus:        "succeeded",
+			StartedAtMs:        nowMs,
+			DetailJSON:         `{}`,
+		}).Error; err != nil {
+			t.Fatal(err)
+		}
+
+		prev, err := InspectLogicArchive(ctx, LogicInspectOptions{
+			ArchivePath:        archivePath,
+			Store:              dst.store,
+			ExpectedAppVersion: "1.0.0",
+			StagingBaseDir:     dst.dataDir,
+		})
+		if err != nil || !prev.TargetIsBlank {
+			t.Fatalf("console-only target must still be TargetIsBlank=true: prev=%+v err=%v", prev, err)
+		}
+
+		var events []string
+		adminMaintAtResume := true
+		callRecMaintAtResume := true
+		var genAtReload uint64
+		if _, err := RestoreLogicArchive(ctx, LogicRestoreOptions{
+			ArchivePath:           archivePath,
+			Store:                 dst.store,
+			ConfigStore:           dst.cfgStore,
+			DataDir:               dst.dataDir,
+			BackupDir:             dst.backupDir,
+			ImagesDir:             dst.imagesDir,
+			ExpectedAppVersion:    "1.0.0",
+			ExpectedArchiveSHA256: prev.ArchiveSHA256,
+			ExpectedInstanceID:    dst.store.InstanceID(),
+			Hooks: LogicRestoreHooks{
+				DrainInFlight: func(context.Context) error {
+					events = append(events, "drain")
+					return nil
+				},
+				PauseAndDrainAdminJobs: func(context.Context) error {
+					events = append(events, "pause_admin_jobs")
+					return nil
+				},
+				PauseCallStats: func(context.Context) error {
+					events = append(events, "pause_call_stats")
+					return nil
+				},
+				PauseMediaWorkers: func(context.Context) error {
+					events = append(events, "pause_media")
+					return nil
+				},
+				PauseAndDrainLogs: func(context.Context) error {
+					events = append(events, "pause_logs")
+					return nil
+				},
+				PauseAndDrainCallRecords: func(context.Context) error {
+					events = append(events, "pause_call_records")
+					return nil
+				},
+				ResumeLogs: func(context.Context) error {
+					events = append(events, "resume_logs")
+					return nil
+				},
+				ReloadAndVerify: func(context.Context) error {
+					events = append(events, "reload_verify")
+					var gErr error
+					genAtReload, gErr = dst.store.CurrentConsoleGeneration(ctx)
+					return gErr
+				},
+				ResumeCallStats: func(context.Context) error {
+					events = append(events, "resume_call_stats")
+					return nil
+				},
+				ResumeMediaWorkers: func(context.Context) error {
+					events = append(events, "resume_media")
+					return nil
+				},
+				ResumeCallRecords: func(context.Context) error {
+					callRecMaintAtResume = dst.store.IsMaintenance()
+					events = append(events, "resume_call_records")
+					return nil
+				},
+				ResumeAdminJobs: func(context.Context) error {
+					adminMaintAtResume = dst.store.IsMaintenance()
+					events = append(events, "resume_admin_jobs")
+					return nil
+				},
+			},
+		}); err != nil {
+			t.Fatalf("RestoreLogicArchive blank v6 failed: %v", err)
+		}
+
+		wantOrder := "drain,pause_admin_jobs,pause_call_stats,pause_media,pause_logs,pause_call_records,resume_logs,reload_verify,resume_call_stats,resume_media,resume_call_records,resume_admin_jobs"
+		if strings.Join(events, ",") != wantOrder {
+			t.Fatalf("v6 hook order = %q, want %q", strings.Join(events, ","), wantOrder)
+		}
+		if adminMaintAtResume || callRecMaintAtResume {
+			t.Fatalf("maintenance must be cleared before ResumeCallRecords/ResumeAdminJobs: admin=%v callRec=%v", adminMaintAtResume, callRecMaintAtResume)
+		}
+		if genAtReload != 2 {
+			t.Fatalf("console_generation at ReloadAndVerify = %d, want 2", genAtReload)
+		}
+		if finalGen, err := dst.store.CurrentConsoleGeneration(ctx); err != nil || finalGen != 2 {
+			t.Fatalf("final console_generation after clearRestoreState = (%d, %v), want (2, nil)", finalGen, err)
+		}
+
+		// 验证恢复前控制台旁表记录完整留存但处于旧代次 1，当前代次 2 查询为 0。
+		var oldOps, curOps, oldCalls, curCalls int64
+		_ = dst.store.DB().Model(&storage.AdminOperationRow{}).Where("instance_generation = ?", 1).Count(&oldOps).Error
+		_ = dst.store.DB().Model(&storage.AdminOperationRow{}).Where("instance_generation = ?", 2).Count(&curOps).Error
+		_ = dst.store.DB().Model(&storage.CallRecordRow{}).Where("instance_generation = ?", 1).Count(&oldCalls).Error
+		_ = dst.store.DB().Model(&storage.CallRecordRow{}).Where("instance_generation = ?", 2).Count(&curCalls).Error
+		if oldOps != 1 || curOps != 0 || oldCalls != 1 || curCalls != 0 {
+			t.Fatalf("console generation isolation mismatch: oldOps=%d curOps=%d oldCalls=%d curCalls=%d", oldOps, curOps, oldCalls, curCalls)
+		}
+	})
+
+	// 3. 空白目标失败回滚与覆盖失败回滚均推进 console_generation 且按序恢复新钩子。
+	t.Run("blank_and_overwrite_rollbacks_bump_console_generation_and_resume_hooks", func(t *testing.T) {
+		dstBlank := newTestLogicInstance(t, "dst-v6-blank-rb", "admin-brb6", "1.0.0", nil)
+		prevB, err := InspectLogicArchive(ctx, LogicInspectOptions{
+			ArchivePath:        archivePath,
+			Store:              dstBlank.store,
+			ExpectedAppVersion: "1.0.0",
+			StagingBaseDir:     dstBlank.dataDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		injected := errors.New("injected v6 post-sql failure")
+		resumedAdmin, resumedCallRec := 0, 0
+		_, rbErr := RestoreLogicArchive(ctx, LogicRestoreOptions{
+			ArchivePath:           archivePath,
+			Store:                 dstBlank.store,
+			ConfigStore:           dstBlank.cfgStore,
+			DataDir:               dstBlank.dataDir,
+			BackupDir:             dstBlank.backupDir,
+			ImagesDir:             dstBlank.imagesDir,
+			ExpectedAppVersion:    "1.0.0",
+			ExpectedArchiveSHA256: prevB.ArchiveSHA256,
+			ExpectedInstanceID:    dstBlank.store.InstanceID(),
+			TestFailAfterSQLSwitch: func() error { return injected },
+			Hooks: LogicRestoreHooks{
+				PauseAndDrainAdminJobs:   func(context.Context) error { return nil },
+				ResumeAdminJobs:          func(context.Context) error { resumedAdmin++; return nil },
+				PauseAndDrainCallRecords: func(context.Context) error { return nil },
+				ResumeCallRecords:        func(context.Context) error { resumedCallRec++; return nil },
+			},
+		})
+		if !errors.Is(rbErr, injected) {
+			t.Fatalf("expected injected error on blank rollback, got %v", rbErr)
+		}
+		if resumedAdmin != 1 || resumedCallRec != 1 || dstBlank.store.IsMaintenance() {
+			t.Fatalf("blank rollback resume mismatch: admin=%d callRec=%d maint=%v", resumedAdmin, resumedCallRec, dstBlank.store.IsMaintenance())
+		}
+		// 切换（1->2）+ 空白回滚（2->3）。
+		if gen, err := dstBlank.store.CurrentConsoleGeneration(ctx); err != nil || gen != 3 {
+			t.Fatalf("blank rollback console_generation = (%d, %v), want (3, nil)", gen, err)
+		}
+	})
+
+	// 4. PauseAndDrainAdminJobs / PauseAndDrainCallRecords 排空超时中止：未锁定态先清维护再恢复；已锁定态绝不恢复。
+	t.Run("drain_timeout_abort_respects_lock_state_for_new_hooks", func(t *testing.T) {
+		dst := newTestLogicInstance(t, "dst-v6-timeout", "admin-t6", "1.0.0", nil)
+		prev, err := InspectLogicArchive(ctx, LogicInspectOptions{
+			ArchivePath:        archivePath,
+			Store:              dst.store,
+			ExpectedAppVersion: "1.0.0",
+			StagingBaseDir:     dst.dataDir,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+
+		adminResumes, callRecResumes := 0, 0
+		adminMaint, callRecMaint := true, true
+		_, err = RestoreLogicArchive(ctx, LogicRestoreOptions{
+			ArchivePath:           archivePath,
+			Store:                 dst.store,
+			ConfigStore:           dst.cfgStore,
+			DataDir:               dst.dataDir,
+			BackupDir:             dst.backupDir,
+			ImagesDir:             dst.imagesDir,
+			ExpectedAppVersion:    "1.0.0",
+			ExpectedArchiveSHA256: prev.ArchiveSHA256,
+			ExpectedInstanceID:    dst.store.InstanceID(),
+			Hooks: LogicRestoreHooks{
+				PauseAndDrainAdminJobs: func(context.Context) error { return nil },
+				ResumeAdminJobs: func(context.Context) error {
+					adminResumes++
+					adminMaint = dst.store.IsMaintenance()
+					return nil
+				},
+				PauseAndDrainCallRecords: func(context.Context) error {
+					return errors.New("call records drain timeout")
+				},
+				ResumeCallRecords: func(context.Context) error {
+					callRecResumes++
+					callRecMaint = dst.store.IsMaintenance()
+					return nil
+				},
+			},
+		})
+		if !errors.Is(err, ErrDrainTimeout) {
+			t.Fatalf("expected ErrDrainTimeout, got %v", err)
+		}
+		if adminResumes != 1 || callRecResumes != 1 || adminMaint || callRecMaint || dst.store.IsMaintenance() {
+			t.Fatalf("unlocked timeout abort mismatch: admin=%d(maint=%v) callRec=%d(maint=%v) curMaint=%v",
+				adminResumes, adminMaint, callRecResumes, callRecMaint, dst.store.IsMaintenance())
+		}
+		// 切换前中止不应推进 console_generation。
+		if gen, gErr := dst.store.CurrentConsoleGeneration(ctx); gErr != nil || gen != 1 {
+			t.Fatalf("abortBeforeSwitch must not bump console_generation: got (%d, %v)", gen, gErr)
+		}
+
+		// 锁定态下中止绝不恢复新钩子。
+		dst.store.SetMaintenance(true, "restore_rollback_failed")
+		lockedResumes := 0
+		_, err = RestoreLogicArchive(ctx, LogicRestoreOptions{
+			ArchivePath:           archivePath,
+			Store:                 dst.store,
+			ConfigStore:           dst.cfgStore,
+			DataDir:               dst.dataDir,
+			BackupDir:             dst.backupDir,
+			ImagesDir:             dst.imagesDir,
+			ExpectedAppVersion:    "1.0.0",
+			ExpectedArchiveSHA256: prev.ArchiveSHA256,
+			ExpectedInstanceID:    dst.store.InstanceID(),
+			Hooks: LogicRestoreHooks{
+				PauseAndDrainAdminJobs:   func(context.Context) error { return errors.New("admin drain timeout") },
+				ResumeAdminJobs:          func(context.Context) error { lockedResumes++; return nil },
+				PauseAndDrainCallRecords: func(context.Context) error { return nil },
+				ResumeCallRecords:        func(context.Context) error { lockedResumes++; return nil },
+			},
+		})
+		if !errors.Is(err, ErrDrainTimeout) || !dst.store.IsMaintenance() || lockedResumes != 0 {
+			t.Fatalf("locked abort must keep maintenance and skip all resumes: err=%v maint=%v resumes=%d", err, dst.store.IsMaintenance(), lockedResumes)
+		}
+	})
+}
+
 func buildTamperedLogicArchiveWithExtraEntry(t *testing.T, dir string, schemaVersion int, extraEntryName, extraBody string) string {
 	t.Helper()
 	path := filepath.Join(dir, "tampered-extra.zip")
@@ -847,4 +1215,80 @@ func buildTamperedLogicArchiveWithExtraEntry(t *testing.T, dir string, schemaVer
 		t.Fatal(err)
 	}
 	return path
+}
+
+// TestC03RestoreRollbackPreservesExcludeContext 验证 WARNING-1：
+// 第 7/8/9 步失败进入 rollbackAfterSwitch 时，使用 context.WithoutCancel(ctx) 派生回滚上下文，
+// 即使原始请求 ctx 已被取消，也能持续透传上下文中的 excludeOpID 等关键值而不退化为 context.Background()。
+func TestC03RestoreRollbackPreservesExcludeContext(t *testing.T) {
+	type excludeKey struct{}
+
+	src := newTestLogicInstance(t, "src-rb-ctx", "admin-rb", "1.0.0", nil)
+	sum, err := CreateLogicBackup(context.Background(), LogicCreateOptions{
+		Store:         src.store,
+		ConfigStore:   src.cfgStore,
+		BackupDir:     src.backupDir,
+		ImagesDir:     src.imagesDir,
+		AppVersion:    "1.0.0",
+		IncludeImages: false,
+	})
+	if err != nil {
+		t.Fatalf("CreateLogicBackup: %v", err)
+	}
+	archivePath := filepath.Join(src.backupDir, sum.FileName)
+
+	dst := newTestLogicInstance(t, "dst-rb-ctx", "admin-dst", "1.0.0", nil)
+	prev, err := InspectLogicArchive(context.Background(), LogicInspectOptions{
+		ArchivePath:        archivePath,
+		Store:              dst.store,
+		ExpectedAppVersion: "1.0.0",
+		StagingBaseDir:     dst.dataDir,
+	})
+	if err != nil {
+		t.Fatalf("InspectLogicArchive: %v", err)
+	}
+
+	reqCtx, cancelReq := context.WithCancel(context.WithValue(context.Background(), excludeKey{}, "op_restore_exclude_42"))
+	defer cancelReq()
+
+	var rollbackReloadVal any
+	var rollbackReloadErr error
+	var rollbackReloadCalls int
+
+	_, restoreErr := RestoreLogicArchive(reqCtx, LogicRestoreOptions{
+		ArchivePath:           archivePath,
+		Store:                 dst.store,
+		ConfigStore:           dst.cfgStore,
+		DataDir:               dst.dataDir,
+		BackupDir:             dst.backupDir,
+		ImagesDir:             dst.imagesDir,
+		ExpectedAppVersion:    "1.0.0",
+		ExpectedArchiveSHA256: prev.ArchiveSHA256,
+		ExpectedInstanceID:    dst.store.InstanceID(),
+		TestFailAfterFilesSwitch: func() error {
+			// 在触发 rollbackAfterSwitch 的瞬间取消源 ctx，验证回滚仍携带 excludeKey 且未被取消。
+			cancelReq()
+			return errors.New("injected post-switch failure")
+		},
+		Hooks: LogicRestoreHooks{
+			ReloadAndVerify: func(c context.Context) error {
+				rollbackReloadCalls++
+				rollbackReloadVal = c.Value(excludeKey{})
+				rollbackReloadErr = c.Err()
+				return nil
+			},
+		},
+	})
+	if restoreErr == nil {
+		t.Fatalf("expected injected restore error")
+	}
+	if rollbackReloadCalls != 1 {
+		t.Fatalf("expected rollback ReloadAndVerify called once, got %d", rollbackReloadCalls)
+	}
+	if rollbackReloadVal != "op_restore_exclude_42" {
+		t.Fatalf("rollback context lost exclude value: got %v, want op_restore_exclude_42", rollbackReloadVal)
+	}
+	if rollbackReloadErr != nil {
+		t.Fatalf("rollback context should ignore parent cancellation via WithoutCancel, got err=%v", rollbackReloadErr)
+	}
 }

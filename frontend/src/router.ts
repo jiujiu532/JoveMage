@@ -7,14 +7,20 @@ import {
 import {
   clearConsoleSessionEphemeralState,
   clearPendingLogsSubTabIfNotTargeting,
+  setLegacyTasksRedirectNotice,
   setPendingLogsSubTabSessionEpochReader,
 } from '@/components/layout/consoleRouteNav'
 import type { ConsoleServices } from '@/contracts/context'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
 import {
+  clearConsoleHandoffIfNotTargeting,
+  setConsoleHandoffSessionEpochReader,
+} from '@/lib/consoleHandoff'
+import {
   clearOpsHandoffIfNotTargeting,
   setOpsHandoffSessionEpochReader,
 } from '@/lib/opsHandoff'
+import type { AvailableCanonicalPrimaryPath } from '@/lib/navRegistry'
 import {
   computeInitialSanitizedLocation,
   getRouterBasePath,
@@ -22,7 +28,17 @@ import {
   sanitizeLocationHref,
   sanitizeRedirectTarget,
 } from '@/lib/routes'
-import { routeTree } from './routeTree.gen'
+import { routeTree, type FileRouteTypes } from './routeTree.gen'
+
+/**
+ * 编译期契约守卫（D1）：凡在静态注册表标为 `available` 的一级路径必须存在于 TanStack 生成树。
+ */
+type _AssertAvailableNavPathsInRouteTree =
+  AvailableCanonicalPrimaryPath extends FileRouteTypes['fullPaths']
+    ? true
+    : never
+const _VERIFY_AVAILABLE_NAV_PATHS: _AssertAvailableNavPathsInRouteTree = true
+void _VERIFY_AVAILABLE_NAV_PATHS
 
 export function createConsoleQueryClient(): QueryClient {
   return new QueryClient({
@@ -42,6 +58,9 @@ export function createConsoleRouter(
   history?: RouterHistory,
 ) {
   setOpsHandoffSessionEpochReader(() => services.auth.getSession().sessionEpoch)
+  setConsoleHandoffSessionEpochReader(
+    () => services.auth.getSession().sessionEpoch,
+  )
   setPendingLogsSubTabSessionEpochReader(
     () => services.auth.getSession().sessionEpoch,
   )
@@ -61,6 +80,23 @@ export function createConsoleRouter(
       normalizeAccountsPageSize,
     })
     if (sanitized.needsReplace) {
+      if (
+        sanitized.target.aliasedFrom === '/logs/tasks' &&
+        ((sanitized.target.unmappedParams?.length ?? 0) > 0 ||
+          (sanitized.target.normalizedNotes?.length ?? 0) > 0 ||
+          (sanitized.target.strippedSensitiveCount ?? 0) > 0)
+      ) {
+        // 冷启动时认证探测尚未完成，直接按当前 sessionEpoch 写入提示；若未登录跳至 /login 会由导航守卫立即清空
+        setLegacyTasksRedirectNotice(
+          {
+            unmappedParams: sanitized.target.unmappedParams ?? [],
+            normalizedNotes: sanitized.target.normalizedNotes ?? [],
+            strippedSensitiveCount:
+              sanitized.target.strippedSensitiveCount ?? 0,
+          },
+          services.auth.getSession().sessionEpoch,
+        )
+      }
       history.replace(
         sanitized.targetUrl,
         (sanitized.sanitizedState ?? undefined) as
@@ -71,9 +107,26 @@ export function createConsoleRouter(
     resolvedHistory = history
   } else {
     // 浏览器真实历史：在 createBrowserHistory() 读取前完成单次 replaceState，不复制不可信目标到 history.state
-    sanitizeBrowserLocationBeforeRouter(basepath, {
+    const sanitized = sanitizeBrowserLocationBeforeRouter(basepath, {
       normalizeAccountsPageSize,
     })
+    if (
+      sanitized &&
+      sanitized.target.aliasedFrom === '/logs/tasks' &&
+      ((sanitized.target.unmappedParams?.length ?? 0) > 0 ||
+        (sanitized.target.normalizedNotes?.length ?? 0) > 0 ||
+        (sanitized.target.strippedSensitiveCount ?? 0) > 0)
+    ) {
+      // 冷启动时认证探测尚未完成，直接按当前 sessionEpoch 写入提示；未登录跳至 /login 时立即清空，零跨会话泄露
+      setLegacyTasksRedirectNotice(
+        {
+          unmappedParams: sanitized.target.unmappedParams ?? [],
+          normalizedNotes: sanitized.target.normalizedNotes ?? [],
+          strippedSensitiveCount: sanitized.target.strippedSensitiveCount ?? 0,
+        },
+        services.auth.getSession().sessionEpoch,
+      )
+    }
     resolvedHistory = createBrowserHistory()
   }
 
@@ -113,6 +166,7 @@ export function createConsoleRouter(
     const targetPathname =
       event.toLocation?.pathname?.replace(/\/+$/, '') || '/'
     clearOpsHandoffIfNotTargeting(targetPathname)
+    clearConsoleHandoffIfNotTargeting(targetPathname)
     clearPendingLogsSubTabIfNotTargeting(targetPathname)
   })
 
@@ -121,6 +175,7 @@ export function createConsoleRouter(
     const resolvedPathname =
       event.toLocation?.pathname?.replace(/\/+$/, '') || '/'
     clearOpsHandoffIfNotTargeting(resolvedPathname)
+    clearConsoleHandoffIfNotTargeting(resolvedPathname)
     clearPendingLogsSubTabIfNotTargeting(resolvedPathname)
 
     const currentHref = resolvedHistory.location.href

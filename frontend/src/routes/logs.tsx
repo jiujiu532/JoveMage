@@ -17,107 +17,91 @@ import {
   type ConsoleNavPath,
 } from '@/components/layout/ConsoleShell'
 import { useConsoleServices } from '@/contracts/context'
-import { LOG_TAB_PAGE_TITLES, type LogsActiveTab } from '@/features/logs/logsTabs'
-import { LogsViewTabs } from '@/features/logs/LogsViewTabs'
+import type { CallsReturnSourcePath } from '@/features/logs/CallsPage'
 import { useAuthSession } from '@/hooks/useAuthSession'
+import { useIsMobileViewport } from '@/hooks/useMediaQuery'
 import { runWithForcedNavigationBypass } from '@/hooks/useUnsavedGuard'
-import { setOpsHandoff } from '@/lib/opsHandoff'
 import {
-  parseLogsUrlSearch,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
+import {
+  parseCallsUrlSearch,
   sanitizeRedirectTarget,
 } from '@/lib/routes'
 
-const LazyLogsPage = React.lazy(() =>
-  import('@/features/logs/LogsPage').then((m) => ({ default: m.LogsPage })),
+const LazyCallsPage = React.lazy(() =>
+  import('@/features/logs/CallsPage').then((m) => ({ default: m.CallsPage })),
 )
 
-function LogsRouteComponent() {
+function CallsRouteComponent() {
   const search = Route.useSearch()
   const navigate = useNavigate()
   const router = useRouter()
   const queryClient = useQueryClient()
   const { auth } = useConsoleServices()
   const session = useAuthSession()
+  const isMobile = useIsMobileViewport()
   const basePath = (router.basepath || '/').replace(/\/+$/, '') || '/'
-  const [consumedSubTab, setConsumedSubTab] = React.useState<{
-    sessionEpoch: number
-    subTab: 'system' | 'runtime' | undefined
-  } | null>(null)
-  const [manualSubTab, setManualSubTab] = React.useState<{
-    sessionEpoch: number
-    subTab: 'system' | 'runtime'
-  } | null>(null)
 
-  // 仅在 session.authenticated === true 后的副作用中安全消费瞬态子页签（兼容 StrictMode 双挂载）
+  // 消费并丢弃已失效的旧运行日志瞬态子页签偏好，确保 /logs 始终落于「调用日志」
   React.useEffect(() => {
-    if (!session.authenticated) {
-      return
-    }
-    let cancelled = false
-    const currentEpoch = session.sessionEpoch
-    void Promise.resolve().then(() => {
-      if (cancelled) return
-      const next = consumePendingLogsSubTab(currentEpoch)
-      setConsumedSubTab((prev) => {
-        if (next) {
-          return { sessionEpoch: currentEpoch, subTab: next }
-        }
-        if (prev && prev.sessionEpoch === currentEpoch) {
-          return prev
-        }
-        return { sessionEpoch: currentEpoch, subTab: undefined }
-      })
-    })
-    return () => {
-      cancelled = true
-    }
+    if (!session.authenticated) return
+    consumePendingLogsSubTab(session.sessionEpoch)
   }, [session.authenticated, session.sessionEpoch])
-
-  const isSubTabResolved =
-    session.authenticated &&
-    consumedSubTab?.sessionEpoch === session.sessionEpoch
-
-  const activeSubTab: 'system' | 'runtime' =
-    manualSubTab?.sessionEpoch === session.sessionEpoch
-      ? manualSubTab.subTab
-      : isSubTabResolved && consumedSubTab.subTab === 'runtime'
-        ? 'runtime'
-        : 'system'
 
   if (!session.authenticated) {
     return null
   }
 
   const handleNavigate = (to: ConsoleNavPath) => {
-    if (to === '/logs' && activeSubTab !== 'system') {
-      setManualSubTab({
-        sessionEpoch: session.sessionEpoch,
-        subTab: 'system',
-      })
-    }
     navigateFromConsoleNav(navigate, to)
   }
 
-  const handleTabChange = (next: LogsActiveTab) => {
-    if (next === activeSubTab) return
-    if (next === 'tasks') {
-      void navigate({ to: '/logs/tasks', search: {} })
-      return
-    }
-    // 在 /logs 页内切换 系统日志 ↔ 运行日志，绝不修改 URL 参数
-    setManualSubTab({
-      sessionEpoch: session.sessionEpoch,
-      subTab: next,
-    })
+  const handleNavigateBackToSource = (sourcePath: CallsReturnSourcePath) => {
+    navigateFromConsoleNav(navigate, sourcePath)
+  }
+
+  const saveCurrentReturnSnapshot = (focusCallId?: string) => {
+    const scrollContainerSelector = isMobile
+      ? '[data-slot="app-canvas"]'
+      : '[data-slot="table-scroll"]'
+    const scrollEl = document.querySelector<HTMLElement>(
+      scrollContainerSelector,
+    )
+    saveConsoleReturnSnapshot(
+      '/logs',
+      {
+        filters: {
+          ...(search.operation ? { operation: search.operation } : {}),
+          ...(search.channel ? { channel: search.channel } : {}),
+          ...(search.line ? { line: search.line } : {}),
+          ...(search.status ? { status: search.status } : {}),
+          ...(search.http_status !== undefined
+            ? { http_status: search.http_status }
+            : {}),
+          ...(search.min_duration_ms !== undefined
+            ? { min_duration_ms: search.min_duration_ms }
+            : {}),
+          ...(search.start_date ? { start_date: search.start_date } : {}),
+          ...(search.end_date ? { end_date: search.end_date } : {}),
+        },
+        page: search.page,
+        pageSize: search.page_size,
+        scrollTop: scrollEl?.scrollTop ?? 0,
+        scrollContainerSelector,
+        ...(focusCallId
+          ? { focusTargetId: `call-detail-trigger:${focusCallId}` }
+          : {}),
+      },
+      { sessionEpoch: session.sessionEpoch },
+    )
   }
 
   return (
     <ConsoleShell
       currentPath="/logs"
-      pageTitle={LOG_TAB_PAGE_TITLES[activeSubTab]}
-      headerRight={
-        <LogsViewTabs value={activeSubTab} onChange={handleTabChange} />
-      }
+      pageTitle="调用日志"
       resolveHref={(to) =>
         basePath === '/' ? to : `${basePath}${to === '/' ? '/' : to}`
       }
@@ -145,66 +129,50 @@ function LogsRouteComponent() {
       <React.Suspense
         fallback={
           <div className="py-12 text-center text-sm text-[var(--muted-foreground)]">
-            正在加载日志管理模块…
+            正在加载调用日志模块…
           </div>
         }
       >
-        {isSubTabResolved ? (
-          <LazyLogsPage
-            activeTab={activeSubTab}
-            hideInlineTabs
-            logsUrlSearch={search}
-            onUpdateLogsUrlSearch={(next, options) => {
-              void navigate({
-                to: '/logs',
-                search: next,
-                replace: options?.replace ?? false,
-              })
-            }}
-            onNavigateToTasks={() => {
-              void navigate({ to: '/logs/tasks', search: {} })
-            }}
-            onNavigateToLogs={(subTab) => {
-              if (subTab === 'system' || subTab === 'runtime') {
-                setManualSubTab({
-                  sessionEpoch: session.sessionEpoch,
-                  subTab,
-                })
-              }
-            }}
-            onHandoffToGallery={(taskId, imageIndex) => {
-              const ok = setOpsHandoff(
-                imageIndex !== undefined
-                  ? { kind: 'gallery_task', taskId, imageIndex }
-                  : { kind: 'gallery_task', taskId },
-                { sessionEpoch: session.sessionEpoch },
-              )
-              if (ok) {
-                void navigate({ to: '/gallery', search: {} })
-              }
-            }}
-            onHandoffToDebugPending={(taskId) => {
-              const ok = setOpsHandoff(
-                { kind: 'pending_task', taskId },
-                { sessionEpoch: session.sessionEpoch },
-              )
-              if (ok) {
-                void navigate({ to: '/debug' })
-              }
-            }}
-          />
-        ) : (
-          <div className="py-12 text-center text-sm text-[var(--muted-foreground)]">
-            正在加载日志管理模块…
-          </div>
-        )}
+        <LazyCallsPage
+          urlSearch={search}
+          onUpdateUrlSearch={(next, options) => {
+            void navigate({
+              to: '/logs',
+              search: next,
+              replace: options?.replace ?? false,
+            })
+          }}
+          onHandoffToGallery={(taskId, imageIndex, focusCallId) => {
+            saveCurrentReturnSnapshot(focusCallId)
+            const published = publishConsoleHandoff(
+              imageIndex !== undefined
+                ? { flowId: 'J11', taskId, imageIndex }
+                : { flowId: 'J11', taskId },
+              { sessionEpoch: session.sessionEpoch },
+            )
+            if (published) {
+              void navigate({ to: '/gallery', search: {} })
+            }
+          }}
+          onHandoffToDebugPending={(taskId, focusCallId) => {
+            saveCurrentReturnSnapshot(focusCallId)
+            const published = publishConsoleHandoff(
+              { flowId: 'J12', taskId },
+              { sessionEpoch: session.sessionEpoch },
+            )
+            if (published) {
+              void navigate({ to: '/debug' })
+            }
+          }}
+          onNavigateBackToSource={handleNavigateBackToSource}
+        />
       </React.Suspense>
     </ConsoleShell>
   )
 }
 
 export const Route = createFileRoute('/logs')({
-  validateSearch: (search) => parseLogsUrlSearch(search),
+  validateSearch: (search) => parseCallsUrlSearch(search),
   beforeLoad: async ({ context, location }) => {
     const session = await context.auth.initialize()
     if (session.phase === 'error' || session.phase === 'session_uncertain') {
@@ -226,5 +194,5 @@ export const Route = createFileRoute('/logs')({
       })
     }
   },
-  component: LogsRouteComponent,
+  component: CallsRouteComponent,
 })

@@ -1,5 +1,12 @@
+import { useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { AlertTriangle, Inbox, RefreshCw } from 'lucide-react'
+import {
+  AlertTriangle,
+  ChevronLeft,
+  ChevronRight,
+  Inbox,
+  RefreshCw,
+} from 'lucide-react'
 import type { AccountUsageEntry } from '@/contracts/console'
 import { useConsoleServices } from '@/contracts/context'
 import { useAuthSession } from '@/hooks/useAuthSession'
@@ -9,6 +16,8 @@ import { cn } from '@/lib/utils'
 import { EmptyState } from '@/components/console/EmptyState'
 import { Button } from '@/components/ui/button'
 import { resolveSafeMutationErrorMessage } from './accountFormUtils'
+
+export const ACCOUNT_USAGE_PAGE_SIZE = 50
 
 export interface AccountUsageTabProps {
   accountId: string
@@ -60,24 +69,53 @@ function resultToneClass(result: string): string {
   return 'border-[var(--border)] bg-[var(--elevated)] text-[var(--muted-foreground)]'
 }
 
+/**
+ * 账号详情抽屉「用量记录」页签（C02 · A07）：
+ * - 按真实历史总量服务端真分页（每页 50 条，offset = (page - 1) * 50），绝不把 200 当全集；
+ * - 所有时间按 UTC+8 格式化展示；
+ * - 切页与刷新保留明确状态反馈，不阻塞外部台账操作。
+ */
 export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
   const { dataSource } = useConsoleServices()
   const session = useAuthSession()
   const hasUsageApi = typeof dataSource.getAccountUsage === 'function'
+  // 按 accountId 派生当前页码，切换账号自动回到第 1 页且不依赖调用方强制传 key
+  const [pageState, setPageState] = useState<{
+    accountId: string
+    page: number
+  }>(() => ({ accountId, page: 1 }))
+  const page = pageState.accountId === accountId ? pageState.page : 1
+  const setPage = (updater: number | ((prev: number) => number)) => {
+    setPageState((prev) => {
+      const currentPage = prev.accountId === accountId ? prev.page : 1
+      const nextPage =
+        typeof updater === 'function' ? updater(currentPage) : updater
+      return { accountId, page: nextPage }
+    })
+  }
+
+  const offset = (page - 1) * ACCOUNT_USAGE_PAGE_SIZE
 
   const usageQuery = useQuery({
-    queryKey: ['account-usage', session.sessionEpoch, accountId],
+    queryKey: [
+      'account-usage',
+      session.sessionEpoch,
+      accountId,
+      page,
+      ACCOUNT_USAGE_PAGE_SIZE,
+    ],
     queryFn: ({ signal }) => {
       if (!dataSource.getAccountUsage) {
         throw new Error('当前数据源不支持账号用量查询。')
       }
       return dataSource.getAccountUsage(accountId, {
-        limit: 200,
-        offset: 0,
+        limit: ACCOUNT_USAGE_PAGE_SIZE,
+        offset,
         signal,
       })
     },
-    enabled: active && session.authenticated && hasUsageApi && Boolean(accountId),
+    enabled:
+      active && session.authenticated && hasUsageApi && Boolean(accountId),
     retry: false,
     staleTime: 15_000,
     refetchOnWindowFocus: false,
@@ -140,12 +178,17 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
 
   const snapshot = usageQuery.data
   const items = snapshot?.items ?? []
+  const total = snapshot?.total ?? 0
+  const totalPages = Math.max(1, Math.ceil(total / ACCOUNT_USAGE_PAGE_SIZE))
+  const rangeStart = total > 0 && items.length > 0 ? offset + 1 : 0
+  const rangeEnd = total > 0 && items.length > 0 ? offset + items.length : 0
 
   return (
     <div className="space-y-3" aria-label="账号渠道用量记录">
-      <div className="flex items-center justify-between gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="text-[12px] text-[var(--muted-foreground)] num-tabular">
-          已加载 {items.length} 条（共 {snapshot?.total ?? 0} 条脱敏渠道用量）
+          第 {page} / {totalPages} 页 · 共 {total} 条
+          {rangeStart > 0 ? `（当前第 ${rangeStart}–${rangeEnd} 条）` : ''}
         </div>
         <Button
           variant="ghost"
@@ -183,17 +226,37 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
       )}
 
       {items.length === 0 ? (
-        <EmptyState
-          variant="table"
-          tone="neutral"
-          icon={<Inbox strokeWidth={1.75} />}
-          title="暂无用量记录"
-          description="该账号尚无已记账的渠道生图或编辑用量流水。"
-        />
+        <div className="space-y-3">
+          <EmptyState
+            variant="table"
+            tone="neutral"
+            icon={<Inbox strokeWidth={1.75} />}
+            title={page > 1 && total > 0 ? '当前页暂无更多记录' : '暂无用量记录'}
+            description={
+              page > 1 && total > 0
+                ? '总条数可能已发生变化，可返回上一页查看。'
+                : '该账号尚无已记账的渠道生图或编辑用量流水。'
+            }
+          />
+          {page > 1 && (
+            <div className="flex justify-center">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setPage(Math.min(page - 1, totalPages))}
+              >
+                返回上一页
+              </Button>
+            </div>
+          )}
+        </div>
       ) : (
         <ul className="divide-y divide-[var(--border)] border-t border-[var(--border)]">
           {items.map((entry) => (
-            <li key={entry.id} className="space-y-1.5 py-3 text-[12px] last:pb-0">
+            <li
+              key={entry.id}
+              className="space-y-1.5 py-3 text-[12px] last:pb-0"
+            >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex min-w-0 items-center gap-1.5">
                   <span className="font-medium text-[var(--foreground)]">
@@ -228,12 +291,48 @@ export function AccountUsageTab({ accountId, active }: AccountUsageTabProps) {
                       Trace: {entry.traceId}
                     </span>
                   )}
-                  {entry.note && <span className="break-words">{entry.note}</span>}
+                  {entry.note && (
+                    <span className="break-words">{entry.note}</span>
+                  )}
                 </div>
               )}
             </li>
           ))}
         </ul>
+      )}
+
+      {/* 真分页导航栏（支持 >200 条完整历史翻页） */}
+      {total > 0 && (
+        <nav
+          aria-label="用量记录分页"
+          className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-3 text-[12px]"
+        >
+          <span className="text-[var(--muted-foreground)] num-tabular">
+            每页 {ACCOUNT_USAGE_PAGE_SIZE} 条 · 第 {page} / {totalPages} 页
+          </span>
+          <div className="flex items-center gap-1.5">
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page <= 1 || usageQuery.isFetching}
+              onClick={() => setPage((p) => Math.max(1, p - 1))}
+              className="h-7 gap-1 px-2.5 text-[12px]"
+            >
+              <ChevronLeft className="size-3.5" aria-hidden="true" />
+              <span>上一页</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              disabled={page >= totalPages || usageQuery.isFetching}
+              onClick={() => setPage((p) => Math.min(totalPages, p + 1))}
+              className="h-7 gap-1 px-2.5 text-[12px]"
+            >
+              <span>下一页</span>
+              <ChevronRight className="size-3.5" aria-hidden="true" />
+            </Button>
+          </div>
+        </nav>
       )}
     </div>
   )

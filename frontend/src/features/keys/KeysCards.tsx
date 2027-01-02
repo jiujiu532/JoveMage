@@ -3,6 +3,8 @@ import {
   CheckCircle2,
   CircleDashed,
   Eye,
+  FileText,
+  History,
   KeyRound,
   Pencil,
   Power,
@@ -34,6 +36,8 @@ export interface KeysCardsProps {
   onRequestToggle: (item: ApiKeyRecord) => void
   onRequestRotate: (item: ApiKeyRecord) => void
   onRequestDelete: (item: ApiKeyRecord) => void
+  onViewHistory?: (item: ApiKeyRecord) => void
+  onViewCalls?: (item: ApiKeyRecord) => void
 }
 
 export function KeysCards({
@@ -47,6 +51,8 @@ export function KeysCards({
   onRequestToggle,
   onRequestRotate,
   onRequestDelete,
+  onViewHistory,
+  onViewCalls,
 }: KeysCardsProps) {
   if (isInitialLoading) {
     if (!showSkeleton) {
@@ -253,6 +259,38 @@ export function KeysCards({
                 <KeyRound className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
                 <span>轮换</span>
               </Button>
+
+              {onViewCalls && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-return-focus-id={`key-calls-trigger:${item.id}`}
+                  aria-label={`查看密钥请求 ${item.name}`}
+                  onClick={() => onViewCalls(item)}
+                  className="h-7 px-2.5 text-[12px]"
+                >
+                  <FileText
+                    className="size-3.5"
+                    strokeWidth={1.75}
+                    aria-hidden="true"
+                  />
+                  <span>查看请求</span>
+                </Button>
+              )}
+
+              {onViewHistory && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  data-return-focus-id={`key-history-trigger:${item.id}`}
+                  aria-label={`查看密钥修改历史 ${item.name}`}
+                  onClick={() => onViewHistory(item)}
+                  className="h-7 px-2.5 text-[12px]"
+                >
+                  <History className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
+                  <span>修改历史</span>
+                </Button>
+              )}
 
               <Button
                 variant="danger-ghost"

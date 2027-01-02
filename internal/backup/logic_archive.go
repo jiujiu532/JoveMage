@@ -5,6 +5,7 @@ import (
 	"bufio"
 	"bytes"
 	"context"
+	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -1294,7 +1295,98 @@ func ResolveLogicArchivePath(backupDir, idOrFileName string) (fullPath string, f
 		}
 		return p, cand, nil
 	}
+
+	// 若调用方传入上传归档内部的 manifest.backup_id（与落盘文件名不同），
+	// 仅轻量扫描 backupDir 直接子级常规 .zip 的 manifest.json（不做整包 SHA-256 读盘）；
+	// 仅在唯一命中时返回，多文件共享同一 backup_id 时显式拒绝静默消歧。
+	if !strings.HasSuffix(lower, ".zip") && !strings.HasSuffix(lower, ".zip.age") {
+		entries, readErr := os.ReadDir(dir)
+		if readErr == nil {
+			type matchedArchive struct {
+				fullPath string
+				fileName string
+			}
+			var matches []matchedArchive
+			for _, entry := range entries {
+				cand := entry.Name()
+				if entry.IsDir() || strings.HasPrefix(cand, ".") {
+					continue
+				}
+				lowerCand := strings.ToLower(cand)
+				if !strings.HasSuffix(lowerCand, ".zip") || strings.HasSuffix(lowerCand, ".zip.age") {
+					continue
+				}
+				if filepath.Base(cand) != cand || strings.ContainsAny(cand, "/\\:\x00") {
+					continue
+				}
+				p := filepath.Join(dir, cand)
+				absP, pErr := filepath.Abs(p)
+				if pErr != nil {
+					continue
+				}
+				cleanAbsP := filepath.Clean(absP)
+				if filepath.Dir(cleanAbsP) != cleanAbsDir || filepath.Base(cleanAbsP) != cand {
+					continue
+				}
+				info, statErr := os.Lstat(p)
+				if statErr != nil || info.Mode()&os.ModeSymlink != 0 || !info.Mode().IsRegular() {
+					continue
+				}
+				manifestID, ok := readPlainLogicZipBackupID(p)
+				if ok && manifestID == token {
+					matches = append(matches, matchedArchive{fullPath: p, fileName: cand})
+					if len(matches) > 1 {
+						return "", "", fmt.Errorf("%w: ambiguous backup_id, specify file_name", ErrArchiveSecurity)
+					}
+				}
+			}
+			if len(matches) == 1 {
+				return matches[0].fullPath, matches[0].fileName, nil
+			}
+		}
+	}
 	return "", "", os.ErrNotExist
+}
+
+// readPlainLogicZipBackupID 轻量读取明文 jovemage-v3 ZIP 根目录 manifest.json 中的 backup_id，
+// 绝不扫描整个归档或计算整包 SHA-256。
+func readPlainLogicZipBackupID(fullPath string) (string, bool) {
+	zr, err := zip.OpenReader(fullPath)
+	if err != nil {
+		return "", false
+	}
+	defer zr.Close()
+	manifestLimit := effectiveManifestLimit((Limits{}).Normalize())
+	for _, f := range zr.File {
+		if f.Name != "manifest.json" {
+			continue
+		}
+		if f.UncompressedSize64 > uint64(manifestLimit) {
+			return "", false
+		}
+		rc, openErr := f.Open()
+		if openErr != nil {
+			return "", false
+		}
+		data, readErr := io.ReadAll(io.LimitReader(rc, manifestLimit+1))
+		_ = rc.Close()
+		if readErr != nil || int64(len(data)) > manifestLimit {
+			return "", false
+		}
+		var manifest LogicManifest
+		if unmarshalErr := json.Unmarshal(data, &manifest); unmarshalErr != nil {
+			return "", false
+		}
+		if strings.TrimSpace(manifest.FormatVersion) != LogicFormatVersion {
+			return "", false
+		}
+		id := strings.TrimSpace(manifest.BackupID)
+		if id == "" {
+			return "", false
+		}
+		return id, true
+	}
+	return "", false
 }
 
 // SaveUploadedLogicArchive 将上传流按上限单遍写入私有 0700 暂存目录的 0600 临时文件，
@@ -1523,6 +1615,9 @@ func allocateLogicBackupIdentity(
 	for nonce := 0; ; nonce++ {
 		h := sha256.New()
 		_, _ = io.WriteString(h, LogicFormatVersion+"\n"+createdAt+"\n"+appVersion+"\n"+mode+"\n")
+		if encrypted {
+			_, _ = io.WriteString(h, "encrypted\n")
+		}
 		if isSafetySnapshot {
 			_, _ = io.WriteString(h, "safety\n")
 		}
@@ -1535,8 +1630,17 @@ func allocateLogicBackupIdentity(
 		shortSHA := hex.EncodeToString(h.Sum(nil))[:8]
 		backupID = fmt.Sprintf("%s-%s-%s", prefix, tsLabel, shortSHA)
 		fileName = backupID + suffix
-		if _, err := os.Lstat(filepath.Join(backupDir, fileName)); errors.Is(err, os.ErrNotExist) || nonce >= 64 {
+		// 同时校验 .zip 与 .zip.age 均不存在，杜绝同秒创建明文/密文归档产生相同 backupID 导致解析歧义。
+		_, zipErr := os.Lstat(filepath.Join(backupDir, backupID+".zip"))
+		_, ageErr := os.Lstat(filepath.Join(backupDir, backupID+".zip.age"))
+		if errors.Is(zipErr, os.ErrNotExist) && errors.Is(ageErr, os.ErrNotExist) {
 			return backupID, fileName
+		}
+		if nonce >= 64 {
+			var rnd [8]byte
+			_, _ = rand.Read(rnd[:])
+			backupID = fmt.Sprintf("%s-%s-%s", prefix, tsLabel, hex.EncodeToString(rnd[:])[:8])
+			return backupID, backupID + suffix
 		}
 	}
 }

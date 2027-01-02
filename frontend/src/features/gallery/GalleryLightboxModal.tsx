@@ -7,6 +7,7 @@ import {
   Copy,
   Download,
   ExternalLink,
+  FileText,
   Loader2,
   RotateCcw,
   Tag,
@@ -65,6 +66,18 @@ export interface GalleryLightboxModalProps {
   onEditTags?: (item: GalleryImageItem) => void
   onRetrySync?: (rel: string) => void
   onOpenTaskInPending?: (taskId: string) => void
+  /** C04 J08：从灯箱查看图片对应的调用记录/历史执行来源 */
+  onViewSource?: (source: {
+    callId?: string
+    legacyTaskId?: string
+    sourceKind?: 'call' | 'legacy_task' | 'admin_diagnostic'
+  }) => void
+  /** C05 J09：从灯箱跳转至存储管理同步队列精确定位同图同节点 */
+  onInspectStorageSync?: (target: {
+    rel: string
+    nodeId?: string
+    taskId?: string
+  }) => void
 }
 
 async function copyTextSafe(text: string): Promise<boolean> {
@@ -121,6 +134,8 @@ export function GalleryLightboxModal({
   onEditTags,
   onRetrySync,
   onOpenTaskInPending,
+  onViewSource,
+  onInspectStorageSync,
 }: GalleryLightboxModalProps) {
   const { dataSource } = useConsoleServices()
   const [copiedUrl, setCopiedUrl] = useState('')
@@ -494,6 +509,33 @@ export function GalleryLightboxModal({
                       </Button>
                     </div>
 
+                    {onViewSource && (item.callId || item.taskId) && (
+                      <Button
+                        variant="outline"
+                        size="sm"
+                        data-testid="gallery-lightbox-view-source"
+                        onClick={() =>
+                          onViewSource({
+                            ...(item.callId ? { callId: item.callId } : {}),
+                            ...(item.taskId
+                              ? { legacyTaskId: item.taskId }
+                              : {}),
+                            ...(item.sourceKind
+                              ? { sourceKind: item.sourceKind }
+                              : {}),
+                          })
+                        }
+                        className="w-full"
+                      >
+                        <FileText
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>查看来源</span>
+                      </Button>
+                    )}
+
                     {canEditTags && item.fullGalleryItem ? (
                       <Button
                         variant="outline"
@@ -569,6 +611,36 @@ export function GalleryLightboxModal({
                         <span>{isRetrying ? '提交补传中…' : '单图重试补传'}</span>
                       </Button>
                     )}
+
+                    {onInspectStorageSync &&
+                      item.hasRealRel &&
+                      (item.replica.state === 'sync_failed' ||
+                        item.replica.state === 'node_disabled' ||
+                        item.replica.state === 'pending_sync' ||
+                        item.replica.isUnavailable) && (
+                        <Button
+                          variant="outline"
+                          size="sm"
+                          data-testid="gallery-lightbox-inspect-sync"
+                          onClick={() =>
+                            onInspectStorageSync({
+                              rel: item.rel,
+                              ...(item.webdavNodeId
+                                ? { nodeId: item.webdavNodeId }
+                                : {}),
+                              ...(item.taskId ? { taskId: item.taskId } : {}),
+                            })
+                          }
+                          className="w-full"
+                        >
+                          <ExternalLink
+                            className="size-3.5"
+                            strokeWidth={1.75}
+                            aria-hidden="true"
+                          />
+                          <span>查看同步队列</span>
+                        </Button>
+                      )}
 
                     {downloadError && (
                       <div

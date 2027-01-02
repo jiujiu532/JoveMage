@@ -5,6 +5,7 @@ import {
   CheckCircle2,
   Eye,
   FileSearch,
+  History,
   RotateCcw,
   X,
   XCircle,
@@ -36,6 +37,11 @@ import type {
 import { useConsoleServices } from '@/contracts/context'
 import { useDelayedLoading } from '@/hooks/useDelayedLoading'
 import { useIsMobileViewport } from '@/hooks/useMediaQuery'
+import {
+  canTriggerConsoleHandoff,
+  publishConsoleHandoff,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { validateTaskIdDraft } from '@/lib/f4Query'
 import { formatUtc8DateTime, formatUtc8ShortTime } from '@/lib/formatters'
 import {
@@ -66,8 +72,15 @@ export interface PendingFocusRequest {
   readonly source: 'handoff' | 'focus'
 }
 
+export interface PendingRestoreScope {
+  readonly channel?: string
+  readonly page?: number
+  readonly pageSize?: PendingVerificationsPageSize
+}
+
 export interface PendingVerificationsWorkspaceHandle {
   focusTask: (taskId: string, source?: 'handoff' | 'focus') => void
+  restoreScope: (scope: PendingRestoreScope) => void
 }
 
 export interface PendingVerificationsWorkspaceProps {
@@ -75,13 +88,19 @@ export interface PendingVerificationsWorkspaceProps {
   authenticated: boolean
   /** 首次切入待核验页签时携带的聚焦任务请求（来自跨页交接或任务详情直达） */
   initialFocusRequest?: PendingFocusRequest | null
+  /** 同会话从 J13 返回时恢复的待核验筛选与分页范围 */
+  initialRestoreScope?: PendingRestoreScope | null
   /** 消费完首次挂载聚焦请求后通知外层清空，防止受控页头切换导致旧 taskId 锁死 */
   onInitialFocusConsumed?: (seq: number) => void
+  /** 待核验列表数据就绪态变化回调（供外层 /debug 完成返回滚动与焦点恢复） */
+  onListSettledChange?: (settled: boolean) => void
   onOpenTaskDetail?: (taskId: string) => void
   /** 当未筛选列表刷新成功时同步总待核验数给页头 Tab 徽标 */
   onUnfilteredTotalChange?: (total: number) => void
   /** 筛选状态下完成裁决（或遇 404/409/outcomeUnknown 静默重拉）后通知外层轻刷页头总积压数 */
   onResolvedMutate?: () => void
+  /** C04 J13：跳转任务日志查看该待核验对象的人工裁决审计记录 */
+  onViewResolutionHistory?: (taskId: string) => void | Promise<unknown>
 }
 
 interface PendingQueryScope {
@@ -111,6 +130,8 @@ interface PendingFeedbackBanner {
   title: string
   detail: string
   code?: string | null
+  /** C04 J13：裁决成功后关联的待核验任务 ID，供直达任务日志查看审计记录 */
+  resolvedTaskId?: string
 }
 
 function scopeKeyOf(scope: PendingQueryScope): string {
@@ -173,10 +194,13 @@ export const PendingVerificationsWorkspace = React.forwardRef<
     sessionEpoch,
     authenticated,
     initialFocusRequest = null,
+    initialRestoreScope = null,
     onInitialFocusConsumed,
+    onListSettledChange,
     onOpenTaskDetail,
     onUnfilteredTotalChange,
     onResolvedMutate,
+    onViewResolutionHistory,
   },
   ref,
 ) {
@@ -201,17 +225,20 @@ export const PendingVerificationsWorkspace = React.forwardRef<
   const resolvingRef = React.useRef(false)
   const consumedInitialFocusSeqRef = React.useRef<number | null>(null)
   const onInitialFocusConsumedRef = React.useRef(onInitialFocusConsumed)
+  const onListSettledChangeRef = React.useRef(onListSettledChange)
   const onUnfilteredTotalChangeRef = React.useRef(onUnfilteredTotalChange)
   const onResolvedMutateRef = React.useRef(onResolvedMutate)
 
   React.useEffect(() => {
     sessionEpochRef.current = sessionEpoch
     onInitialFocusConsumedRef.current = onInitialFocusConsumed
+    onListSettledChangeRef.current = onListSettledChange
     onUnfilteredTotalChangeRef.current = onUnfilteredTotalChange
     onResolvedMutateRef.current = onResolvedMutate
   }, [
     sessionEpoch,
     onInitialFocusConsumed,
+    onListSettledChange,
     onUnfilteredTotalChange,
     onResolvedMutate,
   ])
@@ -234,7 +261,18 @@ export const PendingVerificationsWorkspace = React.forwardRef<
     [auth],
   )
 
-  const [channel, setChannel] = React.useState<string>('all')
+  const [channel, setChannel] = React.useState<string>(() => {
+    if (
+      !initialFocus.taskId &&
+      initialRestoreScope?.channel &&
+      (initialRestoreScope.channel === 'chatgpt' ||
+        initialRestoreScope.channel === 'vivify' ||
+        initialRestoreScope.channel === 'igly')
+    ) {
+      return initialRestoreScope.channel
+    }
+    return 'all'
+  })
   const [taskIdDraft, setTaskIdDraft] = React.useState<string>(
     initialFocus.draft,
   )
@@ -247,9 +285,21 @@ export const PendingVerificationsWorkspace = React.forwardRef<
   const [taskIdDraftError, setTaskIdDraftError] = React.useState<string | null>(
     initialFocus.error,
   )
-  const [page, setPage] = React.useState<number>(1)
+  const [page, setPage] = React.useState<number>(() => {
+    if (
+      !initialFocus.taskId &&
+      typeof initialRestoreScope?.page === 'number' &&
+      Number.isSafeInteger(initialRestoreScope.page) &&
+      initialRestoreScope.page >= 1
+    ) {
+      return initialRestoreScope.page
+    }
+    return 1
+  })
   const [pageSize, setPageSize] = React.useState<PendingVerificationsPageSize>(
-    () => readPendingVerificationsPageSizePreference(),
+    () =>
+      parsePendingVerificationsPageSize(initialRestoreScope?.pageSize) ??
+      readPendingVerificationsPageSizePreference(),
   )
   const [handoffNotice, setHandoffNotice] = React.useState<string | null>(
     initialFocus.notice,
@@ -297,9 +347,61 @@ export const PendingVerificationsWorkspace = React.forwardRef<
     authenticated && typeof dataSource.listPendingVerifications === 'function'
   const canResolveWrite =
     typeof dataSource.resolvePendingVerification === 'function'
+  const canTriggerJ13 =
+    Boolean(onViewResolutionHistory) && canTriggerConsoleHandoff('J13')
+
+  const handleViewResolutionHistory = React.useCallback(
+    (taskId: string) => {
+      if (!onViewResolutionHistory || !canTriggerConsoleHandoff('J13')) return
+      const cleanTaskId = taskId.trim()
+      if (!cleanTaskId) return
+      const canvas = document.querySelector<HTMLElement>(
+        '[data-slot="app-canvas"]',
+      )
+      saveConsoleReturnSnapshot(
+        '/debug',
+        {
+          filters: {
+            tab: 'pending',
+            ...(channel !== 'all' ? { channel } : {}),
+          },
+          page,
+          pageSize,
+          scrollTop: canvas?.scrollTop ?? 0,
+          scrollContainerSelector: '[data-slot="app-canvas"]',
+          focusTargetId: `pending-history-trigger:${cleanTaskId}`,
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      // J13 仅传递裁决对象类型与任务 ID，绝不携带 resolution_token
+      const published = publishConsoleHandoff(
+        {
+          flowId: 'J13',
+          targetType: 'pending_verification',
+          targetId: cleanTaskId,
+        },
+        { sessionEpoch: sessionEpochRef.current },
+      )
+      if (!published) return
+      void onViewResolutionHistory(cleanTaskId)
+    },
+    [channel, onViewResolutionHistory, page, pageSize],
+  )
   const loading =
     manualRefreshing ||
     (!pageHidden && canListPending && settledFetchKey !== activeScopeKey)
+  const isListSettled =
+    !canListPending || (!pageHidden && !loading && settledFetchKey === activeScopeKey)
+
+  React.useEffect(() => {
+    onListSettledChangeRef.current?.(isListSettled)
+  }, [isListSettled])
+
+  React.useEffect(() => {
+    return () => {
+      onListSettledChangeRef.current?.(false)
+    }
+  }, [])
   const showSkeleton = useDelayedLoading(
     loading && items.length === 0 && !loadError,
     150,
@@ -516,6 +618,33 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           behavior: 'smooth',
           block: 'start',
         })
+      },
+      restoreScope: (scope: PendingRestoreScope) => {
+        const nextChannel =
+          scope.channel === 'chatgpt' ||
+          scope.channel === 'vivify' ||
+          scope.channel === 'igly'
+            ? scope.channel
+            : 'all'
+        const nextPage =
+          typeof scope.page === 'number' &&
+          Number.isSafeInteger(scope.page) &&
+          scope.page >= 1
+            ? scope.page
+            : 1
+        const nextPageSize =
+          parsePendingVerificationsPageSize(scope.pageSize) ?? pageSize
+        if (
+          nextChannel === channel &&
+          nextPage === page &&
+          nextPageSize === pageSize
+        ) {
+          return
+        }
+        resetRangeBeforeSwitch()
+        setChannel(nextChannel)
+        setPage(nextPage)
+        setPageSize(nextPageSize)
       },
     }),
     [
@@ -875,6 +1004,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           tone: 'success',
           title: '已提交确认失败裁决',
           detail: msg,
+          resolvedTaskId: frozenTarget.row.taskId,
         })
         toast.success('已提交「确认失败」裁决')
       } else {
@@ -883,6 +1013,7 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           tone: 'success',
           title: '已释放原幂等防重限制（允许重试）',
           detail: msg,
+          resolvedTaskId: frozenTarget.row.taskId,
         })
         toast.success('已释放原幂等防重限制（不会自动重新生成图片）')
       }
@@ -1075,6 +1206,25 @@ export const PendingVerificationsWorkspace = React.forwardRef<
           />
           <span>允许重试</span>
         </Button>
+
+        {canTriggerJ13 && (
+          <Button
+            variant="ghost"
+            size="sm"
+            data-return-focus-id={`pending-history-trigger:${row.taskId}`}
+            aria-label={`查看裁决历史 ${row.taskId}`}
+            title="在任务日志中查看人工裁决审计记录"
+            onClick={() => handleViewResolutionHistory(row.taskId)}
+            className="h-7 gap-1 px-2 text-[11.5px]"
+          >
+            <History
+              className="size-3.5"
+              strokeWidth={1.75}
+              aria-hidden="true"
+            />
+            <span>裁决历史</span>
+          </Button>
+        )}
       </div>
     )
   }
@@ -1281,6 +1431,27 @@ export const PendingVerificationsWorkspace = React.forwardRef<
                   <p className="text-[12px] text-[var(--muted-foreground)]">
                     {feedback.detail}
                   </p>
+                  {feedback.resolvedTaskId && canTriggerJ13 && (
+                    <div className="pt-1">
+                      <Button
+                        type="button"
+                        variant="outline"
+                        size="sm"
+                        data-testid="pending-feedback-view-audit"
+                        onClick={() =>
+                          handleViewResolutionHistory(feedback.resolvedTaskId!)
+                        }
+                        className="h-7 gap-1 px-2.5 text-[11.5px]"
+                      >
+                        <History
+                          className="size-3.5"
+                          strokeWidth={1.75}
+                          aria-hidden="true"
+                        />
+                        <span>查看裁决审计记录</span>
+                      </Button>
+                    </div>
+                  )}
                 </div>
               </div>
               <Button

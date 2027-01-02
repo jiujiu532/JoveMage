@@ -38,6 +38,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/proxy"
 	"github.com/jiujiu532/jovemage/internal/storage"
@@ -56,6 +57,7 @@ func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Requ
 
 	input, meta, parseErr := parseAccountGroupUpsert(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_group_upsert", "account_group", "", "", "invalid_request", "保存账号分组请求格式错误")
 		s.writeAccountGroupsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -63,11 +65,52 @@ func (s *Server) handleAPIAccountGroupUpsert(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	result, updateErr := s.AccountGroups.Upsert(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountGroups.(*accounts.SQLAccountGroupsRepository)
+	groupTarget := strings.TrimSpace(input.ID)
+	if groupTarget == "" {
+		groupTarget = strings.TrimSpace(input.Name)
+	}
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "accounts",
+		Action:         "account_group_upsert",
+		TargetType:     "account_group",
+		TargetID:       groupTarget,
+		TargetLabel:    firstNonEmptyAuditStr(input.Name, groupTarget),
+		ScopeKind:      ops.ScopeKindSingle,
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_group_upsert", map[string]any{
+			"id":             input.ID,
+			"name":           input.Name,
+			"proxy":          input.Proxy,
+			"proxy_group_id": input.ProxyGroupID,
+			"enabled":        input.Enabled,
+			"notes":          input.Notes,
+			"create_only":    input.CreateOnly,
+		}),
+		Summary: "保存账号分组 " + firstNonEmptyAuditStr(input.Name, groupTarget),
+	})
+	if !auditOK {
+		return
+	}
+
+	result, updateErr := s.AccountGroups.Upsert(auditCtx, input, meta, actor)
 	if updateErr != nil {
+		st, code := classifyAccountGroupWriteErr(updateErr)
+		txAudit.RecordFailure(r, updateErr, st, code, "保存账号分组未完成")
 		s.writeAccountGroupsUpdateError(w, r, updateErr)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    cleanString(result.Group["id"]),
+		TargetLabel: firstNonEmptyAuditStr(cleanString(result.Group["name"]), cleanString(result.Group["id"])),
+		Diff: map[string]any{
+			"name":    cleanString(result.Group["name"]),
+			"enabled": result.Group["enabled"],
+			"proxy":   sanitizeProxyAuditURL(cleanString(result.Group["proxy"])),
+		},
+		Summary: "已保存账号分组 " + firstNonEmptyAuditStr(cleanString(result.Group["name"]), cleanString(result.Group["id"])),
+	})
 	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
 	if payloadErr != nil {
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
@@ -110,6 +153,7 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 	groupID := r.PathValue("group_id")
 	meta, parseErr := parseAccountGroupDeleteMeta(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_group_delete", "account_group", groupID, groupID, "invalid_request", "删除账号分组请求格式错误")
 		s.writeAccountGroupsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -117,11 +161,36 @@ func (s *Server) handleAPIAccountGroupDelete(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	result, deleteErr := s.AccountGroups.Delete(r.Context(), groupID, meta, actor)
+	_, isSQL := s.AccountGroups.(*accounts.SQLAccountGroupsRepository)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "accounts",
+		Action:             "account_group_delete",
+		TargetType:         "account_group",
+		TargetID:           groupID,
+		TargetLabel:        groupID,
+		ScopeKind:          ops.ScopeKindSingle,
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_group_delete", map[string]any{"id": proxy.SlugID(proxy.StripPrefix(groupID, "group:"))}),
+		Summary:            "删除账号分组 " + groupID,
+	})
+	if !auditOK {
+		return
+	}
+
+	result, deleteErr := s.AccountGroups.Delete(auditCtx, groupID, meta, actor)
 	if deleteErr != nil {
+		st, code := classifyAccountGroupWriteErr(deleteErr)
+		txAudit.RecordFailure(r, deleteErr, st, code, "删除账号分组未完成")
 		s.writeAccountGroupsUpdateError(w, r, deleteErr)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:      ops.OpStatusSucceeded,
+		TargetID:    result.Deleted,
+		TargetLabel: result.Deleted,
+		Diff:        map[string]any{"deleted": true},
+		Summary:     "已删除账号分组 " + result.Deleted,
+	})
 	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
 	if payloadErr != nil {
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
@@ -151,6 +220,7 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 
 	input, meta, parseErr := parseAccountGroupBind(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_group_bind", "account", "", "绑定账号分组", "invalid_request", "绑定账号分组请求格式错误")
 		s.writeAccountGroupsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
@@ -158,11 +228,59 @@ func (s *Server) handleAPIAccountGroupBind(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	result, bindErr := s.AccountGroups.Bind(r.Context(), input, meta, actor)
+	_, isSQL := s.AccountGroups.(*accounts.SQLAccountGroupsRepository)
+	targetCount := len(input.AccountIDs)
+	if targetCount == 0 {
+		targetCount = len(input.AccessTokens)
+	}
+	groupLabel := input.GroupID
+	if groupLabel == "" {
+		groupLabel = "__ungrouped__"
+	}
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:         "accounts",
+		Action:         "account_group_bind",
+		TargetType:     "account",
+		TargetID:       input.GroupID,
+		TargetLabel:    groupLabel,
+		ScopeKind:      ops.ScopeKindIDs,
+		Scope:          map[string]any{"group_id": input.GroupID, "requested_count": targetCount},
+		IdempotencyKey: meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("accounts", "account_group_bind", map[string]any{
+			"account_ids":     input.AccountIDs,
+			"access_tokens":   input.AccessTokens,
+			"has_account_ids": input.HasAccountIDs,
+			"group_id":        input.GroupID,
+		}),
+		Summary: fmt.Sprintf("绑定账号至分组 %s（%d 项）", groupLabel, targetCount),
+	})
+	if !auditOK {
+		return
+	}
+
+	result, bindErr := s.AccountGroups.Bind(auditCtx, input, meta, actor)
 	if bindErr != nil {
+		st, code := classifyAccountGroupWriteErr(bindErr)
+		txAudit.RecordFailure(r, bindErr, st, code, "绑定账号分组未完成")
 		s.writeAccountGroupsUpdateError(w, r, bindErr)
 		return
 	}
+	fbStatus := ops.OpStatusSucceeded
+	fbReason := ""
+	if result.Updated > 0 && len(result.Errors) > 0 {
+		fbStatus = ops.OpStatusPartial
+		fbReason = "partial_not_found"
+	} else if result.Updated == 0 && len(result.Errors) > 0 {
+		fbStatus = ops.OpStatusFailed
+		fbReason = "targets_not_found"
+	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                fbStatus,
+		ReasonCode:            fbReason,
+		Diff:                  map[string]any{"group_id": result.GroupID, "updated": result.Updated, "error_count": len(result.Errors)},
+		Summary:               fmt.Sprintf("绑定账号至分组 %s：更新 %d，未命中 %d", groupLabel, result.Updated, len(result.Errors)),
+		ReleaseIdempotencyKey: result.Updated == 0,
+	})
 	payload, payloadErr := s.loadAccountGroupsPayloadForAPI(r.Context())
 	if payloadErr != nil {
 		s.writeAccountGroupsError(w, r, http.StatusServiceUnavailable, "account_groups_read_failed", "账号分组读取失败，请检查数据库连接后重试", nil)
@@ -198,6 +316,14 @@ func (s *Server) accountGroupsWriteReady(w http.ResponseWriter, r *http.Request)
 
 // writeAccountGroupsUpdateError 把 AccountGroupRepository 写返回的错误映射为 HTTP 语义。
 func (s *Server) writeAccountGroupsUpdateError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeAccountGroupsError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var unavailable *accounts.UnavailableError
 	if errors.As(err, &unavailable) {
 		// 不向客户端回显内部错误：其中可能包含文件系统绝对路径或凭据相关上下文。
@@ -268,6 +394,27 @@ func addAccountGroupsMeta(payload map[string]any, result accounts.AccountGroupRe
 	payload["previous_generation"] = result.PreviousGeneration
 	payload["idempotent"] = result.Idempotent
 	payload["degraded"] = result.Degraded
+}
+
+func classifyAccountGroupWriteErr(err error) (status, code string) {
+	var cfgNotFound *config.AccountGroupNotFoundError
+	if errors.As(err, &cfgNotFound) {
+		return ops.OpStatusRejected, "not_found"
+	}
+	var cfgValidation *config.AccountGroupValidationError
+	if errors.As(err, &cfgValidation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	return classifyAccountWriteErr(err)
+}
+
+func firstNonEmptyAuditStr(vals ...string) string {
+	for _, v := range vals {
+		if t := strings.TrimSpace(v); t != "" {
+			return t
+		}
+	}
+	return ""
 }
 
 // parseAccountGroupUpsert 解析 POST /api/account-groups 的 flat body

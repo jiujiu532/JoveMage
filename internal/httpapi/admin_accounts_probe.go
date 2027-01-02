@@ -22,6 +22,7 @@ import (
 
 	"github.com/jiujiu532/jovemage/internal/accounts"
 	"github.com/jiujiu532/jovemage/internal/jsonio"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -32,28 +33,85 @@ func (s *Server) handleAPIAccountProbe(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
-	if _, ok := s.requireAdmin(w, r); !ok {
+	identity, ok := s.requireAdmin(w, r)
+	if !ok {
 		return
 	}
 	opts, parseErr := parseAccountProbeBody(r)
 	if parseErr != nil {
+		s.recordRejectedSyncAudit(r, identity, "accounts", "account_probe_legacy", "account", "", "同步额度探活", "invalid_request", "账号探活请求格式错误")
 		s.writeAccountsError(w, r, http.StatusBadRequest, "invalid_request", parseErr.Error(), nil)
 		return
 	}
 	if !s.probeWriteReady(w, r) {
 		return
 	}
+	scopeLabel := "全池抽样探活"
+	if opts.SourceType != "" {
+		scopeLabel = "渠道探活:" + opts.SourceType
+	}
+	auditSess, auditOK := s.beginStrictSyncAudit(w, r, identity, ops.SyncOperationInput{
+		Module:      "accounts",
+		Action:      "account_probe_legacy",
+		TargetType:  "account",
+		TargetLabel: scopeLabel,
+		ScopeKind:   ops.ScopeKindFilter,
+		Scope: map[string]any{
+			"source_type": opts.SourceType,
+			"batch_size":  opts.BatchSize,
+		},
+		Summary: "执行账号额度探活（" + scopeLabel + "）",
+	})
+	if !auditOK {
+		return
+	}
 	// 网络探活在持久写锁之外执行；只有最终 JSON 提交进入短写窗口。
 	plan, planErr := s.ProbeRefresher.PlanProbe(r.Context(), opts)
 	if planErr != nil {
+		st, code := classifyAccountWriteErr(planErr)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: code,
+			Summary:    "账号额度探活失败",
+		})
 		s.writeAccountsUpdateError(w, r, planErr)
 		return
 	}
 	result, commitErr := s.ProbeRefresher.Commit(r.Context(), plan)
 	if commitErr != nil {
+		st, code := classifyAccountWriteErr(commitErr)
+		auditSess.Finalize(nil, r, ops.FinalizeSyncInput{
+			Status:     st,
+			ReasonCode: code,
+			Summary:    "账号额度探活落库失败",
+		})
 		s.writeAccountsUpdateError(w, r, commitErr)
 		return
 	}
+	finStatus := ops.OpStatusSucceeded
+	finReason := ""
+	if len(result.Errors) > 0 {
+		if result.Refreshed > 0 || result.Probed.OK > 0 {
+			finStatus = ops.OpStatusPartial
+			finReason = "partial_probe_errors"
+		} else {
+			finStatus = ops.OpStatusFailed
+			finReason = "probe_errors"
+		}
+	}
+	auditSess.Finalize(w, r, ops.FinalizeSyncInput{
+		Status:     finStatus,
+		ReasonCode: finReason,
+		Diff: map[string]any{
+			"refreshed":   result.Refreshed,
+			"ok":          result.Probed.OK,
+			"exhausted":   result.Probed.Exhausted,
+			"invalid":     result.Probed.Invalid,
+			"unreachable": result.Probed.Unreachable,
+			"error_count": len(result.Errors),
+		},
+		Summary: fmt.Sprintf("账号额度探活完成：刷新 %d，成功 %d，异常 %d", result.Refreshed, result.Probed.OK, len(result.Errors)),
+	})
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, probeRefreshPayload(result))
 }
 

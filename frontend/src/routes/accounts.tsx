@@ -78,6 +78,12 @@ function AccountsRouteComponent() {
             replace: options?.replace ?? false,
           })
         }
+        onViewOperationInTaskLogs={() => {
+          void navigate({ to: '/task-logs', search: {} })
+        }}
+        onViewAccountCalls={() => {
+          void navigate({ to: '/logs', search: {} })
+        }}
       />
     </ConsoleShell>
   )

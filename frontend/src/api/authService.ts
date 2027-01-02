@@ -2,6 +2,7 @@ import type { QueryClient } from '@tanstack/react-query'
 import {
   ConsoleServiceError,
   type AuthSession,
+  type BackupDownloadResult,
   type ChangePasswordInput,
   type ConsoleAuthService,
   type FetchPrivateMediaOptions,
@@ -9,6 +10,11 @@ import {
   type PrivateMediaBlobResult,
   type SetupSubmitInput,
 } from '@/contracts/console'
+import { buildAdminApiUrl } from '@/lib/runtimePaths'
+import {
+  clearAllConsoleHandoffsAndReturnState,
+  setConsoleHandoffSessionEpochReader,
+} from '@/lib/consoleHandoff'
 import {
   clearOpsHandoff,
   setOpsHandoffSessionEpochReader,
@@ -28,6 +34,7 @@ import {
   revokeAllActivePrivateMediaUrls,
 } from './mediaBinary'
 import {
+  parseApiErrorEnvelope,
   parseAuthStatusResponse,
   parseLoginResponse,
   parseOkResponse,
@@ -106,6 +113,16 @@ export interface RealAuthRuntime {
     rawUrl: string,
     options?: FetchPrivateMediaOptions,
   ) => Promise<PrivateMediaBlobResult>
+  /**
+   * 供真实数据源共享的受保护备份归档流式下载器（GET /api/backups/:id/download）：
+   * - 强校验同源 Cookie 会话与安全文件名，固定 cache: 'no-store'、redirect: 'manual'；
+   * - 严格区分二进制归档流与 JSON/HTML 错误响应，绝不把报错 JSON 保存成 .zip 文件；
+   * - 401 合流 handleProtectedUnauthorized，响应完成后复核 sessionEpoch 隔离迟到响应。
+   */
+  protectedBackupDownload: (
+    idOrFileName: string,
+    signal?: AbortSignal,
+  ) => Promise<BackupDownloadResult>
 }
 
 function waitWithSignal<T>(
@@ -195,6 +212,7 @@ export function createRealAuthRuntime(
 
   // 同步注册内存跨页交接会话代次读取器，确保跨页一次性交接与当前管理员会话代次严格绑定
   setOpsHandoffSessionEpochReader(() => sessionEpoch)
+  setConsoleHandoffSessionEpochReader(() => sessionEpoch)
   let unauthorizedHandledEpoch = 0
   let isPasswordChangeInFlight = false
   let deferredUnauthorizedEpoch: number | null = null
@@ -261,6 +279,7 @@ export function createRealAuthRuntime(
     csrfToken = nextCsrf
     session = buildNextSession(sessionEpoch)
     clearOpsHandoff()
+    clearAllConsoleHandoffsAndReturnState()
     revokeAllActivePrivateMediaUrls()
     void queryClient.cancelQueries()
     queryClient.clear()
@@ -1112,6 +1131,286 @@ export function createRealAuthRuntime(
     return protectedRequest<T>(path, { ...reqOptions, method: 'DELETE' })
   }
 
+  async function protectedBackupDownload(
+    idOrFileName: string,
+    callerSignal?: AbortSignal,
+  ): Promise<BackupDownloadResult> {
+    if (callerSignal?.aborted) {
+      throw createAbortError()
+    }
+    if (session.phase !== 'authenticated' || !session.authenticated) {
+      throw new ConsoleServiceError({
+        kind: 'unauthorized',
+        status: 401,
+        code: 'unauthorized',
+        message: '未登录或管理员会话已失效，请重新登录',
+        outcomeUnknown: false,
+      })
+    }
+
+    const trimmed = String(idOrFileName ?? '').trim()
+    if (
+      !trimmed ||
+      trimmed.length > 255 ||
+      trimmed === '.' ||
+      trimmed === '..' ||
+      trimmed.startsWith('.') ||
+      trimmed.includes('/') ||
+      trimmed.includes('\\') ||
+      trimmed.includes('..') ||
+      trimmed.includes(':') ||
+      trimmed.includes('%') ||
+      hasControlCharacter(trimmed)
+    ) {
+      throw new ConsoleServiceError({
+        kind: 'validation',
+        code: 'archive_security_violation',
+        message: '备份文件名或标识包含非法字符，已拒绝下载。',
+        outcomeUnknown: false,
+      })
+    }
+
+    const requestEpoch = sessionEpoch
+    const isStaleSession = () =>
+      requestEpoch !== sessionEpoch ||
+      session.phase !== 'authenticated' ||
+      !session.authenticated
+
+    const url = buildAdminApiUrl(
+      `/api/backups/${encodeURIComponent(trimmed)}/download`,
+      { apiBase: http.apiBase },
+    )
+    const fetchFn = options?.fetchImpl ?? globalThis.fetch
+    const timeoutMs = 300_000
+    const controller = new AbortController()
+    let callerAborted = false
+    let timedOut = false
+
+    const onCallerAbort = () => {
+      callerAborted = true
+      controller.abort()
+    }
+    if (callerSignal) {
+      callerSignal.addEventListener('abort', onCallerAbort, { once: true })
+    }
+    const timeoutHandle = globalThis.setTimeout(() => {
+      timedOut = true
+      controller.abort()
+    }, timeoutMs)
+
+    try {
+      const headers = new Headers()
+      headers.set('Accept', 'application/zip, application/octet-stream, application/json')
+
+      let response: Response
+      try {
+        response = await fetchFn(url, {
+          method: 'GET',
+          headers,
+          credentials: 'same-origin',
+          cache: 'no-store',
+          redirect: 'manual',
+          signal: controller.signal,
+        })
+      } catch (err) {
+        if (callerAborted || callerSignal?.aborted || isAbortError(err)) {
+          if (timedOut) {
+            throw new ConsoleServiceError({
+              kind: 'network_unknown',
+              code: 'download_timeout',
+              message: '备份归档下载超时或传输中断，请确认网络稳定后重新下载。',
+              outcomeUnknown: false,
+            })
+          }
+          throw createAbortError()
+        }
+        if (isStaleSession()) {
+          throw createAbortError('会话已切换，已丢弃过期下载请求')
+        }
+        throw new ConsoleServiceError({
+          kind: 'unavailable',
+          code: 'backup_download_interrupted',
+          message: '备份归档下载连接中断，文件未完整保存，请重新下载。',
+          outcomeUnknown: false,
+        })
+      }
+
+      if (callerAborted || callerSignal?.aborted || isStaleSession()) {
+        throw createAbortError('会话已切换或下载已取消')
+      }
+
+      // 严禁跟随重定向，防止下载跳转到不受控目标或登录页 HTML
+      if (
+        response.type === 'opaqueredirect' ||
+        response.redirected === true ||
+        (response.status >= 300 && response.status < 400)
+      ) {
+        throw new ConsoleServiceError({
+          kind: 'validation',
+          status: response.status || 302,
+          code: 'backup_download_redirect_forbidden',
+          message: '备份下载接口返回了不受控重定向，已拒绝保存文件。',
+          outcomeUnknown: false,
+        })
+      }
+
+      if (response.status === 401) {
+        handleProtectedUnauthorized(requestEpoch)
+        throw new ConsoleServiceError({
+          kind: 'unauthorized',
+          status: 401,
+          code: 'unauthorized',
+          message: '未登录或管理员会话已失效，请重新登录',
+          outcomeUnknown: false,
+        })
+      }
+
+      const contentTypeHeader = (
+        response.headers.get('Content-Type') ?? ''
+      ).toLowerCase()
+      const primaryContentType = (contentTypeHeader.split(';')[0] ?? '').trim()
+      const isJsonResponse =
+        primaryContentType === 'application/json' ||
+        primaryContentType.endsWith('+json')
+      const isAllowedArchiveMime =
+        primaryContentType === 'application/zip' ||
+        primaryContentType === 'application/x-zip-compressed' ||
+        primaryContentType === 'application/octet-stream'
+
+      if (!response.ok) {
+        let parsedJson: unknown = undefined
+        if (isJsonResponse) {
+          try {
+            const text = await response.text()
+            if (text.trim()) parsedJson = JSON.parse(text) as unknown
+          } catch {
+            // 忽略 JSON 解析异常，交由 parseApiErrorEnvelope 走状态码兜底
+          }
+        }
+        if (callerAborted || callerSignal?.aborted || isStaleSession()) {
+          throw createAbortError('会话已切换或下载已取消')
+        }
+        const safeErr = parseApiErrorEnvelope(
+          response.status,
+          parsedJson,
+          response.headers.get('Retry-After'),
+          { path: '/api/backups/download' },
+        )
+        throw new ConsoleServiceError({
+          kind: safeErr.kind,
+          status: safeErr.status,
+          code: safeErr.code,
+          errorType: safeErr.errorType,
+          elapsedMs: safeErr.elapsedMs,
+          message: safeErr.message,
+          retryAfterSeconds: safeErr.retryAfterSeconds,
+          outcomeUnknown: false,
+        })
+      }
+
+      // 2xx 严格白名单校验 MIME，拒绝 JSON / HTML / text/plain / XML 等非归档响应，防止反代错误页被存为损坏压缩包
+      if (!isAllowedArchiveMime) {
+        let parsedJson: unknown = undefined
+        if (isJsonResponse) {
+          try {
+            const text = await response.text()
+            if (text.trim()) parsedJson = JSON.parse(text) as unknown
+          } catch {
+            // 忽略
+          }
+        }
+        const safeErr = parseApiErrorEnvelope(
+          500,
+          parsedJson,
+          null,
+          { path: '/api/backups/download' },
+        )
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          status: response.status,
+          code: safeErr.code ?? 'unexpected_download_content_type',
+          message:
+            safeErr.code !== null
+              ? safeErr.message
+              : '服务端返回了非归档响应类型，已拦截保存以防生成损坏压缩包。',
+          outcomeUnknown: false,
+        })
+      }
+
+      let rawBlob: Blob
+      try {
+        rawBlob = await response.blob()
+      } catch (err) {
+        if (isStaleSession()) {
+          throw createAbortError('会话已切换，已丢弃过期下载流')
+        }
+        if (callerAborted || callerSignal?.aborted || isAbortError(err)) {
+          if (timedOut) {
+            throw new ConsoleServiceError({
+              kind: 'network_unknown',
+              code: 'download_timeout',
+              message: '备份归档下载流超时中断，文件未完整传输，请重试。',
+              outcomeUnknown: false,
+            })
+          }
+          throw createAbortError()
+        }
+        throw new ConsoleServiceError({
+          kind: 'unavailable',
+          code: 'backup_download_interrupted',
+          message: '读取备份归档下载流中断，文件未完整保存，请重试。',
+          outcomeUnknown: false,
+        })
+      }
+
+      if (callerAborted || callerSignal?.aborted || isStaleSession()) {
+        throw createAbortError('会话已切换，已丢弃过期下载流')
+      }
+
+      if (rawBlob.size <= 0) {
+        throw new ConsoleServiceError({
+          kind: 'server_error',
+          status: response.status,
+          code: 'empty_backup_download',
+          message: '下载得到的备份归档为空文件，已阻止保存。',
+          outcomeUnknown: false,
+        })
+      }
+
+      // 校验声明的 Content-Length（如有），发现半截流立即拒绝保存
+      const contentLengthHeader = response.headers.get('Content-Length')
+      if (contentLengthHeader && /^[0-9]+$/.test(contentLengthHeader.trim())) {
+        const declaredLen = Number.parseInt(contentLengthHeader.trim(), 10)
+        if (Number.isSafeInteger(declaredLen) && declaredLen > 0 && rawBlob.size < declaredLen) {
+          throw new ConsoleServiceError({
+            kind: 'unavailable',
+            status: response.status,
+            code: 'backup_download_interrupted',
+            message: `备份归档下载不完整（仅收到 ${rawBlob.size} / ${declaredLen} 字节），已拒绝保存损坏文件，请重新下载。`,
+            outcomeUnknown: false,
+          })
+        }
+      }
+
+      const resolvedFileName = extractSafeDownloadFileName(
+        response.headers.get('Content-Disposition'),
+        trimmed,
+      )
+
+      return {
+        blob: rawBlob,
+        fileName: resolvedFileName,
+        contentType: primaryContentType || 'application/octet-stream',
+        sizeBytes: rawBlob.size,
+      }
+    } finally {
+      globalThis.clearTimeout(timeoutHandle)
+      if (callerSignal) {
+        callerSignal.removeEventListener('abort', onCallerAbort)
+      }
+    }
+  }
+
   return {
     auth,
     http,
@@ -1122,7 +1421,61 @@ export function createRealAuthRuntime(
     protectedPost,
     protectedDelete,
     protectedMediaFetch: privateMedia.fetchPrivateMediaBlob,
+    protectedBackupDownload,
   }
+}
+
+function hasControlCharacter(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i)
+    if (code <= 0x1f || code === 0x7f) {
+      return true
+    }
+  }
+  return false
+}
+
+function extractSafeDownloadFileName(
+  disposition: string | null,
+  fallback: string,
+): string {
+  const sanitizeName = (candidate: string): string | null => {
+    const cleaned = candidate.trim().replace(/^["']|["']$/g, '')
+    if (
+      !cleaned ||
+      cleaned.length > 255 ||
+      cleaned === '.' ||
+      cleaned === '..' ||
+      cleaned.includes('/') ||
+      cleaned.includes('\\') ||
+      cleaned.includes('..') ||
+      hasControlCharacter(cleaned)
+    ) {
+      return null
+    }
+    return cleaned
+  }
+
+  if (disposition) {
+    const utf8Match = /filename\*\s*=\s*UTF-8''([^;]+)/i.exec(disposition)
+    if (utf8Match?.[1]) {
+      try {
+        const decoded = decodeURIComponent(utf8Match[1].trim())
+        const safe = sanitizeName(decoded)
+        if (safe) return safe
+      } catch {
+        // 回退至普通 filename
+      }
+    }
+    const plainMatch = /filename\s*=\s*(?:"([^"]+)"|([^;]+))/i.exec(disposition)
+    const rawName = plainMatch?.[1] ?? plainMatch?.[2]
+    if (rawName) {
+      const safe = sanitizeName(rawName)
+      if (safe) return safe
+    }
+  }
+
+  return sanitizeName(fallback) ?? 'backup.zip'
 }
 
 export function createRealAuthService(

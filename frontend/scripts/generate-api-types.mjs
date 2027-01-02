@@ -11,14 +11,19 @@ export const DEFAULT_SPEC_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'admin.js
 export const DEFAULT_PENDING_PATH = path.resolve(FRONTEND_DIR, 'openapi', 'pending.json')
 export const DEFAULT_SCHEMA_PATH = path.resolve(FRONTEND_DIR, 'src', 'api', 'schema.d.ts')
 
-export const BASELINE_ADMIN_PATHS = 64
-export const BASELINE_ADMIN_OPERATIONS = 112
+export const BASELINE_ADMIN_PATHS = 74
+export const BASELINE_ADMIN_OPERATIONS = 128
 
 export const REQUIRED_COVERED_PHASES = Object.freeze({
   F1: 18,
   F2: 30,
   F3: 23,
   F4: 27,
+  C02: 9,
+  C04: 5,
+  C05: 5,
+  C06: 3,
+  C07: 8,
 })
 
 const HTTP_METHODS = new Set([
@@ -268,9 +273,9 @@ function validateOperationEntry(entry, label, errors, requirePhase) {
  * 校验 admin.json 与 pending.json 的双向基线完整性：
  * 1. OpenAPI 3.1、纯本地 $ref、全部 HEAD 无响应体；
  * 2. admin.json 与 pending.json 内部无重复、两者零交叠；
- * 3. covered_phases.F1（18）、covered_phases.F2（30）、covered_phases.F3（23）与 covered_phases.F4（27）全部操作必须仍在 admin.json（禁止退回 pending）；
- * 4. pending.json 仅允许 F5，零 F1/F2/F3/F4 残留；
- * 5. admin.json 与 covered_phases 完全一致，且与 pending 并集严格等于基线（64 路径 / 112 操作）。
+ * 3. covered_phases（F1=18 / F2=30 / F3=23 / F4=27 / C02=9 / C04=5 / C05=5 / C06=3 / C07=8，共 128 操作）全部操作必须仍在 admin.json（禁止退回 pending），与 pending（0 操作）合计 74 路径 / 128 操作；
+ * 4. pending.json 仅允许 F5，零 F1/F2/F3/F4/C02 残留；
+ * 5. admin.json 与 covered_phases 完全一致，且与 pending 并集严格等于基线（74 路径 / 128 操作）。
  */
 export function validateContractDocuments(spec, pending) {
   assertLocalRefsOnly(spec)

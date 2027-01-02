@@ -1087,10 +1087,13 @@ func publicBackup(settings map[string]any) map[string]any {
 	if public == nil {
 		public = map[string]any{}
 	}
+	accessKeyID := strings.TrimSpace(asString(public["access_key_id"]))
 	secret := strings.TrimSpace(asString(public["secret_access_key"]))
 	passphrase := strings.TrimSpace(asString(public["passphrase"]))
+	public["access_key_id"] = ""
 	public["secret_access_key"] = ""
 	public["passphrase"] = ""
+	public["has_access_key_id"] = accessKeyID != ""
 	public["has_secret_access_key"] = secret != ""
 	public["has_passphrase"] = passphrase != ""
 	return public

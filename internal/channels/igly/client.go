@@ -13,7 +13,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jiujiu532/jovemage/internal/channels"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 	"github.com/jiujiu532/jovemage/internal/policy"
 	"github.com/jiujiu532/jovemage/internal/transport"
 )
@@ -119,6 +121,10 @@ func (c Client) GetQueuedStatus(ctx context.Context, auth AuthMaterial, jobID st
 // WaitQueued 按配置的轮询间隔与超时等待异步排队任务到达终态。
 // 轮询期间若收到上游限流、人机验证、明确拒绝或网络错误，立即停止并原样回传，不盲目重打上游。
 func (c Client) WaitQueued(ctx context.Context, auth AuthMaterial, jobID string, egress EgressConfig) (generateNode, error) {
+	return c.waitQueuedWithSubStage(ctx, auth, jobID, egress, nil)
+}
+
+func (c Client) waitQueuedWithSubStage(ctx context.Context, auth AuthMaterial, jobID string, egress EgressConfig, onSubStage channels.SubStageSink) (generateNode, error) {
 	interval := c.PollEvery
 	if interval <= 0 {
 		interval = DefaultPollInterval
@@ -135,10 +141,13 @@ func (c Client) WaitQueued(ctx context.Context, auth AuthMaterial, jobID string,
 		if err := ctx.Err(); err != nil {
 			return last, classifyTransportError(media.StagePoll, "imageGeneration.getQueuedStatus", err, jobID, c.clockNow(), mergeSecrets(auth.Secrets, egress.Secrets))
 		}
+		emitIglySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusStarted, "")
 		node, err := c.GetQueuedStatus(ctx, auth, jobID, egress)
 		if err != nil {
+			emitIglySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusFailed, "")
 			return last, err
 		}
+		emitIglySubStage(onSubStage, observability.SubStagePoll, observability.StageStatusOK, "")
 		if node.JobID == "" {
 			node.JobID = jobID
 		}

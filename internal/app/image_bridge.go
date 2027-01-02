@@ -14,6 +14,7 @@ import (
 	"github.com/jiujiu532/jovemage/internal/channels/vivify"
 	"github.com/jiujiu532/jovemage/internal/config"
 	"github.com/jiujiu532/jovemage/internal/media"
+	"github.com/jiujiu532/jovemage/internal/observability"
 )
 
 // NewProviderMapExecutor 将按渠道（或 `channel:line`）注册的 channels.ImageProvider 映射桥接为 media.ChannelExecutor。
@@ -62,11 +63,21 @@ func NewProviderMapExecutorWithRefresher(
 			strings.TrimSpace(req.AccountID) != "" &&
 			strings.TrimSpace(anyString(accountView["refresh_token"])) != ""
 
+		emitSubStage := func(subStage, status, reason string) {
+			if req.OnSubStage != nil {
+				req.OnSubStage(subStage, status, reason)
+			}
+		}
+
 		// 若已有 ChatGPT 账号仅导入了 refresh_token 尚未换取 access_token，出站前先单飞续期。
 		if canOAuthRefresh && strings.TrimSpace(accessToken) == "" {
+			emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusStarted, "missing_access_token")
 			if nextTok, nextView, ok := refreshAndReloadProviderView(ctx, tokenRefresher, req.AccountID); ok {
 				accessToken = nextTok
 				accountView = nextView
+				emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusOK, "")
+			} else {
+				emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusFailed, "refresh_failed")
 			}
 		}
 
@@ -99,6 +110,7 @@ func NewProviderMapExecutorWithRefresher(
 				Quality:       req.Quality,
 				N:             req.N,
 				OnAccepted:    onAccepted,
+				OnSubStage:    req.OnSubStage,
 			}
 		}
 
@@ -139,13 +151,16 @@ func NewProviderMapExecutorWithRefresher(
 				// 上游已受理并产出资产引用，仅在拉取元数据或下载图片阶段遇到 401：
 				// 刷新 OAuth 后仅允许按已获资产信息恢复下载，严禁再次调用 invokeOnce 重新提交生成。
 				if canOAuthRefresh && ctx.Err() == nil {
+					emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusStarted, "download_401")
 					if nextTok, nextView, ok := refreshAndReloadProviderView(ctx, tokenRefresher, req.AccountID); ok {
+						emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusOK, "")
 						if recovery, okRec := provider.(chatgpt.AssetDownloadRecoveryProvider); okRec {
 							result, err = recovery.DownloadRecoveredAssets(ctx, buildImageReq(nextTok, nextView), dlAuthErr)
 						} else {
 							err = chatgpt.PromoteAcceptedDownloadFailure(dlAuthErr, err)
 						}
 					} else {
+						emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusFailed, "refresh_failed")
 						err = chatgpt.PromoteAcceptedDownloadFailure(dlAuthErr, err)
 					}
 				} else {
@@ -153,8 +168,12 @@ func NewProviderMapExecutorWithRefresher(
 				}
 			} else if canOAuthRefresh && isSafeUnacceptedAuth401(err) && ctx.Err() == nil {
 				// 仅当明确尚未被上游受理（如 POST 生成请求本身返回 401）时，允许单飞续期并重提一次。
+				emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusStarted, "unaccepted_401")
 				if nextTok, nextView, ok := refreshAndReloadProviderView(ctx, tokenRefresher, req.AccountID); ok {
+					emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusOK, "")
 					result, err = invokeOnce(nextTok, nextView)
+				} else {
+					emitSubStage(observability.SubStageAuthRefresh, observability.StageStatusFailed, "refresh_failed")
 				}
 			}
 		}

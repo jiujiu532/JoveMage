@@ -6,11 +6,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"sort"
 	"strings"
 
 	"github.com/jiujiu532/jovemage/internal/jsonio"
 	"github.com/jiujiu532/jovemage/internal/logs"
 	"github.com/jiujiu532/jovemage/internal/observability"
+	"github.com/jiujiu532/jovemage/internal/ops"
 	"github.com/jiujiu532/jovemage/internal/protocol"
 	"github.com/jiujiu532/jovemage/internal/storage"
 )
@@ -40,6 +42,7 @@ func (s *Server) handleAPILogsDelete(w http.ResponseWriter, r *http.Request) {
 			status = http.StatusRequestEntityTooLarge
 			code = "request_too_large"
 		}
+		s.recordRejectedSyncAudit(r, identity, "logs", "call_logs_delete", "call_logs", "", "清理调用日志", code, "清理调用日志请求格式错误")
 		s.writeLogsError(w, r, status, code, err.Error(), nil)
 		return
 	}
@@ -53,14 +56,93 @@ func (s *Server) handleAPILogsDelete(w http.ResponseWriter, r *http.Request) {
 	if identity != nil {
 		actor.ID = identity.ID
 	}
-	result, err := s.LogsRepo.Delete(r.Context(), ids, meta, actor)
+	normIDs := normalizeSortedUniqueStrings(ids)
+	_, isSQL := s.LogsRepo.(*logs.SQLLogsDomain)
+	auditCtx, txAudit, auditOK := s.beginSQLTxAudit(w, r, identity, isSQL, ops.SyncOperationInput{
+		Module:             "logs",
+		Action:             "call_logs_delete",
+		TargetType:         "call_logs",
+		TargetLabel:        fmt.Sprintf("清理调用日志（%d 项）", len(ids)),
+		ScopeKind:          ops.ScopeKindIDs,
+		Scope:              map[string]any{"requested_count": len(ids)},
+		IdempotencyKey:     meta.IdempotencyKey,
+		RequestFingerprint: computeAuditRequestFingerprint("logs", "call_logs_delete", map[string]any{"ids": normIDs}),
+		Summary:            fmt.Sprintf("主动清理调用日志（请求 %d 条）", len(ids)),
+	})
+	if !auditOK {
+		return
+	}
+	result, err := s.LogsRepo.Delete(auditCtx, ids, meta, actor)
 	if err != nil {
+		st, code := classifyLogsWriteErr(err)
+		txAudit.RecordFailure(r, err, st, code, "清理调用日志未完成")
 		s.writeLogsWriteError(w, r, err)
 		return
 	}
+	txAudit.FinalizeFallback(w, r, result.Idempotent, ops.FinalizeSyncInput{
+		Status:                ops.OpStatusSucceeded,
+		Diff:                  map[string]any{"removed": result.Removed},
+		Summary:               fmt.Sprintf("主动清理调用日志：请求 %d 条，实际删除 %d 条", len(ids), result.Removed),
+		ReleaseIdempotencyKey: result.Removed == 0,
+	})
 	payload := logsResultPayload(result)
 	payload["removed"] = result.Removed
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, payload)
+}
+
+func normalizeSortedUniqueStrings(in []string) []string {
+	if len(in) == 0 {
+		return []string{}
+	}
+	seen := make(map[string]struct{}, len(in))
+	out := make([]string, 0, len(in))
+	for _, raw := range in {
+		trimmed := strings.TrimSpace(raw)
+		if trimmed == "" {
+			continue
+		}
+		if _, dup := seen[trimmed]; dup {
+			continue
+		}
+		seen[trimmed] = struct{}{}
+		out = append(out, trimmed)
+	}
+	sort.Strings(out)
+	return out
+}
+
+func classifyLogsWriteErr(err error) (status, code string) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var generation *logs.LogsGenerationConflictError
+	if errors.As(err, &generation) {
+		return ops.OpStatusRejected, "generation_conflict"
+	}
+	var idem *logs.LogsIdempotencyConflictError
+	if errors.As(err, &idem) {
+		return ops.OpStatusRejected, "idempotency_conflict"
+	}
+	var stale *logs.StaleLogsError
+	if errors.As(err, &stale) {
+		return ops.OpStatusRejected, "stale_write"
+	}
+	var validation *logs.LogsValidationError
+	if errors.As(err, &validation) {
+		return ops.OpStatusRejected, "validation_error"
+	}
+	var unavailable *logs.LogsUnavailableError
+	if errors.As(err, &unavailable) {
+		return ops.OpStatusFailed, "logs_unavailable"
+	}
+	var disabled *logs.LogsWriteNotEnabledError
+	if errors.As(err, &disabled) {
+		return ops.OpStatusFailed, "write_not_enabled"
+	}
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return ops.OpStatusFailed, "cancelled"
+	}
+	return ops.OpStatusFailed, "logs_delete_failed"
 }
 
 // logsWriteReady 校验 LogsRepo 是否已装配。
@@ -78,6 +160,14 @@ func (s *Server) logsWriteReady(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (s *Server) writeLogsWriteError(w http.ResponseWriter, r *http.Request, err error) {
+	if errors.Is(err, storage.ErrAuditIdempotencyConflict) {
+		s.writeLogsError(w, r, http.StatusConflict, "idempotency_conflict", "相同的幂等键已用于不同参数的请求", nil)
+		return
+	}
+	if errors.Is(err, storage.ErrAuditUnavailable) {
+		s.writeAuditUnavailable(w, r)
+		return
+	}
 	var generation *logs.LogsGenerationConflictError
 	if errors.As(err, &generation) {
 		s.writeLogsError(w, r, http.StatusConflict, "generation_conflict", "日志版本已变化，请刷新后重试", &generation.Current)

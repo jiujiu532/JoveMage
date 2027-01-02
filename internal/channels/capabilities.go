@@ -104,6 +104,10 @@ type InputImage struct {
 	FileName    string
 }
 
+// SubStageSink 是渠道向观测层上报受控上游子步骤的可选回调（nil-safe），
+// 仅上报真实执行的子步骤（upload/requirements/submit/poll/stream/download/auth_refresh），绝不改变业务逻辑。
+type SubStageSink func(subStage, status, reason string)
+
 // ImageRequest 描述统一文生图调度请求，覆盖三渠道四线路与出口代理策略。
 type ImageRequest struct {
 	AccessToken    string
@@ -121,6 +125,8 @@ type ImageRequest struct {
 	ResponseFormat string
 	// OnAccepted 可选受理检查点回调：仅在收到可信上游异步受理号后、进入轮询等待前同步触发。
 	OnAccepted AcceptanceSink
+	// OnSubStage 可选受控子事件回调（nil-safe），上报真实经过的上传/前置校验/提交/流式/轮询/下载子步骤。
+	OnSubStage SubStageSink
 }
 
 // EditRequest 描述参考图生成或图片编辑调度请求。

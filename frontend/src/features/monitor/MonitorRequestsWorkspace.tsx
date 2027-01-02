@@ -1,5 +1,5 @@
 import { Fragment, useMemo, useRef, useState } from 'react'
-import { ChevronRight } from 'lucide-react'
+import { ChevronRight, ExternalLink } from 'lucide-react'
 import { ClearFiltersButton } from '@/components/console/ClearFiltersButton'
 import { EmptyState } from '@/components/console/EmptyState'
 import { ExpandableSearchInput } from '@/components/console/ExpandableSearchInput'
@@ -65,6 +65,8 @@ export interface MonitorRequestsWorkspaceProps {
     triggerEl: HTMLElement | null,
     orderedIds: readonly string[],
   ) => void
+  /** J03：已结束请求直达调用日志查看完整记录 */
+  onViewFullCallRecord?: (callId: string) => void
 }
 
 const ACTIVE_PREVIEW_LIMIT = 8
@@ -206,6 +208,7 @@ export function MonitorRequestsWorkspace({
   onSearchKeywordChange,
   onResetFilters,
   onOpenDetail,
+  onViewFullCallRecord,
 }: MonitorRequestsWorkspaceProps) {
   const searchInputRef = useRef<HTMLInputElement | null>(null)
   const [expandAllActive, setExpandAllActive] = useState(false)
@@ -514,25 +517,49 @@ export function MonitorRequestsWorkspace({
           {renderRecordStatusCell(item, slowThresholdMs)}
         </td>
         <td className="px-3.5 text-right whitespace-nowrap">
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-monitor-detail-trigger={item.callId}
-            aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
-            onClick={(event) => {
-              event.stopPropagation()
-              onOpenDetail(item.callId, event.currentTarget, orderedIds)
-            }}
-            className="h-7 gap-0.5 px-2 text-[12px] text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
-          >
-            <span>追踪</span>
-            <ChevronRight
-              className="size-3.5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </Button>
+          <div className="inline-flex items-center justify-end gap-1">
+            {!item.active && onViewFullCallRecord && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-return-focus-id={`monitor-full-call:${item.callId}`}
+                aria-label={`查看调用 ${shortCallId(item.callId)} 完整调用记录`}
+                title="查看完整调用记录"
+                onClick={(event) => {
+                  event.stopPropagation()
+                  onViewFullCallRecord(item.callId)
+                }}
+                className="h-7 gap-0.5 px-2 text-[12px] text-[var(--muted-foreground)] hover:bg-[var(--hover)] hover:text-[var(--foreground)]"
+              >
+                <ExternalLink
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>完整记录</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-monitor-detail-trigger={item.callId}
+              aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
+              onClick={(event) => {
+                event.stopPropagation()
+                onOpenDetail(item.callId, event.currentTarget, orderedIds)
+              }}
+              className="h-7 gap-0.5 px-2 text-[12px] text-[var(--primary-text)] hover:bg-[var(--primary-soft)] hover:text-[var(--primary-text)]"
+            >
+              <span>追踪</span>
+              <ChevronRight
+                className="size-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </Button>
+          </div>
         </td>
       </tr>
     )
@@ -584,24 +611,44 @@ export function MonitorRequestsWorkspace({
             {formatMonitorTime(startDisplay)} · {stageLabel} ·{' '}
             <span className="font-mono-tech">{shortCallId(item.callId)}</span>
           </span>
-          <Button
-            type="button"
-            size="sm"
-            variant="ghost"
-            data-monitor-detail-trigger={item.callId}
-            aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
-            onClick={(event) =>
-              onOpenDetail(item.callId, event.currentTarget, orderedIds)
-            }
-            className="h-7 shrink-0 gap-0.5 px-2 text-[12px] text-[var(--primary-text)]"
-          >
-            <span>追踪</span>
-            <ChevronRight
-              className="size-3.5"
-              strokeWidth={1.75}
-              aria-hidden="true"
-            />
-          </Button>
+          <div className="flex shrink-0 items-center gap-1">
+            {!item.active && onViewFullCallRecord && (
+              <Button
+                type="button"
+                size="sm"
+                variant="ghost"
+                data-return-focus-id={`monitor-full-call:${item.callId}`}
+                aria-label={`查看调用 ${shortCallId(item.callId)} 完整调用记录`}
+                onClick={() => onViewFullCallRecord(item.callId)}
+                className="h-7 shrink-0 gap-0.5 px-2 text-[12px] text-[var(--muted-foreground)]"
+              >
+                <ExternalLink
+                  className="size-3.5"
+                  strokeWidth={1.75}
+                  aria-hidden="true"
+                />
+                <span>完整记录</span>
+              </Button>
+            )}
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              data-monitor-detail-trigger={item.callId}
+              aria-label={`查看调用 ${shortCallId(item.callId)} 详情`}
+              onClick={(event) =>
+                onOpenDetail(item.callId, event.currentTarget, orderedIds)
+              }
+              className="h-7 shrink-0 gap-0.5 px-2 text-[12px] text-[var(--primary-text)]"
+            >
+              <span>追踪</span>
+              <ChevronRight
+                className="size-3.5"
+                strokeWidth={1.75}
+                aria-hidden="true"
+              />
+            </Button>
+          </div>
         </div>
       </div>
     )

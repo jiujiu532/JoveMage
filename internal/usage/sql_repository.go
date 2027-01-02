@@ -243,7 +243,7 @@ func (d *SQLUsageDomain) Append(ctx context.Context, raw Entry, meta WriteMeta, 
 			return res.Error
 		}
 		if res.RowsAffected == 0 {
-			// 同 entry_id 已存在：读回已持久化条目并返回纯 no-op（不推进 generation）。
+			// 同 entry_id 已存在：读回已持久化条目并返回纯 no-op（不推进 generation、跳过同事务审计避免去重重放多写审计行）。
 			var existing storage.ChannelUsageRow
 			if err := tx.Where("entry_id_hash = ?", row.EntryIDHash).First(&existing).Error; err == nil {
 				existingItem = usageRowToMap(existing)
@@ -280,7 +280,19 @@ func (d *SQLUsageDomain) Append(ctx context.Context, raw Entry, meta WriteMeta, 
 			}
 			prevGen, nextGen = p, n
 		}
-		return nil
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "usage",
+			TargetID:    row.EntryID,
+			TargetLabel: normalized.Channel + "/" + normalized.Action,
+			ScopeKind:   "single",
+			Diff: map[string]any{
+				"channel":  normalized.Channel,
+				"action":   normalized.Action,
+				"result":   normalized.Result,
+				"inserted": true,
+			},
+			Summary: fmt.Sprintf("追加渠道用量记录 %s/%s", normalized.Channel, normalized.Action),
+		})
 	})
 	if conflictErr != nil {
 		d.mu.Lock()
@@ -494,7 +506,20 @@ func (d *SQLUsageDomain) RunRetention(ctx context.Context, retentionDays int, me
 			return err
 		}
 		if len(expired) == 0 {
-			return nil
+			return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "usage",
+				TargetID:    "retention",
+				TargetLabel: "渠道用量保留归档",
+				ScopeKind:   "global",
+				Diff: map[string]any{
+					"retention_days":         days,
+					"days_processed":         0,
+					"aggregate_rows_written": 0,
+					"deleted":                0,
+				},
+				Summary:            fmt.Sprintf("执行用量保留归档（保留 %d 天，无过期明细）", days),
+				SkipIdempotencyKey: true,
+			})
 		}
 
 		// 按 UTC 日期分组过期明细，仅遍历真实存在数据的日期。
@@ -588,35 +613,46 @@ func (d *SQLUsageDomain) RunRetention(ctx context.Context, retentionDays int, me
 			deleted += int(delRes.RowsAffected)
 		}
 
-		if written == 0 && deleted == 0 {
-			return nil
-		}
-
-		if meta.ExpectedGeneration != nil {
-			p, n, genErr := d.store.NextDomainGeneration(tx, storage.DomainChannelUsage, nowMs)
-			if genErr != nil {
-				if errors.Is(genErr, storage.ErrGenerationConflict) {
-					casRace = true
+		if written > 0 || deleted > 0 {
+			if meta.ExpectedGeneration != nil {
+				p, n, genErr := d.store.NextDomainGeneration(tx, storage.DomainChannelUsage, nowMs)
+				if genErr != nil {
+					if errors.Is(genErr, storage.ErrGenerationConflict) {
+						casRace = true
+					}
+					return genErr
 				}
-				return genErr
-			}
-			if p != *meta.ExpectedGeneration {
-				conflictErr = &UsageGenerationConflictError{
-					Domain:   "usage",
-					Expected: *meta.ExpectedGeneration,
-					Current:  p,
+				if p != *meta.ExpectedGeneration {
+					conflictErr = &UsageGenerationConflictError{
+						Domain:   "usage",
+						Expected: *meta.ExpectedGeneration,
+						Current:  p,
+					}
+					return conflictErr
 				}
-				return conflictErr
+				prevGen, nextGen = p, n
+			} else {
+				p, n, genErr := bumpDomainGenerationAtomicInTx(tx, storage.DomainChannelUsage, nowMs)
+				if genErr != nil {
+					return genErr
+				}
+				prevGen, nextGen = p, n
 			}
-			prevGen, nextGen = p, n
-		} else {
-			p, n, genErr := bumpDomainGenerationAtomicInTx(tx, storage.DomainChannelUsage, nowMs)
-			if genErr != nil {
-				return genErr
-			}
-			prevGen, nextGen = p, n
 		}
-		return nil
+		return storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "usage",
+			TargetID:    "retention",
+			TargetLabel: "渠道用量保留归档",
+			ScopeKind:   "global",
+			Diff: map[string]any{
+				"retention_days":         days,
+				"days_processed":         daysProcessed,
+				"aggregate_rows_written": written,
+				"deleted":                deleted,
+			},
+			Summary:            fmt.Sprintf("执行用量保留归档（保留 %d 天）：汇总 %d 天，新增聚合 %d，删除明细 %d", days, daysProcessed, written, deleted),
+			SkipIdempotencyKey: written == 0 && deleted == 0,
+		})
 	})
 	if conflictErr != nil {
 		d.mu.Lock()
@@ -759,6 +795,72 @@ func (d *SQLUsageDomain) Query(ctx context.Context, q storage.UsageQuery) ([]map
 		out = append(out, usageRowToMap(row))
 	}
 	return out, nil
+}
+
+// QueryPage 基于索引分页查询 jm_channel_usage，返回当前筛选条件的精确总量（不受 MaxUsageLimit 截断）
+// 以及按 ts DESC, seq_id DESC 稳定排序的当前页记录；limit 钳制到 1..storage.MaxUsageLimit，offset 钳制 >= 0。
+func (d *SQLUsageDomain) QueryPage(ctx context.Context, q storage.UsageQuery, limit, offset int) ([]map[string]any, int64, error) {
+	if d == nil || d.store == nil || d.store.DB() == nil {
+		return nil, 0, &UsageWriteNotEnabledError{}
+	}
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, 0, err
+	}
+
+	if limit <= 0 {
+		limit = storage.DefaultUsageLimit
+	}
+	if limit > storage.MaxUsageLimit {
+		limit = storage.MaxUsageLimit
+	}
+	if offset < 0 {
+		offset = 0
+	}
+
+	baseQuery := func() *gorm.DB {
+		tx := d.store.DB().WithContext(ctx).Model(&storage.ChannelUsageRow{})
+		if acc := strings.TrimSpace(q.AccountID); acc != "" {
+			tx = tx.Where("account_id = ?", truncateUTF8(acc, 128))
+		}
+		if traceID := strings.TrimSpace(q.TraceID); traceID != "" {
+			tx = tx.Where("trace_id = ?", truncateUTF8(traceID, 128))
+		}
+		if ch := strings.TrimSpace(q.Channel); ch != "" {
+			tx = tx.Where("channel = ?", truncateUTF8(ch, 32))
+		}
+		if op := strings.TrimSpace(q.Operation); op != "" {
+			tx = tx.Where("action = ?", truncateUTF8(op, 64))
+		}
+		if q.From != nil {
+			tx = tx.Where("ts >= ?", *q.From)
+		}
+		if q.To != nil {
+			tx = tx.Where("ts <= ?", *q.To)
+		}
+		return tx
+	}
+
+	var total int64
+	if err := baseQuery().Count(&total).Error; err != nil {
+		return nil, 0, fmt.Errorf("usage sql query page count: %w", err)
+	}
+	if total == 0 || int64(offset) >= total {
+		return []map[string]any{}, total, nil
+	}
+
+	var rows []storage.ChannelUsageRow
+	if err := baseQuery().Order("ts DESC, seq_id DESC").Offset(offset).Limit(limit).Find(&rows).Error; err != nil {
+		return nil, 0, fmt.Errorf("usage sql query page: %w", err)
+	}
+
+	out := make([]map[string]any, 0, len(rows))
+	for _, row := range rows {
+		out = append(out, usageRowToMap(row))
+	}
+	return out, total, nil
 }
 
 type sqlAPIKeyUsageAggRow struct {

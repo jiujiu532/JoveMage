@@ -95,8 +95,8 @@ afterEach(() => {
   }
 })
 
-describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', () => {
-  it('declares all 56 canonical paths, 98 covered operations (F1=18, F2=30, F3=23, F4=27), 30 body-less HEAD operations, and 14 pending operations (F5 only)', () => {
+describe('OpenAPI 3.1 contract metadata & HEAD invariants (74 paths / 128 ops — 100% covered)', () => {
+  it('declares all 74 canonical paths, 128 covered operations (F1=18, F2=30, F3=23, F4=27, C02=9, C04=5, C05=5, C06=3, C07=8), 40 body-less HEAD operations, and 0 pending operations', () => {
     const spec = JSON.parse(readFileSync(SPEC_PATH, 'utf8')) as {
       openapi: string
       paths: Record<
@@ -136,25 +136,32 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
         F2: Array<{ method: string; path: string }>
         F3: Array<{ method: string; path: string }>
         F4: Array<{ method: string; path: string }>
+        C02: Array<{ method: string; path: string }>
+        C04: Array<{ method: string; path: string }>
+        C05: Array<{ method: string; path: string }>
+        C06: Array<{ method: string; path: string }>
+        C07: Array<{ method: string; path: string }>
       }
       pending: Array<{ method: string; path: string; phase: string }>
     }
 
     expect(spec.openapi).toBe('3.1.0')
-    expect(Object.keys(spec.paths)).toHaveLength(56)
+    expect(Object.keys(spec.paths)).toHaveLength(74)
     expect(pending.schema_version).toBe(1)
-    expect(pending.baseline_admin_paths).toBe(64)
-    expect(pending.baseline_admin_operations).toBe(112)
-    expect(pending.covered_operations_count).toBe(98)
-    expect(pending.pending_operations_count).toBe(14)
+    expect(pending.baseline_admin_paths).toBe(74)
+    expect(pending.baseline_admin_operations).toBe(128)
+    expect(pending.covered_operations_count).toBe(128)
+    expect(pending.pending_operations_count).toBe(0)
     expect(pending.covered_phases.F1).toHaveLength(18)
     expect(pending.covered_phases.F2).toHaveLength(30)
     expect(pending.covered_phases.F3).toHaveLength(23)
     expect(pending.covered_phases.F4).toHaveLength(27)
-    expect(pending.pending).toHaveLength(14)
-    expect(pending.pending.every((item) => item.phase === 'F5')).toBe(true)
-    expect(pending.pending.filter((item) => item.phase === 'F4')).toHaveLength(0)
-    expect(pending.pending.filter((item) => item.phase === 'F5')).toHaveLength(14)
+    expect(pending.covered_phases.C02).toHaveLength(9)
+    expect(pending.covered_phases.C04).toHaveLength(5)
+    expect(pending.covered_phases.C05).toHaveLength(5)
+    expect(pending.covered_phases.C06).toHaveLength(3)
+    expect(pending.covered_phases.C07).toHaveLength(8)
+    expect(pending.pending).toHaveLength(0)
 
     // 核对 F2 关键扩展字段已写入 OpenAPI Schema
     const poolSummaryProps = spec.components.schemas.AccountPoolSummaryResponse?.properties as Record<string, unknown>
@@ -327,10 +334,10 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
       expect(settingsUpdateRespProps).toHaveProperty(prop)
     }
 
-    // 核对 F4 关键扩展与契约：
-    // 1) AdminSettingsConfig 扩展只读 image_storage 节点切片，不修改 AdminSettingsPatch
+    // 核对 F4/C05 关键扩展与契约：
+    // 1) C05 开放独立 /storage 节点配置后，AdminSettingsConfig 与 AdminSettingsPatch 均显式声明 image_storage
     expect(settingsCfgProps).toHaveProperty('image_storage')
-    expect(settingsPatchProps).not.toHaveProperty('image_storage')
+    expect(settingsPatchProps).toHaveProperty('image_storage')
     const imgStorageSummary = spec.components.schemas.AdminSettingsImageStorageSummary
     const imgStorageNodeSummary = spec.components.schemas.AdminSettingsImageStorageNodeSummary
     expect(imgStorageSummary?.additionalProperties).toBe(true)
@@ -484,8 +491,55 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
       'MediaSyncRetryResponse',
       'MediaRetentionRunResponse',
       'ModelCatalogResponse',
+      // C07 备份恢复独立工作区与远端 R2 配置 Schema
+      'BackupsListResponse',
+      'BackupCreateRequest',
+      'BackupCreateResponse',
+      'BackupUploadResponse',
+      'BackupInspectRequest',
+      'BackupInspectResponse',
+      'BackupRestoreRequest',
+      'BackupRestoreResponse',
+      'AdminSettingsBackup',
+      'AdminSettingsBackupPatch',
     ]) {
       expect(spec.components.schemas).toHaveProperty(schemaName)
+    }
+
+    // C07 全部 8 个 /api/backups* 端点响应均声明 Cache-Control: no-store，且 AdminSettingsBackup* 声明 has_access_key_id
+    for (const [bPath, methods] of [
+      ['/api/backups', ['get', 'head', 'post']],
+      ['/api/backups/upload', ['post']],
+      ['/api/backups/inspect', ['post']],
+      ['/api/backups/restore', ['post']],
+      ['/api/backups/{id}/download', ['get', 'head']],
+    ] as const) {
+      for (const method of methods) {
+        const op = spec.paths[bPath]?.[method]
+        expect(op, `missing ${method.toUpperCase()} ${bPath}`).toBeDefined()
+        for (const [status, resp] of Object.entries(op?.responses ?? {})) {
+          if (resp.$ref) continue
+          expect(
+            resp.headers?.['Cache-Control']?.$ref,
+            `${method.toUpperCase()} ${bPath} ${status} must declare CacheControlNoStore`,
+          ).toBe('#/components/headers/CacheControlNoStore')
+        }
+      }
+    }
+    const backupViewProps = spec.components.schemas.AdminSettingsBackup
+      ?.properties as Record<string, unknown>
+    const backupPatchProps = spec.components.schemas.AdminSettingsBackupPatch
+      ?.properties as Record<string, unknown>
+    for (const prop of [
+      'access_key_id',
+      'has_access_key_id',
+      'secret_access_key',
+      'has_secret_access_key',
+      'passphrase',
+      'has_passphrase',
+    ]) {
+      expect(backupViewProps).toHaveProperty(prop)
+      expect(backupPatchProps).toHaveProperty(prop)
     }
 
     // 空号池下 Go 可能将 all_models / image_models / models 序列化为 null，OpenAPI 必须显式允许 ["array", "null"]
@@ -542,11 +596,85 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
       }
     }
 
+    // 核对 C02 账号并行作业与统一管理操作契约：6 路径 / 9 操作、202 新建 / 200 重放与 Cache-Control: no-store
+    const submitOp = spec.paths['/api/account-jobs']?.post
+    expect(submitOp?.requestBody?.required).toBe(true)
+    expect(
+      submitOp?.requestBody?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/AccountJobSubmitRequest')
+    expect(
+      submitOp?.responses?.['202']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/AccountJobSubmitResponse')
+    expect(
+      submitOp?.responses?.['200']?.content?.['application/json']?.schema?.$ref,
+    ).toBe('#/components/schemas/AccountJobSubmitResponse')
+    expect(submitOp?.responses).toHaveProperty('409')
+    expect(submitOp?.responses).toHaveProperty('429')
+    for (const c02PostPath of [
+      '/api/account-jobs/preview',
+      '/api/account-jobs',
+      '/api/admin-operations/{id}/cancel',
+    ]) {
+      const postOp = spec.paths[c02PostPath]?.post
+      expect(postOp).toBeDefined()
+      for (const resp of Object.values(postOp?.responses ?? {})) {
+        expect(resp.headers?.['Cache-Control']?.$ref).toBe(
+          '#/components/headers/CacheControlNoStore',
+        )
+      }
+    }
+    for (const schemaName of [
+      'AccountJobPreviewRequest',
+      'AccountJobPreviewResponse',
+      'AccountJobSubmitRequest',
+      'AccountJobSubmitResponse',
+      'AdminOperationHeader',
+      'AdminOperationCounts',
+      'AdminOperationItem',
+      'AdminOperationEvent',
+      'AdminOperationsListResponse',
+      'AdminOperationDetailResponse',
+      'AdminOperationItemsResponse',
+      'AdminOperationCancelResponse',
+      'CallRecordSummary',
+      'CallRecordsSummary',
+      'CallCaptureHealth',
+      'CallRecordsListResponse',
+      'CallRecordDetailResponse',
+      'CallRecordsDeleteRequest',
+      'CallRecordsDeleteResponse',
+      'StorageInfoResponse',
+      'WebDAVTestRequest',
+      'WebDAVTestResponse',
+      'MediaSyncJobItem',
+      'MediaSyncJobsSummary',
+      'MediaSyncBatchSummary',
+      'MediaSyncJobsListResponse',
+      'SecurityIPAccessList',
+      'SecurityIPPolicyResponse',
+      'SecurityIPPolicyUpdateRequest',
+      'SecurityIPPolicyUpdateResponse',
+      'AdminSettingsImageErrorMessages',
+      'AdminSettingsChatGPTChannel',
+      'AdminSettingsVivifyChannel',
+      'AdminSettingsIglyChannel',
+      'AdminSettingsChannels',
+    ]) {
+      expect(spec.components.schemas).toHaveProperty(schemaName)
+    }
+
     expect(headPaths.sort()).toEqual([
       '/api/account-groups',
       '/api/accounts',
       '/api/accounts/ids',
       '/api/accounts/summary',
+      '/api/admin-operations',
+      '/api/admin-operations/{id}',
+      '/api/admin-operations/{id}/items',
+      '/api/backups',
+      '/api/backups/{id}/download',
+      '/api/calls',
+      '/api/calls/{id}',
       '/api/channel-usage',
       '/api/channels',
       '/api/diagnostics/pending-verifications',
@@ -554,6 +682,7 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
       '/api/image-tasks/{id}',
       '/api/images',
       '/api/images/storage',
+      '/api/images/sync/jobs',
       '/api/images/sync/status',
       '/api/images/tags',
       '/api/keys',
@@ -567,7 +696,9 @@ describe('OpenAPI 3.1 contract metadata & HEAD invariants (56 paths / 98 ops)', 
       '/api/proxy/profiles',
       '/api/proxy/runtime',
       '/api/runtime-logs',
+      '/api/security/ip-policy',
       '/api/settings',
+      '/api/storage/info',
       '/api/tasks',
       '/api/tasks/{id}',
       '/api/usage',
@@ -1100,7 +1231,8 @@ describe('Account list whitelist security projection (GET /api/accounts)', () =>
 
     const first = projected.items[0]!
     expect(first.id).toBe('token:a1b2c3d4e5')
-    expect(first.identifier).toBe('al***@example.test')
+    // C02 · A06：管理员已认证账号投影保留完整非凭据邮箱原文，仍严禁透出任何凭据或嵌套敏感字段
+    expect(first.identifier).toBe('alice.operator@example.test')
     expect(first.channel).toBe('chatgpt')
     expect(first.routeLine).toBe('codex')
     expect(first.effectiveStatus).toBe('limited')
@@ -1121,7 +1253,8 @@ describe('Account list whitelist security projection (GET /api/accounts)', () =>
 
     const second = projected.items[1]!
     expect(second.id).toBe('acc-vivify-02')
-    expect(second.identifier).toBe('acc***-02')
+    // JWT / Bearer / Cookie 填入 email/user_id/account_id 仍必须被严格拒绝并回退安全不透明 ID
+    expect(second.identifier).toBe('acc-vivify-02')
     expect(looksLikeCredentialString(second.identifier)).toBe(false)
     expect(second.channel).toBe('vivify')
     expect(second.routeLine).toBe('vivify')
@@ -1135,7 +1268,7 @@ describe('Account list whitelist security projection (GET /api/accounts)', () =>
       label: '0 积分',
     })
 
-    // 零残留安全断言：序列化整个投影结果不得出现任何凭据/代理/原始错误/嵌套秘密
+    // 零残留安全断言：序列化整个投影结果不得出现任何凭据/代理/原始错误/嵌套秘密（6 类秘密全部彻底剥离）
     const serialized = JSON.stringify(projected)
     for (const forbidden of [
       SYNTHETIC_JWT,
@@ -1148,7 +1281,6 @@ describe('Account list whitelist security projection (GET /api/accounts)', () =>
       'secret-leaked-in-error-body',
       'raw HTML captcha detail',
       SYNTHETIC_NESTED,
-      'alice.operator@example.test',
       'access_token',
       'refresh_token',
       'session_token',
@@ -1439,12 +1571,69 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     expect(res.stderr).toContain('Covered F4 operation missing from admin.json (regression forbidden)')
   })
 
+  it('fails non-zero when a covered C02 operation regresses back to pending.json (regress_c02)', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/account-jobs']?.post
+    if (Object.keys(spec.paths['/api/account-jobs'] ?? {}).length === 0) {
+      delete spec.paths['/api/account-jobs']
+    }
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'POST',
+      path: '/api/account-jobs',
+      phase: 'F5',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain('Covered C02 operation missing from admin.json (regression forbidden)')
+  })
+
+  it('fails non-zero when a covered C07 operation regresses back to pending.json (regress_c07)', () => {
+    const copy = createTempContractCopy()
+    const spec = JSON.parse(readFileSync(copy.specPath, 'utf8')) as {
+      paths: Record<string, Record<string, unknown>>
+    }
+    const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
+      covered_operations_count: number
+      pending_operations_count: number
+      pending: Array<{ method: string; path: string; phase: string }>
+    }
+    delete spec.paths['/api/backups']?.get
+    pending.covered_operations_count -= 1
+    pending.pending_operations_count += 1
+    pending.pending.push({
+      method: 'GET',
+      path: '/api/backups',
+      phase: 'F5',
+    })
+    writeFileSync(copy.specPath, JSON.stringify(spec, null, 2), 'utf8')
+    writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
+
+    const res = runCheckCli(copy)
+    expect(res.status).not.toBe(0)
+    expect(res.stderr).toContain(
+      'Covered C07 operation missing from admin.json (regression forbidden)',
+    )
+  })
+
   it('fails non-zero when pending.json still contains a disallowed F2 phase entry', () => {
     const copy = createTempContractCopy()
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending[0]!.phase = 'F2'
+    pending.pending.push({ method: 'GET', path: '/api/legacy-probe', phase: 'F2' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)
@@ -1457,7 +1646,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending[0]!.phase = 'F3'
+    pending.pending.push({ method: 'GET', path: '/api/legacy-probe', phase: 'F3' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)
@@ -1470,7 +1659,7 @@ describe('CLI check-api-contract.mjs drift & tampering negative tests (isolated 
     const pending = JSON.parse(readFileSync(copy.pendingPath, 'utf8')) as {
       pending: Array<{ method: string; path: string; phase: string }>
     }
-    pending.pending[0]!.phase = 'F4'
+    pending.pending.push({ method: 'GET', path: '/api/legacy-probe', phase: 'F4' })
     writeFileSync(copy.pendingPath, JSON.stringify(pending, null, 2), 'utf8')
 
     const res = runCheckCli(copy)

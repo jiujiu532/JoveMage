@@ -18,6 +18,12 @@ import {
   type ConsoleServices,
 } from '@/contracts/context'
 import { TooltipProvider } from '@/components/ui/tooltip'
+import {
+  clearAllConsoleHandoffsAndReturnState,
+  consumeConsoleHandoff,
+  hasPendingReturnSnapshot,
+  saveConsoleReturnSnapshot,
+} from '@/lib/consoleHandoff'
 import { createDemoServices } from '@/test/fixtures/mockConsoleServices'
 import { OverviewPage, type OverviewPageProps } from './OverviewPage'
 
@@ -1848,10 +1854,18 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(opsButtons[0]).toHaveTextContent('ChatGPT · Web')
 
     await user.click(opsButtons[0]!)
-    expect(onNavigateA).toHaveBeenLastCalledWith('/logs/tasks')
+    expect(onNavigateA).toHaveBeenLastCalledWith('/debug')
+    const j02 = consumeConsoleHandoff(['J02'], { sessionEpoch: 2 })
+    expect(j02?.payload).toEqual({ flowId: 'J02', taskId: 'task-pending-0001' })
 
     await user.click(opsButtons[1]!)
-    expect(onNavigateA).toHaveBeenLastCalledWith('/monitor')
+    expect(onNavigateA).toHaveBeenLastCalledWith('/logs')
+    const j01 = consumeConsoleHandoff(['J01'], { sessionEpoch: 2 })
+    expect(j01?.payload).toEqual({
+      flowId: 'J01',
+      callId: 'lim-2',
+      allowBoundedRecheck: true,
+    })
 
     // 同时存在待核验与异常时，支持在卡头切换「仅异常」与「仅待核验」
     const opsFilterGroup = screen.getByRole('group', {
@@ -1972,5 +1986,151 @@ describe('OverviewPage（F2 真实派生调用统计、完整 6 类分析与权�
     expect(
       await screen.findByText(/异常摘要暂未获取/),
     ).toBeInTheDocument()
+  })
+
+  it('W7：概览页接入 useConsoleReturnRestore("/")，从调用日志返回后待近期异常渲染完成再恢复滚动与焦点', async () => {
+    clearAllConsoleHandoffsAndReturnState()
+
+    saveConsoleReturnSnapshot(
+      '/',
+      {
+        scrollTop: 310,
+        scrollContainerSelector: '[data-slot="app-canvas"]',
+        focusTargetId: 'recent-ops-item:call:lim-return-1',
+      },
+      { sessionEpoch: 2 },
+    )
+
+    const queryClient = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    })
+    const session: AuthSession = {
+      phase: 'authenticated',
+      authenticated: true,
+      sessionEpoch: 2,
+      displayName: '管理员',
+      version: __APP_VERSION__,
+      setup: { state: 'installed', database: null },
+      bootError: null,
+      uncertainReason: null,
+      sessionNotice: null,
+    }
+    const auth: ConsoleAuthService = {
+      getSession: () => session,
+      subscribe: () => () => {},
+      initialize: vi.fn().mockResolvedValue(session),
+      recheckSetup: vi.fn().mockResolvedValue(session),
+      recheckSession: vi.fn().mockResolvedValue(session),
+      login: vi.fn().mockResolvedValue(session),
+      logout: vi.fn().mockResolvedValue({ status: 'logged_out' as const }),
+    }
+    const dataSource: ConsoleDataSource = {
+      mode: 'real',
+      getAccountPoolSummary: async () => createRealPoolFixture(),
+      getChannelCatalog: async () => createRealCatalogFixture(),
+      getOverviewCalls: vi.fn(),
+      getOverviewStats: async () => createRealStatsFixture(),
+      listAccounts: vi.fn(),
+      listImageTasks: async () => ({
+        items: [],
+        total: 0,
+        page: 1,
+        pageSize: 20 as const,
+        asOf: '2026-03-01T08:00:00Z',
+      }),
+      getMonitorRealtime: async () => ({
+        updatedAt: '2026-03-01T07:15:00Z',
+        fetchedAt: '2026-03-01T07:15:00Z',
+        capabilities: {
+          activeTracking: true,
+          durationTracking: true,
+          stageEvents: true,
+          p95Latency: true,
+          slowThresholdMs: 15000,
+        },
+        window: {
+          completed: 1,
+          completedCapacity: 1000,
+          active: 0,
+          activeCapacity: 200,
+          activeTruncated: false,
+          events: 0,
+          eventsCapacity: 200,
+        },
+        summary: {
+          active: 0,
+          completed: 1,
+          total: 1,
+          success: 0,
+          failed: 0,
+          rateLimited: 1,
+          unknown: 0,
+          successRate: 0,
+          avgDurationMs: 600,
+          p95DurationMs: 600,
+          durationSampleCount: 1,
+          slowCount: 0,
+          verySlowCount: 0,
+          byChannel: {},
+          byOperation: {},
+          byStatus: {},
+          byEndpoint: {},
+          byModel: {},
+        },
+        active: [],
+        recent: [
+          {
+            callId: 'lim-return-1',
+            traceId: 'trace-lim-return-1',
+            requestId: 'req-lim-return-1',
+            endpoint: '/v1/images/generations',
+            model: 'gpt-image-2.6',
+            channelId: 'chatgpt',
+            status: 429,
+            error: 'rate_limit',
+            completedAt: '2026-03-01T07:10:00Z',
+            durationMs: 600,
+          },
+        ],
+        slow: [],
+        events: [],
+        total: 1,
+        limit: 30,
+        offset: 0,
+      }),
+    }
+
+    const view = render(
+      <QueryClientProvider client={queryClient}>
+        <TooltipProvider delayDuration={0}>
+          <ConsoleServicesProvider value={{ auth, dataSource }}>
+            <div data-slot="app-canvas">
+              <OverviewPage
+                todayDay="2026-03-01"
+                onDrilldownAccounts={vi.fn()}
+                onNavigate={vi.fn()}
+              />
+            </div>
+          </ConsoleServicesProvider>
+        </TooltipProvider>
+      </QueryClientProvider>,
+    )
+
+    const opsList = await screen.findByRole('list', {
+      name: '近期异常与待核验列表',
+    })
+    const targetBtn = within(opsList).getByRole('button')
+
+    await waitFor(() => {
+      const canvas = document.querySelector<HTMLElement>(
+        '[data-slot="app-canvas"]',
+      )
+      expect(canvas?.scrollTop).toBe(310)
+      expect(document.activeElement).toBe(targetBtn)
+      expect(hasPendingReturnSnapshot('/', { sessionEpoch: 2 })).toBe(false)
+    })
+
+    view.unmount()
+    clearAllConsoleHandoffsAndReturnState()
   })
 })

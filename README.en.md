@@ -1,11 +1,11 @@
 <p align="center">
-  <img src="web-vue/public/logo.svg?v=1.0.0" width="96" alt="JoveMage logo">
+  <img src="frontend/public/logo.svg?v=1.0.0" width="96" alt="JoveMage logo">
 </p>
 
 <h1 align="center">JoveMage</h1>
 
 <p align="center">
-  Pure-Go single-process multi-channel AI image generation gateway & Vue 3 admin console
+  Pure-Go single-process multi-channel AI image generation gateway & React 19 admin console
 </p>
 
 <p align="center">
@@ -13,7 +13,7 @@
   <a href="VERSION"><img src="https://img.shields.io/badge/version-v1.0.0-2563eb?style=flat-square" alt="Version"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-f97316?style=flat-square" alt="License"></a>
   <a href="https://go.dev/"><img src="https://img.shields.io/badge/Go-1.24-00add8?style=flat-square&logo=go&logoColor=white" alt="Go"></a>
-  <a href="https://vuejs.org/"><img src="https://img.shields.io/badge/Vue-3.5-42b883?style=flat-square&logo=vuedotjs&logoColor=white" alt="Vue"></a>
+  <a href="https://react.dev/"><img src="https://img.shields.io/badge/React-19-149eca?style=flat-square&logo=react&logoColor=white" alt="React"></a>
   <a href="https://github.com/jiujiu532/JoveMage/pkgs/container/jovemage"><img src="https://img.shields.io/badge/GHCR-jiujiu532%2Fjovemage-black?style=flat-square&logo=docker&logoColor=white" alt="GHCR"></a>
 </p>
 
@@ -25,9 +25,9 @@
 
 ---
 
-**JoveMage** is a self-hosted **pure-Go single-process multi-channel image generation gateway and Vue 3 operations console**:
+**JoveMage** is a self-hosted **pure-Go single-process multi-channel image generation gateway and React 19 (DawmUI v4.4) operations console**:
 
-- **Zero Python Runtime**: One static Go binary serves the OpenAI-compatible `/v1` image endpoints, existing-account pool governance, proxy routing, risk cooldowns, and the compiled Vue 3 console.
+- **Zero Python Runtime**: One static Go binary serves the OpenAI-compatible `/v1` image endpoints, existing-account pool governance, proxy routing, risk cooldowns, and the compiled React 19 console (legacy `web-vue/` remains available as a same-binary rollback UI until retirement).
 - **3 Channels, 4 Execution Lines (17 default image models)**:
   - **ChatGPT (`web` + `codex` lines)**: Exposes 1 hot-configurable unified image model name (default `gpt-image-2.6`), automatically inspects each account's JWT `client_id` to identify Web / Codex accounts, and routes requests according to optional per-key `allowed_routes` (Auto / Web-only / Codex-only); supports text-to-image, multi-reference image editing with local PNG alpha mask compositing, per-account daily soft limit, one-click cooldown clearing, singleflight OAuth refresh, and remote quota probing.
   - **Vivify**: 8 `vivify-*` models for text-to-image, session refresh, and credits probing.
@@ -101,30 +101,35 @@ Sign in to the admin console after setup completes, create scoped application AP
 
 ### Option 3: Local Source Build & Development
 
-Requirements: **Go 1.24+** and **Node.js 22+ (npm)**. Pure Go (`CGO_ENABLED=0`), no Python installation required.
+Requirements: **Go 1.24+**, **Node.js 22.12+ (24.x recommended)**, and **pnpm 12.28+**. Pure Go (`CGO_ENABLED=0`), no Python installation required.
 
 ```bash
-# 1. Build Vue 3 frontend assets
-cd web-vue
-npm ci
-npm run build
+# 1. Build default React 19 frontend assets (vite.config.ts sets emptyOutDir: false; clear ./dist before rebuilding)
+cd frontend
+pnpm install --frozen-lockfile
+rm -rf ./dist
+pnpm run build --base / --outDir ./dist
+pnpm run build:check-isolation ./dist --expect-mode=real
 cd ..
 
-# 2. Build and run the Go single-process gateway (defaults to 127.0.0.1:8000)
+# 2. Build and run the Go single-process gateway (defaults to 127.0.0.1:8000; auto-detects web_dist then frontend/dist)
 go build -o jovemage ./cmd/jovemage
 # Interactive first-launch setup at http://127.0.0.1:8000:
-./jovemage -config ./config.json -data-dir ./data -web-root ./web-vue/dist
+./jovemage -config ./config.json -data-dir ./data -web-root ./frontend/dist
 # Or unattended auto-init (optional STORAGE_BACKEND=sqlite|mysql|postgres & STORAGE_DSN):
 # export JOVEMAGE_ADMIN_PASSWORD="local-dev-admin-password"
+# ./jovemage -config ./config.json -data-dir ./data -web-root ./frontend/dist
+
+# Same-binary UI rollback to legacy Vue 3 console if needed:
 # ./jovemage -config ./config.json -data-dir ./data -web-root ./web-vue/dist
 
 # Frontend dev server (:5173 proxied to localhost:8000)
-cd web-vue && npm run dev
+cd frontend && pnpm run dev
 ```
 
 ### Verification Commands
 
-The [Test workflow](.github/workflows/test.yml) runs on pushes to `dev` and `refactor/**` and supports manual dispatch. `checks` runs Go tests, strict contracts, race detection, Vue tests and builds. `integration` runs SQLite, MySQL, PostgreSQL, three storage modes and nine restore directions sequentially on a disposable Linux runner. It does not publish images or need production credentials.
+The [Test workflow](.github/workflows/test.yml) runs on pushes to `dev`, `feat/**`, `fix/**`, and `refactor/**`, and supports manual dispatch. `checks` runs Go tests, strict contracts, race detection, legacy Vue rollback package checks, and cross-platform builds. `frontend` validates React 19 OpenAPI contract parity, typecheck, lint, unit/contract tests, and dual-base isolation builds. `integration` runs SQLite, MySQL, PostgreSQL, three storage modes, and nine restore directions sequentially on a disposable Linux runner. It does not publish images or need production credentials.
 
 > Live fixtures drop tables. Only use isolated empty databases, never development or production databases. Loopback measurements are specific to the runner, simulated images and rate limits. Default and test-only budgets are reported separately; a green workflow does not certify production throughput of 10,000 RPM.
 
@@ -136,18 +141,25 @@ node .github/scripts/p7.mjs smoke
 go test -count=1 ./cmd/... ./internal/...
 go vet ./cmd/... ./internal/...
 
-cd web-vue && npm run build
+cd frontend
+pnpm run api:check
+pnpm run typecheck
+pnpm run lint
+pnpm run test
+rm -rf ./dist
+pnpm run build --base / --outDir ./dist
+pnpm run build:check-isolation ./dist --expect-mode=real
 ```
 
 ## Configuration & Backups
 
 See [config.example.yaml](config.example.yaml) and [.env.example](.env.example) for full reference.
 
-- **Three-Database Business Persistence (Schema v4)**: All business domains (accounts, account groups, scoped API keys, dual-layer global + per-key IP/CIDR allow/deny lists & trusted proxies, image execution with recovery checkpoints & anti-dedup ledger, channel usage, gallery index/tags, persistent WebDAV sync jobs, and bounded async batched call logs) run on SQLite, MySQL, or PostgreSQL using short transactions that never hold DB connections across upstream generation, original-task polling, or disk I/O.
-- **Ops Tracing, Image Task Tracking & Bounded Auto-Recovery**: Overview summarizes full-pool effective account states via `/api/accounts/summary` (no 1,000-account cap, matching `/api/accounts?status_mode=effective`) with direct drill-down links; **Logs** includes an **Image Tasks** (`/logs/tasks`) tab showing generation, billing settlement, and per-image storage replica states independently, with on-demand private media preview/download and memory-only one-shot handoff to Gallery or Debug Center. An in-process bounded `ImageRecoveryWorker` prioritizes saved gallery results and performs read-only original-task polling for accepted Vivify / igly queued jobs (zero resubmission, zero backfill, zero account switching, mandatory proxy preserved), while manual verdicts require explicit `action` + `resolution_token` CAS protection.
-- **Private Image Storage, Multi-Node WebDAV & Independent Retention**: Supports `local` (default), `webdav`, and `both` storage modes with pure-Go stdlib WebDAV support and multiple named storage nodes (single default write node; mode switches only affect new images, historical remote images remain readable from their originally bound nodes without bulk download, historical local images can be batch-synced on demand, and referenced nodes are protected from deletion or URL/root-path mutation). Upload failures in `webdav` mode atomically stage originals in private staging for immediate delivery while a persistent DB worker verifies integrity via streaming SHA-256 and cleans up staging only after verified remote switch. Local originals (15 days), WebDAV remote originals (permanent by default, counted from write-once `first_verified_at_s`, auto-cleanup disabled by default), and auth-gated local thumbnail cache (`/image-thumbnails/*`, 15 days) follow independent retention policies without ever exposing WebDAV URLs or credentials.
-- **Vue 3 History Routing, Shareable Filter Deep Links & Proxy Compatibility**: The console uses Vue Router History mode mounted at root `/` by default (one-time migration for legacy `/#/...` bookmarks, standalone `/keys`, nine direct `/settings/*` sub-routes including `/settings/security`, and URL-synced filters/pagination across `/accounts`, `/keys`, `/logs`, `/logs/tasks`, and `/gallery` without placing credentials, free-text search, `task_id`, or `resolution_token` in URLs). Direct access and root reverse proxies work out of the box; for subpath mounts (e.g. `/jovemage/`), build the frontend with a matching base (`npx vite build --base /jovemage/`), strip the prefix once at the reverse proxy while preserving `Host`/`Origin`/HTTPS headers, rewrite `/index.html` 301 redirects and session cookie paths consistently, and never fall back `/v1/*`, `/api/*`, `/auth/*`, `/images/*`, `/image-thumbnails/*`, or missing static assets to SPA HTML.
-- **Cross-DB Logical Backup & Recovery (`jovemage-v3`)**: Built into **System Settings → Data Backup** with zero external dump tools required, supporting all 3×3 SQLite/MySQL/PostgreSQL restore directions for the same JoveMage version, optional local original images toggle (including unique pending staging copies without downloading remote-only WebDAV objects), optional independent passphrase streaming encryption (`age`), preflight inspection, blank-instance import, and in-place overwrite recovery with maintenance mode, worker pausing (sync, retention, and task recovery), pre-restore safety snapshots, automatic upstream-poll disabling on external imports, preserved node bindings & `first_verified_at_s`, anti-double-billing dedup retention, maintenance-epoch token invalidation, and automatic rollback.
+- **Three-Database Business Persistence (Schema v6)**: All business domains (accounts, account groups, scoped API keys, dual-layer global + per-key IP/CIDR allow/deny lists & trusted proxies, image execution with recovery checkpoints & anti-dedup ledger, channel usage, gallery index/tags, persistent WebDAV sync jobs, and bounded async batched call logs) plus 4 instance-local console side tables (admin operation/audit headers, frozen batch target items, bounded operation events, and external `/v1` call records with `console_generation` restore isolation) run on SQLite, MySQL, or PostgreSQL using short transactions that never hold DB connections across upstream generation, original-task polling, or disk I/O.
+- **Ops Tracing, Unified Call Logs, Task Audit & Bounded Auto-Recovery**: Overview summarizes full-pool effective account states via `/api/accounts/summary` (no 1,000-account cap, matching `/api/accounts?status_mode=effective`) with direct drill-down links; **Call Logs** (`/logs`, with one-hop compatibility mapping from legacy `/logs/tasks`) unifies external `/v1` stage traces, generation/billing settlement, per-image storage replica states, and on-demand private media preview/download, while **Task Logs** (`/task-logs`) tracks parallel admin batch jobs and single-action admin audits. An in-process bounded `ImageRecoveryWorker` prioritizes saved gallery results and performs read-only original-task polling for accepted Vivify / igly queued jobs (zero resubmission, zero backfill, zero account switching, mandatory proxy preserved), while manual verdicts require explicit `action` + `resolution_token` CAS protection.
+- **Private Image Storage, Multi-Node WebDAV & Independent Retention**: Supports `local` (default), `webdav`, and `both` storage modes via the top-level **Storage** workspace (`/storage`, `/storage/sync`, `/storage/maintenance`; legacy `/settings/storage` redirects automatically) with pure-Go stdlib WebDAV support and multiple named storage nodes (single default write node; mode switches only affect new images, historical remote images remain readable from their originally bound nodes without bulk download, historical local images can be batch-synced on demand, and referenced nodes are protected from deletion or URL/root-path mutation). Upload failures in `webdav` mode atomically stage originals in private staging for immediate delivery while a persistent DB worker verifies integrity via streaming SHA-256 and cleans up staging only after verified remote switch. Local originals (15 days), WebDAV remote originals (permanent by default, counted from write-once `first_verified_at_s`, auto-cleanup disabled by default), and auth-gated local thumbnail cache (`/image-thumbnails/*`, 15 days) follow independent retention policies without ever exposing WebDAV URLs or credentials.
+- **React 19 History Routing, Shareable Filter Deep Links & Proxy Compatibility**: The console uses TanStack Router History mode mounted at root `/` by default across 5 navigation groups and 13 primary pages (Monitor: `/`, `/monitor`; Resources: `/accounts`, `/keys`, `/proxy`; Images: `/gallery`, `/storage`; Ops: `/logs`, `/task-logs`, `/debug`; System: `/settings` with 7 `/settings/*` sub-routes, `/backups`, `/docs`), preserving one-time migration for legacy `/#/...` bookmarks and legacy routes (`/logs/tasks`, `/settings/storage`, `/settings/backup`) plus URL-synced filters/pagination without placing credentials, free-text search, `task_id`, or `resolution_token` in URLs. Direct access and root reverse proxies work out of the box; for subpath mounts (e.g. `/jovemage/`), build the frontend with a matching base (`pnpm run build --base /jovemage/ --outDir <empty-dir>`), strip the prefix once at the reverse proxy while preserving `Host`/`Origin`/HTTPS headers, rewrite `/index.html` 301 redirects and session cookie paths consistently, and never fall back `/v1/*`, `/api/*`, `/auth/*`, `/images/*`, `/image-thumbnails/*`, or missing static assets to SPA HTML.
+- **Cross-DB Logical Backup & Recovery (`jovemage-v3`)**: Built into the top-level **Backups** workspace (`/backups`; legacy `/settings/backup` redirects automatically) with zero external dump tools required, archiving the 12 core business tables (excluding the 4 instance-local console side tables) across all 3×3 SQLite/MySQL/PostgreSQL restore directions for the same JoveMage version, with optional local original images toggle (including unique pending staging copies without downloading remote-only WebDAV objects), optional independent passphrase streaming encryption (`age`), preflight inspection, blank-instance import, and in-place overwrite recovery with maintenance mode, worker/admin-job pausing, pre-restore safety snapshots, automatic upstream-poll disabling on external imports, preserved node bindings & `first_verified_at_s`, anti-double-billing dedup retention, maintenance-epoch & console-generation isolation, and automatic rollback.
 
 ## Disclaimer
 
@@ -155,4 +167,4 @@ This project is provided solely for personal learning and non-commercial gateway
 
 ---
 
-<p align="center">MIT License · Pure Go + Vue 3</p>
+<p align="center">MIT License · Pure Go + React 19</p>

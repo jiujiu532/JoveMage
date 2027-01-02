@@ -95,7 +95,11 @@ type GenerationConflictError struct {
 }
 
 func (e *GenerationConflictError) Error() string {
-	return fmt.Sprintf("api_keys generation conflict: expected %d, current %d", e.Expected, e.Current)
+	domain := strings.TrimSpace(e.Domain)
+	if domain == "" {
+		domain = "api_keys"
+	}
+	return fmt.Sprintf("%s generation conflict: expected %d, current %d", domain, e.Expected, e.Current)
 }
 
 // IdempotencyConflictError 表示同一 idempotency_key 已用于不同的请求。

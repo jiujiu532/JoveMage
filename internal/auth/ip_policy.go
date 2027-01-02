@@ -504,6 +504,19 @@ func (s *SQLIPPolicyStore) SaveGlobalPolicy(ctx context.Context, rule IPListRule
 		if saveErr != nil {
 			return saveErr
 		}
+		if auditErr := storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+			TargetType:  "ip_policy",
+			TargetID:    "global",
+			TargetLabel: "全站访问控制策略",
+			ScopeKind:   "global",
+			Diff: map[string]any{
+				"ip_allow": cloneNonNilStringSlice(normalized.Allow),
+				"ip_deny":  cloneNonNilStringSlice(normalized.Deny),
+			},
+			Summary: "更新全站 IP 访问控制黑白名单",
+		}); auditErr != nil {
+			return auditErr
+		}
 		nextGen = savedGen
 		nextSnap = s.buildSnapshotTx(tx)
 		return nil
@@ -596,6 +609,18 @@ func (s *SQLIPPolicyStore) SaveTrustedProxies(ctx context.Context, proxies []str
 			g, err := upsertSystemPolicyTx(tx, SystemPolicyKeyTrustedProxies, payloadJSON, expectedGen)
 			if err != nil {
 				return err
+			}
+			if auditErr := storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+				TargetType:  "ip_policy",
+				TargetID:    "global",
+				TargetLabel: "全站访问控制策略",
+				ScopeKind:   "global",
+				Diff: map[string]any{
+					"trusted_proxies": cloneNonNilStringSlice(normalized),
+				},
+				Summary: "更新可信反向代理列表",
+			}); auditErr != nil {
+				return auditErr
 			}
 			savedGen = g
 			nextSnap = s.buildSnapshotTx(tx)
@@ -847,6 +872,26 @@ func (s *SQLIPPolicyStore) SavePolicies(ctx context.Context, req PolicyBatchUpda
 			}
 
 			if anyWrite {
+				auditDiff := map[string]any{}
+				if req.HasGlobalAllow {
+					auditDiff["ip_allow"] = cloneNonNilStringSlice(out.GlobalRule.Allow)
+				}
+				if req.HasGlobalDeny {
+					auditDiff["ip_deny"] = cloneNonNilStringSlice(out.GlobalRule.Deny)
+				}
+				if req.HasTrustedProxies {
+					auditDiff["trusted_proxies"] = cloneNonNilStringSlice(out.TrustedProxies)
+				}
+				if auditErr := storage.RunTxAudit(ctx, tx, storage.TxAuditDetail{
+					TargetType:  "ip_policy",
+					TargetID:    "global",
+					TargetLabel: "全站访问控制策略",
+					ScopeKind:   "global",
+					Diff:        auditDiff,
+					Summary:     "更新全站访问控制与可信代理策略",
+				}); auditErr != nil {
+					return auditErr
+				}
 				nextSnap = s.buildSnapshotTx(tx)
 			}
 			return nil

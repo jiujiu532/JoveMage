@@ -1,7 +1,11 @@
 import { useRef } from 'react'
 import { Eye } from 'lucide-react'
 import type { AccountQuota, AccountRecord } from '@/contracts/console'
-import { formatChannelLabel, formatRouteLineLabel } from '@/lib/formatters'
+import {
+  formatChannelLabel,
+  formatRouteLineLabel,
+  formatUtc8DateTime,
+} from '@/lib/formatters'
 import type { CardDensity } from '@/lib/preferences'
 import { cn } from '@/lib/utils'
 import { MicroCopyButton } from '@/components/console/CollapsibleErrorBar'
@@ -142,13 +146,15 @@ export function AccountsCards({
                     >
                       {item.identifier}
                     </h3>
-                    {!privacyMasked && (
-                      <MicroCopyButton
-                        value={item.identifier}
-                        label={`复制账号标识 ${item.identifier}`}
-                        copiedText="已复制账号标识"
-                      />
-                    )}
+                    <MicroCopyButton
+                      value={item.identifier}
+                      label={
+                        privacyMasked
+                          ? `复制账号 ${item.id}`
+                          : `复制账号 ${item.identifier}`
+                      }
+                      copiedText="已复制账号"
+                    />
                   </div>
                 </div>
                 <AccountStatusBadge status={item.status} className="shrink-0" />
@@ -190,8 +196,14 @@ export function AccountsCards({
             </div>
 
             <div className="flex items-center justify-between gap-2 border-t border-[var(--border)] pt-2.5">
-              <span className="truncate text-[11px] text-[var(--muted-foreground)] num-tabular">
-                核检 {item.lastCheckedAt ?? '不可用'}
+              <span
+                title={item.lastCheckedAt ?? '不可用'}
+                className="truncate text-[11px] text-[var(--muted-foreground)] num-tabular"
+              >
+                上次检测{' '}
+                {item.lastCheckedAt
+                  ? formatUtc8DateTime(item.lastCheckedAt)
+                  : '不可用'}
               </span>
               <Button
                 variant="outline"

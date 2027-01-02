@@ -35,6 +35,7 @@ func (s *Server) handleV1ImagesGenerations(w http.ResponseWriter, r *http.Reques
 		s.methodNotAllowed(w, r)
 		return
 	}
+	capture := v1CallCaptureFromContext(r.Context())
 	if s.ImageService == nil && s.domainNotReady(storage.DomainImageTasks) {
 		s.writeBusinessStorageNotReady(w, r, storage.DomainImageTasks)
 		return
@@ -44,15 +45,18 @@ func (s *Server) handleV1ImagesGenerations(w http.ResponseWriter, r *http.Reques
 		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
 		return
 	}
+	capture.SetCallerAPIKey(identity.ID, identity.Name)
 	if !s.enforceBusinessIPAccess(w, r, identity, true) {
 		return
 	}
 
 	execReq, svcErr := s.parseV1ImageGenerationRequest(r, identity)
 	if svcErr != nil {
+		capture.SetError(svcErr.Code, svcErr.Type, svcErr.Message, observability.StageIngress)
 		writeOpenAIServiceError(w, r, svcErr)
 		return
 	}
+	capture.SetRequestParams(execReq)
 	s.executeV1ImageRequest(w, r, execReq)
 }
 
@@ -64,6 +68,7 @@ func (s *Server) handleV1ImagesEdits(w http.ResponseWriter, r *http.Request) {
 		s.methodNotAllowed(w, r)
 		return
 	}
+	capture := v1CallCaptureFromContext(r.Context())
 	if s.ImageService == nil && s.domainNotReady(storage.DomainImageTasks) {
 		s.writeBusinessStorageNotReady(w, r, storage.DomainImageTasks)
 		return
@@ -73,26 +78,32 @@ func (s *Server) handleV1ImagesEdits(w http.ResponseWriter, r *http.Request) {
 		protocol.WriteError(w, r, authErr.Status, authErr.Detail)
 		return
 	}
+	capture.SetCallerAPIKey(identity.ID, identity.Name)
 	if !s.enforceBusinessIPAccess(w, r, identity, true) {
 		return
 	}
 
 	execReq, svcErr := s.parseV1ImageEditRequest(w, r, identity)
 	if svcErr != nil {
+		capture.SetError(svcErr.Code, svcErr.Type, svcErr.Message, observability.StageIngress)
 		writeOpenAIServiceError(w, r, svcErr)
 		return
 	}
+	capture.SetRequestParams(execReq)
 	s.executeV1ImageRequest(w, r, execReq)
 }
 
 func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, execReq media.ExecuteRequest) {
+	capture := v1CallCaptureFromContext(r.Context())
 	if s == nil || s.ImageService == nil {
-		writeOpenAIServiceError(w, r, &media.ServiceError{
+		svcErr := &media.ServiceError{
 			HTTPStatus: http.StatusServiceUnavailable,
 			Code:       media.ErrCodeChannelUnavailable,
 			Type:       media.ErrTypeServer,
 			Message:    "image generation service is not configured",
-		})
+		}
+		capture.SetError(svcErr.Code, svcErr.Type, svcErr.Message, observability.StageIngress)
+		writeOpenAIServiceError(w, r, svcErr)
 		return
 	}
 
@@ -104,6 +115,7 @@ func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, e
 	}
 	channelID := s.channelForModel(execReq.Model)
 	started, ctx := s.calls().Start(r.Context(), observability.CallInfo{
+		CallID:     observability.CallIDFrom(r.Context()),
 		Endpoint:   endpoint,
 		Model:      execReq.Model,
 		ChannelID:  channelID,
@@ -114,15 +126,20 @@ func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, e
 	defer func() {
 		if !completed {
 			if rec := recover(); rec != nil {
-				started.Complete(http.StatusInternalServerError, errors.New("panic during image execution"))
+				traceSnap := started.CompleteAndSnapshot(http.StatusInternalServerError, errors.New("panic during image execution"), "")
+				capture.SetTrace(traceSnap)
 				panic(rec)
 			}
-			started.Complete(http.StatusInternalServerError, nil)
+			traceSnap := started.CompleteAndSnapshot(http.StatusInternalServerError, nil, "")
+			capture.SetTrace(traceSnap)
 		}
 	}()
 
 	execReq.OnStage = func(stage, status string) {
 		started.RecordStage(stage, status)
+	}
+	execReq.OnSubStage = func(subStage, status, reason string) {
+		started.RecordSubStage(subStage, status, reason)
 	}
 	execReq.OnMetaResolved = func(resolvedChannel, _, resolvedModel string) {
 		started.UpdateMeta(resolvedChannel, "", resolvedModel)
@@ -130,19 +147,26 @@ func (s *Server) executeV1ImageRequest(w http.ResponseWriter, r *http.Request, e
 	execReq.OnRouteAssigned = func(resolvedChannel, resolvedLine string) {
 		started.AssignRoute(resolvedChannel, resolvedLine)
 	}
+	execReq.OnExecutionObserved = func(obs media.ExecutionObservation) {
+		capture.ApplyExecutionObservation(obs)
+	}
 
 	res, err := s.ImageService.Execute(ctx, execReq)
 	if err != nil {
 		svcErr := asMediaServiceError(err)
 		completed = true
-		started.Complete(svcErr.HTTPStatus, svcErr)
+		traceSnap := started.CompleteAndSnapshot(svcErr.HTTPStatus, svcErr, "")
+		capture.SetError(svcErr.Code, svcErr.Type, svcErr.Message, "")
+		capture.SetTrace(traceSnap)
 		writeOpenAIServiceError(w, r, svcErr)
 		return
 	}
 
 	started.UpdateMeta(res.ChannelID, "", res.Model)
 	completed = true
-	started.Complete(http.StatusOK, nil)
+	traceSnap := started.CompleteAndSnapshot(http.StatusOK, nil, "")
+	capture.SetSucceeded(res)
+	capture.SetTrace(traceSnap)
 	protocol.WriteJSONFor(w, r.Method, http.StatusOK, map[string]any{
 		"created": res.Created,
 		"data":    res.Data,

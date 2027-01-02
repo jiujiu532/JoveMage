@@ -20,6 +20,7 @@ const (
 
 	requestIDKey ctxKey = "request_id"
 	traceIDKey   ctxKey = "trace_id"
+	callIDKey    ctxKey = "call_id"
 )
 
 func NewID() string {
@@ -37,12 +38,35 @@ func WithRequestIDs(ctx context.Context, requestID, traceID string) context.Cont
 }
 
 func RequestIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
 	value, _ := ctx.Value(requestIDKey).(string)
 	return value
 }
 
 func TraceIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
 	value, _ := ctx.Value(traceIDKey).(string)
+	return value
+}
+
+// WithCallID 将服务端分配的唯一内部 call_id 注入请求上下文，供实时监控与调用日志读模型共用同一标识。
+func WithCallID(ctx context.Context, callID string) context.Context {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, callIDKey, strings.TrimSpace(callID))
+}
+
+// CallIDFrom 从请求上下文提取服务端唯一内部 call_id（未注入时返回空串）。
+func CallIDFrom(ctx context.Context) string {
+	if ctx == nil {
+		return ""
+	}
+	value, _ := ctx.Value(callIDKey).(string)
 	return value
 }
 
@@ -95,6 +119,10 @@ const (
 	DefaultStageEventCapacity = 200
 	// DefaultPerCallStagesLimit 是单次调用最多保留的最近阶段事件条数。
 	DefaultPerCallStagesLimit = 16
+	// DefaultPerCallSubEventsLimit 是单次调用最多保留的非轮询受控子事件条数上限（连续 poll 自动折叠为 1 条）。
+	DefaultPerCallSubEventsLimit = 32
+	// maxPerCallTotalSubEvents 封顶交替 poll 与非 poll 子事件总条数，杜绝异常路径无界增长。
+	maxPerCallTotalSubEvents = 48
 	// DefaultSlowDurationThresholdMs 定义慢请求判定阈值（15 秒）。
 	DefaultSlowDurationThresholdMs int64 = 15000
 	// DefaultVerySlowDurationThresholdMs 定义极慢请求判定阈值（120 秒）。
@@ -106,6 +134,15 @@ const (
 	StageProxyResolve    = "proxy_resolve"
 	StageUpstreamExecute = "upstream_execute"
 	StageResultSave      = "result_save"
+
+	// 受控上游子事件白名单枚举（挂载于 upstream_execute 下，未知名称一律静默丢弃）。
+	SubStageUpload       = "upload"
+	SubStageRequirements = "requirements"
+	SubStageSubmit       = "submit"
+	SubStagePoll         = "poll"
+	SubStageStream       = "stream"
+	SubStageDownload     = "download"
+	SubStageAuthRefresh  = "auth_refresh"
 
 	// 受控阶段状态常量。
 	StageStatusStarted = "started"
@@ -124,6 +161,7 @@ const (
 	maxCallIdentityBytes  = 128
 	maxCallTimeBytes      = 64
 	maxCallErrorBytes     = 256
+	maxSubStageReasonBytes = 64
 	maxCallMetaScanBytes  = 8192
 )
 
@@ -267,23 +305,65 @@ type CallInfo struct {
 	Stages       []StageEvent `json:"stages,omitempty"`
 }
 
+// SubStageEvent 描述挂载在受控主阶段（默认 upstream_execute）下的真实执行子事件。
+// 连续的 poll 子事件自动折叠为 1 条记录，记录轮询次数、首末次耗时与整体区间，绝不伪造未经过的步骤。
+type SubStageEvent struct {
+	ParentStage     string `json:"parent_stage"`
+	SubStage        string `json:"sub_stage"`
+	Status          string `json:"status"`
+	Count           int    `json:"count"`
+	StartOffsetMs   *int64 `json:"start_offset_ms,omitempty"`
+	EndOffsetMs     *int64 `json:"end_offset_ms,omitempty"`
+	DurationMs      *int64 `json:"duration_ms,omitempty"`
+	FirstDurationMs *int64 `json:"first_duration_ms,omitempty"`
+	LastDurationMs  *int64 `json:"last_duration_ms,omitempty"`
+	Reason          string `json:"reason,omitempty"`
+}
+
+// CompletedCallTrace 是 StartedCall 在单次持锁完成时提取的无额外锁竞争全量追踪快照，
+// 供 C04 持久化调用记录快照直接使用。
+type CompletedCallTrace struct {
+	Info            CallInfo
+	Spans           []StageSpan
+	SubEvents       []SubStageEvent
+	StagesTruncated bool
+	StartedAtMs     int64
+	EndedAtMs       int64
+	DurationMs      int64
+}
+
+const subStageSlotCount = 7
+
+type openSubStageSlot struct {
+	active   bool
+	hasStart bool
+	startMs  int64
+	reason   string
+}
+
 // CallHandle 是单次在途调用句柄（与既有 StartedCall 完全等价，保持向后兼容）。
 type CallHandle = StartedCall
 
 type StartedCall struct {
-	mu             sync.Mutex
-	info           CallInfo
-	completed      bool
-	hasStartMono   bool
-	startedMono    time.Time
-	presetDuration *int64
-	recorder       *CallRecorder
-	recorderEpoch  uint64
-	routeIdx       int
-	activeEntry    *activeCallEntry
-	trackedActive  bool
-	nowFn          func() time.Time
-	done           func(CallInfo)
+	mu              sync.Mutex
+	info            CallInfo
+	completed       bool
+	hasStartMono    bool
+	startedMono     time.Time
+	startedAtMs     int64
+	endedAtMs       int64
+	presetDuration  *int64
+	recorder        *CallRecorder
+	recorderEpoch   uint64
+	routeIdx        int
+	activeEntry     *activeCallEntry
+	trackedActive   bool
+	nowFn           func() time.Time
+	done            func(CallInfo)
+	stagesTruncated bool
+	subEvents       []SubStageEvent
+	nonPollSubCount int
+	openSubs        [subStageSlotCount]openSubStageSlot
 }
 
 type activeCallEntry struct {
@@ -418,10 +498,250 @@ func (c *StartedCall) RecordStage(stage, status string) {
 
 	limit := c.perCallStageLimit()
 	c.info.CurrentStage = normStage
+	if limit > 0 && len(c.info.Stages) >= limit {
+		c.stagesTruncated = true
+	}
 	c.info.Stages = appendBoundedStageEvent(c.info.Stages, ev, limit)
 
 	if c.recorder != nil {
 		c.recorder.recordStage(c.recorderEpoch, c.activeEntry, cloneStageEvent(ev), limit)
+	}
+}
+
+// NormalizeSubStageName 校验并返回受控子事件白名单名称；未命中白名单返回空串。
+func NormalizeSubStageName(subStage string) string {
+	switch strings.ToLower(strings.TrimSpace(subStage)) {
+	case SubStageUpload:
+		return SubStageUpload
+	case SubStageRequirements:
+		return SubStageRequirements
+	case SubStageSubmit:
+		return SubStageSubmit
+	case SubStagePoll:
+		return SubStagePoll
+	case SubStageStream:
+		return SubStageStream
+	case SubStageDownload:
+		return SubStageDownload
+	case SubStageAuthRefresh:
+		return SubStageAuthRefresh
+	default:
+		return ""
+	}
+}
+
+func subStageSlotIndex(normSub string) int {
+	switch normSub {
+	case SubStageUpload:
+		return 0
+	case SubStageRequirements:
+		return 1
+	case SubStageSubmit:
+		return 2
+	case SubStagePoll:
+		return 3
+	case SubStageStream:
+		return 4
+	case SubStageDownload:
+		return 5
+	case SubStageAuthRefresh:
+		return 6
+	default:
+		return -1
+	}
+}
+
+func subStageNameBySlot(idx int) string {
+	switch idx {
+	case 0:
+		return SubStageUpload
+	case 1:
+		return SubStageRequirements
+	case 2:
+		return SubStageSubmit
+	case 3:
+		return SubStagePoll
+	case 4:
+		return SubStageStream
+	case 5:
+		return SubStageDownload
+	case 6:
+		return SubStageAuthRefresh
+	default:
+		return ""
+	}
+}
+
+// RecordSubStage 记录挂载于 upstream_execute 下的受控子事件（使用相对 startedMono 的单调时钟偏移，零时区格式化）。
+// 连续的 poll 子事件自动折叠为 1 条记录并维护 count / first_duration_ms / last_duration_ms；
+// 非轮询子事件超出 DefaultPerCallSubEventsLimit（32）时置 stagesTruncated=true 并丢弃溢出项。
+func (c *StartedCall) RecordSubStage(subStage, status, reason string) {
+	if c == nil {
+		return
+	}
+	normSub := NormalizeSubStageName(subStage)
+	if normSub == "" {
+		return
+	}
+	normStatus := normalizeStageStatus(status)
+	if normStatus == "" {
+		return
+	}
+	slotIdx := subStageSlotIndex(normSub)
+	if slotIdx < 0 {
+		return
+	}
+	cleanReason := ""
+	if strings.TrimSpace(reason) != "" {
+		cleanReason = sanitizeCallMetaField(reason, maxSubStageReasonBytes)
+	}
+
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.completed {
+		return
+	}
+
+	var offsetMs int64
+	hasOffset := c.hasStartMono
+	if hasOffset {
+		offsetMs = c.sinceStart().Milliseconds()
+		if offsetMs < 0 {
+			offsetMs = 0
+		}
+	}
+
+	if normStatus == StageStatusStarted {
+		slot := &c.openSubs[slotIdx]
+		if slot.active {
+			// 同类子步骤未闭合即重入：先将前一次未闭合段落如实记为 started（无伪造耗时）。
+			var startPtr *int64
+			if slot.hasStart {
+				v := slot.startMs
+				startPtr = &v
+			}
+			c.appendSubStageEventLocked(SubStageEvent{
+				ParentStage:   StageUpstreamExecute,
+				SubStage:      normSub,
+				Status:        StageStatusStarted,
+				Count:         1,
+				StartOffsetMs: startPtr,
+				Reason:        slot.reason,
+			})
+		}
+		*slot = openSubStageSlot{
+			active:   true,
+			hasStart: hasOffset,
+			startMs:  offsetMs,
+			reason:   cleanReason,
+		}
+		return
+	}
+
+	ev := SubStageEvent{
+		ParentStage: StageUpstreamExecute,
+		SubStage:    normSub,
+		Status:      normStatus,
+		Count:       1,
+		Reason:      cleanReason,
+	}
+	slot := &c.openSubs[slotIdx]
+	if slot.active {
+		if slot.hasStart {
+			s := slot.startMs
+			ev.StartOffsetMs = &s
+		}
+		if hasOffset {
+			e := offsetMs
+			ev.EndOffsetMs = &e
+		}
+		if ev.StartOffsetMs != nil && ev.EndOffsetMs != nil && *ev.EndOffsetMs >= *ev.StartOffsetMs {
+			d := *ev.EndOffsetMs - *ev.StartOffsetMs
+			ev.DurationMs = &d
+			if normSub == SubStagePoll {
+				fd := d
+				ld := d
+				ev.FirstDurationMs = &fd
+				ev.LastDurationMs = &ld
+			}
+		}
+		if ev.Reason == "" && slot.reason != "" {
+			ev.Reason = slot.reason
+		}
+		*slot = openSubStageSlot{}
+	} else if hasOffset {
+		e := offsetMs
+		ev.EndOffsetMs = &e
+	}
+
+	c.appendSubStageEventLocked(ev)
+}
+
+func (c *StartedCall) appendSubStageEventLocked(ev SubStageEvent) {
+	// 轮询折叠（Poll Coalescing）：连续的 poll 子事件合并为单条记录，保留次数与首末次耗时。
+	if ev.SubStage == SubStagePoll && len(c.subEvents) > 0 && c.subEvents[len(c.subEvents)-1].SubStage == SubStagePoll {
+		last := &c.subEvents[len(c.subEvents)-1]
+		last.Count++
+		last.Status = ev.Status
+		if ev.Reason != "" {
+			last.Reason = ev.Reason
+		}
+		if last.StartOffsetMs == nil && ev.StartOffsetMs != nil {
+			last.StartOffsetMs = cloneInt64Ptr(ev.StartOffsetMs)
+		}
+		if ev.EndOffsetMs != nil {
+			last.EndOffsetMs = cloneInt64Ptr(ev.EndOffsetMs)
+		}
+		if last.StartOffsetMs != nil && last.EndOffsetMs != nil && *last.EndOffsetMs >= *last.StartOffsetMs {
+			d := *last.EndOffsetMs - *last.StartOffsetMs
+			last.DurationMs = &d
+		}
+		if last.FirstDurationMs == nil && ev.DurationMs != nil {
+			last.FirstDurationMs = cloneInt64Ptr(ev.DurationMs)
+		}
+		if ev.DurationMs != nil {
+			last.LastDurationMs = cloneInt64Ptr(ev.DurationMs)
+		}
+		return
+	}
+
+	if ev.SubStage != SubStagePoll {
+		if c.nonPollSubCount >= DefaultPerCallSubEventsLimit || len(c.subEvents) >= maxPerCallTotalSubEvents {
+			c.stagesTruncated = true
+			return
+		}
+		c.nonPollSubCount++
+		c.subEvents = append(c.subEvents, ev)
+		return
+	}
+
+	if len(c.subEvents) >= maxPerCallTotalSubEvents {
+		c.stagesTruncated = true
+		return
+	}
+	c.subEvents = append(c.subEvents, ev)
+}
+
+func (c *StartedCall) flushOpenSubStagesLocked() {
+	for i := 0; i < subStageSlotCount; i++ {
+		slot := &c.openSubs[i]
+		if !slot.active {
+			continue
+		}
+		var startPtr *int64
+		if slot.hasStart {
+			v := slot.startMs
+			startPtr = &v
+		}
+		c.appendSubStageEventLocked(SubStageEvent{
+			ParentStage:   StageUpstreamExecute,
+			SubStage:      subStageNameBySlot(i),
+			Status:        StageStatusStarted,
+			Count:         1,
+			StartOffsetMs: startPtr,
+			Reason:        slot.reason,
+		})
+		*slot = openSubStageSlot{}
 	}
 }
 
@@ -443,16 +763,61 @@ func (c *StartedCall) CompleteWithReason(status int, err error, reasonCode strin
 	if c == nil {
 		return
 	}
+	c.mu.Lock()
+	c.completeLocked(status, err, reasonCode)
+	c.mu.Unlock()
+}
+
+// CompleteAndSnapshot 在单次持锁内终结调用并提取主五阶段、受控子事件与截断标记快照，
+// 避免额外全局锁竞争与重复拷贝；若此前已终结则直接返回已冻结快照。
+func (c *StartedCall) CompleteAndSnapshot(status int, err error, reasonCode string) CompletedCallTrace {
+	if c == nil {
+		return CompletedCallTrace{
+			Spans:     []StageSpan{},
+			SubEvents: []SubStageEvent{},
+		}
+	}
+	c.mu.Lock()
+	c.completeLocked(status, err, reasonCode)
+	infoCopy := cloneCallInfo(c.info)
+	subCopy := cloneSubStageEvents(c.subEvents)
+	truncated := c.stagesTruncated
+	startedMs := c.startedAtMs
+	endedMs := c.endedAtMs
+	var durMs int64
+	if infoCopy.DurationMs != nil && *infoCopy.DurationMs >= 0 {
+		durMs = *infoCopy.DurationMs
+	}
+	c.mu.Unlock()
+
+	spans := BuildStageSpans(infoCopy)
+	if spans == nil {
+		spans = []StageSpan{}
+	}
+	if subCopy == nil {
+		subCopy = []SubStageEvent{}
+	}
+	return CompletedCallTrace{
+		Info:            infoCopy,
+		Spans:           spans,
+		SubEvents:       subCopy,
+		StagesTruncated: truncated,
+		StartedAtMs:     startedMs,
+		EndedAtMs:       endedMs,
+		DurationMs:      durMs,
+	}
+}
+
+func (c *StartedCall) completeLocked(status int, err error, reasonCode string) {
+	if c.completed {
+		return
+	}
 	normReason := NormalizeReasonCode(reasonCode)
 	if strings.TrimSpace(reasonCode) == "" && (status == http.StatusGatewayTimeout || errors.Is(err, context.DeadlineExceeded)) {
 		normReason = ReasonCodeTimeout
 	}
 
-	c.mu.Lock()
-	defer c.mu.Unlock()
-	if c.completed {
-		return
-	}
+	c.flushOpenSubStagesLocked()
 	c.completed = true
 	c.info.Active = false
 	c.info.ElapsedMs = nil
@@ -465,8 +830,10 @@ func (c *StartedCall) CompleteWithReason(status int, err error, reasonCode strin
 	} else {
 		c.info.LineID = ""
 	}
+	endNow := c.now()
+	c.endedAtMs = endNow.UTC().UnixMilli()
 	if c.info.CompletedAt == "" {
-		c.info.CompletedAt = c.now().In(beijing).Format("2006-01-02 15:04:05")
+		c.info.CompletedAt = endNow.In(beijing).Format("2006-01-02 15:04:05")
 	}
 
 	switch {
@@ -670,8 +1037,10 @@ func (r *CallRecorder) Start(ctx context.Context, info CallInfo) (*StartedCall, 
 	info.Slow = false
 	info.CurrentStage = normalizeStageName(info.CurrentStage)
 	limit := r.stageLimit()
+	stagesTruncated := false
 	if len(info.Stages) > limit {
 		info.Stages = cloneStageEvents(info.Stages[len(info.Stages)-limit:])
+		stagesTruncated = true
 	} else if len(info.Stages) > 0 {
 		info.Stages = cloneStageEvents(info.Stages)
 	} else {
@@ -693,11 +1062,13 @@ func (r *CallRecorder) Start(ctx context.Context, info CallInfo) (*StartedCall, 
 			info.StartedAt = wallNow
 		}
 		handle := &StartedCall{
-			info:           info,
-			hasStartMono:   true,
-			startedMono:    startedMono,
-			presetDuration: presetDuration,
-			routeIdx:       RouteUnassigned,
+			info:            info,
+			hasStartMono:    true,
+			startedMono:     startedMono,
+			startedAtMs:     startedMono.UTC().UnixMilli(),
+			presetDuration:  presetDuration,
+			routeIdx:        RouteUnassigned,
+			stagesTruncated: stagesTruncated,
 		}
 		return handle, ctx
 	}
@@ -758,16 +1129,18 @@ func (r *CallRecorder) Start(ctx context.Context, info CallInfo) (*StartedCall, 
 
 	// info 已在本函数内深度拥有（Stages 已拷贝、指针字段已清空），handle 构造移出锁外且免去冗余 cloneCallInfo。
 	handle := &StartedCall{
-		info:           info,
-		hasStartMono:   true,
-		startedMono:    now,
-		presetDuration: presetDuration,
-		recorder:       r,
-		recorderEpoch:  epoch,
-		routeIdx:       RouteUnassigned,
-		activeEntry:    entry,
-		trackedActive:  true,
-		nowFn:          nowFn,
+		info:            info,
+		hasStartMono:    true,
+		startedMono:     now,
+		startedAtMs:     now.UTC().UnixMilli(),
+		presetDuration:  presetDuration,
+		recorder:        r,
+		recorderEpoch:   epoch,
+		routeIdx:        RouteUnassigned,
+		activeEntry:     entry,
+		trackedActive:   true,
+		nowFn:           nowFn,
+		stagesTruncated: stagesTruncated,
 	}
 
 	return handle, ctx
@@ -1291,6 +1664,23 @@ func cloneStageEvents(src []StageEvent) []StageEvent {
 	out := make([]StageEvent, len(src))
 	for i, ev := range src {
 		out[i] = cloneStageEvent(ev)
+	}
+	return out
+}
+
+func cloneSubStageEvents(src []SubStageEvent) []SubStageEvent {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]SubStageEvent, len(src))
+	for i, ev := range src {
+		cp := ev
+		cp.StartOffsetMs = cloneInt64Ptr(ev.StartOffsetMs)
+		cp.EndOffsetMs = cloneInt64Ptr(ev.EndOffsetMs)
+		cp.DurationMs = cloneInt64Ptr(ev.DurationMs)
+		cp.FirstDurationMs = cloneInt64Ptr(ev.FirstDurationMs)
+		cp.LastDurationMs = cloneInt64Ptr(ev.LastDurationMs)
+		out[i] = cp
 	}
 	return out
 }
