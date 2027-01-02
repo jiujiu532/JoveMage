@@ -27,7 +27,7 @@
 
 **JoveMage** is a self-hosted **pure-Go single-process multi-channel image generation gateway and React 19 (DawmUI v4.4) operations console**:
 
-- **Zero Python Runtime**: One static Go binary serves the OpenAI-compatible `/v1` image endpoints, existing-account pool governance, proxy routing, risk cooldowns, and the compiled React 19 console (legacy `web-vue/` remains available as a same-binary rollback UI until retirement).
+- **Zero Python Runtime**: One static Go binary serves the OpenAI-compatible `/v1` image endpoints, existing-account pool governance, proxy routing, risk cooldowns, and the compiled React 19 console.
 - **3 Channels, 4 Execution Lines (17 default image models)**:
   - **ChatGPT (`web` + `codex` lines)**: Exposes 1 hot-configurable unified image model name (default `gpt-image-2.6`), automatically inspects each account's JWT `client_id` to identify Web / Codex accounts, and routes requests according to optional per-key `allowed_routes` (Auto / Web-only / Codex-only); supports text-to-image, multi-reference image editing with local PNG alpha mask compositing, per-account daily soft limit, one-click cooldown clearing, singleflight OAuth refresh, and remote quota probing.
   - **Vivify**: 8 `vivify-*` models for text-to-image, session refresh, and credits probing.
@@ -120,16 +120,13 @@ go build -o jovemage ./cmd/jovemage
 # export JOVEMAGE_ADMIN_PASSWORD="local-dev-admin-password"
 # ./jovemage -config ./config.json -data-dir ./data -web-root ./frontend/dist
 
-# Same-binary UI rollback to legacy Vue 3 console if needed:
-# ./jovemage -config ./config.json -data-dir ./data -web-root ./web-vue/dist
-
 # Frontend dev server (:5173 proxied to localhost:8000)
 cd frontend && pnpm run dev
 ```
 
 ### Verification Commands
 
-The [Test workflow](.github/workflows/test.yml) runs on pushes to `dev`, `feat/**`, `fix/**`, and `refactor/**`, and supports manual dispatch. `checks` runs Go tests, strict contracts, race detection, legacy Vue rollback package checks, and cross-platform builds. `frontend` validates React 19 OpenAPI contract parity, typecheck, lint, unit/contract tests, and dual-base isolation builds. `integration` runs SQLite, MySQL, PostgreSQL, three storage modes, and nine restore directions sequentially on a disposable Linux runner. It does not publish images or need production credentials.
+The [Test workflow](.github/workflows/test.yml) runs on pushes to `dev`, `feat/**`, `fix/**`, and `refactor/**`, and supports manual dispatch. `checks` runs Go tests, strict contracts, race detection, and cross-platform builds. `frontend` validates React 19 OpenAPI contract parity, typecheck, lint, unit/contract tests, and dual-base isolation builds. `integration` runs SQLite, MySQL, PostgreSQL, three storage modes, and nine restore directions sequentially on a disposable Linux runner. It does not publish images or need production credentials.
 
 > Live fixtures drop tables. Only use isolated empty databases, never development or production databases. Loopback measurements are specific to the runner, simulated images and rate limits. Default and test-only budgets are reported separately; a green workflow does not certify production throughput of 10,000 RPM.
 

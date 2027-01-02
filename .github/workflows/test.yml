@@ -26,8 +26,6 @@ jobs:
       - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38 # v6.5.0
         with:
           node-version: '22.x'
-          cache: npm
-          cache-dependency-path: web-vue/package-lock.json
       - name: Check candidate, version and test gates
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
@@ -35,14 +33,8 @@ jobs:
           node --test .github/scripts/p7.test.mjs
           node <<'NODE'
           const version = require('node:fs').readFileSync('VERSION', 'utf8').trim()
-          const lock = require('./web-vue/package-lock.json')
-          const versions = [
-            require('./web-vue/package.json').version,
-            lock.version,
-            lock.packages[''].version,
-            require('./frontend/package.json').version,
-          ]
-          if (!version || versions.some(v => v !== version)) throw Error('Version mismatch')
+          const frontendVersion = require('./frontend/package.json').version
+          if (!version || frontendVersion !== version) throw Error('Version mismatch')
           NODE
       - name: Go tests, strict API contracts and vet
         run: |
@@ -53,14 +45,6 @@ jobs:
           go test -count=1 -tags=dbintegration,p7capacity -run '^TestP7(TargetFormat|LogDegradation)$' ./internal/testkit/p7db ./internal/app
       - name: Race detector
         run: CGO_ENABLED=1 node .github/scripts/p7.mjs race
-      - name: Vue tests, typecheck and both base paths
-        working-directory: web-vue
-        run: |
-          npm ci
-          node --test tests/p5/*.test.mjs tests/p6/*.test.mjs
-          ./node_modules/.bin/tsc --noEmit -p tsconfig.json
-          ./node_modules/.bin/vite build --outDir "$RUNNER_TEMP/web-root"
-          ./node_modules/.bin/vite build --base /jovemage/ --outDir "$RUNNER_TEMP/web-prefix"
       - name: Build without CGO
         run: |
           for target in windows/amd64 linux/amd64 linux/arm64; do

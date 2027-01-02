@@ -2,7 +2,6 @@
 build/
 dist/
 web_dist/
-web-vue/dist/
 *.exe
 /jovemage
 /jovemage.prev

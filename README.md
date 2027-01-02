@@ -27,7 +27,7 @@
 
 **JoveMage** 是面向自托管场景的 **纯 Go 单进程多渠道图片生成网关 + React 19（DawmUI v4.4）管理控制台**：
 
-- **零 Python 运行时依赖**：单 Go 可执行文件统一提供 OpenAI 兼容图片 API、已有账号池治理、强制出口代理、风控保护与 React 19 静态控制台托管（旧版 `web-vue/` 在退役前继续作为同二进制应急回退包保留）。
+- **零 Python 运行时依赖**：单 Go 可执行文件统一提供 OpenAI 兼容图片 API、已有账号池治理、强制出口代理、风控保护与 React 19 静态控制台托管。
 - **三渠道四执行线路（默认共 17 个图片模型）**：
   - **ChatGPT（Web 线路 + Codex 线路）**：对外提供 1 个后台可热配置的统一生图模型名（默认 `gpt-image-2.6`），自动读取账号自身 JWT `client_id` 识别 Web / Codex 账号并按密钥可选 `allowed_routes`（自动分流 / 仅 Web / 仅 Codex）路由执行；支持文生图、多参考图编辑与本地 PNG Alpha 蒙版合成、单号每日软上限、一键解除冷却、OAuth 单飞续期与远端额度探测。
   - **Vivify**：支持 8 款 `vivify-*` 模型文生图、会话刷新与积分余额探测。
@@ -121,16 +121,13 @@ go build -o jovemage ./cmd/jovemage
 # export JOVEMAGE_ADMIN_PASSWORD="local-dev-admin-password"
 # ./jovemage -config ./config.json -data-dir ./data -web-root ./frontend/dist
 
-# 如需同二进制应急回退旧 Vue 3 界面，可指向已构建的 web-vue/dist：
-# ./jovemage -config ./config.json -data-dir ./data -web-root ./web-vue/dist
-
 # 前端热更新开发（Vite 默认运行在 :5173 并代理到 localhost:8000）
 cd frontend && pnpm run dev
 ```
 
 ### 常用测试与校验命令
 
-推送 `dev`、`feat/**`、`fix/**` 或 `refactor/**` 时，[Test 工作流](.github/workflows/test.yml) 自动运行，也保留手动入口。`checks` 跑 Go 全量、严格契约、竞态、旧版 Vue 回退包验证与跨平台编译；`frontend` 跑 React 19 OpenAPI 契约漂移校验、类型检查、Lint、单测与双基址隔离构建；`integration` 在临时 Linux 主机上串行验证 SQLite、MySQL、PostgreSQL、三种存储模式和九个恢复方向。测试流程不发布镜像，不需要业务账号或外部数据库密钥。
+推送 `dev`、`feat/**`、`fix/**` 或 `refactor/**` 时，[Test 工作流](.github/workflows/test.yml) 自动运行，也保留手动入口。`checks` 跑 Go 全量、严格契约、竞态与跨平台编译；`frontend` 跑 React 19 OpenAPI 契约漂移校验、类型检查、Lint、单测与双基址隔离构建；`integration` 在临时 Linux 主机上串行验证 SQLite、MySQL、PostgreSQL、三种存储模式和九个恢复方向。测试流程不发布镜像，不需要业务账号或外部数据库密钥。
 
 > 实库夹具会清表。仅在隔离空库运行，不要传入开发库或生产库。回环容量结果仅代表当前 Runner、模拟图片及预算配置；默认限流与测试专用预算分开报告，工作流通过不代表生产达到万级 RPM。
 

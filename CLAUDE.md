@@ -4,7 +4,7 @@ This file provides guidance to AI coding assistants when working in this reposit
 
 ## 项目定位
 
-**JoveMage** 是自托管的**纯 Go 单进程多渠道图片生成网关与 React 19（DawmUI v4.4）单管理员运维控制台**（HTTP 入站路由采用 Gin，零 Python 运行时、无外置服务强依赖、无旧版双后端迁移或自动注册机；旧 `web-vue/` 在 B4 退役前暂保留为同二进制回退包）。
+**JoveMage** 是自托管的**纯 Go 单进程多渠道图片生成网关与 React 19（DawmUI v4.4）单管理员运维控制台**（HTTP 入站路由采用 Gin，零 Python 运行时、无外置服务强依赖、无旧版双后端迁移或自动注册机）。
 
 - **对外 `/v1` 业务接口（仅 3 个）**：`GET /v1/models`、`POST /v1/images/generations`、`POST /v1/images/edits`（均由独立应用 API Key `Authorization: Bearer <key>` 鉴权）。
 - **渠道与执行线路（3 渠道 4 线路，默认共 17 个图片模型）**：
@@ -65,12 +65,11 @@ Pop-Location
 | `internal/backup/` | `jovemage-v3` 12 表跨库逻辑备份归档（不含 4 张实例本地旁表；支持 `age` 加密与唯一暂存原图打包）、空白导入及带安全快照的原地覆盖恢复 |
 | `internal/usage/`、`internal/logs/`、`internal/observability/` | 去重渠道用量账本、结构化调用日志、非阻塞 `/v1` 请求调用记录及全链路凭据脱敏 |
 | `internal/testkit/` | 隔离沙箱目录、纯净环境变量、本地 `MockProxy`（HTTP/CONNECT）、`MockUpstream` 与 `MockWebDAV` |
-| `frontend/` | 默认 React 19 + TypeScript + TanStack Router/Query + DawmUI v4.4 单管理员 History 控制台（5 组 13 个一级页：概览、实时监控；账号管理、API 密钥、代理管理；图片管理、存储管理；调用日志、任务日志、单图检测；系统设置含 7 个 `/settings/*` 子栏目、备份恢复、接口文档，并保留旧路由单跳兼容；OpenAPI 3.1 128/128 严格契约门禁） |
-| `web-vue/` | 旧版 Vue 3 控制台（B3 切换后暂保留作为同二进制应急回退包，待 B4 单独获批后退役） |
+| `frontend/` | React 19 + TypeScript + TanStack Router/Query + DawmUI v4.4 单管理员 History 控制台（5 组 13 个一级页：概览、实时监控；账号管理、API 密钥、代理管理；图片管理、存储管理；调用日志、任务日志、单图检测；系统设置含 7 个 `/settings/*` 子栏目、备份恢复、接口文档，并保留旧路由单跳兼容；OpenAPI 3.1 128/128 严格契约门禁） |
 
 ## 关键架构不变量
 
 1. **身份严格三分离与凭据可见边界**：管理员 Cookie 会话仅能访问 `/api/*` 与 `/auth/*`（绝不可调 `/v1/*`），已登录单管理员后台可按需查看/复制/管理四类上游账号凭据原文（`access_token`、`refresh_token`、`cookie`、`session_token`，前端默认打码）并继续使用稳定不透明 `id` 定位；应用 API Key 仅能访问 `/v1/*` 及自身产出的 `/images/*` 与 `/image-thumbnails/*`（绝不可登录管理台或调 `/api/*`）；匿名访问者、外部 API Key、通用存储投影（`storage.ProjectRecord`/`ProjectRecords`）、日志、错误信息、监控与健康检查仍严格脱敏，严禁泄露任何上游凭据或代理密码。
 2. **强制代理零直连泄露**：账号、账号组或默认配置绑定了代理/代理组时，出口不可解析或连接失败必须直接失败（`503 proxy_unavailable`），严禁回退直连；隧道建立后提交阶段的断连（`PreUpstream == false`）必须转入 `pending_verification`，禁止自动重提导致重复扣费。
 3. **严格模型解析无默认回落**：未知模型或已彻底删除的四个历史渠道（`firefly`、`gptimage2`、`elss`、`tokshub`）必须在选号前直接 `400 unknown_model` 拒绝，绝不回落到 `chatgpt`。
-4. **原子持久化与版本一致**：所有 JSON 落盘必须经 `internal/jsonio` 原子替换；发版前确保根目录 `VERSION`、`frontend/package.json` 与 `web-vue/package.json`（B4 退役前）的 `version` 完全一致。
+4. **原子持久化与版本一致**：所有 JSON 落盘必须经 `internal/jsonio` 原子替换；发版前确保根目录 `VERSION` 与 `frontend/package.json` 的 `version` 完全一致。

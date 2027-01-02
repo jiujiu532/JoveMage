@@ -35,10 +35,9 @@ jobs:
           set -euo pipefail
           v_file=$(tr -d '[:space:]' < VERSION)
           v_frontend=$(node -p "require('./frontend/package.json').version")
-          v_vue=$(node -p "require('./web-vue/package.json').version")
-          echo "VERSION=$v_file frontend/package.json=$v_frontend web-vue/package.json=$v_vue"
-          [ -n "$v_file" ] && [ "$v_file" = "$v_frontend" ] && [ "$v_file" = "$v_vue" ] \
-            || { echo "::error::VERSION, frontend/package.json and web-vue/package.json must match"; exit 1; }
+          echo "VERSION=$v_file frontend/package.json=$v_frontend"
+          [ -n "$v_file" ] && [ "$v_file" = "$v_frontend" ] \
+            || { echo "::error::VERSION and frontend/package.json must match"; exit 1; }
           if [ "$GITHUB_REF_TYPE" = "tag" ]; then
             v_tag=${GITHUB_REF_NAME#v}
             [ "$v_tag" = "$v_file" ] \

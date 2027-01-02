@@ -77,11 +77,11 @@ func TestParseOptionsRejectsRemovedMigrationFlags(t *testing.T) {
 	}
 }
 
-// TestDefaultWebRootResolutionAndExplicitEmpty 验证 B3 默认静态目录解析优先级：
+// TestDefaultWebRootResolutionAndExplicitEmpty 验证默认静态目录解析优先级：
 // 1. web_dist 与 frontend/dist 并存时优先 web_dist（兼容容器 /app/web_dist 及发行包）；
 // 2. 仅 frontend/dist 存在时自动选中 frontend/dist；
-// 3. 仅旧 web-vue/dist 存在时不再作为默认入口，返回空串；
-// 4. 显式 -web-root "" 可禁用静态托管，显式 -web-root web-vue/dist 可同二进制应急回退。
+// 3. 非标准目录不会被自动探测，返回空串；
+// 4. 显式 -web-root "" 可禁用静态托管，显式自定义路径按原值生效。
 func TestDefaultWebRootResolutionAndExplicitEmpty(t *testing.T) {
 	t.Run("empty_dir_returns_empty", func(t *testing.T) {
 		tmp := t.TempDir()
@@ -98,30 +98,27 @@ func TestDefaultWebRootResolutionAndExplicitEmpty(t *testing.T) {
 		}
 	})
 
-	t.Run("legacy_web_vue_dist_is_not_auto_selected", func(t *testing.T) {
+	t.Run("non_default_dir_is_not_auto_selected", func(t *testing.T) {
 		tmp := t.TempDir()
-		if err := os.MkdirAll(filepath.Join(tmp, "web-vue", "dist"), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Join(tmp, "custom-console", "dist"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Chdir(tmp)
 		if got := defaultWebRoot(); got != "" {
-			t.Fatalf("defaultWebRoot() = %q, want empty when only web-vue/dist exists", got)
+			t.Fatalf("defaultWebRoot() = %q, want empty when only non-default dir exists", got)
 		}
-		opts, err := parseOptions([]string{"-web-root", "web-vue/dist"})
+		opts, err := parseOptions([]string{"-web-root", "custom-console/dist"})
 		if err != nil {
 			t.Fatal(err)
 		}
-		if opts.WebRoot != "web-vue/dist" {
-			t.Fatalf("explicit rollback web-root = %q, want web-vue/dist", opts.WebRoot)
+		if opts.WebRoot != "custom-console/dist" {
+			t.Fatalf("explicit custom web-root = %q, want custom-console/dist", opts.WebRoot)
 		}
 	})
 
 	t.Run("frontend_dist_is_default_when_web_dist_absent", func(t *testing.T) {
 		tmp := t.TempDir()
 		if err := os.MkdirAll(filepath.Join(tmp, "frontend", "dist"), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.MkdirAll(filepath.Join(tmp, "web-vue", "dist"), 0o755); err != nil {
 			t.Fatal(err)
 		}
 		t.Chdir(tmp)

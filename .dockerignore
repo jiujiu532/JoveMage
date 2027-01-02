@@ -34,8 +34,6 @@ frontend/.tanstack
 frontend/.vite
 frontend/coverage
 frontend/*.tsbuildinfo
-web-vue/dist
-web-vue/node_modules
 node_modules
 web_dist
 
